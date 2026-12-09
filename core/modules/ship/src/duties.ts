@@ -154,15 +154,14 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
 async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   // Only repos Ship works now, so a disabled repo's PRs never hold the page; each PR picked moves to the back, so one whose
   // round fails or waits on something else never starves the rest.
-  const repos = (await q(`select distinct repo from adoptions where state = 'active' or (state <> 'closed' and rounded_at = ${PUT_OFF}) or (state = 'held' and held_kind = 'stall' and held_why like $1)`, [`${REFUSES}%`])).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
+  const repos = (await q(`select distinct repo from adoptions where state = 'active' or (state = 'held' and held_for = 'repair') or (state <> 'closed' and rounded_at = ${PUT_OFF}) or (state = 'held' and held_kind = 'stall' and held_why like $1)`, [`${REFUSES}%`])).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
   if (!repos.length) return [];
   const { rows } = await q(
     `update adoptions a set rounded_at = now() from (
-       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1) and ((a.state <> 'closed' and a.rounded_at = ${PUT_OFF}) or a.state = 'active'
+       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1) and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state = 'held' and a.held_kind = 'stall' and a.held_why like $2 and (a.rounded_at is null or a.rounded_at < now() - interval '${REFUSAL_RECHECK}')) or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
          and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
               or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
               or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
-         or (a.state = 'held' and a.held_kind = 'stall' and a.held_why like $2 and (a.rounded_at is null or a.rounded_at < now() - interval '${REFUSAL_RECHECK}')))
        order by a.rounded_at nulls first limit ${WAITING_PER_TICK}) p
      where a.repo = p.repo and a.number = p.number
      returning a.repo, a.number, p.prior`,

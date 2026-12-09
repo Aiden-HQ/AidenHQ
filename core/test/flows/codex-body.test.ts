@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { SessionSpec } from "../../launcher/protocol.ts";
-import { SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
@@ -323,6 +324,13 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   // The armed retry is its next run.
   expect((await l.pending(agent, task))?.failed_rev).toBeNull();
   expect(await l.comments(task)).toEqual([]);
+  // A note a tool made (`task_block`'s comment) is posted before the retry, not lost with the reply the run never gave.
+  const t2 = await l.task(agent, { title: "Blocked on two" });
+  const b2 = await box(l, t2, 1);
+  await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b2.id]);
+  await ends(l, b2, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, reported: "needs both" });
+  await l.settled(t2);
+  expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
 
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
@@ -405,6 +413,13 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
+  // A tool's note (a `task_block` comment) is not lost when the run stops before its reply.
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: "needs both" }).notice).toContain("The agent said: needs both");
+  // A long tool note is kept whole: the tool does not post it itself.
+  const longNote = "x".repeat(2_000);
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: longNote }).notice).toContain(longNote);
+  // A quiet stop posts no notice, but still keeps the note the tool already made.
+  expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
   // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.
@@ -597,6 +612,21 @@ test("a launch that open reservations crowd out waits for them and tries again; 
   const over = await l.task(agent, { title: "Over the limit" });
   await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [over])).length > 0);
   expect(await l.q("select 1 from core.sandboxes where task_id = $1", [over])).toEqual([]);
+}, 30_000);
+
+test("a delegated task refused at the install's spend limit still pages the owner", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const steward = await l.agent("steward");
+  // A delegated child under an open parent: the failure goes to the parent agent, so the owner must hear from the core.
+  const parent = await l.tx((t) => createTask(t, { title: "Fleet work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
+  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1000000, 'sandbox')", [l.ws]);
+  const child = await l.tx((t) => createTask(t, { title: "Over the limit", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [child])).length > 0);
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(child);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
 }, 30_000);
 
 test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {

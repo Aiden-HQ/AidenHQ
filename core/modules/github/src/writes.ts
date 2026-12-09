@@ -209,10 +209,12 @@ export const writes: Record<string, Write> = {
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
       const stateChange = a.state && a.state !== issue.state ? { state: a.state, ...(a.state === "closed" ? { state_reason: a.reason ?? "completed" } : {}) } : {};
+      // A pull request's label write needs `pull_requests` too; an ordinary issue's needs only `issues`.
+      const labelPermissions = issue.pull_request ? ["issues", "pull_requests"] : ["issues"];
       const requests = [];
       if (a.body !== undefined || Object.keys(stateChange).length) requests.push(request("PATCH", base, { ...(a.body !== undefined ? { body: a.body } : {}), ...stateChange }));
-      if (a.add_labels?.length) requests.push(request("POST", `${base}/labels`, { labels: a.add_labels }));
-      for (const l of remove) requests.push(request("DELETE", `${base}/labels/${encodeURIComponent(l)}`));
+      if (a.add_labels?.length) requests.push(request("POST", `${base}/labels`, { labels: a.add_labels }, labelPermissions));
+      for (const l of remove) requests.push(request("DELETE", `${base}/labels/${encodeURIComponent(l)}`, undefined, labelPermissions));
       if (a.add_assignees?.length) requests.push(request("POST", `${base}/assignees`, { assignees: a.add_assignees }));
       if (a.remove_assignees?.length) requests.push(request("DELETE", `${base}/assignees`, { assignees: a.remove_assignees }));
       if (!requests.length) throw new Refused(`nothing to change on #${r.number}`);

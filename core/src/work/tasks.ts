@@ -564,6 +564,15 @@ export async function conversationChat(w: W, agent: AgentId, by: Actor, conversa
   return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
 }
 
+/**
+ * The task-numbering lock every new task takes: `createTask`, `priorFiling`, an assignment's note and a filing. Take it
+ * after a task's own row lock and before any sign-in page lock, so a filing and a question that files for the settler take
+ * their locks in the same order and two reporters of one outage never wait on each other's locks.
+ */
+export async function lockNumbering(tx: Pick<Tx, "query">, ws: WorkspaceId): Promise<void> {
+  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
+}
+
 export async function createTask(
   w: W,
   b: NewTask & {
@@ -605,7 +614,7 @@ export async function createTask(
   b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  await lockNumbering(w.tx, w.ws);
   // Under the workspace's numbering lock, which every new task takes, so two filings of one marker cannot both pass.
   if (b.once && b.markers?.length) {
     const prior = await w.tx.query(
@@ -1164,7 +1173,7 @@ export const filingKey = (marker: string) => `source:${marker.trim().replace(/^(
  * on it when the same agent filed it; otherwise `recorded` is false, so the caller can say the new marker is not on it.
  */
 export async function priorFiling(w: W, d: { marker: string; related: string[]; closed: boolean }, by: Actor): Promise<{ id: TaskId; number: number; status: string; recorded: boolean } | undefined> {
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  await lockNumbering(w.tx, w.ws);
   const marker = filingKey(d.marker);
   const { rows } = await w.tx.query(
     `select t.id, t.number, t.status, t.created_by, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id

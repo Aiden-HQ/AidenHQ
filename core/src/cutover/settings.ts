@@ -173,7 +173,10 @@ export function legacyEnv(root: string, name: string): string | undefined {
   const env = join(root, ".env");
   if (!existsSync(env)) return undefined;
   const m = [...readFileSync(env, "utf8").matchAll(new RegExp(`^\\s*${name}=(.*)$`, "gm"))].pop();
-  return m?.[1]?.replace(/^["']|["']$/g, "").trim() || undefined;
+  // A quoted value is what the quotes hold; an unquoted one ends at an inline ` #` comment (as Compose reads it).
+  const raw = m?.[1]?.trim() ?? "";
+  const quoted = /^(["'])(.*)\1(?:\s+#.*)?$/.exec(raw);
+  return (quoted ? quoted[2] : raw.replace(/\s+#.*$/, ""))?.trim() || undefined;
 }
 /** The repositories legacy's kernel read from its `.env`, as the core's settings: the instance repo (`instance_repo`) and the
  * product repo (`github_product_repo`, unless instance.yaml's `product_repo` already carries it). The agents org is

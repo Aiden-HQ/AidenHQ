@@ -5,11 +5,11 @@ import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, inputSchema, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
-import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
+import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices, recordBoardPage } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, fleetWork, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -19,6 +19,7 @@ import { billedTurn } from "./billing.ts";
 import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
 import { FLEET_TOOLS } from "./fleet-tools.ts";
+import { scheduled } from "./scheduled.ts";
 import { LOCAL_TOOL_ROWS } from "../tool-rows/index.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
@@ -118,7 +119,7 @@ function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotic
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (`assignee`: its key or name; `me` is yourself) or the owner (`assignee: \"owner\"`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `marker` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of `related_markers`, the markers of other tasks for the same item), open or, with `dedupe_closed: true`, done or cancelled, that task comes back (`deduplicated`) instead of a new one, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
+    text: `Create a task for an agent (\`assignee\`: its key or name; \`me\` is yourself) or the owner (\`assignee: "owner"\`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with \`closed: true\` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and \`reopen: true\`. \`markers\` (such as source:<conversation>) let a later run find it with task_search. \`marker\` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of \`related_markers\`, the markers of other tasks for the same item), open or, with \`dedupe_closed: true\`, done or cancelled, that task comes back (\`deduplicated\`) instead of a new one, so nothing the owner closed is filed again. \`labels\` file it with those labels. \`priority\` (none, low, medium, high, urgent) only when it is known; left out, the task has none. From the Fleet Steward or work under a task it holds or filed, a task for the owner needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}; \`report: true\` instead files the report a schedule asked for (only in a run a schedule started). The task is filed as a child of this one; \`parent\` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.`,
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -131,6 +132,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
       priority: z.enum(PRIORITIES).optional(),
       parent: Num.optional(),
+      owner: OwnerCall.optional(),
+      report: z.boolean().optional(),
     }),
     run: async ({ e, a, store, ws, name }, p) => {
       // As in legacy: the parent is this run's task or one assigned to the caller, never someone else's.
@@ -151,6 +154,31 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).
       const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
       if (gate && "agent" in assignee) return error("security_prs_off", `${gate.words}. Nothing was filed: leave \`assignee\` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.`);
+      if (p.owner?.class === "security") return error("alert_only", "a security signal is an alert with no answers: send it with notify (`kind: alert`); task_create files work, not an alert");
+      // `report` reaches the owner's board only from the run a schedule started, and only as an owner task. A flag that cannot
+      // apply is refused, never silently dropped.
+      const reports = p.report === true;
+      if (reports && !("user" in assignee)) return error("not_owner_task", "`report` files the report a schedule asked for on the owner's board: name no assignee");
+      const scheduledRun = reports && (parent === undefined || parent === a.task) && scheduled(a.inputs);
+      if (reports && !scheduledRun) return error("not_scheduled", "`report` files a report a schedule asked for, under this task: this run was not started by one, or the parent is another task");
+      // A task on the owner's board from fleet work is the same word to the owner as a notice or a question: it passes the same gate,
+      // for the run's task and for the parent it names. The gate runs inside the filing's own journaled step (see `file` in
+      // work/attempt.ts), so a replay returns the first answer. A filing the security policy sent here (`gate`: the repository takes
+      // no fix PR) is allowed its no-call route only; a call it supplies is still checked. A `report` from a run a schedule filed is
+      // the owner's own schedule, as for `notify`.
+      let check: Parameters<AttemptCtx["fileChecked"]>[2] | undefined;
+      let boardPage: { source: string; text: string; subject: string } | undefined;
+      if ("user" in assignee && !scheduledRun) {
+        // A plain outage call (no need, no write) is the one the gate dedupes by page: the owner's board task is that page.
+        const outage = p.owner?.class === "access" && p.owner.need === undefined && p.owner.write === undefined;
+        const subject = outage ? subjectOf(p.owner) : undefined;
+        if (subject) boardPage = { source: `core:owner-task:${a.effectKey(name)}`, text: p.title, subject };
+        check = async (w) => {
+          const noCall = gate ? "security-filing" as const : undefined;
+          const bad = (await ownerGate(w.tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true, ...(noCall ? { noCall } : {}) })) ?? (parent ? await ownerGate(w.tx, ws, { task: parent, call: p.owner, asks: true, ...(noCall ? { noCall } : {}) }) : undefined);
+          return bad;
+        };
+      }
       const marker = p.marker;
       // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
       const owned = "user" in assignee;
@@ -158,15 +186,28 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
       const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
+      // Every filing goes through the one journaled step; a task that needs no owner gate carries a no-op check.
+      const gateCheck = check ?? (async () => undefined);
+      const after: Parameters<AttemptCtx["fileChecked"]>[3] = boardPage
+        ? async (w, id) => {
+            const fleet = (await fleetWork(w.tx, ws, a.task, a.agent)) || (parent !== undefined && (await fleetWork(w.tx, ws, parent)));
+            if (fleet && boardPage) await recordBoardPage(w.tx, ws, { ...boardPage, task: id });
+          }
+        : undefined;
       let id: TaskId;
       if (marker) {
-        const f = await a.fileOnce(name, { ...fields, dedupe: { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } });
+        const f = await a.fileChecked(name, { ...fields, dedupe: { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } }, gateCheck, after);
+        if ("kind" in f) return error(f.code, f.why);
         if (f.prior) {
           const note = f.prior.recorded ? "" : ` Your marker is not on it (another agent filed it): comment there with this item's source, and find the task by the related marker next time.`;
           return ok(`deduplicated: task #${f.prior.number} (${f.prior.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.${note}`);
         }
         id = f.id;
-      } else id = await a.createTask(name, fields);
+      } else {
+        const made = await a.fileChecked(name, fields, gateCheck, after);
+        if ("kind" in made) return error(made.code, made.why);
+        id = made.id;
+      }
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.

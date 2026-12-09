@@ -31,11 +31,18 @@ test("each pull request write asks the App for the permissions GitHub requires o
   expect(need("HEAD", "/repos/acme/api/pulls")).toEqual({ pull_requests: "read" });
 });
 
-test("a comment write asks pull_requests too: GitHub refuses an issues-only token on a pull request's conversation", () => {
+test("a comment or label write asks pull_requests too: GitHub refuses an issues-only token on a pull request", () => {
   expect(need("POST", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "write", pull_requests: "write" });
   expect(need("PATCH", "/repos/acme/api/issues/comments/99")).toEqual({ issues: "write", pull_requests: "write" });
   expect(need("GET", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "read" });
-  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write" });
+  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("PUT", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("DELETE", "/repos/acme/api/issues/7/labels/legacy")).toEqual({ issues: "write", pull_requests: "write" });
+  // The label and update plans narrow an ordinary issue to `issues`, so an issues-only App still sends it.
+  expect(need("POST", "/repos/acme/api/issues/7/labels", ["issues"])).toEqual({ issues: "write" });
+  expect(need("DELETE", "/repos/acme/api/issues/7/labels/legacy", ["issues"])).toEqual({ issues: "write" });
+  // Reading labels is not a PR-only write: the generic issues route still covers it.
+  expect(need("GET", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "read" });
 });
 
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {

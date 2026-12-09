@@ -359,12 +359,77 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 0 } } } });
   await h.facts({ task: "t1", dirty: true });
   const out = await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
-  expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("cap") }), expect.objectContaining({ tool: "pr_note" })]));
+  expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("A person lifts it") }), expect.objectContaining({ tool: "pr_note" })]));
   expect(calls(out, "pr_assign")).toEqual([]);
+  // Held, the opener may push to resume it; once Ship has filed a fix, only the fix tasks Ship files may push.
+  const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
   await h.setting("ship", ship);
   await h.facts({ task: "t1", head: "h2", dirty: true });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 11 })))).toHaveLength(1);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
+  // Until the filed task's `task.created` arrives the opener still pushes; once it does, only that task does.
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
+  const marker = String((await rows(h, "select marker from mod_ship.fixes where number = 11"))[0]?.marker);
+  await taskEvent(h, "task.created", "fix11", [marker]);
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix11"] } });
+  // The PR ending ends its fix in code and tells the opener's task, once.
+  const ended = await feed(h, event("codehost.pr_changed", { number: 11, change: "merged" }));
+  expect(ended).toContainEqual(expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("was merged") }));
+  expect(ended.filter((x) => x.kind === "comment")).toEqual([expect.objectContaining({ task: "t1", body: expect.stringContaining("was merged") })]);
+});
+
+test("a fix row with no task never takes the opener's push, and a close without a merge does not tell it to close", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 14, head: "h1" }, { author: "aidenhq" }));
+  // A legacy import records a CI round with no task (its `:ci` count): no task could push under that row.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation) values ('ship:fix:acme/api#14:imported-1:g1:ci', 'acme/api', 14, 'imported-1', 1)");
+  const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(pushes).toMatchObject({ ship: { filedOn: ["t1"] } });
+  // The PR closed without merging: its fix ends in code, and the opener's change has not landed, so it is not told to close.
+  const ended = await feed(h, event("codehost.pr_changed", { number: 14, change: "closed" }));
+  expect(ended).toContainEqual(expect.objectContaining({ kind: "close_marked", markers: ["ship:fix:acme/api#14:imported-1:g1:ci"] }));
+  expect(ended.filter((x) => x.kind === "comment")).toEqual([expect.objectContaining({ task: "t1", body: expect.stringContaining("has not landed") })]);
+  expect(ended.some((x) => String(x.body).includes("Close this task"))).toBe(false);
+});
+
+test("a blocker outside the repo's fixes is a repair hold that admits the opener and clears itself", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });
+  // A red check is outside this repo's fixes: Ship adopts the PR and holds it for the opener to repair.
+  await h.facts({ task: "t1", checks: { state: "red", failing: 1 } });
+  const opened = await feed(h, event("pull_request.opened", { number: 15, head: "h1" }, { author: "aidenhq" }));
+  expect(opened).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("fixes don't cover") })]));
+  expect((await rows(h, "select state, held_kind, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "held", held_kind: "stall", held_for: "repair" });
+  // Ship already filed a fix at this generation: while it is active only its task pushes, but a repair hold admits the opener.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, 'fix15')");
+  const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1", "fix15"], hold: { heldKind: "stall", heldFor: "repair" } } });
+  // The red check is re-run green at the same head, and no PR event comes: the tick rechecks the repair hold and Ship merges.
+  await h.db.owner.pool.query("update mod_ship.adoptions set rounded_at = now() - interval '40 minutes' where number = 15");
+  await h.facts({ task: "t1", checks: { state: "green", failing: 0 } });
+  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "active", held_for: null });
+  // A fix task that ended no longer takes the opener's push: only an open one does.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
+});
+
+test("a repair hold survives a draft round trip: only a held adoption keeps its repair reason", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });
+  await h.facts({ task: "t1", checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.opened", { number: 16, head: "h1" }, { author: "aidenhq" }));
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 16"))[0]).toEqual({ state: "held", held_for: "repair" });
+  // A draft and back moves the adoption through stopped and active without clearing its repair reason; the blocker is still there.
+  await h.facts({ task: "t1", draft: true, checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.converted_to_draft", { number: 16 }));
+  await h.facts({ task: "t1", draft: false, checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.ready_for_review", { number: 16 }));
+  // The round puts the still-blocked PR back on its repair hold instead of leaving it active.
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 16"))[0]).toEqual({ state: "held", held_for: "repair" });
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {

@@ -3,6 +3,7 @@
 // answer: the PR's row with the tier legacy read at its head, its runs (the opening review, the push rounds spent) and every
 // finding with its outcome (a closed one stays closed when a later review reports it again). A closed PR is history.
 import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { authorKind } from "../recipe/tiers.ts";
 
 export const CODE_REVIEW_DB = "data/modules/code-review/reviews/code-review.sqlite";
 
@@ -64,14 +65,17 @@ export default legacyImport("code-review", async (run) => {
   await run.db.tx(async (q) => {
     for (const p of prs) {
       const repo = str(p.repo).toLowerCase(), number = Number(p.number), head = str(p.head);
-      // The inputs legacy classified the head with: the tier stands at that head under the same rules' hash (the core hashes the
-      // repo class and rules alike), else the core reads it again on the PR's next event.
+      // The inputs legacy classified the head with: the tier stands at that head under the same rules' hash and author kind,
+      // else it is left stale for the tick to re-read.
       const cls = json(p.cls);
-      const tier = TIERS.has(str(p.tier)) && str(cls.head) === head ? str(p.tier) : null;
+      const kind = authorKind(str(p.author), str(cls.association), false, Number(p.fork) === 1);
+      // Only a tier the legacy classifier read under this same kind can stand for the row the core will read.
+      const tier = TIERS.has(str(p.tier)) && str(cls.head) === head && str(cls.author) === kind ? str(p.tier) : null;
+      const config = opt(cls.config);
       await q.query(
         `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, tier, tier_rule, tier_why, tier_head, tier_config, base_sha, intent, updated_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, false, true, false, $9, $10, $11, $12, $13, $14, $15, coalesce($16::timestamptz, now())) on conflict (repo, number) do nothing`,
-        [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, tier ? head : null, tier ? opt(cls.config) : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
+        [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, head, tier ? config && `${config}:${kind}` : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
       );
       t.carried("prs");
       const carried = new Set<string>();

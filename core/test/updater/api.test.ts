@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, withKept, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps, type Kept } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -113,7 +113,7 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   expect(locked.started).toEqual([]);
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; rerenderFails?: (e: Exposure) => boolean } = {}) {
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; rerenderFails?: (e: Exposure) => boolean; kept?: Kept | null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
@@ -131,11 +131,13 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
     config, exposure, ops,
     verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
     resolve: async (mode, domain) => {
-      if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
-      if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
-      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain };
-      if (mode === "local") return { mode: "local", lan: false };
-      throw new Error(`${mode} needs a domain`);
+      let fresh: Exposure;
+      if (mode === "public") fresh = { mode: "public", ip: "203.0.113.7" };
+      else if (mode === "tailscale") fresh = { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      else if (mode === "cloudflare" && domain) fresh = { mode: "cloudflare", domain };
+      else if (mode === "local") fresh = { mode: "local", lan: false };
+      else throw new Error(`${mode} needs a domain`);
+      return withKept(fresh, o.kept ?? null);
     },
     routes: async (e) => {
       calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
@@ -160,6 +162,34 @@ test("a new exposure is applied, verified and stored; settings are kept", async 
   expect(await a.push({ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" })).toEqual({ revision: "r1", state: "applied" });
   expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
   expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
+});
+
+const KEPT: Kept = { mode: "tailscale", host: "h.ts.net", port: 8443, redirect: [8446] };
+
+test("a front door on a kept address is refused so the board's origin cannot move", async () => {
+  const a = applier({ kept: KEPT });
+  // 8443 is the board's kept port and 8446 its kept redirect: neither may go to the front door.
+  for (const port of [8443, 8446]) {
+    const r = await a.push({ revision: `r${port}`, exposure: "tailscale", app_front: `100.64.0.7:${port}` });
+    expect(r.state).toBe("failed");
+    expect(r.detail).toContain("choose another port");
+  }
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.calls).not.toContain("front 100.64.0.7:8443");
+  // A port the board does not publish is fine, and the board keeps the address it had.
+  expect((await a.push({ revision: "r3", exposure: "tailscale", app_front: "100.64.0.7:8445" })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
+  expect(a.calls).toContain("front 100.64.0.7:8445");
+});
+
+test("a new front door waits until the exposure has released its port", async () => {
+  const a = applier({ kept: KEPT });
+  a.exposure.write({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
+  // The owner switches to local, which releases 8443, so the front door may take it without moving the kept board origin.
+  expect((await a.push({ exposure: "local", app_front: "100.64.0.7:8443" })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.config.read().front).toEqual({ address: "100.64.0.7", port: 8443 });
+  expect(a.calls.indexOf("rerender local")).toBeLessThan(a.calls.indexOf("front 100.64.0.7:8443"));
 });
 
 test("a failed switch shows the old mode and tells the owner once", async () => {

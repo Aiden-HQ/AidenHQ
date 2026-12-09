@@ -3,8 +3,8 @@
 // listed), never half-used. Ported from the legacy service's config.ts; the model-provider fitting and the catalog options
 // went with the service (core's model roles resolve a combo's model at run time).
 import { createHash } from "node:crypto";
-import { DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
-import { isMap, REPO_NAME } from "@aidenhq/core-sdk";
+import { authorKind, DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type AuthorKind, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
+import { isMap, REPO_NAME, text } from "@aidenhq/core-sdk";
 
 export const ENGINES = {
   codex: { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
@@ -39,11 +39,18 @@ export type Entry = {
   forks: "manual" | "auto";
   ignore: string[];
   max_nits: number;
-  /** A hash of what classifies a PR (class and rules): a stored tier computed under another is stale. */
+  /** A hash of the repo class and rules: with the author kind, `tierStamp` keys a stored tier. */
   hash: string;
 };
 /** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
 export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
+
+/** The author kind a stored PR row was classified with, from the facts the row keeps. */
+export const rowAuthorKind = (r: { author?: unknown; association?: unknown; own?: unknown; fork?: unknown }): AuthorKind =>
+  authorKind(text(r.author), text(r.association), r.own === true, r.fork === true);
+
+/** A stored tier's cache key: the entry hash (repo class and rules) and the author kind it was classified with. */
+export const tierStamp = (entry: Entry, author: AuthorKind): string => `${entry.hash}:${author}`;
 
 /** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
 export function entryOf(cfg: Config, repo: string): Entry | undefined {
@@ -56,7 +63,7 @@ export function entryOf(cfg: Config, repo: string): Entry | undefined {
 }
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
-const SOL = "openai/gpt-6.2-sol";
+const TERRA = "~openai/gpt-terra-latest";
 const m = (engine: Engine, model: string, effort: string): Combo => ({ engine, model, effort, mandatory: true });
 const NONE: TierCfg = { on_open: [], on_push: [], push_rounds: 0 };
 /** The presets a repo starts from (default standard): what each tier runs. Every combo is mandatory (ship approves only on a review that covers the head). */
@@ -65,19 +72,19 @@ export const PRESETS = {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "low")], on_push: [], push_rounds: 0 },
     standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    sensitive: { on_open: [m("codex-native", SOL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
   },
   standard: {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
-    sensitive: { on_open: [m("codex-native", SOL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 2 },
+    standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
   },
   thorough: {
     skip: NONE,
-    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
-    standard: { on_open: [m("codex-native", SOL, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 2 },
-    sensitive: { on_open: [m("codex-native", SOL, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex-native", SOL, "medium")], push_rounds: 3 },
+    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
+    standard: { on_open: [m("codex-native", TERRA, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
+    sensitive: { on_open: [m("codex-native", TERRA, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex-native", TERRA, "medium")], push_rounds: 3 },
   },
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;

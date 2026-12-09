@@ -55,9 +55,9 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
           }),
       );
       const ship = answers.find((a) => a.ship)?.ship;
-      // The write's task is the kernel's, never the module's; an adoption that names no task it was filed on can't be
-      // checked against the write's, so it refuses rather than skip that check.
-      if (ship && !ship.filedOn?.length) throw new Error(`the adoption of ${repo}#${ship.number} names no task it was filed on`);
+      // The write's task is the kernel's, never the module's; an adoption that lists no tasks (`filedOn` absent) can't be checked
+      // against it, so it refuses rather than skip that check. An empty list is Ship's answer that no task may write yet.
+      if (ship && ship.filedOn === undefined) throw new Error(`the adoption of ${repo}#${ship.number} names no task it was filed on`);
       if (ship) return { ship: { ...ship, task } };
       if (answers.some((a) => a.adopted)) return { adopted: true };
       if (answers.some((a) => a.handoff)) return { handoff: true };

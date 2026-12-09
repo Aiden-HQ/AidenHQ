@@ -21,8 +21,11 @@ export type Exposure =
   | { mode: "local"; lan: false }
   /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
   | { mode: "local"; lan: true; ip: string }
-  | { mode: "public"; ip: string }
-  | { mode: "tailscale"; name: string; ip: string }
+  /** `redirect`: ports of a legacy install's own addresses (its admin listener's 8446) that answer with a redirect to the board. */
+  | { mode: "public"; ip: string; redirect?: number[] | undefined }
+  /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
+   * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it. */
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined }
   /** `hosts`: the app hostnames the tunnel routes with a rule of their own (outside the domain's wildcard). `apps`: every app
    * hostname the owner shares, in-zone or not, so a module's own name can never take an app's. */
   | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; apps?: string[] | undefined };
@@ -65,10 +68,37 @@ export function originOf(e: Exposure): string {
     case "public":
       return `https://${e.ip}`;
     case "tailscale":
-      return `https://${e.name}`;
+      return e.port && e.port !== 443 ? `https://${e.name}:${e.port}` : `https://${e.name}`;
     case "cloudflare":
       return `https://board.${e.domain}`;
   }
+}
+
+/** The ports that answer with a redirect to the board: 443 when the board kept another port, and a legacy install's other addresses. */
+export function redirectPorts(e: Exposure): number[] {
+  if (e.mode === "tailscale") return [...new Set([...(e.port && e.port !== 443 ? [443] : []), ...(e.redirect ?? [])])];
+  if (e.mode === "public") return e.redirect ?? [];
+  return [];
+}
+
+/** The https ports Caddy publishes besides 443 and the door: the board's kept port and the redirecting ones. */
+export function keptPorts(e: Exposure): number[] {
+  const board = e.mode === "tailscale" && e.port && e.port !== 443 ? [e.port] : [];
+  return [...board, ...redirectPorts(e).filter((p) => p !== 443)];
+}
+
+/** `e` without the kept addresses the front door (`app_front`) binds; the board's own port falls back to 443. */
+export function withoutFront(e: Exposure, front: Front | null | undefined): { exposure: Exposure; dropped: number[] } {
+  if (!front || (e.mode !== "tailscale" && e.mode !== "public")) return { exposure: e, dropped: [] };
+  const taken = keptPorts(e).includes(front.port) && (e.mode === "public" || front.address === e.ip);
+  if (!taken) return { exposure: e, dropped: [] };
+  if (e.mode === "public") {
+    const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
+    return { exposure: { mode: "public", ip: e.ip, ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+  }
+  const port = e.port === front.port ? undefined : e.port;
+  const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
+  return { exposure: { mode: "tailscale", name: e.name, ip: e.ip, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
 }
 
 /** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
@@ -236,16 +266,17 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
-  if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...web.map((t) => `${t.port}:${t.port}`));
-  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
+  if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${p}:${p}`), ...web.map((t) => `${t.port}:${t.port}`));
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   // The Caddyfile's digest is a label: Caddy reads its file once, so a changed file must change the service for compose to recreate it.
   return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal", ...web.map((t) => moduleNetwork(t.module))], ...(caddyfile ? { labels: { "aidenhq.caddyfile": caddyfile } } : {}), logging: log };
 }
 
-/** The compose file for one release and one exposure. `trusted` names the enabled modules whose own web service Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
+/** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
 export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM: Postgres's memory settings follow it. */ memoryBytes?: number }, paths: Paths = Paths): string {
+  if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board publishes: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
   const services: Record<string, Service> = {

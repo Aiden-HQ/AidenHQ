@@ -1,9 +1,9 @@
-import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
+import { noInstanceDetails, readTool, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, type GitHub } from "./client.ts";
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
-import { read, write, type Read, type Write } from "./tool.ts";
+import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // A PR's upkeep writes, made by a module's own code (Ship) as well as by agents. The destructive ones are gated
 // (`tools.gated`): each is bound to the head it was decided at and checked again right before sending, so a module that lists
@@ -74,21 +74,40 @@ const Run = z.looseObject({
   conclusion: z.string().nullish(),
   created_at: z.string(),
   head_sha: z.string(),
+  run_attempt: z.number().default(1),
   path: z.string().optional(),
   pull_requests: z.array(z.looseObject({ number: z.number() })).default([]),
 });
 // A run that ended red with jobs to re-run. A cancelled run is superseded, not red; a run whose jobs never started
 // (startup_failure) has none, and GitHub answers its re-run with 403 "This workflow run cannot be retried", which failed the whole call.
 const RED = new Set(["failure", "timed_out"]);
-/** The PR's red runs at the head: the newest run of each workflow and trigger that ended red, among the runs GitHub ties to
- *  the PR (runs GitHub names it in, or a fork's pull_request run, which names none); another PR's or branch's run is not its. */
-async function redRuns(gh: GitHub, owner: string, name: string, n: number, at: string): Promise<number[]> {
-  const all = z.object({ workflow_runs: z.array(Run) }).parse(await gh.get(`/repos/${owner}/${name}/actions/runs`, { head_sha: at, per_page: 100 })).workflow_runs;
+/** Every run at the head of any workflow and trigger, among which the PR's own are told by `prRun`; a head with more than a page is read on. */
+async function runsAt(gh: GitHub, owner: string, name: string, at: string): Promise<z.infer<typeof Run>[]> {
+  const path = `/repos/${owner}/${name}/actions/runs`;
+  const out: z.infer<typeof Run>[] = [];
+  for (let page = 1; page <= RUN_PAGES; page++) {
+    const got = await gh.raw(path, { head_sha: at, per_page: 100, page });
+    const body = parse(got.body);
+    // As the App where its installation claims the permission but the token lacks it: the identity that must be granted it is named.
+    if (got.status === 403 && /Resource not accessible by integration/.test(got.body)) throw new Refused(`GitHub refused ${owner}/${name}'s Actions runs as the ${got.app ? "install's App" : "GitHub sign-in"} (403: that token lacks the Actions permission): ${got.app ? "grant the App's installation the Actions permission in GitHub" : "reconnect GitHub with the workflow scope"}; nothing was re-run`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}${got.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(body)}`);
+    const rows = z.object({ workflow_runs: z.array(Run) }).parse(body).workflow_runs;
+    out.push(...rows.filter((r) => r.head_sha === at));
+    if (rows.length < 100) return out;
+    // A full last page means runs past it: a silently cut list could hide the PR's own stuck run.
+    if (page === RUN_PAGES) throw new Refused(`${owner}/${name} has more than ${RUN_PAGES * 100} Actions runs at \`${at.slice(0, 12)}\`: the runs cannot all be read, so nothing was re-run`);
+  }
+  return out;
+}
+/** Whether GitHub ties a run to this PR: it names the PR, or it is a pull_request run naming none (a fork's). */
+const prRun = (r: z.infer<typeof Run>, n: number) => r.pull_requests.some((p) => p.number === n) || (r.event.startsWith("pull_request") && r.pull_requests.length === 0);
+/** Whether GitHub names this PR in the run: a whole-run cancel is never sent for an ambiguous fork run that names none. */
+const namedBy = (r: z.infer<typeof Run>, n: number) => r.pull_requests.some((p) => p.number === n);
+/** The PR's red runs: the newest red run of each workflow and trigger at the head that GitHub ties to the PR, never another PR's. */
+function redRuns(all: z.infer<typeof Run>[], n: number): number[] {
   const latest = new Map<string, z.infer<typeof Run>>();
   for (const r of all) {
-    // GitHub names the PRs a run is for; a fork's pull_request run names none, so it counts only when it names no other PR.
-    const mine = r.pull_requests.some((p) => p.number === n) || (r.event.startsWith("pull_request") && r.pull_requests.length === 0);
-    if (r.head_sha !== at || !mine) continue;
+    if (!prRun(r, n)) continue;
     // Keyed by trigger too: a newer green push run of the same workflow never hides the PR run that is red.
     const key = `${r.workflow_id}:${r.event}`;
     if ((latest.get(key)?.created_at ?? "") < r.created_at) latest.set(key, r);
@@ -98,6 +117,16 @@ async function redRuns(gh: GitHub, owner: string, name: string, n: number, at: s
 
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
 export const upkeepReads: Record<string, Read> = {
+  // The module's tick reads the cancelled run before re-running it, as the module's own identity (a subscriber carries no credential).
+  github_rerun_state: read(
+    "One Actions run by id: its head, status, conclusion and attempt.",
+    z.object({ repo: repoArg, run: z.number().int().positive() }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const run = Run.parse(await gh.get(`/repos/${owner}/${name}/actions/runs/${a.run}`));
+      return { head: run.head_sha, status: run.status, conclusion: run.conclusion ?? null, attempt: run.run_attempt };
+    },
+  ),
   workflow_run: read(
     "The newest run at a commit of one workflow (its file name in .github/workflows): its status and conclusion, or `run: null` when it has none yet.",
     z.object({ repo: repoArg, head, workflow: z.string().regex(WORKFLOW) }),
@@ -111,10 +140,26 @@ export const upkeepReads: Record<string, Read> = {
 };
 
 const CheckRun = z.looseObject({ id: z.number(), status: z.string(), details_url: z.string().nullish() });
-const Job = z.looseObject({ id: z.number(), status: z.string(), head_sha: z.string(), completed_at: z.string().nullish(), check_run_url: z.string().nullish() });
+const Job = z.looseObject({ id: z.number(), status: z.string(), head_sha: z.string(), created_at: z.string().nullish(), completed_at: z.string().nullish(), check_run_url: z.string().nullish() });
 /** A job is wedged once it finished this long ago while its check run still says it is going. */
 const WEDGED_MS = 3 * 60_000;
+/** A queued job's own timeout never applies: with a runner pickup this slow already filtered, past this long it is stuck. */
+const STALLED_MS = 5 * 60_000;
 const PROBES = 10;
+const RUN_PAGES = 5;
+const JOB_PAGES = 10;
+const MAX_CANCELS = 1;
+const MAX_ATTEMPT = 3;
+/** Every job of a run (up to a cap), or undefined when GitHub holds more, so a whole-run cancel never risks a job it could not see. */
+async function runJobs(gh: GitHub, owner: string, name: string, id: number): Promise<z.infer<typeof Job>[] | undefined> {
+  const out: z.infer<typeof Job>[] = [];
+  for (let page = 1; page <= JOB_PAGES; page++) {
+    const got = z.object({ jobs: z.array(Job) }).parse(await gh.get(`/repos/${owner}/${name}/actions/runs/${id}/jobs`, { per_page: 100, page })).jobs;
+    out.push(...got);
+    if (got.length < 100) return out;
+  }
+  return undefined;
+}
 /** The Actions jobs at the head whose check run still reads as going though the job itself finished: re-run each. */
 async function wedgedJobs(gh: GitHub, owner: string, name: string, at: string): Promise<number[]> {
   const runs = z.object({ check_runs: z.array(CheckRun) }).parse(await gh.get(`/repos/${owner}/${name}/commits/${at}/check-runs`, { filter: "latest", per_page: 100 })).check_runs;
@@ -127,6 +172,49 @@ async function wedgedJobs(gh: GitHub, owner: string, name: string, at: string): 
     if (j.head_sha === at && j.status === "completed" && (j.check_run_url ?? "").endsWith(`/check-runs/${c.id}`) && Date.now() - Date.parse(j.completed_at ?? "") >= WEDGED_MS) out.push(j.id);
   }
   return out.sort((a, b) => a - b);
+}
+/** The PR's runs at the head whose job has sat queued past `STALLED_MS`: each is cancelled and the tick re-runs it once GitHub finished cancelling it; a run with a job `waiting` for approval or `in_progress` is left alone, its work not destroyed. */
+async function stalledRuns(ctx: HostApi, gh: GitHub, owner: string, name: string, n: number, at: string, all: z.infer<typeof Run>[]): Promise<{ cancel: { run: number; attempt: number }[]; more: boolean; failure?: unknown; capped?: number[] }> {
+  const active = all.filter((x) => x.event.startsWith("pull_request") && namedBy(x, n) && x.status !== "completed" && x.status !== "pending" && x.status !== "waiting").sort((a, b) => a.id - b.id);
+  if (!active.length) return { cancel: [], more: false };
+  // The window rotates on every intent, so a head with more active runs than `PROBES` still reaches the rest on a later call.
+  const { rows } = await ctx.db.query("insert into rerun_probe (repo, head, next) values ($1, $2, 1) on conflict (repo, head) do update set next = rerun_probe.next + 1, updated_at = now() returning next", [`${owner}/${name}`.toLowerCase(), at]);
+  const skip = (Number(rows[0]?.next ?? 1) - 1) % active.length;
+  const out: { run: number; attempt: number }[] = [];
+  const capped: number[] = [];
+  let failure: unknown;
+  for (const r of [...active.slice(skip), ...active.slice(0, skip)].slice(0, PROBES)) {
+    let jobs: z.infer<typeof Job>[] | undefined;
+    // One run's jobs read failing (deleted between the listing and the read, a rate limit) never hides the red runs of another.
+    try {
+      jobs = await runJobs(gh, owner, name, r.id);
+    } catch (err) {
+      failure ??= err;
+      continue;
+    }
+    if (!jobs) continue;
+    // A running job, or one held for an approval, is work a whole-run cancel would destroy; the run is not idle-stuck.
+    if (jobs.some((j) => j.status === "in_progress" || j.status === "waiting")) continue;
+    // A job's own `created_at` is its attempt's: a job queued by an earlier attempt never makes a fresh attempt look stuck.
+    if (!jobs.some((j) => j.status === "queued" && Date.now() - Date.parse(j.created_at ?? "") >= STALLED_MS)) continue;
+    // After two re-runs (attempt 3), a job still never picked up is the repository's runner problem, not this tick's to keep cycling.
+    if (r.run_attempt >= MAX_ATTEMPT) capped.push(r.id);
+    else out.push({ run: r.id, attempt: r.run_attempt });
+  }
+  // One cancel a plan: a cancel is the plan's last request and can only end delivered or unknown, never behind another cancel that landed.
+  return { cancel: out.sort((a, b) => a.run - b.run).slice(0, MAX_CANCELS), more: active.length > PROBES || out.length > MAX_CANCELS || failure !== undefined, ...(failure === undefined ? {} : { failure }), ...(capped.length ? { capped } : {}) };
+}
+/** Whether each run `pr_rerun` decided to cancel is still a PR run at the head with a job queued past `STALLED_MS`, at the attempt it named. */
+async function stillStalled(gh: GitHub, owner: string, name: string, n: number, all: z.infer<typeof Run>[], cancel: { run: number; attempt: number }[]): Promise<boolean> {
+  for (const c of cancel) {
+    const r = all.find((x) => x.id === c.run);
+    if (!r || r.run_attempt !== c.attempt || !r.event.startsWith("pull_request") || !namedBy(r, n) || r.status === "completed" || r.status === "pending" || r.status === "waiting") return false;
+    const jobs = await runJobs(gh, owner, name, r.id);
+    if (!jobs) return false;
+    if (jobs.some((j) => j.status === "in_progress" || j.status === "waiting")) return false;
+    if (!jobs.some((j) => j.status === "queued" && Date.now() - Date.parse(j.created_at ?? "") >= STALLED_MS)) return false;
+  }
+  return true;
 }
 const same = (a: number[] | undefined, b: number[]) => (a ?? []).length === b.length && b.every((x, i) => x === a?.[i]);
 
@@ -158,21 +246,25 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
   pr_rerun: write(
-    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started has none to re-run), and any job that finished while its check still reads as running. Only while the PR is still at that head and those runs and jobs are still the same.",
+    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started has none to re-run), and any job that finished while its check still reads as running. A run whose job stayed queued past five minutes is cancelled here, and the module's next tick re-runs it at the same head once GitHub finished cancelling it. Only while the PR is still at that head and those runs and jobs are still the same.",
     z.object({
       repo: repoArg,
       number,
       head,
       runs: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
       jobs: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
+      cancel: z.array(z.object({ run: z.number().int().positive(), attempt: z.number().int().positive() })).max(MAX_CANCELS).describe("Set by the code host: queued runs to cancel, with their attempt; the tick re-runs each").optional(),
+      more: z.boolean().optional().describe("Set by the code host: whether the probe left runs unexamined or cancellations beyond this batch"),
     }),
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      if (!a.runs?.length && !a.jobs?.length) throw new Refused("the re-run was not checked: ask for it again");
+      if (!a.runs?.length && !a.jobs?.length && !a.cancel?.length) throw new Refused("the re-run was not checked: ask for it again");
       return {
         requests: [
           ...(a.runs ?? []).map((id) => request("POST", `/repos/${owner}/${name}/actions/runs/${id}/rerun-failed-jobs`)),
           ...(a.jobs ?? []).map((id) => request("POST", `/repos/${owner}/${name}/actions/jobs/${id}/rerun`)),
+          // Cancels last: a refusal from any earlier request stops the plan before a cancel that would need a queue row.
+          ...(a.cancel ?? []).map((c) => request("POST", `/repos/${owner}/${name}/actions/runs/${c.run}/cancel`)),
         ],
       };
     },
@@ -180,12 +272,41 @@ export const upkeepWrites: Record<string, Write> = {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
       await openAt(gh, owner, name, a.number, a.head);
-      const red = await redRuns(gh, owner, name, a.number, a.head);
+      const all = await runsAt(gh, owner, name, a.head);
+      const red = redRuns(all, a.number);
       const wedged = await wedgedJobs(gh, owner, name, a.head);
-      // Right before sending, exactly the runs and jobs decided on must still be the ones to re-run: one GitHub re-ran since is not re-run twice.
-      if (recheck && !(same(a.runs, red) && same(a.jobs, wedged))) throw new Refused(`${owner}/${name}#${a.number}'s red runs or wedged jobs changed since the re-run was decided: nothing was sent`);
-      if (!red.length && !wedged.length) throw new Refused(`${owner}/${name}#${a.number} has no red Actions run or wedged job at \`${a.head.slice(0, 12)}\` to re-run`);
-      return { ...a, repo: `${owner}/${name}`, runs: red, jobs: wedged };
+      // Right before sending, exactly the runs and jobs decided on must still be the ones to re-run, and each cancellation still a stuck run: one GitHub re-ran since is not re-run twice.
+      if (recheck && !(same(a.runs, red) && same(a.jobs, wedged) && (await stillStalled(gh, owner, name, a.number, all, a.cancel ?? [])))) throw new Refused(`${owner}/${name}#${a.number}'s red runs, wedged jobs or queued runs changed since the re-run was decided: nothing was sent`);
+      const stalled = recheck ? undefined : await stalledRuns(ctx, gh, owner, name, a.number, a.head, all);
+      const cancel = stalled?.cancel ?? a.cancel ?? [];
+      const more = stalled?.more ?? a.more ?? false;
+      if (!red.length && !wedged.length && !cancel.length) {
+        // Nothing else is re-runnable, so a probe that could not be read, or a run already re-run twice, is the answer.
+        if (stalled?.failure) throw stalled.failure;
+        if (stalled?.capped?.length) throw new Refused(`${owner}/${name}#${a.number}'s run ${stalled.capped.join(", ")} has been re-run twice at \`${a.head.slice(0, 12)}\` already: not cancelled and re-run again`);
+        throw new Refused(`${owner}/${name}#${a.number} has no red Actions run, wedged job or queued job at \`${a.head.slice(0, 12)}\` to re-run`);
+      }
+      // The queued runs are recorded only once GitHub confirms the cancel (`recordRerunQueued`), never before it is sent.
+      return { ...a, repo: `${owner}/${name}`, runs: red, jobs: wedged, cancel, more };
+    },
+  ),
+  github_rerun_run: write(
+    "Re-run one run of a pull request at its head, once GitHub finished cancelling it. The module's own tick calls it after `pr_rerun` cancelled a run whose job stayed queued; a run that is not this PR's own, or is not the cancelled attempt at that head, is refused.",
+    z.object({ repo: repoArg, number, head, run: z.number().int().positive(), attempt: z.number().int().positive() }),
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("POST", `/repos/${owner}/${name}/actions/runs/${a.run}/rerun`)] };
+    },
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      await openAt(gh, owner, name, a.number, a.head);
+      const run = Run.parse(await gh.get(`/repos/${owner}/${name}/actions/runs/${a.run}`));
+      if (run.head_sha !== a.head) throw new Refused(`run ${a.run} is not at \`${a.head.slice(0, 12)}\`: nothing was sent`);
+      if (!run.event.startsWith("pull_request") || !namedBy(run, a.number)) throw new Refused(`run ${a.run} is not this pull request's own run: nothing was sent`);
+      if (run.run_attempt !== a.attempt) throw new Refused(`run ${a.run} is attempt ${run.run_attempt}, not the cancelled attempt ${a.attempt}: nothing was sent`);
+      if (run.status !== "completed" || run.conclusion !== "cancelled") throw new Refused(`run ${a.run} is ${run.status}/${run.conclusion ?? "none"}: only a cancelled run at the head is re-run`);
+      return { ...a, repo: `${owner}/${name}` };
     },
   ),
   pr_note: write(
@@ -239,3 +360,92 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
 };
+
+const QueuedCancels = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), cancel: z.array(z.object({ run: z.number().int().positive(), attempt: z.number().int().positive() })).default([]), more: z.boolean().default(false) });
+/** One cancellation queued for the tick to re-run once GitHub finished it. */
+async function queueRerun(ctx: HostApi, repo: string, number: number, head: string, run: number, attempt: number, more: boolean): Promise<void> {
+  await ctx.db.query("insert into rerun_queue (repo, number, head, run, attempt, more) values ($1, $2, $3, $4, $5, $6) on conflict (repo, run) do update set number = excluded.number, head = excluded.head, attempt = excluded.attempt, more = excluded.more, queued_at = excluded.queued_at, tries = 0, retry_at = excluded.retry_at", [repo, number, head, run, attempt, more]);
+}
+/** `pr_rerun` delivered: each cancellation it sent is queued for the tick to re-run once GitHub finished it. */
+export async function recordRerunQueued(args: unknown, ctx: HostApi): Promise<void> {
+  const a = QueuedCancels.safeParse(args);
+  if (!a.success) return;
+  const more = a.data.more;
+  for (const c of a.data.cancel) await queueRerun(ctx, a.data.repo.toLowerCase(), a.data.number, a.data.head, c.run, c.attempt, more);
+}
+/** A `pr_rerun` whose answer was lost: each cancellation it may have sent and GitHub shows finished/cancelled at its attempt is queued too, whatever happened to the plan's other requests. */
+export async function reconcileRerunQueue(args: unknown, { gh, ctx }: Ctx): Promise<void> {
+  const a = QueuedCancels.safeParse(args);
+  if (!a.success) return;
+  const { owner, name } = splitRepo(a.data.repo);
+  const more = a.data.more;
+  for (const c of a.data.cancel) {
+    let run: z.infer<typeof Run> | undefined;
+    try {
+      run = Run.parse(await gh.get(`/repos/${owner}/${name}/actions/runs/${c.run}`));
+    } catch {
+      // Unread: the cancel may have landed, so the tick checks what GitHub reports later.
+    }
+    if (run && (run.head_sha !== a.data.head || run.run_attempt !== c.attempt || (run.status === "completed" && run.conclusion !== "cancelled"))) continue;
+    await queueRerun(ctx, a.data.repo.toLowerCase(), a.data.number, a.data.head, c.run, c.attempt, more);
+  }
+}
+
+/** A tick's call to the module's own `github_rerun_run`, executed as the module's `calls.as` agent. */
+type RerunEffect = { position: string; kind: "call"; connection: "github"; tool: "github_rerun_run" | "pr_rerun"; args: Record<string, unknown> };
+const RERUN_MAX = 5;
+const RERUN_READ_MS = 8_000;
+const RERUN_RESERVE_MS = 10_000;
+/** The tick side: a run `pr_rerun` cancelled to clear a stuck queued job is re-run once GitHub finished cancelling it; a later attempt (or one that ended any other way) drops the row, a run still going waits a minute, and a call that did not land is tried again in ten minutes. */
+export async function rerunTick({ ctx }: Ctx, position: string): Promise<RerunEffect[]> {
+  await ctx.db.query("delete from rerun_queue where queued_at < now() - interval '1 hour'");
+  await ctx.db.query("delete from rerun_probe where updated_at < now() - interval '30 days'");
+  // Ready longest first, so a row whose cancel is slow never starves rows queued after it.
+  const { rows } = await ctx.db.query("select repo, number, head, run, attempt, more from rerun_queue where retry_at <= now() order by retry_at, queued_at limit $1", [RERUN_MAX]);
+  const out: RerunEffect[] = [];
+  const full = new Map<string, { repo: string; number: number; head: string }>();
+  for (const r of rows) {
+    if (r.more === true) full.set(`${String(r.repo)}|${String(r.head)}`, { repo: String(r.repo), number: Number(r.number), head: String(r.head) });
+    if (ctx.call.deadline() - Date.now() < RERUN_RESERVE_MS) break;
+    const repo = String(r.repo);
+    const number = Number(r.number);
+    const head = String(r.head);
+    const run = Number(r.run);
+    const attempt = Number(r.attempt);
+    const later = () => ctx.db.query("update rerun_queue set tries = tries + 1, retry_at = now() + interval '10 minutes' where repo = $1 and run = $2", [repo, run]);
+    const afterCancel = () => ctx.db.query("update rerun_queue set tries = tries + 1, retry_at = now() + interval '1 minute' where repo = $1 and run = $2", [repo, run]);
+    const drop = () => ctx.db.query("delete from rerun_queue where repo = $1 and run = $2", [repo, run]);
+    let at: { head: string; status: string; conclusion?: string | null | undefined; attempt: number };
+    try {
+      at = z.object({ head: z.string(), status: z.string(), conclusion: z.string().nullish(), attempt: z.number() }).parse(await Promise.race([readTool(ctx, "github", "github_rerun_state", { repo, run }), new Promise((_, no) => setTimeout(() => no(new Error(`no answer in ${RERUN_READ_MS / 1000} s`)), RERUN_READ_MS))]));
+    } catch (err) {
+      // An unread run waits for the next try; one that is gone is dropped by the hour-old cleanup.
+      console.error(`github: run ${repo}#${number}@${head} was not read before its re-run: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+      await later();
+      continue;
+    }
+    if (at.head !== head || at.attempt !== attempt) {
+      await drop();
+      continue;
+    }
+    // A cancel is accepted at once but GitHub takes a moment to finish it: a run still going is never re-run (403 "already running").
+    if (at.status !== "completed") {
+      await afterCancel();
+      continue;
+    }
+    // It finished some other way (the cancel lost its race): a red run is the red-run path's, never a re-run here.
+    if (at.conclusion !== "cancelled") {
+      await drop();
+      continue;
+    }
+    await later();
+    out.push({ position, kind: "call", connection: "github", tool: "github_rerun_run", args: { repo, number, head, run, attempt } });
+  }
+  // A full batch may have left stalled runs beyond it: once its rows drained, the same discovery looks for them again.
+  for (const { repo, number, head } of full.values()) {
+    if (ctx.call.deadline() - Date.now() < RERUN_RESERVE_MS) break;
+    const left = await ctx.db.query("select 1 from rerun_queue where repo = $1 and head = $2 limit 1", [repo, head]);
+    if (!left.rowCount) out.push({ position, kind: "call", connection: "github", tool: "pr_rerun", args: { repo, number, head } });
+  }
+  return out;
+}
