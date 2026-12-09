@@ -44,6 +44,29 @@ export function required(requiredBy: readonly string[] | undefined, o: { bulk: b
 /** The shortest wait after a rate limit, whatever the vendor said. */
 export const RATE_LIMIT_MIN_MS = 1000;
 
+/** The account's wait after a limit whose vendor named none: 30 s, doubling per limit in a row, to an hour. */
+const LIMIT_BACKOFF_MS = 30_000;
+/** Once an account's bound on passes in flight grows past this, it is lifted. */
+export const OPEN_PASSES = 32;
+
+export type AccountPace = { pausedUntil: Date | null; limits: number; maxPasses: number | null };
+
+// A vendor's rate limit (or a pause it asked for on a good page, `slow` false) on an account: when its passes may start again
+// and how many may run at once. The first limit of a pause counts and halves the passes in flight (`running`, the account's
+// passes now, this one included); a limit met by a pass already in flight when the pause began only extends the wait, so a
+// burst of answers to one limit is one decrease. The vendor's Retry-After is honoured; without one, the wait backs off.
+export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: number | undefined; slow: boolean; running: number }): AccountPace {
+  const fresh = !a.pausedUntil || a.pausedUntil <= o.now;
+  const counts = o.slow && fresh;
+  const limits = counts ? a.limits + 1 : a.limits;
+  // Without the vendor's word, only the limit that counts sets a wait; one met inside the pause leaves it as it is.
+  const wait = o.retryAfterMs ?? (counts ? Math.min(LIMIT_BACKOFF_MS * 2 ** Math.max(0, limits - 1), HOUR) : 0);
+  const until = new Date(o.now.getTime() + Math.max(wait, RATE_LIMIT_MIN_MS));
+  const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
+  const maxPasses = counts ? Math.max(1, Math.floor(Math.min(a.maxPasses ?? o.running, o.running) / 2)) : a.maxPasses;
+  return { pausedUntil, limits, maxPasses };
+}
+
 export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
   const exp = Math.min(Math.max(everyMs, 1000) * 2 ** Math.max(0, fails - 1), HOUR);
   return Math.max(retryAfterMs ?? 0, exp);
@@ -151,7 +174,10 @@ export type ScopeEvent =
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
   // S10: the run died without ending the pass.
-  | { kind: "lost"; run: string };
+  | { kind: "lost"; run: string }
+  // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
+  // and the scheduler starts it again once the pause ends.
+  | { kind: "released"; run: string };
 
 export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: string };
 
@@ -291,11 +317,14 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "ended": {
       if (!mine) return { refused: "superseded" };
       const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
-      // A vendor that asked for a pause on a good page is not called again before it.
-      // A pause a sibling's rate limit put on the account while this pass ran also stands.
+      // A vendor that asked for a pause on a good page, or a rate limit this scope met, is not called again before it.
       const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
       const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
       return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
+    }
+    case "released": {
+      if (!mine) return { refused: "superseded" };
+      return { state: { ...s, liveRun: null }, effects: [] };
     }
     case "lost": {
       if (!mine) return { refused: "superseded" };
