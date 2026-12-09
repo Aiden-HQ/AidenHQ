@@ -1,4 +1,4 @@
-import type { HostApi } from "@aidenhq/core-sdk";
+import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
 import { parseEvent, prsOf } from "./events.ts";
 
 // Ship's own health (legacy loop.ts healthOf): degraded while some repo's scan or PR's pass, keyed by repo or
@@ -78,7 +78,8 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
     for (const k of keys) h.passed(k);
     return out;
   } catch (err) {
-    for (const k of keys) h.failed(k, err);
+    // Waiting for a reset the vendor named is not a failing pass: the kernel holds the batch until then.
+    if (retryAtOf(err) === undefined) for (const k of keys) h.failed(k, err);
     throw err;
   } finally {
     await h.report(ctx);
