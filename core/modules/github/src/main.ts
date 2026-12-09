@@ -17,7 +17,7 @@ import { shareReads, shareWrites } from "./share.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
-import { recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
 import { onProblems } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
@@ -113,7 +113,10 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       status: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unknown" };
-        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, ctxOf(ctx)) : proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
+        const call = ctxOf(ctx);
+        // A lost answer may leave a cancellation that landed unrecorded; its row is reconciled before the proof is read.
+        if (c.data.tool === "pr_rerun") await reconcileRerunQueue(c.data.args, call).catch((err: unknown) => console.error(`github: ${c.data.tool}'s cancellations were not reconciled: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`));
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, call) : proveWrite(c.data.tool, c.data.args, call);
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {
