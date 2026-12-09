@@ -44,6 +44,17 @@ is `kernel/src/updates.ts`.
   code on data it no longer reads. A hosted kernel image has no git history, so compile can't answer there: the hosted
   platform rolls releases out in order. The rule for moving the checkpoint
   is `[R:delivery.checkpoints]`.
+- **The move to the new core.** The check first looks for a graduated core release (`core/releases/<name>.json` on the distro's
+  main) whose manifest's `legacy` is the product this host runs (`data/applied-product`, which the importer reads too). While one
+  exists no legacy release is taken: it is the release on offer, announced once, and it goes at night with auto-updates on or on
+  Update now, by writing `~/.config/aidenhq-cutover.request`. Root's `aidenhq-cutover.path` (installed by `ops/vm/setup.sh`, so the
+  host-setup trigger installs it on the first good apply that carries it) runs `ops/vm/cutover-run.sh`: it reads only the release
+  name from the request, fetches that release's updater binary, checks its sha256 against the manifest and its selftest, then
+  runs `aidenhq-updater cutover`, which verifies the release, freezes, imports, verifies and reopens on the new core, or rolls back
+  to legacy. The outcome goes to `/var/lib/aidenhq-cutover/result.json`; a stop is told to the owner once and the night won't ask
+  again (Update now does). A good move removes the trigger. A host without the host-setup trigger (installed before 2026-12-03 and
+  never set up again) is told the one root command that installs it. `AIDENHQ_CUTOVER_CANDIDATE=<core release>` on the host's own
+  check takes that pre-release (a rehearsal); the state marks it for the kernel's later checks.
 - **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. The bridge keeps its plain name: it
   is the first graduated release whose kernel reads both formats, and only once it is GitHub's latest does the distro name
   releases with a `v` (`v2026.12.20`), a tag no updater before the bridge lists. Those installs stop at the newest plain

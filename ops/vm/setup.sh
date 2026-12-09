@@ -345,6 +345,17 @@ systemctl daemon-reload
 # The service is a root oneshot; setup does not wait on it.
 systemctl enable --now aidenhq-kernel-updates.timer
 
+# The bridge to the new core (ops/units/aidenhq-cutover.*): the kernel's updater writes a request naming the core release that
+# imports this host's product, and this root trigger runs ops/vm/cutover-run.sh with it. Its inputs are root's
+# /etc/default/aidenhq-host-setup (written below); only a release name is read from the user's request.
+cutover_request="$(getent passwd "$USER_NAME" | cut -d: -f6)/.config/aidenhq-cutover.request"
+install -m 0755 "$src/cutover-run.sh" /usr/local/sbin/aidenhq-cutover
+sed -e "s|@REQUEST_FILE@|$cutover_request|g" "$src/../units/aidenhq-cutover.service" >/etc/systemd/system/aidenhq-cutover.service
+sed -e "s|@REQUEST_FILE@|$cutover_request|g" "$src/../units/aidenhq-cutover.path" >/etc/systemd/system/aidenhq-cutover.path
+systemctl daemon-reload
+systemctl enable aidenhq-cutover.path
+systemctl restart aidenhq-cutover.path
+
 # systemd-journal: the owner reads the runner's and the kernel's logs (user units) without sudo wherever journald keeps
 # them. After a full disk journald falls back to /run, which has no per-user file, and stays there until a flush; the
 # flush moves it back to /var/log/journal, where `journalctl --user` reads the owner's own file again.
