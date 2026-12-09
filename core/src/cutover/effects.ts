@@ -3,7 +3,7 @@ import { writeDigest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { waitName } from "../engine/index.ts";
 import { NOTICE_KINDS, recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, WriteId, type Actor, type Authority, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, WriteId, type Actor, type Authority, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { createTask, enqueue, remind, wake, type W, type WorkDeps } from "../work/index.ts";
 import type { ImportedWrite, PreparedWrite } from "../writes/index.ts";
@@ -94,13 +94,18 @@ const historyRequest = (connection: string, tool: string, args: unknown, r: Lega
 
 const LAST_TERMINAL = new Set(["done", "failed", "rejected", "stale", "cancelled"]);
 
-const WRITE_TITLES = { decision: "Decide on", delivery: "Confirm whether", resume: "Resume", review: "Review" } as const;
+const WRITE_TITLES = { decision: "Decide on", resume: "Resume", review: "Review" } as const;
+// A record that may have reached its vendor, listed in the one owner item (`fileUncertain`) rather than confirmed one by one.
+type Uncertain = { key: string; legacy: string; kind: string; connection: string; tool: string; task: TaskId; state: string; write: WriteId };
+const UNCERTAIN_TITLE = "Move to the new core: writes with an unknown outcome";
 
 /**
- * One open record as a write on its own self-task, which the held kernel runs once after reopen (an approved one), leaves
- * waiting on the owner (an asked one) or on the owner's word about delivery (one that may have been sent).
+ * One open record as a write on its own self-task, which the held kernel runs once after reopen (an approved one) or leaves
+ * waiting on the owner (an asked one). A record left `claimed` or `unknown` may have reached its vendor: its write row is
+ * imported as `unknown` with no self-task, and one consolidated owner item lists them all (fileUncertain) instead of one
+ * confirmation card per record.
  */
-async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Promise<void> {
+async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts, uncertain: Uncertain[]): Promise<void> {
   const { store, ws } = ctx;
   const writes = needWrites(ctx);
   const work = needWork(ctx);
@@ -144,8 +149,34 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
     });
     return void counts.imported++;
   }
+  // A record that may have been sent has no sendable request and no self-task: its write row records the unknown outcome,
+  // and one owner item lists every such record (fileUncertain). Nothing here sends it again.
+  if (delivery) {
+    const id = WriteId.parse(randomUUID());
+    // A retry after the write committed but before the owner item was filed gets the same row back; its link must name it.
+    let written = id;
+    await store.tx(async (tx) => {
+      written = await writes.importWrite(tx, ws, {
+        id,
+        legacy: r.id,
+        agent,
+        task,
+        request: historyRequest(call.connection, call.tool, r.args, r),
+        effectKey: key,
+        authority: authorityOf(r.decided_by),
+        state: "unknown",
+        legacyRequest: { kind: r.kind, plan: "delivery", ...(r.review ? { reviewReason: r.review } : {}), account: accountOf(r), decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state },
+        at: r.created_at,
+      });
+      await listed(tx, ws, "tail", { kind: "write", ref: r.id, why: `${r.kind}: reconcile: its outcome is unknown, so it was not sent again` });
+      await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "imported", payload: { kind: "write", plan: "delivery", write: written } });
+    });
+    uncertain.push({ key, legacy: r.id, kind: r.kind, connection: call.connection, tool: call.tool, task, state: r.state, write: written });
+    counts.imported++;
+    return;
+  }
   // The request exactly as the new core would send it, built outside any transaction (the ports may call the module host).
-  const prep = delivery ? historyRequest(call.connection, call.tool, r.args, r) : await writes.prepareImported(ws, { ...call, args, agentName: refs.name });
+  const prep = await writes.prepareImported(ws, { ...call, args, agentName: refs.name });
   if (prep.kind === "refused") return void (await store.tx((tx) => drop(tx, prep.why, lost(prep.why))()));
   const proved = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, WRITE_MAPS) : undefined;
   // A request the new core renders (an endpoint, a body) differs from anything legacy approved: only the arguments were bound.
@@ -153,14 +184,14 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   // `claimed` and `unknown` may have reached the vendor: never sent again. Everything the owner was asked about stays asked; an approval carries only when it provably covers this request.
   // A record the legacy reviewer had not decided is reviewed now by the AI, like any write without an attempt; one the owner was asked about stays asked.
   // An approval by the reviewer is not the owner's consent: it is reviewed again now, as an unreviewed record is.
-  const plan = delivery ? ("delivery" as const) : r.state === "review" || (r.state === "approved" && !decidedByOwner(r.decided_by)) ? ("review" as const) : carries === true ? ("resume" as const) : ("decision" as const);
+  const plan = r.state === "review" || (r.state === "approved" && !decidedByOwner(r.decided_by)) ? ("review" as const) : carries === true ? ("resume" as const) : ("decision" as const);
   const id = WriteId.parse(randomUUID());
   const decisionId = randomUUID();
   const freshAsk = r.state === "approved" || expires.getTime() <= now.getTime();
   const authority = authorityOf(r.decided_by);
   await store.tx(async (tx) => {
     const w: W = { ...work, tx, ws };
-    const wait = plan === "decision" ? { kind: "decision" as const, wait: waitName(key, "decision", decisionId), decision: decisionId, write: id } : plan === "delivery" ? { kind: "delivery" as const, wait: `write:${id}:delivery`, write: id } : undefined;
+    const wait = plan === "decision" ? { kind: "decision" as const, wait: waitName(key, "decision", decisionId), decision: decisionId, write: id } : undefined;
     const self = await createTask(w, {
       title: `${WRITE_TITLES[plan]} ${call.connection}.${call.tool}`,
       body: `A write from before the cutover (${r.kind}, legacy record ${r.id}) on task ${r.task}.`,
@@ -173,7 +204,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
       ...(wait ? { waiting: wait } : { input: { key, body: { kind: "import.resume" } } }),
     });
     const decision =
-      plan === "delivery" || plan === "review"
+      plan === "review"
         ? undefined
         : plan === "resume"
           ? { id: decisionId, state: "approved" as const, decidedBy: { imported: r.decided_by ?? "" }, ...(r.via ? { via: r.via } : {}), expiresAt: expires, originKey: key }
@@ -187,7 +218,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
       request: prep,
       effectKey: key,
       authority,
-      state: plan === "delivery" ? "unknown" : plan === "resume" || plan === "review" ? "intent" : "awaiting_decision",
+      state: plan === "resume" || plan === "review" ? "intent" : "awaiting_decision",
       ...(decision ? { decision } : {}),
       legacyRequest: { kind: r.kind, plan, ...(r.review ? { reviewReason: r.review } : {}), account: accountOf(r), decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
       at: r.created_at,
@@ -210,21 +241,65 @@ async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
       // may or may not have been applied, so it is the owner's to check, as an unknown one is.
       await listed(tx, ws, "tail", { kind: "kernel-write", ref: r.id, why: `${r.kind}: reconcile: its outcome is unknown` });
       await recordNotice(tx, ws, { source: "import", key: `kernel:${r.id}`, actor: SYSTEM, notice: { kind: "alert", text: `A change the system made before the cutover (${r.kind}) may or may not have been applied. Please check its outcome once.` } });
-      await obligation(tx, ws, { key, store: KERNEL, state: "records.unknown", disposition: "reconcile" });
+      // The census still counts a claimed row under `records.claimed`: verification compares the obligation by its legacy state.
+      await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "reconcile" });
     }
+  });
+}
+
+/** One owner item listing every imported record whose outcome is unknown; each links its write's card, where the exact
+ * request (owner-only) is read and the outcome recorded. Nothing is re-sent, and no per-record self-task is filed. */
+async function fileUncertain(ctx: StepCtx, rows: Uncertain[]): Promise<void> {
+  if (!rows.length) return;
+  const { store, ws } = ctx;
+  const work = needWork(ctx);
+  await store.tx(async (tx) => {
+    const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' order by created_at limit 1", [ws])).rows[0]?.id);
+    // Without an owner there is no one to file the item with: the import report still lists every record.
+    if (!owner) return void (await listed(tx, ws, "tail", { kind: "uncertain-writes", ref: "no-owner", why: `${rows.length} uncertain writes listed in the import report: no owner to file one item with` }));
+    const w: W = { ...work, tx, ws };
+    // The imported task each record names, by the opaque id the write already holds.
+    const where = new Map<string, number>();
+    const named = await tx.query("select id, number from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, [...new Set(rows.map((r) => r.task))]]);
+    for (const t of named.rows.map((x) => z.object({ id: z.string(), number: z.coerce.number() }).parse(x))) where.set(t.id, t.number);
+    // Each line links its write's card, which reads the exact request from the owner-only record (Decisions shows only the newest 200).
+    const lines = rows.map((r) => {
+      const n = where.get(r.task);
+      return `- \`${r.connection}.${r.tool}\` (${r.kind}, legacy record ${r.legacy})${n === undefined ? "" : ` on T-${n}`}: its outcome is unknown — [open the exact request and record whether it arrived](#/approvals/${r.write})`;
+    });
+    const body = [
+      `${rows.length} write${rows.length === 1 ? "" : "s"} made before the move to the new core may or may not have reached ${rows.length === 1 ? "its vendor" : "their vendors"}. None of them was sent again, and none will be.`,
+      "",
+      "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. Close this task once every write has been checked.",
+      "",
+      ...lines,
+    ].join("\n");
+    const task = await createTask(w, {
+      title: UNCERTAIN_TITLE,
+      body,
+      assignee: { user: owner },
+      markers: ["import:uncertain"],
+      by: SYSTEM,
+      authority: "owner",
+      effect: { key: "import:uncertain", item: "import:uncertain" },
+    });
+    await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [ws, task]);
+    await obligation(tx, ws, { key: "import:uncertain-task", store: KERNEL, state: "records.uncertain", disposition: "imported", task });
   });
 }
 
 async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<void> {
   const rows = db.rows(Record, "select id, kind, args, targets, requester, task, state, review, decided_at, decided_by, via, outcome, created_at, updated_at from records order by created_at, id");
   counts.legacy += rows.length;
+  const uncertain: Uncertain[] = [];
   for (const r of rows) {
     if (isKernelRecord(r.requester)) await kernelRecord(ctx, r);
     else {
       const d = decodeRecord(r);
-      await importRecord(ctx, { ...r, kind: d.kind, args: d.args, targets: d.targets }, counts);
+      await importRecord(ctx, { ...r, kind: d.kind, args: d.args, targets: d.targets }, counts, uncertain);
     }
   }
+  await fileUncertain(ctx, uncertain);
 }
 
 /**

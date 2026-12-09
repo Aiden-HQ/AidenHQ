@@ -73,20 +73,49 @@ const rec = (s: Setup, r: Rec) =>
 const writeOf = async (s: Setup, id: string) => (await s.w.q("select * from core.writes where origin->>'legacy' = $1", [id]))[0];
 
 describe("cutover effects", () => {
-  test("claimed legacy write imports unknown and is never resent", async () => {
+  test("claimed legacy writes import unknown, are never resent, and make one owner item, not one card each", async () => {
     const s = await setup();
-    rec(s, { id: "r1", state: "claimed" });
+    rec(s, { id: "r1", state: "claimed", kind: "github.pr", args: { repo: "acme/app", number: 7 } });
+    for (const id of ["r2", "r3"]) rec(s, { id, state: "claimed" });
+    rec(s, { id: "r4", state: "unknown" });
     await importObligations(s.ctx);
-    const w = await writeOf(s, "r1");
-    expect(w.state).toBe("unknown");
-    const [self] = await s.w.q("select status, waiting_on, parent_id from core.tasks where id = $1", [w.wait_task]);
-    expect([self.status, self.waiting_on.kind, self.parent_id]).toEqual(["waiting_owner", "delivery", s.task]);
+    for (const id of ["r1", "r2", "r3", "r4"]) {
+      const w = await writeOf(s, id);
+      expect([w.state, w.wait_task]).toEqual(["unknown", null]);
+    }
+    // One owner item lists every uncertain write; no `Confirm whether` self-task exists for any of them.
+    expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+    const owner = await s.w.q("select t.id, t.status, t.assignee_user_id, t.labels from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain'");
+    expect(owner).toHaveLength(1);
+    expect(owner[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId, labels: ["needs-response"] });
+    const [item] = await s.w.q("select body from core.tasks where id = $1", [owner[0].id]);
+    for (const id of ["r1", "r2", "r3", "r4"]) {
+      expect(item.body).toContain(`legacy record ${id}`);
+      // Each entry opens its exact stored request (and its owner-only resolve) whatever its place in Decisions.
+      expect(item.body).toContain(`#/approvals/${(await writeOf(s, id)).id}`);
+    }
+    // The request itself stays on the owner-only card: it is never copied into a task any agent can read.
+    expect(item.body).not.toContain("acme/app");
+    // A second run files nothing new and lists each record once.
+    await importObligations(s.ctx);
+    expect((await s.w.q("select 1 from core.tasks where id = $1", [owner[0].id])).length).toBe(1);
+    expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+    // A retry that committed the write but never filed the owner item (its filing effect is gone) links the row that already
+    // exists, not a fresh id.
+    await s.w.q("delete from core.effects where effect_key = 'import:uncertain'");
+    await importObligations(s.ctx);
+    const [retry] = await s.w.q("select t.body from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain' order by t.number desc limit 1");
+    for (const id of ["r1", "r2", "r3", "r4"]) expect(retry.body).toContain(`#/approvals/${(await writeOf(s, id)).id}`);
     await s.reopen();
     await s.w.core.pass();
     expect(s.calls).toEqual([]);
-    // Only the owner's word moves it, and the self-task reports it.
+    // A single record's outcome is still the owner's to settle; the write stays unknown until then and sends nothing.
+    const w = await writeOf(s, "r1");
     await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w.id, "failed", { user: s.w.ownerId }));
-    await until("the self-task closes", async () => (await s.w.q("select 1 from core.tasks where id = $1 and status = 'done'", [w.wait_task])).length === 1);
+    expect((await writeOf(s, "r1")).state).toBe("failed");
+    const [report] = await s.w.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at desc limit 1", [s.task]);
+    expect(report.body).toContain("It was not sent");
+    expect(report.body).toContain(`${w.connection}.${w.tool}`);
     expect(s.calls).toEqual([]);
   });
 
@@ -239,13 +268,19 @@ describe("cutover effects", () => {
     await importObligations(s.ctx);
     expect((await writeOf(s, "u1")).state).toBe("unknown");
     expect((await writeOf(s, "u2")).state).toBe("failed");
-    // The uncertain one waits on the owner's word about delivery, like a claimed one (Home offers the resolution).
-    const [self] = await s.w.q("select status, waiting_on from core.tasks where id = $1", [(await writeOf(s, "u1")).wait_task]);
-    expect([self.status, self.waiting_on.kind]).toEqual(["waiting_owner", "delivery"]);
+    // The uncertain one is listed on the one owner item, linked to a card that offers the owner-only resolution; no self-task waits.
+    const w1 = await writeOf(s, "u1");
+    expect(w1.wait_task).toBeNull();
+    const [item] = await s.w.q("select t.body from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain'");
+    expect(item.body).toContain(`#/approvals/${w1.id}`);
     await s.reopen();
     await s.w.core.pass();
     expect(s.calls).toEqual([]);
     expect((await writeOf(s, "u1")).state).toBe("unknown");
+    await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w1.id, "delivered", { user: s.w.ownerId }));
+    expect((await writeOf(s, "u1")).state).toBe("delivered");
+    const [report] = await s.w.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at desc limit 1", [s.task]);
+    expect(report.body).toContain("It was sent.");
   });
 
   test("an approval by the reviewer is reviewed again, and an uncertain delivery survives a vanished tool", async () => {
@@ -270,12 +305,16 @@ describe("cutover effects", () => {
     rec(s, { id: "k2", state: "unknown", requester: kernel });
     await importObligations(s.ctx);
     expect(await s.w.q("select 1 from core.writes where origin->>'legacy' in ('k1', 'k2')")).toEqual([]);
-    expect((await s.w.q("select disposition from cutover.obligations where key like 'import:kernel:%' order by key")).map((r) => r.disposition)).toEqual(["history", "reconcile"]);
+    expect(await s.w.q("select legacy_state, disposition from cutover.obligations where key like 'import:kernel:%' order by key")).toEqual([
+      { legacy_state: "records.owner", disposition: "history" },
+      { legacy_state: "records.unknown", disposition: "reconcile" },
+    ]);
     expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(1);
-    // Claimed at the drain's end (an executor that died with the kernel, a fleet op queued behind the apply lock): reconciled as unknown.
+    // Claimed at the drain's end (an executor that died with the kernel, a fleet op queued behind the apply lock): reconciled as
+    // unknown, but kept under its legacy state so the census and verification still agree.
     rec(s, { id: "k3", state: "claimed", requester: kernel });
     await importObligations(s.ctx);
-    expect((await s.w.q("select disposition from cutover.obligations where key = 'import:kernel:k3'")).map((r) => r.disposition)).toEqual(["reconcile"]);
+    expect(await s.w.q("select legacy_state, disposition from cutover.obligations where key = 'import:kernel:k3'")).toEqual([{ legacy_state: "records.claimed", disposition: "reconcile" }]);
   });
 
   test("stale authority still refused", async () => {
@@ -376,8 +415,6 @@ describe("cutover effects", () => {
     const settle = (s: Setup, f: DoubtFacts) => settleDoubts({ store: s.w.core.store, writes: s.w.core.writes, work: s.ctx.work!, facts: f });
     const doubt = (s: Setup, id: string, kind: string, args: unknown) => rec(s, { id, state: "unknown", kind, args });
     const stateOf = async (s: Setup, id: string) => (await writeOf(s, id)).state;
-    const holderOf = async (s: Setup, id: string) => (await s.w.q("select status from core.tasks where id = $1", [(await writeOf(s, id)).wait_task]))[0].status;
-
     test("a pull request that exists, a merge that happened and a closed task settle by proof; the rest stays the owner's", async () => {
       const s = await setup();
       const only = (branch: string) => ({ only: [{ repo: "o/r", branch, sha: "a".repeat(40) }] });
@@ -394,14 +431,17 @@ describe("cutover effects", () => {
       doubt(s, "republished", "github.pr", only("old"));
       doubt(s, "closed-other", "paperclip_tasks.task_finish", { comment: "a summary that was never posted" });
       await importObligations(s.ctx);
-      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(10);
+      // Every doubt is listed on the one owner item, and no per-write delivery self-task is filed for the owner to close.
+      expect(await s.w.q("select 1 from core.tasks where waiting_on->>'kind' = 'delivery'")).toEqual([]);
+      const [item] = await s.w.q("select t.body from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain'");
+      for (const id of ["opened", "never", "merged", "open-pr", "finished", "other", "moved", "other-issue", "republished", "closed-other"]) expect(item.body).toContain(`legacy record ${id}`);
       await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
       await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', 'done')", [s.w.ws, s.task]);
       expect(await settle(s, facts({ "o/r:made": { state: "merged", head: `${"a".repeat(40)}~` }, "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) }, "o/r:old": { state: "open", head: "d".repeat(40) } }))).toEqual({ settled: 4, kept: 6 });
       expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved", "republished", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "failed", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
-      // The settled doubts' holders are closed, without waking anyone; the unproven ones still wait on the owner (no pull request
-      // proves nothing: the branch push comes first and may have landed).
-      expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "waiting_owner", "waiting_owner"]);
+      // Proof only resolves the write; no self-task is closed or woken, and the unproven ones stay on the owner item (no pull
+      // request proves nothing: the branch push comes first and may have landed).
+      expect(await s.w.q("select 1 from core.tasks where waiting_on->>'kind' = 'delivery'")).toEqual([]);
       // The system's proof is the write's outcome, never sent again.
       expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
       expect(s.calls).toEqual([]);
