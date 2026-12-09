@@ -261,6 +261,8 @@ const Connection = z
     delivered: Regex.optional(),
     // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
     // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
+    // On a `worker` connection an `error` pattern names the module's own `{ ok: false }` answers that changed nothing
+    // (matched on its `error`, `detail` or `why`): such a write is `failed` in those words, never `delivered`.
     no_effect: z
       .array(
         z
