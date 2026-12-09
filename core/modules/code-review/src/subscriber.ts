@@ -309,8 +309,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
 /**
  * A resync (the feed read the repo afresh: after a cutover, a lost state or a repo's first look) names the PRs open now, none of
  * them announced. Each one the module's rows don't match is handled as the event it missed: a PR it never saw as opened, a closed
- * one as reopened, a moved head as a push, a draft marked ready or made a draft again, a retarget (legacy's reconcile). At a repo's first look only the newest PR is reviewed (legacy's
- * backlog rule); the others are recorded unclassified, so no later resync reviews them, and wait for their next push.
+ * one as reopened, a moved head as a push, a draft marked ready or made a draft again, a retarget (legacy's reconcile). So at a repo's first look (newly watched, or watched again) every open PR with no record gets its opening review once.
  */
 async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
   const b = isMap(e.body) ? e.body : {};
@@ -318,16 +317,10 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
   const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
   if (!entry || !open.length) return [];
   const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
-  const newest = Math.max(...open.map((p) => (typeof p.number === "number" ? p.number : 0)));
   const out: (Effect | CallEffect)[] = [];
   for (const p of open) {
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
-    if (!row && rows.size === 0 && p.number !== newest) {
-      // The author's facts as an event carries them (prOf), so `aiden review` classifies the PR as its opening would have.
-      await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author, association, own) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author), p.author_kind === "owner" ? "MEMBER" : "", p.author_kind === "agent" && p.fork !== true]);
-      continue;
-    }
     const kind = !row ? "pull_request.opened"
       : row.open !== true ? "pull_request.reopened"
       : row.head !== p.head ? "pull_request.synchronize"

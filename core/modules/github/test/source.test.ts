@@ -457,7 +457,7 @@ test("an org's SAML SSO refusal is a typed need the scheduler backs off into one
     await s.idle("org:o");
     // GitHub blocks the org's search behind SAML SSO: a 422 whose body names the org. Every read from now refuses that way.
     const sso = { cause: "sso", message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
-    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: sso.message }) } : undefined));
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: "Validation Failed", errors: [{ message: sso.message }] }) } : undefined));
     // Three refusals in a row (no good pass between) stop the normal cadence and expose the waiting state.
     for (let i = 0; i < 3; i++) {
       s.ref.offsetMs += 20 * MIN;
