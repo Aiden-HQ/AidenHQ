@@ -22,7 +22,7 @@ why in your closing note.
    Then continue with step 2 for every source that is not done.
 2. **Scan:** `meetings_scan`. Each `work` item has a `next_step`; follow it. A reply with `next` is cut to the reply budget:
    call `meetings_scan` again with `after: next` until there is no `next`.
-3. **Match** each `pending` or `unmatched` item: `calendar_list_events` for its `calendar_window`, passing the item's
+3. **Match** each `pending` or `unmatched` item: `calendar_list_events` with `full: true` (guests and attachments are what the match scores) for its `calendar_window`, passing the item's
    `drive_account` as `account` when it has one, then `meeting_match` with **every** event (occurrence `id`, `series_id`,
    `title`, `start`, `end`, `attendees` {name, email, self, response_status}, `meet_link`, `location`, `attachments` when
    present). A failed calendar call is `calendar_status: "unavailable"` with no events. On `unmatched`, stop for that item. On

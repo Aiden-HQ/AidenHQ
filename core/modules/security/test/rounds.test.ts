@@ -1,0 +1,237 @@
+// The scan's trigger and its pass, against the module's real store with the kernel's host functions scripted: a round starts
+// only after the legacy findings are carried in, runs one check per target, and is recorded once as one pass.
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import type { HostApi } from "@aidenhq/core-sdk";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { packResult } from "../recipe/scan.ts";
+import { advance, recordRound } from "../src/rounds.ts";
+import { seedRows, seedState, seedStep } from "../src/seed.ts";
+import { securityWorld } from "./world.ts";
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+type Row = Record<string, unknown>;
+const iso = (row: Row): Row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]));
+
+async function store(x: HostWorld) {
+  const c = await x.db.owner.pool.connect();
+  await c.query("set search_path to mod_security");
+  const query = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map(iso), rowCount: r.rowCount ?? 0 }));
+  const db = {
+    query,
+    tx: async <T>(fn: (q: { query: typeof query }) => Promise<T>): Promise<T> => {
+      await c.query("begin");
+      try {
+        const v = await fn({ query });
+        await c.query("commit");
+        return v;
+      } catch (e) {
+        await c.query("rollback");
+        throw e;
+      }
+    },
+  };
+  return { db, query, release: () => c.release() };
+}
+
+const finding = (target: string, over: Row = {}) => ({ target, package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", finding_id: `${target}-f1`, target_kind: "repo", severity: "high", fixed_version: "3.0.2", fix_state: "fixed", ...over });
+const FRESH = new Date().toISOString();
+
+/** What a scan check kept for one target, packed as the recipe packs it. */
+const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
+
+type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string> };
+function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
+  const checks = new Map<string, { target: string; check: string }>();
+  const host = async (fn: string, args: unknown): Promise<unknown> => {
+    const a = args as Row;
+    if (fn === "settings.read") return { instance_repo: { value: "fleet/inst" }, github_product_repo: { value: "fleet/prod" } };
+    if (fn === "checks.app_repos") return over.apps ?? [{ app: "notes", repo: "fleet/notes" }];
+    if (fn === "checks.heads") return (a.repos as { repo: string }[]).map((r) => ({ repo: r.repo, sha: createHash("sha1").update(r.repo).digest("hex") }));
+    if (fn === "checks.run") {
+      script.started.push({ check: String(a.check), repo: String(a.repo), spec: a.spec as Row });
+      const id = `check-${script.started.length}`;
+      checks.set(id, { target: String((a.spec as Row).target), check: String(a.check) });
+      return { id, hash: `hash-${a.check}` };
+    }
+    const c = checks.get(String(a.id ?? (a.binding as Row | undefined)?.hash ?? ""));
+    if (fn === "checks.result") {
+      const t = checks.get(String(a.id));
+      if (!t) throw new Error("no check");
+      const part = t.target.startsWith("app:") ? kept([{ target: t.target, findings: [finding(t.target)] }]) : kept([{ target: t.target, findings: [finding(t.target)] }, ...(t.check === "scan" ? [{ target: "host", findings: [finding("host", { finding_id: "host-f1", package: "glibc" })] }] : [])]);
+      return { state: "exited", result: { result: JSON.stringify(part.result) }, receipt: { verdict: script.failing.has(t.target) ? "fail" : "pass", summary: "scripted" }, _kept: part.keep };
+    }
+    if (fn === "checks.verify") return { ok: true };
+    if (fn === "checks.kept") {
+      const t = checks.get(String(a.id));
+      void c;
+      if (!t) throw new Error("no check");
+      const part = t.target.startsWith("app:") ? kept([{ target: t.target, findings: [finding(t.target)] }]) : kept([{ target: t.target, findings: [finding(t.target)] }, ...(t.check === "scan" ? [{ target: "host", findings: [finding("host", { finding_id: "host-f1", package: "glibc" })] }] : [])]);
+      return { kept: part.keep };
+    }
+    throw new Error(`unscripted ${fn}`);
+  };
+  return { db: x.db, host, events: { append: async (e: unknown) => (script.events.push(e), { position: "1" }) } } as unknown as HostApi;
+}
+
+test("nothing starts before legacy's findings are carried in; then one check per target runs and the round is one pass", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "10")).toEqual([]);
+  expect(script.started).toEqual([]);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const owed = await advance(ctx, "11");
+  // The anchor (the product repo, with the host and images) first, then each other repo and app, each named by its findings' target.
+  expect(script.started.map((c) => [c.check, c.repo, c.spec.target])).toEqual([["scan", "fleet/prod", "repo:product"], ["scan-repo", "fleet/inst", "repo:instance"], ["scan-repo", "fleet/notes", "app:notes"]]);
+  expect(owed).toEqual([{ position: "11", kind: "call", connection: "security", tool: "security_record_scan", ref: "round:1", args: { round: 1 } }]);
+  // The next tick inside the day starts nothing and owes nothing more than the same record (the tool records a round once).
+  expect(await recordRound(ctx, 1)).toMatchObject({ round: 1, written: 4, failure: null });
+  expect(script.events).toHaveLength(1);
+  expect(await recordRound(ctx, 1)).toEqual({ round: 1, already: true });
+  expect(await advance(ctx, "12")).toEqual([]);
+  expect(script.started).toHaveLength(3);
+  const passes = await s.query("select written, failure from passes");
+  expect(passes.rows).toEqual([{ written: 4, failure: null }]);
+  expect((await s.query("select target from findings order by target")).rows.map((r) => r.target)).toEqual(["app:notes", "host", "repo:instance", "repo:product"]);
+  s.release();
+});
+
+test("a check that failed leaves its target unverified in the one pass; a round with every check failed is a failed pass", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set(["app:notes"]) };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "20");
+  expect(await recordRound(ctx, 1)).toMatchObject({ written: 3, failure: null, notes: 1 });
+  expect((await s.query("select notes from passes")).rows[0]?.notes).toEqual([expect.stringContaining("app:notes")]);
+  s.release();
+});
+
+test("a round every check of which failed is a failed pass and the round is over, so the next one can start", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set(["repo:product", "repo:instance", "app:notes"]) };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "30");
+  expect(await recordRound(ctx, 1)).toMatchObject({ written: 0, failure: expect.stringContaining("no target scanned") });
+  expect((await s.query("select failure is not null as failed, cardinality(notes) as n from passes")).rows).toEqual([{ failed: true, n: 3 }]);
+  expect((await s.query("select recorded_at is not null as over from rounds")).rows).toEqual([{ over: true }]);
+  s.release();
+});
+
+test("a vulnerability's fix task is decided once however many targets carry it, and only a new one counts against the day", async () => {
+  h = await securityWorld();
+  const mk = (id: string, target: string, vuln = "CVE-2026-0001") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: "glibc", version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
+  const run = async (events: unknown[]) => (await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] };
+  const first = await run([mk("a", "image:one")]);
+  expect(first.value).toHaveLength(1);
+  // Another batch, another target's copy: no new effect, and no slot spent.
+  expect((await run([mk("b", "image:two")])).value).toEqual([]);
+  const s = await store(h);
+  expect((await s.query("select n from task_days")).rows).toEqual([{ n: 1 }]);
+  // The day's cap files no more tasks (the rest wait in the source for the triage).
+  for (let i = 0; i < 30; i++) await run([mk(`c${i}`, "host", `CVE-2026-1${String(i).padStart(3, "0")}`)]);
+  expect((await s.query("select n from task_days")).rows).toEqual([{ n: 25 }]);
+  s.release();
+});
+
+test("scan_status says why no pass exists", async () => {
+  h = await securityWorld();
+  const status = async () => {
+    const r = await h!.host.workers.invoke("security", "tool:security.scan_status", {}, 20_000, { bound: { connection: "security", account: "default" } } as never);
+    if (!("ok" in r)) throw new Error(r.why);
+    return r.value as { state: string; why: string; last_pass: unknown };
+  };
+  expect(await status()).toMatchObject({ state: "seeding", last_pass: null, why: expect.stringContaining("carried into this store") });
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  expect(await status()).toMatchObject({ state: "not_started", last_pass: null, why: expect.stringContaining("no scan has been recorded") });
+  s.release();
+});
+
+test("legacy's findings are carried so the first scan is no news: ids, verdicts and old change times stand, and the mirror is not sent them again", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const old = "2026-12-01T03:00:00.000Z";
+  const legacy = [
+    { ...finding("image:a"), tool: "grype", locations: [], aliases: [], present: true, last_seen: old, first_seen_at: old, ingested_at: old, verdict: "not-affected", verdict_reason: "unused", verdict_by: "vik", verdict_at: old },
+    { ...finding("host", { finding_id: "h1", package: "glibc" }), present: true, last_seen: old, ingested_at: old },
+  ];
+  // The mirror's copy, a page at a time, from the module's declared read.
+  const calls: unknown[][] = [];
+  const read = async (name: string, params: unknown[]): Promise<Row[]> => (calls.push([name, ...params]), name === "seed" ? (params[0] === "" ? legacy : []) : []);
+  const ctx = { db: s.db } as unknown as HostApi;
+  expect(await seedStep(ctx, read)).toBe(true);
+  expect((await seedState(s.query)).done).toBe(true);
+  const got = (await s.query("select finding_id, seq, verdict, at_severity, changed_at from findings order by finding_id")).rows;
+  expect(got).toEqual([
+    { finding_id: "h1", seq: "0", verdict: null, at_severity: null, changed_at: old },
+    { finding_id: "image:a-f1", seq: "0", verdict: "not-affected", at_severity: "high", changed_at: old },
+  ]);
+  // Again changes nothing; a second import of the same rows adds none.
+  expect(await seedStep(ctx, read)).toBe(true);
+  expect(await seedRows(s.query, legacy)).toBe(0);
+  // The first scan that sees the same findings writes nothing and keeps the verdict; one it no longer sees resolves.
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const same = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a")] }, { target: "host", findings: [finding("host", { finding_id: "h1", package: "glibc" })] }], zerowire: [] });
+  expect((await record(s.query, same, new Date())).written).toBe(0);
+  expect((await s.query("select verdict from findings where finding_id = 'image:a-f1'")).rows).toEqual([{ verdict: "not-affected" }]);
+  s.release();
+});
+
+test("two names for one tree share one check, and each keeps its own findings", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script, { apps: [{ app: "twin", repo: "fleet/prod" }, { app: "notes", repo: "fleet/notes" }] });
+  await advance(ctx, "40");
+  expect(script.started.map((c) => c.spec.target)).toEqual(["repo:product", "repo:instance", "app:notes"]);
+  expect(await recordRound(ctx, 1)).toMatchObject({ written: 5, failure: null });
+  const rows = (await s.query("select target, finding_id, target_kind from findings where package = 'openssl' order by target")).rows;
+  expect(rows.map((r) => r.target)).toEqual(["app:notes", "app:twin", "repo:instance", "repo:product"]);
+  expect(new Set(rows.map((r) => r.finding_id)).size).toBe(4);
+  expect(rows.find((r) => r.target === "app:twin")?.target_kind).toBe("app");
+  s.release();
+});
+
+test("a legacy verdict that still stood is carried onto its finding, and a lapsed one is not", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const row = (id: string, over: Row = {}) => ({ finding_id: id, target: "image:a", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ...over });
+  await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true), ('changed', 'confirmed', 'x', 'security-watch', now(), 'low', true), ('old', 'not-affected', 'x', 'security-watch', now() - interval '31 days', 'high', true)");
+  await seedRows(s.query, [row("kept"), row("changed"), row("old"), row("none")]);
+  const got = (await s.query("select finding_id, verdict, verdict_reason, at_severity from findings order by finding_id")).rows;
+  expect(got).toEqual([
+    { finding_id: "changed", verdict: null, verdict_reason: null, at_severity: null },
+    { finding_id: "kept", verdict: "not-affected", verdict_reason: "unreachable", at_severity: "high" },
+    { finding_id: "none", verdict: null, verdict_reason: null, at_severity: null },
+    { finding_id: "old", verdict: null, verdict_reason: null, at_severity: null },
+  ]);
+  s.release();
+});
+
+test("a pass settles a target holding more findings than one page, creating, updating and resolving across pages", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const many = (n: number, skip = -1) => Array.from({ length: n }, (_, i) => finding("image:big", { finding_id: `big-${i}`, package: `pkg${String(i).padStart(5, "0")}`, vuln_id: `CVE-${i}` })).filter((_, i) => i !== skip);
+  const pass = (findings: unknown[]) => parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:big", findings }], zerowire: [] });
+  expect((await record(s.query, pass(many(4_500)), new Date())).written).toBe(4_500);
+  // Again: nothing new; one gone resolves; one new is created.
+  const next = [...many(4_500, 7), ...many(4_501).slice(4_500)];
+  expect((await record(s.query, pass(next), new Date())).written).toBe(2);
+  expect((await s.query("select count(*)::int as n from findings where present")).rows[0]?.n).toBe(4_500);
+  s.release();
+});

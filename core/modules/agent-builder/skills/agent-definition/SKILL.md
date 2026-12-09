@@ -57,7 +57,7 @@ Engineer can copy) and the closest agents in `team`. The design has:
   `app_view` before and after each change and reports what it saw. (An app with `access.roles` is viewable only by agents
   holding one of those roles.)
 - **Check-in:** an agent that coordinates multi-step work (delegates, waits on cards, merges or deploys) declares a routine
-  `<key>-check-in` every 4 hours with `concurrency: skip_if_active`, whose description names the shared "Check-ins"
+  `<key>-check-in` every 4 hours with `concurrency: skip_if_active` and `only_if: open_work` (a slot passes unrun while the agent has no open task), whose description names the shared "Check-ins"
   section: events wake it when what it waits on moves, and the check-in catches a wake it missed.
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).

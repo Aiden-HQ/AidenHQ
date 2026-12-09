@@ -277,6 +277,7 @@ routines:
     agent: chief-of-staff
     description: A scheduled check-in on your open work (how you work, "Check-ins").
     concurrency: skip_if_active
+    only_if: open_work
     schedules:
       - { schedule: "25 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
   daily-brief:

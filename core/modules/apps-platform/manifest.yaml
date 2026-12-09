@@ -121,6 +121,7 @@ routines:
     agent: app-maintainer
     description: A scheduled check-in on your open work (how you work, "Check-ins").
     concurrency: skip_if_active
+    only_if: open_work
     schedules:
       - { schedule: "16 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
   app-incident:

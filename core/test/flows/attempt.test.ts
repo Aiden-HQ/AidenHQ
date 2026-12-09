@@ -519,6 +519,34 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   expect(await w.events("schedule.skipped")).toHaveLength(5);
 });
 
+test("only_if open_work: a slot passes unrun, with its reason, until the agent has an open task of its own", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\": \"check\", \"only_if\": \"open_work\"}', '* * * * *', 'UTC', $3, 't', 't.check')", [w.ws, a, new Date(minute - 60_000)]);
+  let at = new Date(minute);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  await s.pass();
+  expect(await w.q("select 1 from core.tasks where title = 'check'")).toHaveLength(0);
+  expect((await w.events("schedule.skipped")).length).toBeGreaterThan(0);
+  expect(JSON.stringify(await w.events("schedule.skipped"))).toContain("no open work");
+  // An open task of the agent's own (here one its body leaves running) is open work: the next slot files.
+  const gate = latch();
+  w.bodies.set(a, async () => {
+    await gate.promise;
+    return {};
+  });
+  await w.task(a);
+  const before = (await w.events("schedule.skipped")).length;
+  w.bodies.set(a, async () => ({}));
+  at = new Date(minute + 60_000);
+  await s.pass();
+  await s.close();
+  expect(await w.q("select 1 from core.tasks where title = 'check'")).toHaveLength(1);
+  expect((await w.events("schedule.skipped")).length).toBe(before);
+  gate.resolve();
+});
+
 test("retention prunes metadata, never domain rows", async () => {
   w = await world();
   const a = await w.agent("a");
