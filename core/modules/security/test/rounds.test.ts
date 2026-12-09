@@ -244,18 +244,18 @@ test("a round every check of which failed is a failed pass and the round is over
   s.release();
 });
 
-test("a vulnerability's fix task is decided once however many targets carry it, and only a new one counts against the day", async () => {
+test("a remediation's fix task is decided once however many targets and vulnerabilities carry it, and only a new one counts against the day", async () => {
   h = await fresh();
-  const mk = (id: string, target: string, vuln = "CVE-2026-0001") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: "glibc", version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
+  const mk = (id: string, target: string, vuln = "CVE-2026-0001", pkg = "glibc") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: pkg, version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
   const run = async (events: unknown[]) => (await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] };
   const first = await run([mk("a", "image:one")]);
   expect(first.value).toHaveLength(1);
-  // Another batch, another target's copy: no new effect, and no slot spent.
-  expect((await run([mk("b", "image:two")])).value).toEqual([]);
+  // Another batch, another target's copy or another vulnerability of the same package version: no new effect, and no slot spent.
+  expect((await run([mk("b", "image:two"), mk("b2", "image:one", "CVE-2026-0002")])).value).toEqual([]);
   const s = await store(h);
   expect((await s.query("select n from task_days")).rows).toEqual([{ n: 1 }]);
   // The day's cap files no more tasks (the rest wait in the source for the triage).
-  for (let i = 0; i < 30; i++) await run([mk(`c${i}`, "host", `CVE-2026-1${String(i).padStart(3, "0")}`)]);
+  for (let i = 0; i < 30; i++) await run([mk(`c${i}`, "host", "CVE-2026-1000", `pkg${i}`)]);
   expect((await s.query("select n from task_days")).rows).toEqual([{ n: 25 }]);
   s.release();
 });

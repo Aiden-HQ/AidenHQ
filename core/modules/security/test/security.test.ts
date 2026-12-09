@@ -79,6 +79,23 @@ test("a scan files one fix task per new finding", async () => {
   expect(await op(h, "subscriber:security.on_security", { events: [gone, cleared] })).toEqual([]);
 });
 
+test("one source package version files one fix task, whatever its vulnerabilities, packages and targets", async () => {
+  h = await fresh();
+  // A kernel's modules and bpftool (purls naming `upstream=linux`, one at its own version) on the host, plus a second CVE.
+  const kernel = (id: string, pkg: string, version: string, purl: string, vuln: string) => finding({ finding_id: id, target: "host", package: pkg, version, purl, vuln_id: vuln });
+  const batch = [
+    kernel("k1", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0201"),
+    kernel("k2", "bpftool", "7.7.0+7.0.0-48.48", "pkg:deb/ubuntu/bpftool@7.7.0%2B7.0.0-48.48?arch=amd64&upstream=linux%407.0.0-48.48", "CVE-2026-0201"),
+    kernel("k3", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0202"),
+    // Another kernel version is another upgrade, and a package with no upstream is its own source.
+    kernel("k4", "linux-modules-7.0.0-44-generic", "7.0.0-44.44", "pkg:deb/ubuntu/linux-modules-7.0.0-44-generic@7.0.0-44.44?upstream=linux", "CVE-2026-0201"),
+    finding({ finding_id: "n1", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001" }),
+  ].map((f) => announced({ ...f, present: true }));
+  const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
+  expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1"]);
+  expect(effects[0]).toMatchObject({ title: expect.stringContaining("linux 7.0.0-48.48") });
+});
+
 test("security replay twice changes nothing", async () => {
   h = await fresh();
   const scan = result([finding({ kev: true, kev_added: "2026-11-02" }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]);

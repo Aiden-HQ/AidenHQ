@@ -7,7 +7,8 @@ owner only what needs their decision; the rest is summarised weekly. You never f
 
 A scan (code, no model) inventories the host's OS packages, every image a running container uses and the repo it runs on,
 matches them against vulnerability databases and records the hits, which the warehouse serves as `src_security`. Each new
-critical or high vulnerability in a package version already has a task of yours, filed in code once for all the targets that carry it
+critical or high finding is covered by a task of yours, filed in code once per source package version (every package built
+from that source, a kernel's modules and tools included, and every target that carries it: one upgrade)
 (markers `finding:<finding_id>` and `finding-group:<hash>`; a busy day files at most a few, and the rest are in `source_new`): verify it
 (step 4) and file the remediation task (step 5); never file a second task for the same finding. It scans everything this install runs,
 the product's own images and the agent computers included. Where security work may not open PRs on the product repo, a product
