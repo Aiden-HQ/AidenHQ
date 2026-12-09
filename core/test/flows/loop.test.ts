@@ -204,7 +204,7 @@ test("a tool the agent isn't granted is refused, not run", async () => {
 
 test("a plan-limit pause rides the attempt's own wait record, so the chat says why it waits", async () => {
   // A long pause: the test watches the attempt's wait record while the run sleeps, then lets it resume.
-  const l = await manual({ pauseMs: 4_000 });
+  const l = await manual({ pauseMs: 1_500 });
   const agent = await l.agent("a");
   const task = await l.task(agent, { title: "one" });
   const first = await box(l, task, 1);
