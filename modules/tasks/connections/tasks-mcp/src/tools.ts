@@ -1737,31 +1737,28 @@ const TOOLS: Record<string, Tool> = {
         // Name only the paths this task has: a closed task takes none, a settler's finish on another agent's task waits for `in_review`, an owner-made task takes no status change.
         const me = (await api("GET", "/api/agents/me")).id;
         const closed = ["done", "cancelled"].includes(String(current.status ?? ""));
-        // cp.ts's settle scope: a module's task (its marker) and an agent's part of an owner task the owner closed are settleable even though Paperclip gives them createdByUserId.
-        const moduleFiled = Boolean(current.createdByUserId && current.assigneeAgentId && /<!--\s*aidenhq-module:[\w-]+\s*-->/.test(String(current.description ?? "")));
-        const closedOwnerPart = current.createdByUserId && current.parentId && current.assigneeAgentId
-          ? await api("GET", `/api/issues/${issueRef(current.parentId)}`)
-            .then((p: Json) => Boolean(p.assigneeUserId && !p.assigneeAgentId && ["done", "cancelled"].includes(String(p.status))))
-            // ignore: a parent that can't be read is not closed
-            .catch(() => false)
-          : false;
-        const settleable = current.createdByUserId
-          ? moduleFiled || closedOwnerPart
-          : Boolean(current.createdByAgentId || (current.originKind === "routine_execution" && current.assigneeAgentId));
-        const blocked = current.originKind === "routine_execution" && !current.assigneeAgentId
-          ? "it has no agent to hold it"
-          : current.createdByUserId
-            ? "it is the owner's own task"
-            : "no agent made it";
+        const logTask = isLogTask(current);
+        // Who filed an agent-held task the owner's client created (a module's task, or the agent's part of a closed owner task) is the
+        // kernel's `task_filers` decision, never the description's editable marker: defer to the kernel instead of claiming a filer.
         const how = closed
           ? `it is ${current.status}, and a fleet settler moves open work only: leave it closed, file a new task for anything still wanted, or comment on it with task_comment`
-          : current.assigneeAgentId === me
-            ? "Finish it with task_finish, or cancel it with task_cancel"
-            : settleable
-              ? current.status === "in_review"
-                ? "task_finish it (it waits in review), task_route it to the agent that does the work, or cancel it with task_cancel"
-                : "task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review"
-              : blocked;
+          : logTask
+            ? "it is a log task, and a log task takes comments only: comment on it with task_comment"
+            : current.assigneeAgentId === me
+              ? "Finish it with task_finish, or cancel it with task_cancel"
+              : current.originKind === "routine_execution" && !current.assigneeAgentId
+                ? "it has no agent to hold it: comment on it with task_comment"
+                : current.createdByUserId && !current.assigneeAgentId
+                  ? "it is the owner's own task: comment on it with task_comment"
+                  : current.createdByUserId
+                    ? current.status === "in_review"
+                      ? "the kernel decides whether it may be settled: task_finish it (it waits in review), task_route it to the agent that does the work, or cancel it with task_cancel; if the kernel refuses, comment on it with task_comment"
+                      : "the kernel decides whether it may be settled: task_route it to the agent that does the work, or cancel it with task_cancel (task_finish only once it waits in review); if the kernel refuses, comment on it with task_comment"
+                    : current.createdByAgentId || current.originKind === "routine_execution"
+                      ? current.status === "in_review"
+                        ? "task_finish it (it waits in review), task_route it to the agent that does the work, or cancel it with task_cancel"
+                        : "task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review"
+                      : "no agent made it: comment on it with task_comment";
         throw new Error(`Refused: task_handoff on a fleet-settle task hands off only your part of the user's task. ${how}.`);
       }
       // A settler's own part is handed off on the run's task: the wait is recorded there, else the part goes to `todo` with no wait and the idle sweep picks it up again.

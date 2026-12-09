@@ -18,7 +18,7 @@ const listen = (handler) => new Promise((ok) => { const s = createServer(handler
 const url = (s) => `http://127.0.0.1:${s.address().port}`;
 const read = async (req) => { let b = ""; for await (const c of req) b += c; return b; };
 
-let current = { handler: () => {}, board: undefined, directory: { agents: {} }, states: {}, repos: undefined, boardOrigin: undefined };
+let current = { handler: () => {}, board: undefined, directory: { agents: {} }, states: {}, repos: undefined, boardOrigin: undefined, logTasks: [] as string[] };
 /** Requests the kernel forwarded to the control plane, with the assertion and module key they came with. */
 export const cpSeen = [];
 /** Waits the tasks server asked the kernel to record (POST /v1/wait), for a bridge made with `acceptWaits`; else /v1/wait is a 404. */
@@ -46,7 +46,7 @@ const kernel = await listen(async (req, res) => {
     if (!moduleKey) return send(401, {});
     // A grants row is keyed by the caller's agent id (its `id`, else its table key), with `key` the agent's directory key.
     const agents = Object.fromEntries(Object.entries(current.directory.agents).map(([id, g]) => [String(g.id ?? id), Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined && k !== "delegates").map((k) => [k, g[k]]))]));
-    return send(200, { agents, ...(current.repos ? { repos: current.repos } : {}), ...(current.boardOrigin ? { board_origin: current.boardOrigin } : {}) });
+    return send(200, { agents, ...(current.repos ? { repos: current.repos } : {}), ...(current.boardOrigin ? { board_origin: current.boardOrigin } : {}), ...(current.logTasks?.length ? { log_tasks: current.logTasks } : {}) });
   }
   if (u === "/v1/delegates") {
     // The kernel's one delegation rule: the caller's `delegates` row as a test sets it, else every agent the fake company has.
@@ -113,8 +113,8 @@ export async function rpc(msg, headers = {}) {
  * every gate passes), `agents` the grants table the directory comes from, `states` the kernel's task state rows by task id, `agent` the caller (its key and roles from
  * `agents`), `task`/`run` what the kernel knows of its run. call(name, args) resolves with the JSON-RPC reply ({ result }).
  */
-export function bridge({ handler, board, agents = {}, agent = "me", task, run, states = {}, repos, boardOrigin, acceptWaits = false }) {
-  current = { handler, board, directory: { agents }, states, repos, boardOrigin, acceptWaits };
+export function bridge({ handler, board, agents = {}, agent = "me", task, run, states = {}, repos, boardOrigin, acceptWaits = false, logTasks = [] }) {
+  current = { handler, board, directory: { agents }, states, repos, boardOrigin, acceptWaits, logTasks };
   forget();
   const g = agents[agent] ?? {};
   const caller = { agent, key: g.key ?? agent, roles: [...(g.roles ?? [])], task, run };

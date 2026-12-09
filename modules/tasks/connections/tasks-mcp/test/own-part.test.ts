@@ -38,7 +38,7 @@ async function call(tool, args, createdByAgentId, status = "in_progress", roles 
 }
 
 /** A handoff of one task out of `issues`, as the Fleet Steward (`fleet-settle`) or an ordinary agent. */
-async function handoff(issues, roles = ["kernel.fleet-settle"], task = "cur", issue = "cur") {
+async function handoff(issues, roles = ["kernel.fleet-settle"], task = "cur", issue = "cur", logTasks = []) {
   const patches = [];
   const handler = (req, res) => {
     let body = "";
@@ -60,7 +60,7 @@ async function handoff(issues, roles = ["kernel.fleet-settle"], task = "cur", is
       res.end("{}");
     });
   };
-  const r = await bridge({ handler, agents: { me: { key: roles.includes("kernel.fleet-settle") ? "fleet-steward" : "roadmap-keeper", roles } }, task, acceptWaits: true }).call("task_handoff", { issue, comment: "Over to you." });
+  const r = await bridge({ handler, agents: { me: { key: roles.includes("kernel.fleet-settle") ? "fleet-steward" : "roadmap-keeper", roles } }, task, acceptWaits: true, logTasks }).call("task_handoff", { issue, comment: "Over to you." });
   return { error: r.result?.isError ? r.result.content[0].text : undefined, patches };
 }
 
@@ -171,16 +171,24 @@ test("a fleet settler's refusal names route and cancel for another agent's task,
   const routine = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Routine run", status: "in_progress", assigneeAgentId: "other", originKind: "routine_execution" } });
   assert.match(routine.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
   assert.deepEqual(routine.patches, []);
-  // A module files through the owner's client, so its task carries createdByUserId; its marker is what says it is the module's.
-  const filed = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Module task", status: "in_progress", assigneeAgentId: "other", createdByUserId: "owner", description: "<!-- aidenhq-module:ship -->" } });
-  assert.match(filed.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
-  assert.deepEqual(filed.patches, []);
-  // An agent's part of an owner task is settleable once the owner closed that task.
+  // An agent-held task the owner's client filed (a module's task, or the agent's part of a closed owner task) is settleable, but
+  // the description's marker is editable: the handoff defers that decision to the kernel's `task_filers`, with or without a marker.
+  for (const description of ["<!-- aidenhq-module:ship -->", ""]) {
+    const filed = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Module task", status: "in_progress", assigneeAgentId: "other", createdByUserId: "owner", description } });
+    assert.match(filed.error, /the kernel decides whether it may be settled: task_route it to the agent that does the work, or cancel it with task_cancel \(task_finish only once it waits in review\)/);
+    assert.doesNotMatch(filed.error, /it is the owner's own task/);
+    assert.deepEqual(filed.patches, []);
+  }
+  // The kernel finishes a settleable task that waits in review, so the refusal offers that path too.
+  const review = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Module task", status: "in_review", assigneeAgentId: "other", createdByUserId: "owner" } });
+  assert.match(review.error, /the kernel decides whether it may be settled: task_finish it \(it waits in review\), task_route it to the agent that does the work, or cancel it with task_cancel/);
+  assert.deepEqual(review.patches, []);
+  // An agent's part of an owner task is settleable once the owner closed that task; the kernel decides.
   const part = await handoff({
     cur: { id: "cur", identifier: "WOR-2", title: "Closed part", status: "in_progress", assigneeAgentId: "other", createdByUserId: "owner", parentId: "par" },
     par: { id: "par", identifier: "WOR-1", status: "done", assigneeUserId: "owner", assigneeAgentId: null },
   });
-  assert.match(part.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
+  assert.match(part.error, /the kernel decides whether it may be settled: task_route it to the agent that does the work, or cancel it with task_cancel \(task_finish only once it waits in review\)/);
   assert.deepEqual(part.patches, []);
 });
 
@@ -210,7 +218,7 @@ test("a fleet settler's refusal offers task_finish for another agent's task only
 
 test("a fleet settler's refusal names the state that blocks a task it cannot settle, never a status change", async () => {
   for (const [blocked, state] of [
-    [{ createdByUserId: "owner" }, /it is the owner's own task/],
+    [{ createdByUserId: "owner", assigneeAgentId: null }, /it is the owner's own task/],
     [{ originKind: "routine_execution", assigneeAgentId: null }, /it has no agent to hold it/],
     [{}, /no agent made it/],
   ] as const) {
@@ -219,6 +227,17 @@ test("a fleet settler's refusal names the state that blocks a task it cannot set
     assert.doesNotMatch(error, /task_finish|task_cancel|not yours to change|Fleet Steward/);
     assert.deepEqual(patches, []);
   }
+});
+
+test("a fleet settler's refusal on a log task offers only a comment", async () => {
+  // cp.ts refuses every status and holder write on a log task; task_comment is its only path.
+  const { error, patches } = await handoff(
+    { cur: { id: "cur", identifier: "WOR-2", title: "Fleet issues", status: "in_progress", assigneeAgentId: "other", createdByAgentId: "other" } },
+    ["kernel.fleet-settle"], "cur", "cur", ["cur"],
+  );
+  assert.match(error, /it is a log task, and a log task takes comments only: comment on it with task_comment/);
+  assert.doesNotMatch(error, /task_route|task_cancel|task_finish/);
+  assert.deepEqual(patches, []);
 });
 
 test("a closed own-part is refused before its comment, so a handoff cannot reopen it", async () => {
