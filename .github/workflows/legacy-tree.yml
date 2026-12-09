@@ -1,0 +1,39 @@
+# The `legacy-tree` check: the live product is core/, so a PR that edits the retired legacy tree (kernel/, modules/, services/)
+# fails unless it carries the `legacy` label, which says it patches a legacy release on purpose (CLAUDE.md, "Where the product
+# lives"; the rule is .github/ci/legacy-tree.ts). pull_request_target so a label change re-runs it with a token that can read the
+# PR; that is safe because the script comes from the base commit and the PR's file list and labels are read as data, never run.
+name: legacy-tree
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: legacy-tree-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  legacy-tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          LABELS=$(gh api "repos/$REPO/pulls/$PR" --jq '[.labels[].name]')
+          export LABELS
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' | node .github/ci/legacy-tree.ts

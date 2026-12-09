@@ -17,7 +17,17 @@ Start with [README.md](README.md), [docs/concepts.md](docs/concepts.md) and
 instance: [SETUP.md](SETUP.md). Put personal notes (your server, your instance) in a gitignored `CLAUDE.local.md`,
 never in this file.
 
-## Layout
+## Where the product lives
+
+The live product is `core/` (Postgres 18, TypeScript on Bun; see `core/CLAUDE.md`), released as `core-*` since the 2026-12-08 cutover.
+Build, fix and test there: a module is `core/modules/<m>/`, and its handbooks, skills and prompts live under it.
+`kernel/`, `modules/` and `services/` are the retired legacy tree: the Paperclip-era product, kept only so installs still on a
+legacy release can be patched until they upgrade. A bug report that cites a path outside `core/` is about that tree: check whether
+`core/` still has the bug (`git grep` the symbol under `core/`) and fix it there. A PR that edits the legacy tree fails the
+`legacy-tree` check unless it carries the `legacy` label, which means "this patches a legacy release on purpose"
+(`.github/ci/legacy-tree.ts`; add a label only for that).
+
+## Layout (the legacy tree; `core/` is described in `core/CLAUDE.md`)
 
 - `modules/<name>/`: `module.yaml` (its containers under `services:`; compile generates their compose), plus
   `agents/<key>/AGENTS.md` handbooks, `connections/<svc>/` MCP servers and `apps/<app>/`. The instance lists its modules (`modules/marketplace.json` `bundle` is the default set); the kernel's own settings are `kernel/settings.json`. How a module is built: `modules/AGENTS.md`.

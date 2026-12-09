@@ -1,0 +1,25 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { legacyPaths, verdict } from "../../.github/ci/legacy-tree.ts";
+
+const script = join(import.meta.dirname, "../../.github/ci/legacy-tree.ts");
+
+test("only the retired tree counts: kernel/, modules/ and services/, never core/ or shared tooling", () => {
+  expect(legacyPaths(["core/modules/slack/src/source.ts", "docs/adr/0017.md", ".github/ci/areas.json", "scripts/test/x.ts", "kernel/src/proxy.ts", "modules/google/module.yaml", "services/board/src/a.ts"]))
+    .toEqual(["kernel/src/proxy.ts", "modules/google/module.yaml", "services/board/src/a.ts"]);
+});
+
+test("a legacy edit passes only with the legacy label; a core-only change needs nothing", () => {
+  expect(verdict(["core/src/a.ts"], [])).toEqual({ ok: true, paths: [] });
+  expect(verdict(["kernel/src/a.ts"], ["ship"]).ok).toBe(false);
+  expect(verdict(["kernel/src/a.ts", "core/src/a.ts"], ["ship", "legacy"]).ok).toBe(true);
+});
+
+test("the CLI exits 1 naming the legacy paths, and 0 once the label is there", () => {
+  const run = (labels: string[]) => spawnSync("node", [script], { input: "core/a.ts\nmodules/slack/x.ts\n", env: { ...process.env, LABELS: JSON.stringify(labels) }, encoding: "utf8" });
+  const bad = run([]);
+  expect(bad.status).toBe(1);
+  expect(bad.stderr).toContain("modules/slack/x.ts");
+  expect(run(["legacy"]).status).toBe(0);
+});
