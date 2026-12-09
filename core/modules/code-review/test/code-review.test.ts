@@ -388,6 +388,10 @@ test("an Engineer's box may call the models the gate's reviews run: every watche
   expect(got).toContain("acme/special-model");
   expect(got).toContain("openai/gpt-6.2-sol");
   expect(got).not.toContain("acme/optional");
+  // The canary probes every combo on its engine's route, mandatory or not.
+  const targets = await op(h, "review:targets", {});
+  expect(targets).toContainEqual({ engine: "codex", model: "acme/special-model" });
+  expect(targets).toContainEqual({ engine: "codex", model: "acme/optional" });
 });
 
 const comment = (text: string, over: Record<string, unknown> = {}) => ({

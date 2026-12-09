@@ -2,7 +2,7 @@ import { refusalStatus } from "../models/index.ts";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
-import { emitted, forwardModel, type BoxProvider, type GatewayDeps } from "./gateway.ts";
+import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 
 // The post-update model canary: one minimal request per configured model, sent through `forwardModel`, the very path an agent's
 // box takes (the body rewrite, the spend envelope, the upstream call), so a release that breaks calls to one model is told at
@@ -11,8 +11,10 @@ import { emitted, forwardModel, type BoxProvider, type GatewayDeps } from "./gat
 // nothing about the release and is not one.
 
 export type CanaryProblem = { model: string; status: number; error: string };
-/** A model and the provider whose gateway path calls it: agents' picks go through the provider in use, code review's through OpenRouter. */
-export type CanaryTarget = { model: string; provider: BoxProvider };
+/** A review combo's engine and the harness a `skill:` combo runs under, as the code-review module exports it. */
+export type ReviewTarget = { engine: string; model: string; harness?: string | undefined };
+/** A model, the provider whose gateway path calls it and, for code review, the engine's route: agents' picks go through the provider in use, code review's through OpenRouter. */
+export type CanaryTarget = { model: string; provider: BoxProvider; engine?: string; route?: ModelRoute };
 export type CanaryReport = { release: string; problems: CanaryProblem[]; checked: number; costUsd: number };
 
 // What a harness call looks like: Responses, streamed, one small function. An output bound the vendors all accept (OpenAI's floor is 16).
@@ -22,12 +24,34 @@ const BODY = {
   stream: true,
   max_output_tokens: 256,
 };
+const MESSAGE_TOOL = { name: "canary", description: "Not needed: answer in text.", input_schema: { type: "object", properties: {}, additionalProperties: false } };
+const CHAT_TOOL = { type: "function", function: { name: "canary", description: "Not needed: answer in text.", parameters: { type: "object", properties: {}, additionalProperties: false } } };
+// A Messages or Chat Completions call: one small user message and function, streamed, the same output bound.
+const MESSAGES_BODY = {
+  messages: [{ role: "user", content: "Reply with the single word: ok." }],
+  tools: [MESSAGE_TOOL],
+  max_tokens: 256,
+  stream: true,
+};
+const CHAT_BODY = {
+  messages: [{ role: "user", content: "Reply with the single word: ok." }],
+  tools: [CHAT_TOOL],
+  max_tokens: 256,
+  stream: true,
+};
+const PATH: Record<ModelRoute, string> = { responses: "/v1/responses", "chat/completions": "/v1/chat/completions", messages: "/v1/messages" };
 const ENVELOPE_USD = 0.5;
 // How long a probe's upstream may stay silent before the gateway cuts it; a probe still open after twice that is given up on.
 const PROBE_IDLE_MS = 60_000;
 const MESSAGE_MAX = 300;
 
 type Answer = { status: number; text: string };
+
+/** The gateway route a review engine's harness calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
+export function reviewRoute(engine: string, harness?: string): ModelRoute {
+  const e = engine.startsWith("skill:") ? harness ?? "" : engine;
+  return e === "claude-code" ? "messages" : e === "codegenie" || e === "deepsec" ? "chat/completions" : "responses";
+}
 
 /** A stream event as the gateway reads it: whether it carries output, and whether it is a failure the stream reports (`error`, `response.failed`). */
 function eventOf(data: string): { output: boolean; failure: boolean } {
@@ -76,7 +100,7 @@ export type CanaryDeps = {
 
 /** Probes every target once, in parallel, and returns what failed. A model the spend limits cannot take a few tokens for is skipped. */
 export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise<CanaryReport> {
-  const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.model}`, t])).values()];
+  const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.route ?? "responses"}:${t.model}`, t])).values()];
   if (!distinct.length) return { release: d.release, problems: [], checked: 0, costUsd: 0 };
   const check = `canary:${d.release}:${crypto.randomUUID()}`;
   const env = await d.store.tx(async (tx) => reserveEnvelope(tx, { ws: d.ws, check }, "canary", ENVELOPE_USD, await d.gateway.limits(tx, d.ws)));
@@ -87,12 +111,13 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   const ref = { ws: d.ws, id: env.id };
   // The gateway cuts a silent upstream at its idle bound, so every call has ended (settled or aborted) before the envelope closes.
   const gateway = { ...d.gateway, idleMs: d.idleMs ?? PROBE_IDLE_MS };
-  const probe = async ({ model, provider }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
-    const req = new Request("http://gateway.invalid/v1/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...BODY, model }) });
+  const probe = async ({ model, provider, route = "responses" }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
+    const body = route === "responses" ? BODY : route === "messages" ? MESSAGES_BODY : CHAT_BODY;
+    const req = new Request(`http://gateway.invalid${PATH[route]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, model }) });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const asked = (async () => {
-        const res = await forwardModel({ env: ref, models: null, route: "responses", req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
+        const res = await forwardModel({ env: ref, models: null, route, req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
         // Read to its end: the call settles on its usage.
         return problemOf(model, provider, { status: res.status, text: await res.text() }, gateway.classify);
       })();

@@ -6,7 +6,7 @@ import { report, runDetail } from "./detail.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels } from "./tools.ts";
+import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
 import { onHeadChanged, onPostOutcome, onPullRequest, reviewFork } from "./subscriber.ts";
 
@@ -137,6 +137,7 @@ export default defineModule({
     // The merge rule's one read: has the review gate passed for this repo, PR and head.
     review: (rest, input, ctx) => {
       if (rest === "models") return reviewModels(ctx);
+      if (rest === "targets") return reviewTargets(ctx);
       if (rest !== "gate") throw new Error(`code-review has no review op ${rest}`);
       return gate(input, ctx);
     },

@@ -76,8 +76,9 @@ const masked = (v: unknown, token: string): unknown =>
 const OUTPUT = /"(delta|item|content_block)"\s*:/;
 // Whether an event carries output: an item, a content block, or a delta with something in it (a chat chunk's role alone, an empty text, are none).
 const blank = (v: unknown): boolean => v === null || v === "" || (Array.isArray(v) && v.every(blank)) || (isMap(v) && Object.entries(v).every(([k, x]) => k === "role" || blank(x)));
+const blankText = (v: unknown): boolean => isMap(v) && (v["type"] === "text" || v["type"] === "text_delta") && (v["text"] === undefined || v["text"] === "");
 export const emitted = (j: Record<string, unknown>): boolean =>
-  j["item"] !== undefined || j["content_block"] !== undefined || (j["delta"] !== undefined && !blank(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"])));
+  j["item"] !== undefined || (j["content_block"] !== undefined && !blankText(j["content_block"])) || (j["delta"] !== undefined && !blank(j["delta"]) && !blankText(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"]) && !blankText(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;

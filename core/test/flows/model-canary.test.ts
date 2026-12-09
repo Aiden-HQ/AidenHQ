@@ -13,6 +13,8 @@ import { memFs } from "../updater/world.ts";
 const GOOD = "vendor/good";
 const BROKEN = "vendor/broken";
 const BUSY = "vendor/busy";
+const MESSAGES_BROKEN = "vendor/messages-broken";
+const MESSAGES_EARLY = "vendor/messages-early";
 const PRICE = (id: string): CatalogModel => ({ id, in: 1, cachedIn: 0.1, out: 2, output: 8192 });
 const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 50 };
 
@@ -31,7 +33,9 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
   await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   // One model's endpoint refuses what the others take; another is rate limited.
   const or = fakeServer({
-    route: (_h, body) => {
+    route: (_h, body, path) => {
+      if (body["model"] === MESSAGES_BROKEN) return path === "/messages" ? { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: messages not supported for this model" } }) } : undefined;
+      if (body["model"] === MESSAGES_EARLY && path === "/messages") return { events: [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } }] };
       if (body["model"] === BROKEN) return { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: tool format not supported for this model" } }) };
       // A stream that fails: before any output it is the vendor refusing the call; after output the model ran.
       const failed = { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } };
@@ -94,6 +98,39 @@ test("a stream that fails before any output is a refusal, one that fails after o
   expect(report.problems).toEqual([{ model: "vendor/early", status: 200, error: "stream refused" }]);
 });
 
+test("a code-review target is probed on its engine's route: a Messages-only refusal is named and the same model's Responses call stays quiet", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [
+    { model: MESSAGES_BROKEN, provider: "openrouter", engine: "claude-code", route: "messages" },
+    { model: MESSAGES_BROKEN, provider: "openrouter", engine: "claude-code", route: "messages" },
+    { model: MESSAGES_BROKEN, provider: "openrouter", engine: "codex", route: "responses" },
+    { model: GOOD, provider: "openrouter", engine: "claude-code", route: "messages" },
+  ]);
+  expect(report.problems).toEqual([{ model: MESSAGES_BROKEN, status: 400, error: "Provider returned error: messages not supported for this model" }]);
+  // The duplicate is one probe; the same model on the other engine's route is its own.
+  expect(w.or.requests.map((r) => r.path).sort()).toEqual(["/messages", "/messages", "/responses"]);
+  for (const r of w.or.requests.filter((x) => x.path === "/messages")) {
+    expect(r.body).toMatchObject({ messages: [{ role: "user", content: "Reply with the single word: ok." }], max_tokens: 256, stream: true });
+    expect(r.body["input"]).toBeUndefined();
+    expect(r.body["tools"]).toMatchObject([{ name: "canary" }]);
+  }
+});
+
+test("a Chat Completions engine is probed on its own route with an OpenAI-completions body", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [{ model: GOOD, provider: "openrouter", engine: "codegenie", route: "chat/completions" }]);
+  expect(report.problems).toEqual([]);
+  expect(w.or.requests).toHaveLength(1);
+  expect(w.or.requests[0]!.path).toBe("/chat/completions");
+  expect(w.or.requests[0]!.body).toMatchObject({ messages: [{ role: "user", content: "Reply with the single word: ok." }], tools: [{ type: "function", function: { name: "canary" } }], max_tokens: 256, stream: true });
+});
+
+test("an empty Messages block before a stream failure is not output", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [{ model: MESSAGES_EARLY, provider: "openrouter", engine: "claude-code", route: "messages" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, status: 200, error: "stream refused" }]);
+});
+
 test("the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", async () => {
   // A model priced so its call cannot fit under the day limit: the gateway answers 402 without contacting the vendor.
   const w = await world({ dayUsd: 0.05, priceIn: 1e6, classify: (_p, _s, text) => ({ kind: "refused", message: text }) });
@@ -133,15 +170,38 @@ test("the configured models are the roles' picks, agents' own and declared model
     },
   };
   await w.db.owner.tx((tx) => tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'gone', 'Gone', 'vendor/delisted')", [w.ws]));
-  const list = await configuredModels({ store: w.db.store, ws: w.ws, models, review: async () => ["vendor/c", "vendor/review"] });
+  const list = await configuredModels({ store: w.db.store, ws: w.ws, models, review: async () => [{ engine: "codex", model: "vendor/c" }, { engine: "codex", model: "vendor/review" }] });
   const keys = [...new Set(list.map((t) => `${t.provider}:${t.model}`))].sort();
   expect(keys).toEqual(["openrouter:vendor/a", "openrouter:vendor/c", "openrouter:vendor/d", "openrouter:vendor/declared", "openrouter:vendor/own", "openrouter:vendor/review"]);
   // Agents' models follow the provider in use; code review's stay OpenRouter's.
-  const onPlan = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "chatgpt" as const }, review: async () => ["vendor/review"] });
-  expect(onPlan.filter((t) => t.model === "vendor/review")).toEqual([on("vendor/review")]);
+  const onPlan = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "chatgpt" as const }, review: async () => [{ engine: "codex", model: "vendor/review" }] });
+  expect(onPlan.filter((t) => t.model === "vendor/review")).toEqual([{ model: "vendor/review", provider: "openrouter", engine: "codex", route: "responses" }]);
   expect(onPlan.filter((t) => t.model === "vendor/declared")).toEqual([]);
-  const claude = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "claude" as const }, review: async () => ["vendor/review"] });
-  expect(claude).toEqual([on("vendor/review")]);
+  const claude = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "claude" as const }, review: async () => [{ engine: "codex", model: "vendor/review" }] });
+  expect(claude).toEqual([{ model: "vendor/review", provider: "openrouter", engine: "codex", route: "responses" }]);
+});
+
+test("configured models carry each code-review target's engine and its engine's route", async () => {
+  const w = await world();
+  const models = { provider: () => "openrouter" as const, resolve: (id: string) => ({ model: id, effort: "" }), resolveAgent: () => ({ model: "vendor/d", effort: "" }) };
+  const list = await configuredModels({
+    store: w.db.store,
+    ws: w.ws,
+    models,
+    review: async () => [
+      { engine: "claude-code", model: "vendor/claude" },
+      { engine: "skill:acme", model: "vendor/skill", harness: "claude-code" },
+      { engine: "codegenie", model: "vendor/genie" },
+      { engine: "codex", model: "vendor/claude" },
+    ],
+  });
+  expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "claude-code", route: "messages" });
+  expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", route: "responses" });
+  expect(list).toContainEqual({ model: "vendor/skill", provider: "openrouter", engine: "skill:acme", route: "messages" });
+  expect(list).toContainEqual({ model: "vendor/skill", provider: "openrouter", route: "responses" });
+  expect(list).toContainEqual({ model: "vendor/genie", provider: "openrouter", engine: "codegenie", route: "chat/completions" });
+  expect(list).toContainEqual({ model: "vendor/genie", provider: "openrouter", route: "responses" });
+  expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "codex", route: "responses" });
 });
 
 test("the report is served to the updater alone, once the canary has run", async () => {
