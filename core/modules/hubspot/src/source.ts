@@ -193,11 +193,12 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     // A live pass advances to the poll time its walk started at; the overlap still catches edits landing meanwhile.
     const finish = (read: Item[]): Page => ({
       items: read, done: true, measured,
-      ...(mode === "live" ? { next: { kind: "time" as const, high: new Date(Math.max(pollAt, lastSeen)).toISOString() } } : {}),
+      ...(mode === "live" ? { next: { kind: "time" as const, high: new Date(pollAt).toISOString() } } : {}),
     });
-    // A short first page with no continuation that reports more matches than it served is an unresolved shortfall:
-    // hold the walk (no page, so the next pass re-reads the same range) instead of recording it finished.
-    if (at === undefined && !search.continued && search.returned < limit && search.total !== null && search.returned < search.total) {
+    // A short time page with no continuation that reports more matches than it served is an unresolved shortfall:
+    // hold the walk (no page, so the next pass re-reads the same range) instead of recording it finished. A total
+    // above the walk's first-page count has drifted past its range, so that page still ends the search.
+    if (at?.a === undefined && !search.continued && search.returned < limit && search.total !== null && search.returned < search.total && search.total <= (at?.d ?? search.total)) {
       return { items, done: false, next: { kind: "time", high }, measured, yieldMs: EVERY_MS };
     }
     const lastId = search.records.at(-1)?.id;

@@ -148,7 +148,7 @@ test("a record edited across a page is not counted twice", () =>
   }), 120_000);
 
 test("a resumed live walk keeps its original poll time as the high-water mark", () =>
-  withWorld(contactsOnly, async (w) => {
+  withWorld(contactsOnly, async (w, v) => {
     await w.connect();
     await w.settle();
     const live = (await w.w.q("select live from core.source_scopes where scope = 'contacts'"))[0].live;
@@ -156,6 +156,7 @@ test("a resumed live walk keeps its original poll time as the high-water mark", 
     const since = new Date(polled - 2 * 60 * MIN).toISOString();
     // The walk resumes hours after its first page, as after an outage.
     w.w.clock.offsetMs += 5 * 60 * MIN;
+    v.changed();
     const page = await w.impl.fetch({ account: "acct", scope: "contacts" }, { since, page: JSON.stringify({ s: Date.parse(since), p: polled, l: Date.parse(since) }) }, "live", {}, w.ctx);
     if (!page.next || page.next.kind !== "time") throw new Error("expected a live cursor");
     expect(Date.parse(page.next.high)).toBe(polled);
@@ -217,6 +218,39 @@ test("a page too large for one read is asked again smaller", () => {
       await w.settle();
       expect(refused).toBeGreaterThan(0);
       expect((await w.rows("contact")).length).toBe(250);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "search_crm_objects" && args.objectType === "contacts" && Number(args.limit) > 100) {
+          refused++;
+          throw new Error("oversized: hubspot.search_crm_objects answered 2000000 bytes, too many for one read");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);
+
+test("a short page after an oversized read is held retryable", () => {
+  let refused = 0;
+  return withWorld(
+    contactsOnly,
+    async (w, v) => {
+      v.shortfall = true;
+      await w.connect();
+      await w.settle();
+      expect(refused).toBeGreaterThan(0);
+      const held = (await w.w.q("select state, history from core.source_scopes where scope = 'contacts'"))[0];
+      expect(held.state).toBe("history");
+      expect(held.history).not.toBeNull();
+      const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+      expect(run).toMatchObject({ finished: false, error: null });
+      // The index catches up; the next pass re-reads the same short page and finishes.
+      v.shortfall = false;
+      await w.advance(15 * MIN + 1_000);
+      expect((await w.rows("contact")).length).toBe(2);
+      const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+      expect(done).toMatchObject({ finished: true, error: null });
     },
     {
       wrap: (vendor) => (tool, args) => {
