@@ -31,7 +31,7 @@ function stub(root: string, name: string) {
   writeFileSync(join(dir, "src", "main.ts"), `export default { tools: { ${name}: { ask: (input, ctx) => ctx.host("checks.kept", input) } } };\n`);
 }
 
-async function keptWorld(files: Map<string, Uint8Array>) {
+async function keptWorld(files: Map<string, Uint8Array>, kept?: (id: string) => Promise<Uint8Array | undefined>) {
   const root = mkdtempSync(join(tmpdir(), "ahq-kept-"));
   stub(root, "keeper");
   stub(root, "outsider");
@@ -39,7 +39,7 @@ async function keptWorld(files: Map<string, Uint8Array>) {
   for (const m of ["keeper", "outsider"]) if (!x.host.registry.modules.has(m)) throw new Error(`${m} did not load: ${x.host.registry.refused.get(m) ?? "absent"}`);
   const store = x.core.store, limits = x.core.settings.limits;
   const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
-  bindCheckFns(x.host, { store, ws: x.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => files.get(id) } });
+  bindCheckFns(x.host, { store, ws: x.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: kept ?? (async (id) => files.get(id)) } });
   return x;
 }
 
@@ -77,4 +77,24 @@ test("nothing is served while the check runs, nor for a recipe that keeps no fil
   const plain = await check(h, "keeper", "plain");
   files.set(plain, Buffer.from("{}"));
   expect(await ask(h, "keeper", plain)).toMatchObject({ why: expect.stringContaining("keeps no file") });
+});
+
+test("a kept file stored on the row is served as soon as it is committed, and a launcher miss rechecks the row", async () => {
+  const files = new Map<string, Uint8Array>();
+  let kept: (id: string) => Promise<Uint8Array | undefined> = async () => undefined;
+  h = await keptWorld(files, (id) => kept(id));
+  const world = h;
+  const id = await check(world, "keeper", "keeps");
+  // The reconciler stored the copy before the folder went: the row serves it whether or not the purge is marked.
+  await world.core.store.pool.query("update core.sandboxes set kept = $2 where id = $1", [id, Buffer.from("stored early")]);
+  expect(await ask(world, "keeper", id)).toEqual({ ok: true, value: { kept: "stored early" } });
+  await world.core.store.pool.query("update core.sandboxes set kept = null where id = $1", [id]);
+  // The folder goes between checks.kept's row read and its launcher read: the recheck finds the stored copy.
+  kept = async (got) => {
+    if (got !== id) return undefined;
+    kept = async () => undefined;
+    await world.core.store.pool.query("update core.sandboxes set kept = $2 where id = $1", [id, Buffer.from("stored during the race")]);
+    return undefined;
+  };
+  expect(await ask(world, "keeper", id)).toEqual({ ok: true, value: { kept: "stored during the race" } });
 });
