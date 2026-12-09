@@ -113,8 +113,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
   /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). */
-  async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
-    return withoutFront(withKept(await resolveFresh(mode, domain), kept.read()), cfg.read().front).exposure;
+  async function resolve(mode: string, domain: string | undefined, front: Front | null = cfg.read().front): Promise<Exposure> {
+    return withoutFront(withKept(await resolveFresh(mode, domain), kept.read()), front).exposure;
   }
   async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
     const f = await facts();
