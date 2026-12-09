@@ -4,7 +4,7 @@
 # every run of a `pull_request_target` version of this workflow ended `startup_failure` (no job ever started), so it never ran.
 # The cost is tamper resistance: a PR's own copy of this file and script is the one that runs, so a PR could edit its check.
 # That is accepted: the guard catches our own agents' mistakes, not malice. The job reads the PR's file list and labels as data.
-# It posts the verdict as a commit status on the PR head (context `legacy-tree`), which is what a ruleset can require.
+# The job is a native check run on the PR head named `legacy-tree`, which a ruleset can require; no token can write statuses.
 name: legacy-tree
 
 on:
@@ -24,7 +24,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,9 +31,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
-      - id: verdict
-        continue-on-error: true # the next step posts the outcome (a failed read of the PR is a failed status, never a pass)
-        shell: bash # pipefail: a failed read of the PR must fail the check, never pass it
+      - shell: bash # pipefail: a failed read of the PR must fail the check, never pass it
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -47,15 +44,3 @@ jobs:
           FILES=$(gh api "repos/$REPO/pulls/$PR/files" --paginate | jq -s '.')
           [ "$(jq 'flatten | length' <<<"$FILES")" -eq "$CHANGED" ] || { echo "::error::the PR's file list is incomplete ($CHANGED changed files)"; exit 1; }
           jq 'flatten | [.[] | .filename, (.previous_filename // empty)]' <<<"$FILES" | node .github/ci/legacy-tree.ts
-      - if: always()
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-          OUTCOME: ${{ steps.verdict.outcome }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ "$OUTCOME" = success ]; then STATE=success; DESC="No legacy tree edits, or the legacy label is set"; else STATE=failure; DESC="Edits the retired legacy tree without the legacy label (see the run)"; fi
-          gh api "repos/$REPO/statuses/$SHA" -f state="$STATE" -f context=legacy-tree -f description="$DESC" -f target_url="$RUN_URL"
-          [ "$STATE" = success ] # the run mirrors the status
