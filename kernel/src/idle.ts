@@ -82,6 +82,13 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   const holdOf = (task: string) => q("SELECT agent, until FROM wait_holds WHERE task = ?").get(task) as { agent: string; until: number } | undefined;
   /** When the task's hold was placed: a status fact older than it is what happened before the hold, not a person releasing it. */
   const heldFrom = (task: string) => (q("SELECT at FROM wait_holds WHERE task = ?").get(task) as { at: number } | undefined)?.at ?? now();
+  /** Whether the task already has a job admitted or running (the jobs table), or one queued and not yet ended (its newest job fact): a hold
+   * would park its status while that run carries on, and the run's end would release the hold. */
+  const jobLive = (task: string) => {
+    try { if (q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task)) return true; } catch { /* ignore: no jobs table (a bare idle world) */ }
+    const f = q("SELECT type FROM facts WHERE task = ? AND type IN ('job.queued', 'job.started', 'job.ended') ORDER BY seq DESC LIMIT 1").get(task) as { type?: string } | undefined; // as: a one-column row of the query above (type), or none
+    return f?.type === "job.queued" || f?.type === "job.started";
+  };
   const remember = (task: string, agent: string, from: string) => q("INSERT INTO wait_parks (task, agent, from_status, at) VALUES (?, ?, ?, ?) ON CONFLICT(task) DO UPDATE SET agent = excluded.agent, from_status = excluded.from_status, at = excluded.at").run(task, agent, from, now());
   const forget = (task: string) => q("DELETE FROM wait_parks WHERE task = ?").run(task);
   /** Where an adopted park goes back to: the newest status recorded before the park, skipping the park's own `to: backlog` fact. */
@@ -471,6 +478,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       let until = NaN;
       let deadlineError: Error | undefined;
       try { until = deadline(); } catch (e) { deadlineError = e as Error; }
+      // A hold parks the target's status, but a job already admitted, running or queued carries on: its end would release the hold, so it
+      // would silently do nothing. Refuse it, and let the Steward hold only between runs.
+      if (hold && !deadlineError && jobLive(task)) throw fail(409, "conflict", "this task already has an admitted, running or queued job: a hold now would be released by that run's end. Hold it once the run finishes.");
       // One ask per task at a time, from the open-ask check through the recorded wait, so two calls can't both find no open ask and send.
       const done = await askTurn(caller.task);
       try {
@@ -542,13 +552,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       const pending = new Set((q("SELECT task FROM wakes WHERE state IN ('open', 'claimed') AND key LIKE 'idle:%'").all() as { task: string }[]).map((r) => r.task));
       // Any other open or claimed wake (a scheduled run, a comment's) also has a starter an idle wake would race. Only a `history_expired` task reads this.
       const other = new Set((q("SELECT task FROM wakes WHERE state IN ('open', 'claimed') AND key NOT LIKE 'idle:%' AND key NOT LIKE 'wait:%' AND task IS NOT NULL").all() as { task: string }[]).map((r) => r.task));
-      // A `history_expired` task's state is read before its job facts, so one running a job still reads idle: never wake one whose job is running or queued. The jobs table covers the window before `job.queued` is written.
-      const busy = new Set((q("SELECT DISTINCT task FROM facts WHERE task IS NOT NULL AND type IN ('job.queued', 'job.started', 'job.ended') AND seq IN (SELECT MAX(seq) FROM facts WHERE type IN ('job.queued', 'job.started', 'job.ended') GROUP BY task) AND type <> 'job.ended'").all() as { task: string }[]).map((r) => r.task));
-      const work = (task: string, freshQueued = false) => {
-        if (busy.has(task)) return true;
-        try { if ((q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task))) return true; } catch { /* ignore: no jobs table (a bare idle world) */ }
-        return freshQueued && Boolean(q("SELECT 1 AS x FROM facts WHERE task = ? AND type = 'job.queued' AND seq > (SELECT COALESCE(MAX(seq), 0) FROM facts WHERE task = ? AND type IN ('job.started', 'job.ended')) LIMIT 1").get(task, task));
-      };
+      // A `history_expired` task's state is read before its job facts, so one running a job still reads idle: never wake one whose job is running or queued.
       /** A card this task filed that is still open (filed, waiting on the reviewer or the owner): its decision is the task's next step. */
       const undecided = (task: string) => {
         try { return Boolean(q("SELECT 1 AS x FROM records WHERE task = ? AND state IN ('review', 'owner', 'approved') AND COALESCE(decided_at, created_at) > ? LIMIT 1").get(task, new Date(t - TTL_MS).toISOString())); } catch { return false; }
@@ -567,7 +571,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         const swept = i.reason === "history_expired" && i.swept_since ? idleEnd(i.task, i.swept_since) : 0;
         const since = Math.max(Date.parse(i.since), swept);
         // Idle with nothing pending (or a wake nothing took) and an agent holds it; an owner's or unassigned task is not read.
-        if (!IDLE_REASONS.has(i.reason) || !i.holder || i.holder === "owner" || t - since < IDLE_AFTER_MS || (i.reason === "history_expired" && (pending.has(i.task) || other.has(i.task) || work(i.task)))) continue;
+        if (!IDLE_REASONS.has(i.reason) || !i.holder || i.holder === "owner" || t - since < IDLE_AFTER_MS || (i.reason === "history_expired" && (pending.has(i.task) || other.has(i.task) || jobLive(i.task)))) continue;
         try {
           // Only a task the issue mirror reports in a status this sweep acts on (or one it hasn't seen) is read.
           const seen = wakes.mirror(i.task)?.status;
@@ -589,7 +593,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           // An agent no dispatcher runs would never take the wake (the steward's stuck-work rule has it; the state says `unpolled`).
           if (r.status !== 200 || !SWEPT.has(String(task.status)) || !task.assigneeAgentId || team(task.assigneeAgentId) || !wakes.polls(task.assigneeAgentId)) continue;
           // Re-read live work just before filing: a job may have started since the state read, and an undecided card means the task waits on a decision (not idle); an idle wake over either would start a second run.
-          if (i.reason === "history_expired" && (openWake(i.task) || work(i.task, true) || undecided(i.task))) continue;
+          if (i.reason === "history_expired" && (openWake(i.task) || jobLive(i.task) || undecided(i.task))) continue;
           // Keyed by when it became idle: a dropped wake makes it orphaned again, so it is woken 15 minutes later, up to the daily cap.
           // A `history_expired` task's key carries the end of its last idle wake (`swept_since`), read only once the wake is bound, dropped or replaced (while open it is when it was opened, and filing from it would open a second wake nobody takes). Without `swept_since`, the count.
           // The progress instant is in the key too: a `pr.pushed` leaves `since` where it was, and a reset would otherwise re-use an earlier wake's key.

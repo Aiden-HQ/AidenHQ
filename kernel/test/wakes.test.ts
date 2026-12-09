@@ -1096,6 +1096,27 @@ test("a task the Fleet Steward holds (idle.ts's row) is not moved by a dependenc
   assert.deepEqual(w.rows("t1"), ["wake_at:dispatch.hold open"]);
 });
 
+test("a comment on a held task files no wake and nothing starts before the hold's release", async () => {
+  const w = world();
+  w.issue("t1", { status: "in_progress" });
+  await w.wakes.poll();
+  // idle.ts placed the hold: its row and its release wake, due at `until`.
+  const at = w.tick();
+  const until = at + 3_600_000;
+  w.db.prepare("CREATE TABLE IF NOT EXISTS wait_holds (task TEXT PRIMARY KEY, agent TEXT NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL)").run();
+  w.db.prepare("INSERT INTO wait_holds (task, agent, until, at) VALUES ('t1', ?, ?, ?)").run(AGENT, until, at);
+  w.wakes.open({ key: `hold:t1:${until}:1`, task: "t1", agent: AGENT, cause: "hold: retest", at: until });
+  w.tick();
+  // The owner's comment on the held task is recorded, never filed as a run of its own.
+  w.comment("t1", "c1", { authorUserId: "u-1", body: "Still on for Friday?" });
+  await w.wakes.event({ issueId: "t1" });
+  assert.deepEqual(w.rows("t1").filter((x) => x.startsWith("comment:")), [], "no comment wake");
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "nothing starts before the release");
+  // At `until`, the hold's own wake starts the held agent's run.
+  w.tick(3_600_000);
+  assert.deepEqual(w.wakes.claim("dispatch").map((x) => [x.task, x.agent, x.cause.startsWith("hold:")]), [["t1", AGENT, true]]);
+});
+
 test("reassigning a held task re-points its hold wake to the new holder, so the release starts their run", async () => {
   const w = world();
   w.issue("t1", { status: "todo" });

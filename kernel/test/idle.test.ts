@@ -647,6 +647,26 @@ test("a fleet-settle caller holds another agent's open task: it parks and resume
   assert.equal(w.issues.t1.status, "done", "a closed task is never moved by a hold");
 });
 
+test("a hold is refused while the task already has an admitted, running or queued job", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 61 * MIN).toISOString();
+  const hold = () => w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t4" });
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "in_progress", assigneeAgentId: AGENT, companyId: "co" };
+  // Queued: the task's wake is claimed and its job is about to start.
+  w.add("job.queued", "job:jq", "t4");
+  await assert.rejects(hold(), { status: 409, message: /admitted, running or queued/ });
+  // Running: an admitted job row, still live.
+  w.add("job.ended", "job:jq", "t4", { state: "done" });
+  w.db.prepare("INSERT INTO jobs (id, task, agent, state, at) VALUES ('j-run', 't4', ?, 'running', ?)").run(AGENT, w.now());
+  await assert.rejects(hold(), { status: 409, message: /admitted, running or queued/ });
+  assert.equal(w.issues.t4.status, "in_progress", "the task is left alone");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "no hold is recorded");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wakes WHERE task = 't4' AND key LIKE 'hold:%'").get().n, 0, "and no release wake is armed");
+  // Between runs, the hold lands as any other.
+  w.db.prepare("UPDATE jobs SET state = 'done' WHERE id = 'j-run'").run();
+  assert.equal((await hold()).waiting, true);
+});
+
 test("a hold parks another agent's task and its own wake restores it: a timer due before the release waits for the restore, not fires early", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 20 * MIN).toISOString();
