@@ -118,7 +118,7 @@ function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotic
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: `Create a task for an agent (\`assignee\`: its key or name; \`me\` is yourself) or the owner (\`assignee: "owner"\`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with \`closed: true\` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and \`reopen: true\`. \`markers\` (such as source:<conversation>) let a later run find it with task_search. \`marker\` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of \`related_markers\`, the markers of other tasks for the same item), open or, with \`dedupe_closed: true\`, done or cancelled, that task comes back (\`deduplicated\`) instead of a new one, so nothing the owner closed is filed again. \`labels\` file it with those labels. \`priority\` (none, low, medium, high, urgent) only when it is known; left out, the task has none. From the Fleet Steward or work under a task it holds or filed, a task for the owner needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}. The task is filed as a child of this one; \`parent\` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.`,
+    text: `Create a task for an agent (\`assignee\`: its key or name; \`me\` is yourself) or the owner (\`assignee: "owner"\`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with \`closed: true\` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and \`reopen: true\`. \`markers\` (such as source:<conversation>) let a later run find it with task_search. \`marker\` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of \`related_markers\`, the markers of other tasks for the same item), open or, with \`dedupe_closed: true\`, done or cancelled, that task comes back (\`deduplicated\`) instead of a new one, so nothing the owner closed is filed again. \`labels\` file it with those labels. \`priority\` (none, low, medium, high, urgent) only when it is known; left out, the task has none. From the Fleet Steward or work under a task it holds or filed, a task for the owner needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}; \`report: true\` instead files the report a schedule asked for (only in a run a schedule started). The task is filed as a child of this one; \`parent\` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.`,
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -132,6 +132,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       priority: z.enum(PRIORITIES).optional(),
       parent: Num.optional(),
       owner: OwnerCall.optional(),
+      report: z.boolean().optional(),
     }),
     run: async ({ e, a, store, ws, name }, p) => {
       // As in legacy: the parent is this run's task or one assigned to the caller, never someone else's.
@@ -147,16 +148,22 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
-      // A task on the owner's board from fleet work is the same word to the owner as a notice or a question: it passes the same gate.
-      if ("user" in assignee) {
-        const bad = await store.tx((tx) => ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true }));
-        if (bad) return error(bad.code, bad.why);
-      }
       // The push gate, asked when the task is filed (security work only): a fix task for a repo whose security fix PRs are off would
       // be built and refused at its push. For an agent it is refused here, naming where the finding goes; for the owner (where the
       // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).
       const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
       if (gate && "agent" in assignee) return error("security_prs_off", `${gate.words}. Nothing was filed: leave \`assignee\` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.`);
+      // A task on the owner's board from fleet work is the same word to the owner as a notice or a question: it passes the same gate,
+      // for the run's task and for the parent it names. A filing the security policy sent here (`gate`: the repository takes no
+      // fix PR) is already checked, and a `report` from a run a schedule filed is the owner's own schedule, as for `notify`.
+      if ("user" in assignee && !gate) {
+        const scheduled = p.report === true && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task]))).rowCount === 1;
+        if (p.report === true && !scheduled) return error("not_scheduled", "`report` files a report a schedule asked for: this run was not started by one");
+        if (!scheduled) {
+          const bad = await store.tx(async (tx) => (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true })) ?? (parent ? await ownerGate(tx, ws, { task: parent, call: p.owner, asks: true }) : undefined));
+          if (bad) return error(bad.code, bad.why);
+        }
+      }
       const marker = p.marker;
       // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
       const owned = "user" in assignee;
