@@ -333,7 +333,7 @@ export async function startCore(
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -790,7 +790,7 @@ export async function startCore(
     gate.mount(http);
     gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
   }
-  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
+  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.board?.origin ? { origin: deps.board.origin } : {}), ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host && gate) {
     const ws = host.registry.ws;
     mountAppCalls(http, {

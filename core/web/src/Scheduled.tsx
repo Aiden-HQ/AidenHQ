@@ -12,7 +12,7 @@ import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
 import { agoLabel, runTime } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
-import { ScheduleField } from "./ScheduleField";
+import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
 import { displayName } from "./connection-groups";
 import "./settings.css";
@@ -89,7 +89,9 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
   const pause = () => act(async () => void (await opsApi.saveSchedule(r.id, "paused", !r.paused, r.revs.paused)));
   const change = () =>
     act(async () => {
-      const cron = text.trim();
+      const read = readSchedule(text);
+      if (!read.ok) throw new Error(`${read.error}. Try "${read.examples[0]}".`);
+      const cron = read.cron;
       // The save rides the revision captured when editing began, so a change made elsewhere since is a conflict, not overwritten.
       await opsApi.saveSchedule(r.id, "cron", cron, base);
       setEditing(false);
@@ -123,11 +125,11 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
         <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
       </div>
       {editing && (
-        <form className="sched-change" onSubmit={(e) => (e.preventDefault(), text.trim() && void change())}>
+        <form className="sched-change" onSubmit={(e) => (e.preventDefault(), readSchedule(text).ok && void change())}>
           <ScheduleField value={text} onChange={setText} zone={r.tz} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
-            <button className="btn sm primary" disabled={busy || !text.trim()}>Save</button>
+            <button className="btn sm primary" disabled={busy || !readSchedule(text).ok}>Save</button>
           </div>
         </form>
       )}

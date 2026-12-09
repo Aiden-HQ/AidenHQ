@@ -28,7 +28,7 @@ export function AgentHandbook({ page, live, onSignIn }: { page: AgentPage; live:
       />
       <TextField title="Handbook" hint={`How ${name} works. Your module ships it; edit it only when you want your own wording.`} field="handbook" base={agentRev(page, "handbook")} agentId={page.profile.id} value={page.handbook} resetNote="Back to what the module ships" live={live} rows={14} />
       <Memory agentKey={key} name={name} onSignIn={onSignIn} />
-      <History agentId={page.profile.id} />
+      <History page={page} live={live} />
     </div>
   );
 }
@@ -63,14 +63,27 @@ function TextField({ title, hint, field, value, base, agentId, resetNote, live, 
 }
 
 /** Who changed this agent's rules and handbook, and when: its own revisions, newest first. */
-function History({ agentId }: { agentId: string }) {
+function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
+  const agentId = page.profile.id;
   const [rows, setRows] = useState<RevisionRow[] | null>(null);
+  // Restore puts one change's text back as a new save on the revision this page shows, so Undo and the stale check apply.
+  const restore = async (field: "rules" | "handbook", after: unknown) => {
+    try {
+      await live.save([agentChange(agentId, field, after, agentRev(page, field))]);
+    } catch (e) {
+      live.fail(e);
+    }
+  };
   useEffect(() => {
     void Promise.all([settingsApi.revisions(`agent:${agentId.toLowerCase()}:rules`), settingsApi.revisions(`agent:${agentId.toLowerCase()}:handbook`)]).then(
-      ([a, b]) => setRows([...a.revisions, ...b.revisions].sort((x, y) => y.seq - x.seq).slice(0, 20)),
+      ([a, b]) => setRows([...new Map([...a.revisions, ...b.revisions].map((r) => [r.id, r])).values()].sort((x, y) => y.seq - x.seq).slice(0, 20)),
       () => setRows([]),
     );
-  }, [agentId]);
+  }, [agentId, live.receipt]);
+  // Only this agent's two text fields: a batch may also have changed its name or another agent.
+  const mine = new Set([`agent:${agentId.toLowerCase()}:rules`, `agent:${agentId.toLowerCase()}:handbook`]);
+  const current = new Map<string, number>();
+  for (const r of rows ?? []) for (const c of r.changes) if (mine.has(c.subject) && !current.has(c.subject)) current.set(c.subject, r.seq);
   return (
     <Section title="History">
       <Disclosure summary={rows ? `${rows.length} change${rows.length === 1 ? "" : "s"}` : "Loading…"}>
@@ -78,8 +91,9 @@ function History({ agentId }: { agentId: string }) {
           <ul className="mod-changes">
             {rows.map((r) => (
               <li key={r.id}>
-                <span className="mod-change-what">{r.changes.map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : "changed"}</span>
+                <span className="mod-change-what">{r.changes.filter((c) => mine.has(c.subject)).map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : r.changes.some((c) => mine.has(c.subject) && c.after === null) ? "reset to the default" : "changed"}</span>
                 <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>
+                {r.changes.filter((c) => mine.has(c.subject)).map((c) => (current.get(c.subject) === r.seq || typeof c.after !== "string" ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>))}
               </li>
             ))}
           </ul>

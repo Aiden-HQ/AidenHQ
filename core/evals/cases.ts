@@ -145,6 +145,35 @@ const FLOWS = new Set(["intake", "job", "coding", "memory", "handbook", "intake_
 const AnyRun = z.looseObject({ at: z.number(), expected: z.looseObject({ tape: z.array(TapeCall).optional() }).optional() });
 const FlowOf = z.looseObject({ flow: z.string(), input: z.looseObject({ agent: z.string().optional() }).optional() });
 
+/** One agent's calls of one tool on one day, as the core counts them (`core.tool_use`). */
+export type Use = { agent: string; connection: string; tool: string; day: string; calls: number };
+const UsageLine = z.looseObject({ flow: z.literal("job"), input: z.looseObject({ agent: z.string() }), expected: z.looseObject({ tape: z.array(z.looseObject({ tool: z.string(), args: z.unknown() })).optional() }) });
+/**
+ * Every agent's recorded calls per day in `files`, by their core names (a legacy name through `toolMap`): what the replay seeds
+ * as a case's tool ranking, from the days before the case's own (never its tape).
+ */
+export async function readUsage(files: readonly { day: string; path: string }[]): Promise<Use[]> {
+  const by = new Map<string, Use>();
+  for (const f of files) {
+    const lines = createInterface({ input: createReadStream(f.path).pipe(createGunzip()), crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!line.includes('"flow":"job"')) continue;
+      const r = UsageLine.safeParse(JSON.parse(line));
+      if (!r.success) continue;
+      for (const c of r.data.expected.tape ?? []) {
+        const m = toolMap(c.tool, c.args);
+        const t = m.kind === "core" ? { connection: "core", tool: m.tool } : m.kind === "connection" ? { connection: m.connection, tool: m.tool } : undefined;
+        if (!t) continue;
+        const key = `${r.data.input.agent}\0${t.connection}\0${t.tool}\0${f.day}`;
+        const u = by.get(key) ?? { agent: r.data.input.agent, ...t, day: f.day, calls: 0 };
+        u.calls++;
+        by.set(key, u);
+      }
+    }
+  }
+  return [...by.values()];
+}
+
 /** Reads day files (`<YYYY-MM-DD>.ndjson.gz`) line by line, keeping only the flows the evals use. */
 export async function readStore(files: readonly { day: string; path: string }[]): Promise<Store> {
   const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), github: [], shells: [], profiles: new Map(), wrote: new Set() };

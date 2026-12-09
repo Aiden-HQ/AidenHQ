@@ -128,6 +128,7 @@ const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; if (!(s 
 let pointerDown = false, queued = null;
 for (const [e, v] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) addEventListener(e, () => { pointerDown = v; }, true);
 const soon = (fn) => { queued = fn; const go = () => setTimeout(() => { if (queued === fn) { queued = null; fn(); } }, 0); if (pointerDown) addEventListener("pointerup", go, { once: true }); else go(); };
+const cancelSoon = () => { queued = null; };
 const keepFocus = (fn) => { const f = document.activeElement?.dataset?.f; fn(); if (f) document.querySelector(`[data-f="${CSS.escape(f)}"]`)?.focus(); };
 const lines = (t) => t.split("\n").map((s) => s.trim()).filter(Boolean);
 const editor = (k) => {

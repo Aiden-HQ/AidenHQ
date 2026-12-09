@@ -489,6 +489,16 @@ export async function releaseChild(store: Store, c: SpendRef): Promise<void> {
   );
 }
 
+// A child whose call is over but that nothing priced (a stream cut before its usage, a 5xx that named a generation, with the
+// vendor's record not yet there): closed at its estimate now, as `closeEnvelope` would hours later, so its worst-case hold no
+// longer counts against the task's cap or the install's limits while the session runs. `settleEstimates` prices it from the
+// vendor's record, or at nothing when the vendor never billed one.
+export async function leaveUnpriced(store: Store, c: SpendRef): Promise<void> {
+  await store.tx((tx) =>
+    tx.query("update core.spend set status = 'estimated', cost_usd = reserved_usd where workspace_id = $1 and id = $2 and parent_id is not null and status = 'reserved'", [c.ws, c.id]),
+  );
+}
+
 export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: number; generationId?: string; tokens: object }): Promise<void> {
   await store.tx((tx) =>
     tx.query(

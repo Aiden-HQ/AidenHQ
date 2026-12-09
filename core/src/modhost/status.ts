@@ -77,9 +77,10 @@ export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string
  * raised now.
  */
 export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, key: string, need: { label: string; value: string; hint?: string; time?: string } | null): Promise<{ keys: string[] } | Refusal> {
-  const got = await tx.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
+  const got = await tx.query(`select ${STATUS_COLS}, dismissed from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
   const was = StatusRow.parse(got.rows[0]);
+  const dismissed = z.array(z.string()).parse(got.rows[0].dismissed);
   const lines = was.lines ?? [];
   const had = lines.find((l) => l.key === key);
   const next = need ? [...lines.filter((l) => l.key !== key), { label: need.label, value: need.value, ...(need.time ? { time: need.time } : {}), state: "warn" as const, ...(need.hint ? { hint: need.hint } : {}), key }] : lines.filter((l) => l.key !== key);
@@ -90,7 +91,8 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
-  if (need && !had) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: needSubject(connection, key) } });
+  // A need the owner dismissed stays on the row (the Board hides it) and never tells them again.
+  if (need && !had && !dismissed.includes(key)) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: needSubject(connection, key) } });
   return { keys };
 }
 

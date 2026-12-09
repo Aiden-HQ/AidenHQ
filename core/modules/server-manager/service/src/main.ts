@@ -15,8 +15,8 @@ const machines = () => env.SERVERS_MACHINES ?? "[]";
 const timeZone = () => env.SERVERS_TIMEZONE || "UTC";
 const api = createApi({ machines, timeZone, keys: new KeyFiles(stateDir), transport: { config: { stateDir, ...(env.SERVERS_TMP_DIR ? { tmpDir: env.SERVERS_TMP_DIR } : {}) } }, stateDir, log });
 
-// The biggest body is a private key (4096 characters).
-const MAX_BODY = 64 * 1024;
+// The biggest body is the owner's key map: room for the owner's whole key map (each key is at most 4 KiB).
+const MAX_BODY = 512 * 1024;
 
 createServer(async (req, res) => {
   try {

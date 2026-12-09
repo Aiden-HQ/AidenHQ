@@ -984,3 +984,10 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .firstrun-qr svg { width: 100%; height: 100%; display: block; }
 .firstrun-key { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .firstrun-key code { font-family: var(--mono); font-size: var(--text-md); display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
+.sched-examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.sched-bad { color: var(--bad-text); }
+.ct-features .ct-row { grid-template-columns: minmax(0, 2.4fr) 72px 52px 56px; }
+.ct-sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.ct-sort:hover { color: var(--text); }
+.ct-sort:focus-visible { outline: none; box-shadow: var(--ring); }
+.recent-count { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }

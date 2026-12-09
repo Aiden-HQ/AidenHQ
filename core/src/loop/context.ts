@@ -11,6 +11,7 @@ import type { CoreToolView } from "./core-kit.ts";
 import { render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "../modhost/index.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
+import { namedIn, tailOf, toolUse } from "./tail.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
@@ -29,6 +30,8 @@ export type ContextDeps = {
   modules(): string[];
   // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
   coreTools(): CoreToolView[];
+  // The tools each agent's manifest names one by one (`<connection>.<tool>`, by agent key): the ranking's last word before names.
+  declared?(): ReadonlyMap<string, ReadonlySet<string>>;
   attests(connection: string): boolean;
   now(): Date;
   log(msg: string, fields?: Record<string, unknown>): void;
@@ -154,6 +157,11 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];
   });
 
+  // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
+  const words = [d.prompts.rules.text, chat ? d.prompts.chat.text : d.prompts.loop.text, agent.handbook, agent.rules ?? "", ...modulePrompts.map((p) => p.text)].join("\n");
+  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), new Set([...(d.declared?.().get(agent.key) ?? []), ...namedIn(words, tools)]), await offlineNow(tx, ref.ws));
+  const offered = tools.map((t) => (tail.has(`${t.connection}.${t.tool}`) ? { ...t, tail: true as const } : t));
+
   const t = own;
 
   // Who wrote what, from the verified author: only the owner principal is a user turn, never an agent that inherits
@@ -257,7 +265,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       modules: d.modules(),
       modulePrompts,
       skills,
-      tools,
+      tools: offered,
       facts: d.facts(),
       now: at,
       memory: await memoryView(tx, ref.ws, ref.agent, at),
@@ -343,6 +351,10 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
   return z.object({ prefixRev: z.string(), at: z.string() }).parse(out);
 }
 
+/** The connections whose tools can only fail now: one that needs connecting, or is disabled. */
+const offlineNow = async (tx: Tx, ws: string): Promise<Set<string>> =>
+  new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ws])).rows.map((x) => z.string().parse(x.name)));
+
 /**
  * What the item's first attempt persisted, with the tools of a connection that needs connecting or is disabled left out, read
  * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
@@ -357,6 +369,6 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   );
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
-  const offline = new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ref.ws])).rows.map((x) => z.string().parse(x.name)));
+  const offline = await offlineNow(tx, ref.ws);
   return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), input: r.tail, at: r.at };
 }

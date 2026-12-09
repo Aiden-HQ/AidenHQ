@@ -27,7 +27,7 @@ export async function runDetail(input: unknown, ctx: HostApi) {
   const id = isMap(input) ? text(input.id) : "";
   const from = isMap(input) && typeof input.review_from === "number" ? Math.max(0, Math.floor(input.review_from)) : undefined;
   if (!RUN_ID.test(id)) throw new Error("id is a run id (cr-...)");
-  const row = (await ctx.db.query("select id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, review, focus, created_at, started_at, ended_at from runs where id = $1", [id])).rows[0];
+  const row = (await ctx.db.query("select id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, review, focus, audit, created_at, started_at, ended_at from runs where id = $1", [id])).rows[0];
   if (!row) throw new Error(`no review ${id}`);
   const { review: stored, ...run } = row;
   const rev = reviewOf({ review: stored });
@@ -38,10 +38,13 @@ export async function runDetail(input: unknown, ctx: HostApi) {
     [id, repo, number],
   )).rows;
   // A run carried over from the legacy engine has no snapshot of what it reported: its findings are the rows attributed to it.
-  const findings = snapshot.length ? snapshot : (await ctx.db.query("select id, severity, path, line, title, why, evidence, outcome, outcome_reason from findings where repo = $1 and number = $2 and run = $3 order by case severity when 'important' then 0 when 'nit' then 1 else 2 end, id", [repo, number, id])).rows;
+  const filed = snapshot.length ? snapshot : (await ctx.db.query("select id, severity, path, line, title, why, evidence, outcome, outcome_reason from findings where repo = $1 and number = $2 and run = $3 order by case severity when 'important' then 0 when 'nit' then 1 else 2 end, id", [repo, number, id])).rows;
+  // Each finding with what its review reported beyond the filed row: an end line, the brief for a coding agent and a UI finding's place.
+  const more = new Map(foundOf({ review: stored }, filed, "").map((f) => [f.id, f]));
+  const findings = filed.map((f) => { const m = more.get(text(f.id)); return m ? { ...f, end_line: m.end_line, fix_brief: m.fix_brief, ...(m.ui ? { ui: m.ui } : {}) } : f; });
   const cfg = await loadConfig(ctx);
   const entry = entryOf(cfg, repo);
-  const pr = number > 0 ? (await ctx.db.query("select head, open from prs where repo = $1 and number = $2", [repo, number])).rows[0] : undefined;
+  const pr = number > 0 ? (await ctx.db.query("select head, open, merged, author, split_part(coalesce(intent, ''), E'\n', 1) as title from prs where repo = $1 and number = $2", [repo, number])).rows[0] : undefined;
   let gate: unknown = null;
   if (entry && pr?.open === true) {
     const head = text(pr.head);
@@ -51,8 +54,8 @@ export async function runDetail(input: unknown, ctx: HostApi) {
   }
   const cov = coverageOf(rev);
   const w = rev && isMap(rev.withheld) ? rev.withheld : undefined;
-  const review = rev ? { cost_usd: typeof rev.cost_usd === "number" ? rev.cost_usd : null, ...(w ? { withheld: { important: num(w.important), nit: num(w.nit), pre_existing: num(w.pre_existing) } } : {}), coverage: { incomplete: cov.incomplete, ...(cov.counts ? { counts: cov.counts } : {}), failed: cov.failed }, stored_chars: JSON.stringify(rev).length, more: "run detail with review_from reads the stored review itself, a page at a time" } : null;
-  return { run, review, findings, gate };
+  const review = rev ? { cost_usd: typeof rev.cost_usd === "number" ? rev.cost_usd : null, ...(w ? { withheld: { important: num(w.important), nit: num(w.nit), pre_existing: num(w.pre_existing) } } : {}), coverage: { incomplete: cov.incomplete, ...(cov.counts ? { counts: cov.counts } : {}), failed: cov.failed, excluded: cov.excluded, excluded_total: cov.excluded_total }, stored_chars: JSON.stringify(rev).length, more: "run detail with review_from reads the stored review itself, a page at a time" } : null;
+  return { run: { ...run, ...(pr ? { pr_open: pr.open === true, pr_merged: pr.merged === true, author: text(pr.author), title: text(pr.title).slice(0, 200) } : {}), ...(typeof rev?.cost_usd === "number" ? { cost_usd: rev.cost_usd } : {}) }, review, findings, gate };
 }
 
 const plain = (s: unknown, max: number) => text(s).replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/[<>]/g, (c) => (c === "<" ? "‹" : "›")).replace(/\s+/g, " ").trim().slice(0, max);
@@ -76,7 +79,8 @@ const uiOf = (f: Record<string, unknown>): Ui | undefined => {
   return { page: u.page, ...(typeof u.width === "number" ? { width: u.width } : {}), ...(typeof u.theme === "string" ? { theme: u.theme } : {}), ...(typeof u.region === "string" ? { region: u.region } : {}), ...(typeof u.change === "string" ? { change: u.change } : {}), ...(typeof u.best === "string" ? { best: u.best } : {}) };
 };
 type Found = { id: string; severity: (typeof SEVERITIES)[number]; path: string; line: number; end_line: number; title: string; why: string; evidence: string; fix_brief: string; option: string; lens: string; ui?: Ui };
-type Cov = { incomplete: string | null; counts?: { eligible: number; reviewed: number }; failed: { id: string; why: string }[] };
+const EXCLUDED_MAX = 200;
+type Cov = { incomplete: string | null; counts?: { eligible: number; reviewed: number }; failed: { id: string; why: string }[]; excluded: string[]; excluded_total: number };
 type Why = { id: string; why: string };
 type Verdict = "blocked" | "concerns" | "incomplete" | "clean";
 
@@ -97,7 +101,9 @@ const coverageOf = (rev: Record<string, unknown> | undefined): Cov => {
   const c = rev && isMap(rev.coverage) ? rev.coverage : {};
   const counts = isMap(c.counts) && num(c.counts.eligible) ? { eligible: num(c.counts.eligible), reviewed: num(c.counts.reviewed) } : undefined;
   const failed = (Array.isArray(c.failed) ? c.failed : []).flatMap((f) => (isMap(f) ? [{ id: text(f.id), why: text(f.why) }] : []));
-  return { incomplete: typeof c.incomplete === "string" && c.incomplete ? c.incomplete : null, ...(counts ? { counts } : {}), failed };
+  // The files the review left out (ignored, binary, lockfiles, generated), each with why: the first EXCLUDED_MAX, and how many in all.
+  const all = (Array.isArray(c.excluded) ? c.excluded : []).filter((x): x is string => typeof x === "string");
+  return { incomplete: typeof c.incomplete === "string" && c.incomplete ? c.incomplete : null, ...(counts ? { counts } : {}), failed, excluded: all.slice(0, EXCLUDED_MAX), excluded_total: all.length };
 };
 
 /** A review's findings with the fields its result carries (an end line, a fix brief, the finding option's lens, a UI finding's place); a run with no stored review has its filed rows. */

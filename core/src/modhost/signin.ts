@@ -41,7 +41,8 @@ export type Signin = {
   submit(connection: string, value: string): Promise<{ ok: true } | Refusal>;
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
-  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
+  // A refusal after the state was found names its `connection`, so the tab can return to that connection's Connect with the reason.
+  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | (Refusal & { connection?: string })>;
   // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for.
   check(connection: string): Promise<SigninCheck>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
@@ -349,21 +350,23 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const row = rows[0] === undefined ? undefined : StateRow.parse(rows[0]);
       const spend = (tx?: Tx) => (tx ?? d.store.pool).query("delete from core.signin_states where workspace_id = $1 and state_hash = $2", [d.ws, sha256(state)]);
       if (row && (!row.live || row.callback_path !== path)) await spend();
-      if (!row || !row.live || row.callback_path !== path) return refuse("expired", "this sign-in link expired or was already used; start again from the board");
+      if (!row) return refuse("expired", "this sign-in link expired or was already used; start again from the board");
+      const lost = (code: string, why: string) => ({ ...refuse(code, why), connection: row.connection });
+      if (!row.live || row.callback_path !== path) return lost("expired", "this sign-in link expired or was already used; start again from the board");
       const vendorError = query.get("error");
       if (vendorError || !query.get("code")) await spend();
-      if (vendorError) return refuse("denied", `the vendor refused the sign-in: ${vendorError.slice(0, 100)}`);
+      if (vendorError) return lost("denied", `the vendor refused the sign-in: ${vendorError.slice(0, 100)}`);
       const code = query.get("code");
-      if (!code) return refuse("bad_callback", "the sign-in answer carries no code");
+      if (!code) return lost("bad_callback", "the sign-in answer carries no code");
       const t = target(row.connection);
       if ("kind" in t) {
         await spend();
-        return t;
+        return { ...t, connection: row.connection };
       }
       // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
       if (!d.creds.bindingMatches(row.connection, row.binding)) {
         await spend();
-        return refuse("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
+        return lost("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
       }
       const pre = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
       // A client-bound grant is for the app configured now: a tab opened for the app the owner has since replaced never saves over the new one.
@@ -374,14 +377,14 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       };
       if (replaced()) {
         await spend();
-        return refuse("changed", `${row.connection}'s sign-in app changed since this sign-in started; start again from the board`);
+        return lost("changed", `${row.connection}'s sign-in app changed since this sign-in started; start again from the board`);
       }
       const dyn = savedClient(row.connection, row.redirect_uri, row.issuer);
       const secret = pre?.id === row.client_id ? pre.secret : dyn?.client_id === row.client_id ? dyn.client_secret : undefined;
       const client: Client = { id: row.client_id, ...(secret ? { secret } : {}) };
       if (!secretMayGo(t, client, row.token_endpoint)) {
         await spend();
-        return refuse("token_host", `${row.connection}'s token endpoint is not one of its hosts`);
+        return lost("token_host", `${row.connection}'s token endpoint is not one of its hosts`);
       }
       const resource = d.creds.binding(row.connection).resource;
       let pair: Pair;
@@ -389,10 +392,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}) });
       } catch (err) {
         await spend();
-        return refuse("vendor", `the vendor refused the sign-in: ${words(err)}`);
+        return lost("vendor", `the vendor refused the sign-in: ${words(err)}`);
       }
       const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => d.creds.bindingMatches(row.connection, row.binding) && !replaced() && (await spend(tx)).rowCount === 1);
-      if (!saved) return refuse("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
+      if (!saved) return lost("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
       await d.store.pool.query(
         `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
          on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,
@@ -657,9 +660,20 @@ export function probeAuthorized(req: Request, key: string | undefined): boolean 
   return (key ?? "").length >= 32 && given.length === key?.length && timingSafeEqual(Buffer.from(given), Buffer.from(key));
 }
 
+// A vendor's tab that failed to sign in: when it carries a state (a person came back from the vendor), it returns to the Board's
+// Connections with the reason, opening that connection's Connect when it is known; with none (the updater's probe), plain text, never HTML.
+const WHY_MAX = 400;
+function signInFailed(r: Refusal & { connection?: string }, returning: boolean, origin = ""): Response {
+  const headers = { "cache-control": "no-store" };
+  if (!returning) return new Response(`Sign-in failed: ${r.why}`, { status: 400, headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
+  const why = r.why.length > WHY_MAX ? `${r.why.slice(0, WHY_MAX - 1)}…` : r.why;
+  const query = new URLSearchParams({ ...(r.connection ? { connect: r.connection } : {}), error: why });
+  return new Response(null, { status: 303, headers: { ...headers, location: `${origin}/#/connections?${query}` } });
+}
+
 // The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
 // workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
-export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string }): void {
+export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string; /** The board's own origin: a failed sign-in returns there, not to a callback alias (a named_host sign-in's sslip.io name) that holds no board session. */ origin?: string }): void {
   const probeKey = o.probeKey;
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   const answer = (r: object) => ("kind" in r && r.kind === "refused" ? json(r, 409) : json(r));
@@ -702,7 +716,7 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {
       const r = await s.callback(path, new URL(req.url).searchParams);
-      if ("kind" in r) return new Response(`Sign-in failed: ${r.why}`, { status: 400, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+      if ("kind" in r) return signInFailed(r, new URL(req.url).searchParams.has("state"), o.origin);
       if (r.returnTo) return new Response(null, { status: 303, headers: { location: r.returnTo, "cache-control": "no-store" } });
       return new Response(`${r.connection} is connected. You can close this tab.`, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     });

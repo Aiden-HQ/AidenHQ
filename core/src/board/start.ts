@@ -15,7 +15,7 @@ import { reachRoutes } from "./reach.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import { startSearchIndexer, type SearchPorts } from "./search.ts";
 import type { ModelsPort, SourcesPort } from "./ports.ts";
-import type { WhyHit } from "./contract.ts";
+import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
@@ -34,7 +34,7 @@ import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../w
 import type { Writes } from "../writes/index.ts";
 
 /** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
-export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> };
+export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<NonNullable<UpdateStatus>> };
 
 export type BoardOpts = {
   // The one workspace this Board serves (the module host's, when one runs).
@@ -75,7 +75,7 @@ type Parts = {
   modules?: ModuleHost;
   // The vault holding `vapid.json` and the notice queue, for the devices card.
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
-  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
+  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
   sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
@@ -149,7 +149,7 @@ function scopesOf(manifest: Manifest | undefined): string {
 /** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
 export function setupFlows(m: ModuleHost, module: string): ReturnType<SetupPort["flows"]> {
   const loaded = m.registry.modules.get(module);
-  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
@@ -331,7 +331,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           resyncSubscription: async (tx, ws, subscription, by) => (await resyncSubscription({ ...p.work, tx, ws }, subscription, by)) ?? undefined,
           replay: p.sources?.replay ?? (async () => refuse("not_wired", "no consumer runs in this build")),
         },
-        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
+        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined), catalogue: () => m.catalogue() }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
         ...(o.models ? { models: o.models } : {}),
         // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
         ...(o.updates

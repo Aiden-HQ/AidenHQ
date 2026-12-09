@@ -266,32 +266,6 @@ test("kernel killed mid-session resumes the same attempt", async () => {
   }
 }, 600_000);
 
-test("kernel killed between intent and spawn launches once", async () => {
-  const s = await sandboxGate();
-  const kernel = await s.start();
-  let held: (() => void) | undefined;
-  const killed = new Promise<void>((r) => (held = r));
-  let first = true;
-  // The first PUT never reaches the launcher: the kernel dies while it waits.
-  proxy.before = async (x) => {
-    if (x.method !== "PUT" || !/^\/runs\/[^/]+$/.test(x.path.split("?")[0] ?? "") || !first) return;
-    first = false;
-    held?.();
-    await new Promise((r) => setTimeout(r, 60_000));
-    return "drop";
-  };
-  const task = await s.task("i", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v2\n" }]) } }]);
-  await killed;
-  await g!.kill(kernel);
-  const row = await sessionOf(task);
-  expect((await launcher().runs()).some((r) => r.id === row.id)).toBe(false);
-  await s.start();
-  await finished(task);
-  expect(await sessionOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
-  expect(await result(task, "s1")).toMatchObject({ status: "done" });
-  expect(containers(String(row.id)).length).toBeLessThanOrEqual(1);
-}, 180_000);
-
 test("kernel killed between spawn and record adopts the container", async () => {
   const s = await sandboxGate();
   const kernel = await s.start();

@@ -292,9 +292,9 @@ test("a malformed token answer never reaches the owner", async () => {
   for (const body of ["not json SECRET-MARKER", JSON.stringify({ note: "SECRET-MARKER" })]) {
     const { back } = await s.authorize("sgn-dyn");
     s.v.cfg.tokenBody = body;
-    const page = await (await s.land(back)).text();
-    expect(page).toContain("not a valid OAuth answer");
-    expect(page).not.toContain("SECRET-MARKER");
+    const page = await returned(await s.land(back));
+    expect(page.why).toContain("not a valid OAuth answer");
+    expect(page.why).not.toContain("SECRET-MARKER");
   }
 });
 
@@ -361,7 +361,7 @@ test("account routing never crosses accounts", async () => {
   // Disconnecting the default spends its open sign-ins too, and nothing stands in for it.
   const open = await s.authorize("sgn-dyn", { account: "a" });
   expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
-  expect((await s.land(open.back)).status).toBe(400);
+  expect((await s.land(open.back)).status).toBe(303);
   expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
   // Calls naming no account now get nothing, and status says so while b stays connected.
   const st: unknown = await (await fetch(`${s.http.url}/c/sgn-dyn/auth/status`, { headers: { cookie: s.cookie } })).json();
@@ -420,18 +420,31 @@ test("without a probe key the inventory route answers nothing", async () => {
   expect((await fetch(`${s.http.url}/v1/signin/routes`, { headers: { "x-aidenhq-probe": PROBE } })).status).toBe(404);
 });
 
+/** Where a failed sign-in sent the tab: the board's Connections, naming the connection (when known) and the reason. */
+async function returned(r: Response): Promise<{ status: number; connect: string | null; why: string; path: string }> {
+  const to = new URL(r.headers.get("location") ?? "http://x/", "http://x");
+  const q = new URLSearchParams(to.hash.split("?")[1] ?? "");
+  return { status: r.status, connect: q.get("connect"), why: q.get("error") ?? "", path: to.hash.split("?")[0] ?? "" };
+}
+
 test("callback state is single use", async () => {
   const s = await setup();
   const { back } = await s.authorize("sgn-dyn");
   expect((await s.land(back)).status).toBe(200);
-  const again = await s.land(back);
-  expect(again.status).toBe(400);
-  expect(await again.text()).toContain("expired or was already used");
+  // A failed sign-in returns the tab to the board's Connections with the reason; a spent state names no connection.
+  const again = await returned(await s.land(back));
+  expect(again).toMatchObject({ status: 303, connect: null, path: "#/connections" });
+  expect(again.why).toContain("expired or was already used");
   // A state redeemed on another sign-in's path is spent and refused.
   const other = await s.authorize("sgn-dyn");
-  const wrong = await fetch(`${s.http.url}/callback${other.back.search}`);
-  expect(wrong.status).toBe(400);
-  expect((await s.land(other.back)).status).toBe(400);
+  const wrong = await returned(await fetch(`${s.http.url}/callback${other.back.search}`, { redirect: "manual" }));
+  expect(wrong).toMatchObject({ status: 303, connect: "sgn-dyn" });
+  expect((await s.land(other.back)).status).toBe(303);
+  // A vendor's refusal comes back the same way, long reasons cut.
+  const refused = await s.authorize("sgn-dyn");
+  const denied = await returned(await s.land(new URL(`${refused.back.origin}${refused.back.pathname}?state=${refused.back.searchParams.get("state")}&error=access_denied`)));
+  expect(denied).toMatchObject({ status: 303, connect: "sgn-dyn" });
+  expect(denied.why).toContain("access_denied");
   // The paste way redeems the same single-use state from the address the owner pastes.
   const pasted = await s.authorize("sgn-dyn");
   // Pasted into another connection's dialog, it is refused and stays redeemable for its own.

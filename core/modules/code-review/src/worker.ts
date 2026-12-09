@@ -6,9 +6,9 @@ import { report, runDetail } from "./detail.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels } from "./tools.ts";
+import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
-import { onHeadChanged, onPostOutcome, onPullRequest } from "./subscriber.ts";
+import { onHeadChanged, onPostOutcome, onPullRequest, reviewFork } from "./subscriber.ts";
 
 const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie", "codex-native"] }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
@@ -46,6 +46,10 @@ const DECLARED = {
       description: "The catalog options a repo's file paths fit, which of them are ticked by default and why each other one cannot run: { paths: [the repo's file paths], mode? one_off (default, a whole-repo review) or continuous (pull requests) }.",
       input_schema: objectSchema({ paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" }, mode: { enum: ["one_off", "continuous"] } }, ["paths"]),
     },
+    code_review_repo_options: {
+      description: "The Check a repo form's read: { repo: owner/name, commit? (the full sha; the default branch's head when left out) }. Returns the commit to review (`sha`) and every catalog option with whether it fits the repo's files, whether a repository audit can run it and whether it is ticked by default, for code_review_audit.",
+      input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["repo"]),
+    },
     code_review_gate: {
       description: "Whether a pull request's head may merge, the verdict the merge rule and the aidenhq/review status read: { repo: owner/name, number, head: the head's sha }. Returns pass or wait with each reason and what unblocks it, the head's risk tier and how many important findings are open.",
       input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, head: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "the head's commit sha" } }, ["repo", "number", "head"]),
@@ -60,17 +64,17 @@ const DECLARED = {
     },
     code_review_configure: {
       description:
-        "Watch or unwatch repos, or tune one: { watch?: [{ repo: owner/name, preset?, repo_class?, drafts?, forks? }], unwatch?: [owner/name] }. A field left out keeps the repo's value (a repo not watched yet starts from the defaults). Each PR head gets a risk tier (skip, trivial, standard, sensitive) from the repo's rules; each tier runs its own combos when a PR opens or enters it (on_open) and on each push (on_push, up to push_rounds). Rules and by_tier are changed in the setting itself, not here. Refused whole when the result wouldn't validate. Watching or unwatching changes what gates a repo's merges, so only a request from the owner may: an agent's call is refused otherwise. A deeper look at one PR is code_review_run with the combos wanted, never a setting. Spend is bounded by the install-wide spend limits in Settings, not by code review.",
+        "Watch or unwatch repos, or tune one: { watch?: [{ repo: owner/name, preset?, repo_class?, drafts?, forks?, rules?, by_tier?, ignore?, max_nits? }], unwatch?: [owner/name] }. A field left out keeps the repo's value (a repo not watched yet starts from the defaults); by_tier merges per tier (a tier's given fields replace those, null drops the tier's own fields) and rules: null returns to the default rules. Each PR head gets a risk tier (skip, trivial, standard, sensitive) from the repo's rules; each tier runs its own combos when a PR opens or enters it (on_open) and on each push (on_push, up to push_rounds). Refused whole when the result wouldn't validate. Watching or unwatching changes what gates a repo's merges, so only a request from the owner may: an agent's call is refused otherwise. A deeper look at one PR is code_review_run with the combos wanted, never a setting. Spend is bounded by the install-wide spend limits in Settings, not by code review.",
       input_schema: objectSchema(
         {
-          watch: { type: "array", items: objectSchema({ repo: REPO, preset: { enum: ["light", "standard", "thorough"] }, repo_class: { enum: ["critical", "standard", "sandbox"] }, drafts: { type: "boolean" }, forks: { enum: ["manual", "auto"] } }, ["repo"]), description: "repos to watch or change" },
+          watch: { type: "array", items: objectSchema({ repo: REPO, preset: { enum: ["light", "standard", "thorough"] }, repo_class: { enum: ["critical", "standard", "sandbox"] }, drafts: { type: "boolean" }, forks: { enum: ["manual", "auto"] }, rules: { type: ["array", "null"], description: "the tier rules in order, [{ when?, tier }] with the last having no when; null: the default rules" }, by_tier: { type: "object", description: "per tier (trivial, standard, sensitive), { on_open?, on_push?, push_rounds? } over the preset's; null for a tier drops its own fields" }, ignore: { type: "array", items: { type: "string" }, description: "globs never reviewed" }, max_nits: { type: "integer" } }, ["repo"]), description: "repos to watch or change" },
           unwatch: { type: "array", items: { type: "string" }, description: "repos (owner/name) to stop watching" },
         },
       ),
     },
     code_review_audit: {
       description:
-        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits) }. Posts no review and gates no merge (a deepsec option on a repo not yet set up can open its setup pull request, a gated GitHub write). Returns each run's id; code_review_runs shows what each came to.",
+        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits), combo? ({ model, effort }: one model for every check that calls one, in place of each option's own; the owner's to choose, so an agent leaves it out) }. Posts no review and gates no merge (a deepsec option on a repo not yet set up can open its setup pull request, a gated GitHub write). Returns each run's id; code_review_runs shows what each came to.",
       input_schema: objectSchema(
         {
           repo: REPO,
@@ -78,6 +82,7 @@ const DECLARED = {
           lenses: { type: "array", items: { enum: ["correctness", "security", "maintainability", "performance", "ui"] } },
           options: { type: "array", minItems: 1, items: { type: "string" }, description: "catalog option ids" },
           paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" },
+          combo: objectSchema({ model: { type: "string", maxLength: 200 }, effort: { type: "string", maxLength: 20 } }, ["model", "effort"]),
         },
         ["repo", "commit"],
       ),
@@ -94,9 +99,13 @@ const DECLARED = {
       description: "A finished repo review's report (markdown, made by code from the stored findings): the verdict and each reviewer's findings, for the audit of { repo: owner/name, commit: the full sha code_review_audit was asked for }. Refused while any of its runs is still going.",
       input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" }, from: { type: "integer", minimum: 0, description: "the offset to read from: the report comes in pages of 6,000 characters, `next_from` names the next" } }, ["repo", "commit"]),
     },
+    code_review_review_fork: {
+      description: "The owner's page asks the required reviews of a fork PR waiting under forks: manual (what `aiden review` from a member does): { repo: owner/name, number }. Queues the head's mandatory opening reviews; returns how many.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", minimum: 1 } }, ["repo", "number"]),
+    },
     code_review_runs: {
-      description: "A repo's review runs, newest first ({ repo: owner/name, number? }): head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",
-      input_schema: objectSchema({ repo: { type: "string" }, number: { type: "integer" } }, ["repo"]),
+      description: "Review runs, newest first ({ repo?: owner/name (every repo when left out), number? (one PR; 0 the whole-repo reviews), days? (how far back), limit? (30, at most 500) }): the PR's author, state and title, head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",
+      input_schema: objectSchema({ repo: { type: "string" }, number: { type: "integer" }, days: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1 } }),
     },
   },
 };
@@ -109,6 +118,7 @@ export default defineModule({
       code_review_configure: configure,
       code_review_catalog: codeReviewCatalog,
       code_review_available: codeReviewAvailable,
+      code_review_repo_options: codeReviewRepoOptions,
       code_review_combos: codeReviewCombos,
       code_review_findings: codeReviewFindings,
       code_review_gate: codeReviewGate,
@@ -116,6 +126,7 @@ export default defineModule({
       code_review_dismiss: codeReviewDismiss,
       code_review_audit: audit,
       code_review_run: oneoff,
+      code_review_review_fork: reviewFork,
       code_review_runs: runsOf,
       code_review_run_detail: runDetail,
       code_review_report: report,

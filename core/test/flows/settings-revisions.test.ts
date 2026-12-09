@@ -180,6 +180,24 @@ test("a routine with no cron line resumes", async () => {
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "0 9 * * *", base: 0 }], "board")).toMatchObject({ code: "invalid" });
 });
 
+test("a routine's model is the owner's pick over its module's, and a reset returns to the module's", async () => {
+  const x = await open();
+  const agent = await x.agent("cos");
+  const [row] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\":\"brief\"}', '0 9 * * *', 'UTC', now() + interval '1 hour') returning id", [x.ws, agent]);
+  const model = { kind: "schedule" as const, schedule: row.id, field: "model" as const };
+  const stored = async () => (await x.q("select model from core.schedules where id = $1", [row.id]))[0]?.model;
+  const seed = (v: string) => x.core.store.tx((tx) => seedDefault(tx, x.ws, model, v));
+  expect(await seed("role:checker")).toBe("written");
+  expect(await stored()).toBe("role:checker");
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: model, value: "openai/gpt-5", base: 0 }], "board")).toMatchObject({ rev: { [`schedule:${row.id}:model`]: 1 } });
+  // A module reload keeps the owner's pick; Reset (null) returns to what the module declares.
+  expect(await seed("role:advisor")).toBe("kept");
+  expect(await stored()).toBe("openai/gpt-5");
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: model, value: null, base: 1 }], "board");
+  expect(await stored()).toBe("role:advisor");
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: model, value: "has spaces", base: 2 }], "board")).toMatchObject({ code: "invalid" });
+});
+
 test("an edited schedule keeps the loader's day rule", async () => {
   const x = await open();
   const agent = await x.agent("cos");

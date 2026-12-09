@@ -18,7 +18,7 @@ export type Report = {
   score: IntakeScore | AidenScore;
   // The shell's lines and outside reads by how each was answered (tape-shell.ts), the cases with a shell miss and with a
   // non-shell miss, and Codex's time per tool call.
-  codex: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled" };
+  codex: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; tail: { cases: number; calls: number; finds: number; schemas: number; cases_with_tail: number }; web_search: "disabled" };
 };
 
 const median = (xs: readonly number[]) => {
