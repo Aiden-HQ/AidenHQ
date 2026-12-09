@@ -11,6 +11,8 @@ const WEEK_DAYS = 7;
 
 // The page cursor that continues a page whose thread reads a rate limit cut short.
 const THREADS = "threads";
+// What a walk keeps in the scope's module state between pages, each under its walk's prefix.
+const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after"];
 
 const MESSAGE = {
   name: "message",
@@ -189,6 +191,12 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const { team, extra, owner, route } = await who(env);
   const type = strings(state.type)[0] ?? guessType(channel) ?? conversationType(await conversation(env, channel));
   const first = from.page === undefined;
+  // The live and history walks of a scope share its module state across passes (a pass reads the live walk first, then resumes a
+  // paused history walk), so each walk keeps its own keys: a live page must never overwrite what a paused history walk is waiting on.
+  // `type` is the scope's, not a walk's. A history walk paused before this split holds its keys unprefixed: it reads them once.
+  const walk = from.until === undefined ? "live" : "history";
+  const key = (k: string) => `${walk}.${k}`;
+  const held = (k: string) => strings(state[key(k)] ?? (walk === "history" ? state[k] : undefined));
   const now = env.now();
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
@@ -196,13 +204,13 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the
   // history continues, are in the scope's state.
   const resume = from.page === THREADS;
-  const r: Obj = resume ? { response_metadata: { next_cursor: strings(state.after)[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
+  const r: Obj = resume ? { response_metadata: { next_cursor: held("after")[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
 
   const items: Item[] = [];
-  const seen = new Set(first ? [] : strings(state.seen));
-  const threads = new Set(first ? [] : strings(state.threads));
-  let newest = first ? 0 : Number(strings(state.newest)[0] ?? 0);
-  const readFrom = first ? tsAt(now) : (strings(state.readFrom)[0] ?? tsAt(now));
+  const seen = new Set(first ? [] : held("seen"));
+  const threads = new Set(first ? [] : held("threads"));
+  let newest = first ? 0 : Number(held("newest")[0] ?? 0);
+  const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
   const add = (m: Obj) => {
     const w = messageWrite(team, channel, m, type);
     const ts = String(m.ts);
@@ -225,7 +233,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     }
   };
 
-  const named = new Set<string>(resume ? strings(state.pending) : []);
+  const named = new Set<string>(resume ? held("pending") : []);
   for (const m of objs(r.messages)) {
     add(m);
     if (Number(m.reply_count) > 0 && Number(m.latest_reply) > Number(oldest)) named.add(String(m.ts));
@@ -237,9 +245,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // anywhere else (bounded: the newest stored roots of the last month).
   if (first && week) for (const row of await env.read("roots", [team.team, channel, "30 days"])) if (typeof row.ts === "string") named.add(row.ts);
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], pending: [], after: [] };
+  const out: Record<string, Json> = { type: [type], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], [key("pending")]: [], [key("after")]: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
-  const progress = (): Record<string, Json> => (week ? { seen: [...seen], threads: [...threads] } : {});
+  const progress = (): Record<string, Json> => (week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {});
   const todo = [...named];
   for (let i = 0; i < todo.length; i++) {
     try {
@@ -247,7 +255,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     } catch (err) {
       if (!(err instanceof RateLimited)) throw err;
       // What was read is committed; the rest of the threads wait for the retry.
-      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), pending: todo.slice(i), after: [more ?? ""] } }, newest };
+      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i), [key("after")]: [more ?? ""] } }, newest };
     }
   }
 
@@ -261,7 +269,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: ["newest", "readFrom", "seen", "threads", "pending", "after"] }, newest, retryAfterMs: undefined };
+  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (walk === "history" ? [key(k), k] : [key(k)])) }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
