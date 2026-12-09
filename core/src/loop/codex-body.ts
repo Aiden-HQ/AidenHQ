@@ -10,7 +10,7 @@ import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
-import { codexTools, RunState, threadTools } from "./codex-tools.ts";
+import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { checkedNote, scheduled } from "./dispatch.ts";
 import { resultText } from "../tool-text/index.ts";
@@ -21,6 +21,9 @@ import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
 import type { StreamBus } from "./stream.ts";
+
+// An input that is a message on the task (not an assignment, an unblock or a part's result).
+const OwnerComment = z.object({ kind: z.literal("comment") });
 
 // An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
 // The attempt launches the box and waits on it durably, as `code_session` does; the box's tool calls act as this attempt
@@ -264,11 +267,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, tools: threadTools(codexTools(ctx.tools, false)), web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
-    // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
+    // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
+    // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
+    // promises nothing, whatever authority the wake carries.
     let suspended = false;
-    const ack = chat ? setTimeout(() => void ackIfOwed(a).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
+    const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && (i.sender.kind === "user" || (i.sender.kind === "connector" && i.sender.attestedOwner)));
+    const ack = chat ? setTimeout(() => void ackIfOwed(a, fromOwner).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;
       let nudged = 0;
@@ -464,14 +470,20 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+    // What the box would serve now, read when the launch happens: a connection's status can change while the attempt waits (a
+    // pause, a held launch), and the thread resumes only under the catalog the box's tools/list serves, never the snapshot
+    // the attempt began with.
+    const live = (await store.tx((tx) => readContext(tx, a))).tools;
+    const served = codexTools(live, false);
+    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
     for (let held = 0; ; held++) {
       launched = Launched.parse(
         await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () =>
-          agentProvider(ask.provider) ? d.runs.launch(a, { ...ask, provider: ask.provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
+          agentProvider(ask.provider) ? d.runs.launch(a, launchedAsk, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
         ),
       );
       if (!("kind" in launched) || launched.code !== "spend_held") break;
@@ -493,11 +505,15 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     return End.parse(await a.step(`${name}:collect`, () => d.runs.collect(a, id)));
   }
 
-  // Only while the run's box has not yet ended: a reply already on its way never gets an "On it" after it.
-  async function ackIfOwed(a: AttemptCtx) {
+  // Only while the run's box has not yet ended (a reply already on its way never gets an "On it" after it), and only when the run
+  // answers the owner's own message: one that woke it, or one its box has read since.
+  async function ackIfOwed(a: AttemptCtx, fromOwner: boolean) {
     const { rows } = await store.pool.query(
-      "select 1 from core.sandboxes where workspace_id = $1 and work_item = $2 and spec->>'mode' = 'agent' and state in ('launching', 'running')",
-      [a.ws, a.item],
+      `select 1 from core.sandboxes s where s.workspace_id = $1 and s.work_item = $2 and s.spec->>'mode' = 'agent' and s.state in ('launching', 'running')
+         and ($3 or exists (select 1 from core.comments c where c.workspace_id = s.workspace_id and (s.run_state->'read'->>'gen')::int = s.gen
+           and c.id::text in (select jsonb_array_elements_text(s.run_state->'read'->'ids'))
+           and c.kind = 'comment' and c.authority = 'owner' and c.author->>'kind' in ('user', 'connector')))`,
+      [a.ws, a.item, fromOwner],
     );
     if (rows.length) await a.notice("ack", ACK);
   }

@@ -63,7 +63,7 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
   // "now" is the kernel's (a start's live_since, a fetch's read time), so a replay at another time asks what its tape holds and
   // names its events as the recording did.
   const kernelNow = op === "start" ? Start.parse(input).now : op === "fetch" ? Fetch.parse(input).now : undefined;
-  const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), rates, warn: (m) => process.stderr.write(`${m}\n`) });
+  const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), appLogin: async () => z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}))?.login, rates, warn: (m) => process.stderr.write(`${m}\n`) });
   if (op === "decl") return { decl: source.decl, listen: false };
   if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);
   if (op === "start") {

@@ -179,7 +179,11 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   const retry = async () => (await x.call("POST", "/api/teammates/:ref/retry", { params: { ref: "probe:aide" } })).body;
   expect(await trial()).toEqual({ state: "running", found: [] });
   expect(await retry()).toEqual({ retried: 0 });
+  // The core runs each trial task too (spawned with the task): its own run ends first, so the run written here is the task's latest.
   const attempt = async (marker: string, state: string) => {
+    await until(`${marker}'s own run ends`, async () =>
+      (await x.q("select 1 from core.pending p join core.task_markers m on m.workspace_id = p.workspace_id and m.task_id = p.task_id where p.workspace_id = $1 and m.marker = $2 and (p.live_run is not null or p.revision > p.acked)", [x.ws, marker])).length === 0,
+    );
     await x.q(
       `insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key)
        select m.workspace_id, m.marker, t.assignee_agent_id, t.id, 0, 1, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2`,
