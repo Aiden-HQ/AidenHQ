@@ -311,7 +311,7 @@ test("a repair that took the base side of files the repo's CI makes again waits 
   expect((await rows(h, "select regen from mod_ship.adoptions where number = 63"))[0]).toEqual({ regen: false });
 });
 
-test("a fix task that ended re-rounds its PR: nothing pushed holds it and assigns its author, a new head resumes it, and a merge tells open fix tasks", async () => {
+test("a fix task that ended re-rounds its PR: nothing pushed holds it and assigns its author, a new head resumes it, and a merge closes open fix tasks", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
@@ -326,10 +326,32 @@ test("a fix task that ended re-rounds its PR: nothing pushed holds it and assign
   // A new head clears the stall; a fix asked there is told when the PR merges.
   await h.facts({ head: "h2", dirty: true });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 9 })))).toHaveLength(1);
-  await taskEvent(h, "task.created", "t10", [String((await rows(h, "select marker from mod_ship.fixes where head = 'h2'"))[0]?.marker)]);
+  const h2 = String((await rows(h, "select marker from mod_ship.fixes where head = 'h2'"))[0]?.marker);
+  await taskEvent(h, "task.created", "t10", [h2]);
+  // The merge ends the open fix in code (the kernel closes the task and stops its computer): no agent is woken to close it.
   const merged = await feed(h, event("codehost.pr_changed", { number: 9, change: "merged" }));
-  expect(merged).toEqual([expect.objectContaining({ kind: "comment", task: "t10", body: expect.stringContaining("was merged") })]);
+  expect(merged).toEqual([{ position: expect.any(String), kind: "close_marked", markers: [h2], body: expect.stringContaining("was merged") }]);
+  expect(merged).not.toContainEqual(expect.objectContaining({ kind: "comment" }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
+});
+
+test("a fix task's run that starts after its PR closed ends it: by Ship's own record with no read, or by the code host's word when the close was not heard", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:a', 'acme/api', 9, 'h1', 1, 't1'), ('ship:fix:b', 'acme/api', 9, 'h1', 1, 't2')");
+  // The PR is open: the run goes on.
+  expect(await taskEvent(h, "attempt.started", "t1")).toEqual([]);
+  // The PR merged and the feed never said so: the start reads the code host and ends every open fix on it.
+  await h.facts({ state: "merged" });
+  expect(await taskEvent(h, "attempt.started", "t1")).toEqual([expect.objectContaining({ kind: "close_marked", markers: ["ship:fix:a", "ship:fix:b"], body: expect.stringContaining("was merged") })]);
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
+  // A task still open on a PR Ship has closed ends on its next start, whatever the code host would say.
+  await h.facts({ state: "open" });
+  expect(await taskEvent(h, "attempt.started", "t2")).toEqual([expect.objectContaining({ kind: "close_marked", markers: ["ship:fix:b"] })]);
+  // A task that is no fix of Ship's is not Ship's to end.
+  expect(await taskEvent(h, "attempt.started", "t-other")).toEqual([]);
 });
 
 test("a fleet PR's hold comments on its own task, and a cap hold clears at a new head", async () => {
