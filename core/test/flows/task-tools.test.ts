@@ -381,6 +381,12 @@ test("a check-in run's own task takes one comment, its final message: task_comme
   expect(own).toContain("Done.");
   expect((await l.comments(other)).map((c) => c.body)).toContain("Another task.");
 
+  // A check-in routine's second schedule line is keyed `<key>#2`: it is the same routine, so the same one-comment rule.
+  const secondLine = await runTask("kit.rhea-check-in#2");
+  const second = await run(l, rhea, () => start(secondLine), ["task_comment", { body: "Own, on the routine's second line." }]);
+  expect(second.out[0]).toContain("check_in_own_task");
+  expect((await l.comments(secondLine)).map((c) => c.body)).not.toContain("Own, on the routine's second line.");
+
   // A run whose own task's schedule is another routine still comments on its own task.
   const draft = await runTask("release.release-notes-draft");
   const plain = await run(l, rhea, () => start(draft), ["task_comment", { body: "Own task, not a check-in." }]);
