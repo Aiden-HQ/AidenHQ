@@ -684,7 +684,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
   return out;
 }
 
-/** A head's verdict may have changed (an answer, a dismissal, a tool's ask): its status is written, and its PR reconciled. */
+/** A head's verdict may have changed (an answer, a dismissal, a tool's ask): its status is written, and its PR reconciled. A tool's `code-review.due` (no head) only wakes the work pass. */
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Emit)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = await loadConfig(ctx);

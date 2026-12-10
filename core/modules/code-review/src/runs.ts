@@ -265,7 +265,7 @@ const CONFIRM = "60 minutes";
 export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
   const rows = (await ctx.db.query(
-    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries > 0 as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
      where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${CONFIRM}')
      order by r.ended_at limit 50`,
   )).rows;
@@ -293,7 +293,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       if (got instanceof Error) {
         console.warn(`code-review: the posts on ${key} could not be read, tried again in 5 minutes: ${got.message.slice(0, 200)}`);
         await ctx.db.tx(async (tx) => {
-          await tx.query(`update runs set post_claimed_at = now() - interval '${CONFIRM}' + interval '5 minutes' where id = $1`, [run.id]);
+          // Claimed again (by this pass) with its bound five minutes off, so an unclaimed re-send waits too.
+          await tx.query(`update runs set post_position = coalesce(post_position, $2), post_claimed_at = now() - interval '${CONFIRM}' + interval '5 minutes' where id = $1`, [run.id, position]);
           await markDue(tx, run, new Date(Date.now() + 5 * 60_000));
         });
         continue;

@@ -118,11 +118,14 @@ events:
     - code_review.head_changed
     - code-review.due
 subscribes:
+  # A head's verdict may have changed, and a tool asked for the work pass (src/runs.ts askPass): both are the module's tools'
+  # own events, so they come from its `code_review` connection; the handler wakes the pass.
   code_review:
     handler: on_head_changed
     filter:
       kind:
         - code_review.head_changed
+        - code-review.due
   # The kernel's word on a call this module filed (a review post's ref is `run@send`): recorded, and the run's PR marked due
   # (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
   code-review:

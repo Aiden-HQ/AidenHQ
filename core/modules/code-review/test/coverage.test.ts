@@ -210,7 +210,8 @@ test("an answered finding goes to the next review as answered, and a rediscovery
   const sha = (await specOf(h, push?.id)).previous;
   const file = (await h.core.store.pool.query("select bytes from core.staged_files where key = $1", [checkInputKey(String(sha))])).rows[0]?.bytes;
   const sent = JSON.parse(Buffer.isBuffer(file) ? file.toString("utf8") : String(file)) as { findings: { id: string; answered?: string; gating?: boolean }[] };
-  expect(sent.findings).toEqual([expect.objectContaining({ id: "aaaaaaaaaaaaaaaa", answered: "by design" }), expect.objectContaining({ id: "bbbbbbbbbbbbbbbb", gating: true })]);
+  // Gating findings come first (a check input is bounded), answered ones last.
+  expect(sent.findings).toEqual([expect.objectContaining({ id: "bbbbbbbbbbbbbbbb", gating: true }), expect.objectContaining({ id: "aaaaaaaaaaaaaaaa", answered: "by design" })]);
   // The push review rediscovers the open one: until its own post lands, the posted evidence keeps it gating.
   await finishCheck(h, String(push?.id), { findings: [f("bbbbbbbbbbbbbbbb")] });
   expect((await gate(h, B)).reasons.map((r) => r.code)).toContain("findings");

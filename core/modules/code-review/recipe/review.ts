@@ -523,16 +523,16 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     const [p] = place([f], ws, reviewedSet, own, out_);
     if (open) { if (p && real(p)) restated.add(same_as!); } else if (!p || !done!.anchor || p.anchor !== done!.anchor) fresh.push(f);
   }
-  /** A candidate's id is its alt where it collides with another candidate of this run, or with an earlier finding it does not restate. */
-  const settle = (list: Placed[]) => {
-    const count = new Map<string, number>();
-    for (const f of list) count.set(f.id, (count.get(f.id) ?? 0) + 1);
-    return list.map((f) => (count.get(f.id)! > 1 || (known.has(f.id) && !restates(f, f.id)) ? { ...f, id: f.alt } : f));
-  };
   // With no `same_as`, a candidate restates an open finding only as the same problem: its title-based id (`alt`) is that
   // finding's id, or it has that finding's id and title. A different problem on the same line is reported, under its `alt`.
   const norm = (t: string) => t.toLowerCase().replace(/\W+/g, " ").trim();
   const sameAs = (f: Placed) => (restates(f, f.alt) ? f.alt : restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title) ? f.id : undefined);
+  /** A candidate's id is its alt where it collides with another candidate of this run, or with an earlier finding it does not restate. */
+  const settle = (list: Placed[]) => {
+    const count = new Map<string, number>();
+    for (const f of list) count.set(f.id, (count.get(f.id) ?? 0) + 1);
+    return list.map((f) => (count.get(f.id)! > 1 || (known.has(f.id) && sameAs(f) !== f.id) ? { ...f, id: f.alt } : f));
+  };
   let candidates = dedupe(place(fresh, ws, reviewedSet, own, out_));
   for (const f of candidates) { const id = sameAs(f); if (id && real(f)) restated.add(id); }
   candidates = settle(candidates.filter((f) => !sameAs(f)));
