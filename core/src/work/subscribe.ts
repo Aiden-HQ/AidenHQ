@@ -468,6 +468,18 @@ export function moduleSelects(e: Logged, filter: Selector, module: string): { co
   return matches(filter, selected(e, connection)) ? { connection, source, settings } : undefined;
 }
 
+/**
+ * Delivery's ownership gate, applied to the events `moduleSelects()` takes: a `code.pushed` receipt reaches only the module
+ * whose own subscriber filed the task it names. A taskless push, an unknown task or another module's task reaches none.
+ * Every other event is unaffected.
+ */
+export async function moduleOwnsEvent(tx: Tx, ws: WorkspaceId, module: string, e: Logged): Promise<boolean> {
+  if (e.source !== "core" || e.kind !== "code.pushed") return true;
+  if (!e.taskId) return false;
+  const { rowCount } = await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${filedByModule("$3")}`, [ws, e.taskId, module]);
+  return (rowCount ?? 0) > 0;
+}
+
 // Each subscription turns new log events into owed input on its standing task (agents) or into its handler's effects
 // (modules), keyed by position so each is owed once, and advances its checkpoint in the same transaction.
 // `route` is the router's pass, run first on every kick so subscribers read what it has just routed.
@@ -670,6 +682,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (copy && routes.get(e.position) !== "released") continue;
       const selectedEvent = moduleSelects(e, s.filter, s.module);
       if (!selectedEvent) continue;
+      if (!(await moduleOwnsEvent(tx, ws, s.module, e))) continue;
       const { connection, source, settings } = selectedEvent;
       if (source !== undefined) {
         const a = access.get(source) ?? (await moduleAccess(tx, ws, s.module, source, ports));

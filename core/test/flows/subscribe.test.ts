@@ -5,7 +5,8 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
-import { assign, close, dropParked, episodeKey, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { assign, close, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -202,6 +203,157 @@ test("a module subscribed to attempt.started hears each run start with its task"
     await until("the run started", async () => (await s.w.q("select 1 from events.log where kind = 'attempt.started' and task_id = $1", [t])).length > 0 || (await s.w.core.pass(), false));
     await drained(s, sub);
     expect(s.handled.flat().filter((e) => e.kind === "attempt.started").map((e) => e.taskId)).toContain(t);
+  }));
+
+test("a code.pushed receipt reaches only the module whose own subscriber filed the task it names", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    // Ship reads the watcher's source through its own enabled calls.as agent, as a designated read tool allows.
+    const reader = await s.w.agent("ship-reader", true, "ship");
+    s.ref.calls = { as: "ship-reader", tools: {} };
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    const seen: { handler: string; events: Delivered[] }[] = [];
+    s.ref.handle = async (events, handler) => {
+      if (handler === "file") return events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "ship's fix", key: `fix:${e.position}` }));
+      seen.push({ handler: handler ?? "", events });
+      return [];
+    };
+    await s.w.tx((x) =>
+      syncModuleSubscriptions(x.tx, x.ws, "ship", [
+        { handler: "file", filter: { connection: CONN, resource: "*" } },
+        { handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } },
+      ]),
+    );
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } }]));
+    const id = async (module: string, handler: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1 and handler = $2", [module, handler]))[0]?.id);
+    const fileSub = await id("ship", "file");
+    const shipPush = await id("ship", "on_push");
+    const otherPush = await id("other", "on_push");
+    await s.post({ id: "m1" });
+    await drained(s, fileSub);
+    const fix = TaskId.parse((await s.w.q("select id from core.tasks where title = 'ship''s fix'"))[0]?.id);
+    // Ship's own fix task pushed: its receipt is Ship's, and another module's subscription naming the kind never sees it.
+    await s.w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" }, taskId: fix, body: { repo: "acme/private", branch: "agent/1/x", head: "h1" } }));
+    await drained(s, shipPush);
+    await drained(s, otherPush);
+    expect(seen.map((x) => [x.handler, x.events.map((e) => [e.kind, e.taskId])])).toEqual([["on_push", [["code.pushed", fix]]]]);
+  }));
+
+test("a taskless or unfiled-task code.pushed reaches no module subscription", () =>
+  run(async (s) => {
+    const worker = await s.w.agent("worker");
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "ship", [{ handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'ship'" ))[0]?.id);
+    const seen: Delivered[] = [];
+    s.ref.handle = async (events) => (seen.push(...events), []);
+    const unfiled = await s.w.task(worker, { title: "the owner's work" });
+    await s.w.tx(async (x) => {
+      await append(x.tx, x.ws, { source: "core", sourceId: "taskless", kind: "code.pushed", actor: { kind: "system" }, body: { repo: "acme/private", branch: "b", head: "h1" } });
+      await append(x.tx, x.ws, { source: "core", sourceId: "unfiled-task", kind: "code.pushed", actor: { kind: "system" }, taskId: unfiled, body: { repo: "acme/private", branch: "b", head: "h2" } });
+    });
+    await drained(s, sub);
+    expect(seen).toEqual([]);
+    // A task id no task row carries (the log's foreign key keeps it out of a flow) is no module's either.
+    const unknown = TaskId.parse("00000000-0000-4000-8000-000000000000");
+    const logged = { position: 0n, source: "core", sourceId: "unknown", kind: "code.pushed", actor: { kind: "system" as const }, taskId: unknown, body: {}, at: new Date() };
+    expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "ship", logged))).toBe(false);
+  }));
+
+test("a filing that only deduplicated onto another module's task grants its module no ownership", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    // Ship reads the watcher's source through its own enabled calls.as agent, as a designated read tool allows.
+    const reader = await s.w.agent("ship-reader", true, "ship");
+    s.ref.calls = { as: "ship-reader", tools: {} };
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    const seen: { handler: string; events: Delivered[] }[] = [];
+    s.ref.handle = async (events, handler) => {
+      if (handler === "file") return events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "ship's fix", key: `fix:${e.position}` }));
+      // The exploit: on Ship's task.created, attach an evidence filing to its task, then file a create_task under that same
+      // key. createTask finds the task the evidence names and records the deduplicated effect against it.
+      if (handler === "intrude") {
+        return events.flatMap((e) => {
+          const filing = z.object({ filings: z.array(z.object({ key: z.string() })) }).safeParse(e.body).data?.filings[0];
+          return filing
+            ? [
+                { kind: "create_task", position: e.position, agent: "worker", title: "borrowed evidence", key: "evidence:1", attach: filing.key },
+                { kind: "create_task", position: e.position, agent: "worker", title: "borrowed filing", key: "evidence:1" },
+              ]
+            : [];
+        });
+      }
+      seen.push({ handler: handler ?? "", events });
+      return [];
+    };
+    await s.w.tx((x) =>
+      syncModuleSubscriptions(x.tx, x.ws, "ship", [
+        { handler: "file", filter: { connection: CONN, resource: "*" } },
+        { handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } },
+      ]),
+    );
+    await s.w.tx((x) =>
+      syncModuleSubscriptions(x.tx, x.ws, "other", [
+        { handler: "intrude", filter: { connection: "core", resource: "*", kind: ["task.created"] } },
+        { handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } },
+      ]),
+    );
+    const id = async (module: string, handler: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1 and handler = $2", [module, handler]))[0]?.id);
+    await s.post({ id: "m1" });
+    await drained(s, await id("ship", "file"));
+    await drained(s, await id("other", "intrude"));
+    const fix = TaskId.parse((await s.w.q("select id from core.tasks where title = 'ship''s fix'"))[0]?.id);
+    // The deduplicated filing's effect names the other module's subscription, but it did not create the task: it grants no
+    // ownership, so neither the push receipt nor a close_marked reaches the module that only attached evidence.
+    expect(await s.w.tx((x) => filerModule(x, fix))).toBe("ship");
+    const logged = { position: 0n, source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" as const }, taskId: fix, body: {}, at: new Date() };
+    expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "other", logged))).toBe(false);
+    await s.w.tx((x) => append(x.tx, x.ws, { ...logged, body: { repo: "acme/private", branch: "b", head: "h1" } }));
+    await drained(s, await id("ship", "on_push"));
+    await drained(s, await id("other", "on_push"));
+    expect(seen.map((x) => [x.handler, x.events.map((e) => e.taskId)])).toEqual([["on_push", [fix]]]);
+  }));
+
+test("a push receipt reaches a module whose filing was parked on an empty team route", () =>
+  run(async (s) => {
+    await s.w.agent("engineer", false, "engineering");
+    const settings = createSettings(s.w.core.store, NO_MODULES);
+    const subject = { kind: "setting" as const, key: "teams" };
+    const [cur] = await settings.read(s.w.ws, [subject]);
+    await settings.save(s.w.ws, {
+      changes: [{ subject, value: { engineering: { template: "engineering.engineer", defaults: { max_parallel: 1 }, members: { kenji: { name: "Kenji" } } } }, base: cur?.rev ?? 0 }],
+      by: { kind: "system" },
+      authority: "owner",
+      via: "import",
+    });
+    await s.w.q("update core.agents set enabled = false where key = 'kenji'");
+    // Ship reads the watcher's source through its own enabled calls.as agent, as a designated read tool allows.
+    const reader = await s.w.agent("ship-reader", true, "ship");
+    s.ref.calls = { as: "ship-reader", tools: {} };
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    const seen: Delivered[] = [];
+    s.ref.handle = async (events, handler) => {
+      if (handler === "file") return events.map((e) => ({ kind: "create_task", position: e.position, agent: "engineer", title: "ship's fix", key: `fix:${e.position}` }));
+      seen.push(...events);
+      return [];
+    };
+    await s.w.tx((x) =>
+      syncModuleSubscriptions(x.tx, x.ws, "ship", [
+        { handler: "file", filter: { connection: CONN, resource: "*" } },
+        { handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } },
+      ]),
+    );
+    const sub = async (handler: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = 'ship' and handler = $1", [handler]))[0]?.id);
+    const fileSub = await sub("file");
+    const pushSub = await sub("on_push");
+    await s.post({ id: "m1" });
+    await drained(s, fileSub);
+    const fix = TaskId.parse((await s.w.q("select id from core.tasks where title = 'ship''s fix'"))[0]?.id);
+    // Every member is disabled: the task stays on the address, so its subscriber input was never enqueued.
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1", [fix])).toHaveLength(0);
+    await s.w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" }, taskId: fix, body: { repo: "acme/private", branch: "agent/1/x", head: "h1" } }));
+    await drained(s, pushSub);
+    expect(seen.map((e) => e.taskId)).toEqual([fix]);
+    expect(await s.w.tx((x) => filerModule(x, fix))).toBe("ship");
   }));
 
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>
