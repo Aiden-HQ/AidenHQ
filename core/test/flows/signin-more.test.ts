@@ -300,6 +300,8 @@ test("a loopback_only dynamic sign-in registers the loopback redirect on an http
   const s = await setup({ board: "https://127.0.0.1" });
   const { start, back } = await s.authorize("sgn-loop");
   expect(start.searchParams.get("redirect_uri")).toBe("http://localhost:3121/loop/callback");
+  // The vendor is told only the loopback redirect, never the board's https callback.
+  expect(s.v.stats.registered).toMatchObject([{ redirect_uris: ["http://localhost:3121/loop/callback"] }]);
   expect((await s.land(back)).status).toBe(200);
   expect(await s.status("sgn-loop")).toEqual({ status: "connected", problem: null });
 });
