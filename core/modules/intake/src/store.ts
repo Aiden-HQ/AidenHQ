@@ -126,7 +126,7 @@ async function directory(host: HostApi["host"], connections: string[]): Promise<
 }
 
 /** Why a teammate can't take an item from a connection now, or undefined when it can: one directory read per call. */
-export async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
+async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
   const team = await directory(host, connections);
   return (agent, connection) => {
     const m = team.find((x) => x.key === agent);

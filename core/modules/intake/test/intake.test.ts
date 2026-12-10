@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 // Intake on the real module host and Postgres: the subscriber handlers as phase 4's dispatcher calls them (rows written
 // once, effects bound to positions), and the agent's and owner's tools on mod_intake.
 import { expect, test } from "bun:test";
@@ -33,7 +32,11 @@ async function batch(x: HostWorld, events: unknown[], handler = "batch"): Promis
   return Array.isArray(r.value) ? r.value : [];
 }
 type Ref = { ws: string; agent: string; task: string; attempt: string; fence: number; authority: "owner" | "external" };
-const tool = async (x: HostWorld, name: string, args: unknown, ref?: Ref) => {
+// Intake's judgment run: items and outcomes are read and recorded only inside one, by the attempt that read them.
+const RUN_TASK = randomUUID();
+const run = (o: Partial<Ref> = {}): Ref => ({ ws: h?.ws ?? "", agent: randomUUID(), task: RUN_TASK, attempt: "run-1", fence: 1, authority: "external", ...o });
+const tool = async (x: HostWorld, name: string, args: unknown, given?: Ref) => {
+  const ref = given ?? (name === "intake_items" || name === "intake_decide" ? run() : undefined);
   const r = await x.host.workers.invoke("intake", `tool:intake.${name}`, args, 20_000, { bound: { connection: "intake", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
   return "ok" in r ? { ok: r.value } : { error: r.why };
 };
@@ -49,13 +52,15 @@ async function coreTask(x: HostWorld, o: { markers: string[]; key?: string; evid
   return { id, number: Number(r?.number) };
 }
 const ops = async (x: HostWorld, id: string) => (await sql(x, "select filings from intake.items where id = $1", [id]))[0]?.filings;
+/** An item the dispatcher claimed and the default run read: its outcome is that run's to record. */
 const seedItem = (x: HostWorld, id: string, ev: Record<string, unknown>, conv = "gmail:t1") =>
-  sql(x, "insert into intake.items (id, conv, ev, at) values ($1, $2, $3, $4)", [id, conv, JSON.stringify(ev), T0]);
+  sql(x, "insert into intake.items (id, conv, ev, at, claim, claim_until, next_at, reader, reader_fence) values ($1, $2, $3, $4, 'w', now() + interval '1 hour', now() + interval '1 hour', 'run-1', 1)", [id, conv, JSON.stringify(ev), T0]);
+/** As the dispatcher does: every unclaimed queued item claimed for an ask of the agent. */
+const claimQueued = (x: HostWorld) => sql(x, "update intake.items set claim = 'w', claim_until = now() + interval '1 hour', next_at = now() + interval '1 hour' where state = 'queued' and claim is null");
 
 test("a batch settles in code: rows written once, effects bound to positions and the same on a re-run", async () => {
   h = await fresh();
   const t2 = await coreTask(h, { markers: ["source:gmail:t2"], key: "intake:conv:t2", evidence: { conv: "gmail:t2", author: "eve@acme.com" } });
-  await sql(h, "insert into intake.day0 (connection, first) values ('google_workspace', now())");
   const events = [
     mail("m1"),
     mail("m2", { thread: "t2", author: "eve@acme.com", url: "https://mail.test/t2" }),
@@ -74,34 +79,32 @@ test("a batch settles in code: rows written once, effects bound to positions and
     { object: "google_workspace:owner@example.com:m3", action: "drop" },
     { object: "slack:C1:1765000000.000100", action: "judge" },
   ]);
-  const judge = { kind: "enqueue", agent: "inbox-agent", routine: "intake.intake-work", body: expect.objectContaining({ kind: "intake.judgment" }) };
+  // What waits for judgment and what is owed are the dispatcher's: each item's event only wakes it.
+  const due = { kind: "emit", event: "intake.due", body: {} };
   expect(first).toEqual([
-    { position: m1, ...judge },
+    { position: m1, ...due },
     // The note names who wrote and where, never the words, and lands only while the task is open.
     { position: m2, kind: "comment", task: t2.id, body: "In a conversation with an open task. Dana wrote: https://mail.test/t2.", open_only: true },
-    { position: m2, ...judge },
-    // The label's task is code's to file: owed, and the dispatcher asked for.
-    { position: lab, kind: "emit", event: "intake.due", body: {} },
-    { position: sl, kind: "enqueue", agent: "inbox-agent", routine: "intake.intake-work", body: expect.objectContaining({ kind: "intake.day0", connection: "slack" }) },
-    { position: sl, ...judge },
+    { position: m2, ...due },
+    { position: lab, ...due },
+    { position: sl, ...due },
   ]);
+  // Each item to judge is due now, unclaimed.
+  expect(await sql(h, "select id from intake.items where state = 'queued' and next_at <= now() and claim is null order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
   expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { conv: "gmail:t9", account: "owner@example.com" } })]);
   // The same item delivered again at a later position is not settled again.
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
 
-test("a held line is marked held and passed over by day 0; its released copy is triaged once", async () => {
+test("a held line is marked held and acted on by nothing; its released copy is triaged once", async () => {
   h = await fresh();
-  await sql(h, "insert into intake.day0 (connection, first) values ('slack', now())");
   const line = { resource: "C5", id: "C5:1765000003.000100", author: "U4", author_name: "Rae", text: "cc Engineer the deploy broke" };
   expect(await batch(h, [{ ...logged("slack", "message", line), route: "pending" }])).toEqual([]);
   expect(await sql(h, "select object, action from intake.processed")).toEqual([{ object: "slack:C5:1765000003.000100", action: "held" }]);
-  // Day 0 takes the same message from the live history: it is left to the summons.
-  expect((await tool(h, "intake_day0", { connection: "slack", found: 1, items: [{ ...line, at: T0, open: "ask" }] })).ok).toMatchObject({ queued: 0 });
   // Released without a task: the hand-back takes the held mark's place, once.
   const copy = { ...logged("slack", "message", line), source: "release:slack", released: true };
-  expect(await batch(h, [copy])).toEqual([expect.objectContaining({ kind: "enqueue", body: expect.objectContaining({ kind: "intake.judgment" }) })]);
+  expect(await batch(h, [copy])).toEqual([expect.objectContaining({ kind: "emit", event: "intake.due" })]);
   expect(await sql(h, "select action from intake.processed")).toEqual([{ action: "judge" }]);
   expect(await batch(h, [{ ...copy, position: String(pos++) }])).toEqual([]);
 }, 60_000);
@@ -154,17 +157,17 @@ test("an agent outcome naming a teammate the team does not have leaves the item 
   expect(await sql(h, "select state from intake.items where id = 'slack:c2'")).toEqual([{ state: "queued" }]);
 }, 60_000);
 
-test("two tasks' runs never read the same item; a retry on the same task takes its claims over", async () => {
+test("only the attempt that read an item records its outcome; a later attempt of the run takes it over", async () => {
   h = await fresh();
   await seedItem(h, "slack:c1", { connection: "slack", resource: "C1", id: "C1:1", kind: "message", author: "U1", at: T0 }, "slack:C1:1");
-  const run = (attempt: string): Ref => ({ ws: h?.ws ?? "", agent: randomUUID(), task: randomUUID(), attempt, fence: 1, authority: "external" });
-  const a = run("run-a");
-  expect((await tool(h, "intake_items", {}, a)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
-  expect((await tool(h, "intake_items", {}, run("run-b"))).ok).toMatchObject({ items: [], done: true });
-  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:c1", outcome: "nothing" }] }, run("run-b"))).ok).toMatchObject({ decided: 0, already: ["slack:c1"] });
-  expect((await tool(h, "intake_items", {}, a)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
-  // The task's retry after run-a ended takes its claims over at once.
-  expect((await tool(h, "intake_items", {}, { ...a, attempt: "run-a-retry", fence: 2 })).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
+  // An item nobody has asked about yet (unclaimed) is read by no run.
+  await sql(h, "insert into intake.items (id, conv, ev, at) values ('slack:c9', 'slack:C1:9', $1, $2)", [JSON.stringify({ connection: "slack", resource: "C1", id: "C1:9", kind: "message", author: "U1", at: T0 }), T0]);
+  expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })], done: true });
+  // A later attempt reads it again, and from then on only it records the outcome.
+  const retry = run({ attempt: "run-2", fence: 2 });
+  expect((await tool(h, "intake_items", {}, retry)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:c1", outcome: "nothing" }] })).ok).toMatchObject({ decided: 0, already: ["slack:c1"] });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:c1", outcome: "nothing" }] }, retry)).ok).toMatchObject({ decided: 1 });
 }, 60_000);
 
 test("a later top-level ask in the same Slack DM is offered its open task, and noting on it is filed by code", async () => {
@@ -175,6 +178,7 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   const later = dm("1796305163.000200");
   const other = dm("1796305164.000300", { author: "U_LEE", author_name: "Lee" });
   await batch(h, [later, other]);
+  await claimQueued(h);
   const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
   const open = new Map(read.items.map((i) => [String(i.item), i.open_task]));
   expect(open).toEqual(new Map([
@@ -184,14 +188,11 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   // The agent's same-ask call: its words go on that task, filed by code once the core shows the task open.
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:D12:1796305163.000200", outcome: "note", task: t31.number, text: "Dana asked again." }, { item: "slack:D12:1796305164.000300", outcome: "nothing" }] })).ok).toMatchObject({ decided: 2 });
   expect(await ops(h, "slack:D12:1796305163.000200")).toEqual([{ op: "note", task: t31.id, body: "Dana asked again." }]);
-  // A day-zero channel item may arrive without a thread; it is still its own conversation, not the channel's open task.
-  await coreTask(h, { markers: ["source:slack:C12:1796229000.000100", "chat:slack:C12"], key: "intake:item:b", evidence: { author: "U_DANA" } });
-  await seedItem(h, "slack:C12:1796305166.000500", { connection: "slack", resource: "C12", id: "C12:1796305166.000500", kind: "message", author: "U_DANA", at: T0, data: { day0: "ask" } }, "slack:C12:1796305166.000500");
   // A reaction carries no thread and no sender; it is not a chat message and must not pick up a message task.
+  await coreTask(h, { markers: ["source:slack:C12:1796229000.000100", "chat:slack:C12"], key: "intake:item:b", evidence: { author: "U_DANA" } });
   const reaction = "slack:C12:1796000001.000100:reaction_added:1701000000";
   await seedItem(h, reaction, { connection: "slack", resource: "C12", id: "C12:1796000001.000100:reaction_added:1701000000", kind: "reaction_added", author: "U_OWNER", at: T0 }, "slack:pin:C12:1796000001.000100");
   const rest = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
-  expect(rest.items.find((i) => i.item === "slack:C12:1796305166.000500")?.open_task).toBeUndefined();
   expect(rest.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
 }, 60_000);
 
@@ -213,6 +214,7 @@ test("a route rule does not file a duplicate when the later DM message already h
   const later = dm("1796305163.000200");
   const elsewhere = dm("1796305170.000400", { resource: "D13", id: "D13:1796305170.000400" });
   await batch(h, [later, elsewhere]);
+  await claimQueued(h);
   expect(await sql(h, "select object, action from intake.processed where object like '%1796305%' order by object")).toEqual([
     { object: "slack:D12:1796305163.000200", action: "judge" },
     { object: "slack:D13:1796305170.000400", action: "route" },
@@ -224,30 +226,17 @@ test("a route rule does not file a duplicate when the later DM message already h
 
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {
   h = await fresh();
-  await sql(h, "insert into intake.day0 (connection, first) values ('google_workspace', now())");
   const owners = { kind: "connector", connection: "google_workspace", externalId: "owner@example.com", attestedOwner: true };
   await batch(h, [mail("m21", { thread: "t21" }), logged("google_workspace", "message", { resource: "owner@example.com", id: "owner@example.com:m22", thread: "t22", author: "owner@example.com", text: "note to self: renew the lease" }, { actor: owners })]);
   expect(await sql(h, "select id, owner from intake.items order by id")).toEqual([
     { id: "google_workspace:owner@example.com:m21", owner: false },
     { id: "google_workspace:owner@example.com:m22", owner: true },
   ]);
-  const run = (authority: "owner" | "external"): Ref => ({ ws: h?.ws ?? "", agent: randomUUID(), task: randomUUID(), attempt: "a", fence: 1, authority });
-  const own = run("owner");
+  await claimQueued(h);
+  const own = run({ authority: "owner" });
   expect((await tool(h, "intake_items", {}, own)).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m22" })] });
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:m21", outcome: "nothing" }] }, own)).ok).toMatchObject({ decided: 0, already: ["google_workspace:owner@example.com:m21"] });
-  expect((await tool(h, "intake_items", {}, run("external"))).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m21" })] });
-}, 60_000);
-
-test("day 0 is asked for again while it is not taken, at most hourly", async () => {
-  h = await fresh();
-  const asks = (out: Effect[]) => out.filter((e) => e.kind === "enqueue" && (e.body as { kind?: string }).kind === "intake.day0").length;
-  expect(asks(await batch(h, [mail("m31", { thread: "t31" })]))).toBe(1);
-  expect(asks(await batch(h, [mail("m32", { thread: "t32" })]))).toBe(0);
-  // The first ask was refused (the routine was paused): an hour on, the next event asks again.
-  await sql(h, "update intake.day0 set asked = now() - interval '2 hours'");
-  expect(asks(await batch(h, [mail("m33", { thread: "t33" })]))).toBe(1);
-  await sql(h, "update intake.day0 set asked = now() - interval '2 hours', done = now()");
-  expect(asks(await batch(h, [mail("m34", { thread: "t34" })]))).toBe(0);
+  expect((await tool(h, "intake_items", {}, run({ attempt: "run-x" }))).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m21" })] });
 }, 60_000);
 
 test("a note on a conversation whose task already closed is refused: the item stays for a new decision", async () => {
@@ -338,12 +327,8 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).error).toBeDefined();
   expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.not.arrayContaining([expect.objectContaining({ origin: "learned" })]), deciding: expect.any(Number), oldest_items: expect.any(Array), sources: expect.any(Object) });
-  // The migration removes every learned rule and the learning rows, and keeps the owner's rules.
-  await sql(h, "insert into intake.decisions (item, key, outcome) values ('slack:x', 'slack|resource|C1', 'nothing'); insert into intake.proposals (key, state) values ('slack|resource|C1', 'proposed')");
-  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('learned', '{\"connection\":\"slack\",\"resource\":[\"C1\"]}', 'drop', 'slack|resource|C1', 'learned:slack|resource|C1'), ('learned', '{\"connection\":\"slack\",\"author\":[\"U1\"]}', 'drop', 'slack|author|U1', 'learned:slack|author|U1'), ('owner', '{\"connection\":\"slack\",\"author\":[\"U2\"]}', 'drop', 'slack|author|U2', 'page:slack|author|U2')");
-  await sql(h, `begin; set local search_path to mod_intake; ${readFileSync(new URL("../migrations/0004_no_learning.sql", import.meta.url), "utf8")} commit;`);
-  expect(await sql(h, "select origin, key from intake.rules")).toEqual([{ origin: "owner", key: "slack|author|U2" }]);
-  expect(await sql(h, "select (select count(*)::int from intake.decisions) d, (select count(*)::int from intake.proposals) p")).toEqual([{ d: 0, p: 0 }]);
+  // The learning tables are gone, with Intake's own conversation tables and Day 0's: the core holds what they held.
+  expect(await sql(h, "select to_regclass('mod_intake.' || t) as gone from unnest(array['decisions', 'proposals', 'markers', 'tasks', 'routed', 'day0']) t")).toEqual(Array(6).fill({ gone: null }));
 }, 60_000);
 
 test("the ignore list is the owner's: the page, or a run with the owner's authority; any other attempt is refused", async () => {
@@ -361,23 +346,10 @@ test("the ignore list is the owner's: the page, or a run with the owner's author
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
 }, 60_000);
 
-test("day 0 settles the newest items once and refuses a second take", async () => {
-  h = await fresh();
-  const item = (n: number) => ({ resource: "C1", id: `C1:17650000${String(n).padStart(2, "0")}.000100`, text: `ask ${n}`, at: new Date(Date.parse(T0) - n * 60_000).toISOString(), open: "ask", author: "U2" });
-  expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(1)] })).toEqual({ error: expect.stringContaining("no day 0 waiting for slack") });
-  await sql(h, "insert into intake.day0 (connection, first) values ('slack', $1)", [T0]);
-  // A message from after the source's first live event is the subscriber's, routed first: day 0 leaves it.
-  const live = { ...item(9), id: "C1:1765009999.000100", at: "2026-12-06T11:00:00.000Z" };
-  expect(await tool(h, "intake_day0", { connection: "slack", found: 3, items: [item(1), item(2), live] })).toEqual({ ok: { queued: 2, set_aside: 0, more: 0 } });
-  expect(await sql(h, "select 1 from intake.items where id like '%1765009999%'")).toEqual([]);
-  expect((await sql(h, "select count(*)::int as n from intake.items where state = 'queued'"))[0]).toEqual({ n: 2 });
-  expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(3)] })).toEqual({ error: expect.stringContaining("already taken") });
-}, 60_000);
-
 test("an alert is keyed by the item's conversation: one an hour, held back unless the ask changed, and files no task", async () => {
   h = await fresh();
   const ev = (id: string) => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", thread: "1700.1", author: "U1", at: T0 });
-  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-1", fence: 1, authority: "external" };
   const alert = (item: string, over: Record<string, unknown> = {}) => tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down, Dana needs a call", ...over }] }, run);
   for (const n of ["a", "b", "c", "d"]) await seedItem(h, `slack:${n}`, ev(n), "slack:C1:1700.1");
   // An alert gives its text.
@@ -401,12 +373,11 @@ test("an alert is keyed by the item's conversation: one an hour, held back unles
   await seedItem(h, "slack:mine", { ...ev("mine"), data: { from_owner: true }, at: "2026-12-06T10:40:00Z" }, "slack:C1:1700.1");
   expect((await alert("slack:c")).ok).toMatchObject({ decided: 1 });
   expect(await sql(h, "select outcome from intake.items where id = 'slack:c'")).toEqual([{ outcome: "nothing" }]);
-  expect(await sql(h, "select count(*)::int as n from intake.markers")).toEqual([{ n: 0 }]);
 }, 60_000);
 
 test("an alert on an item with a long id is sent, not refused for its key's length", async () => {
   h = await fresh();
-  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-1", fence: 1, authority: "external" };
   const item = `microsoft_365:owner@example.com:${"A".repeat(240)}`;
   await seedItem(h, item, { connection: "microsoft_365", resource: "owner@example.com", id: item, kind: "message", author: "x@example.com", at: T0 }, `microsoft_365:${"A".repeat(240)}`);
   const r = await tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down" }] }, run);
@@ -416,7 +387,7 @@ test("an alert on an item with a long id is sent, not refused for its key's leng
 
 test("a repeat alert from an unthreaded chat counts over the chat, though each message is its own conversation", async () => {
   h = await fresh();
-  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-1", fence: 1, authority: "external" };
   const ev = (id: string) => ({ connection: "slack", resource: "D9", id: `D9:${id}`, kind: "message", author: "U1", at: T0 });
   for (const n of ["x", "y"]) await seedItem(h, `slack:${n}`, ev(n), `slack:D9:${n}`);
   await sql(h, "insert into intake.alerts (conv, item, at) values ('chat:slack:D9', 'slack:first', now() - interval '5 minutes')");

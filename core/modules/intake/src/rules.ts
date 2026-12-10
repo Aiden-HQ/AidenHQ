@@ -97,8 +97,6 @@ const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
 const reactedTs = (ev: Ev) => slackTs(ev.id);
 /** The thread marker of the message a Slack reaction is on. */
 export const pinnedThread = (ev: Ev) => safe(`slack:${ev.resource}:${reactedTs(ev)}`);
-/** A reaction names the owner who reacted, not the message's sender: it teaches nothing about anyone. */
-export const isPin = (ev: Ev) => ev.kind.startsWith("reaction_");
 
 /**
  * The conversation an item belongs to, as task markers name it: `gmail:<thread>`, `slack:<channel>:<thread or ts>`,
