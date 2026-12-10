@@ -3,7 +3,7 @@ import { inspected, renderReclaim, reclaimDocker, stoppedFor, type ReclaimDeps }
 import type { Result } from "../../src/updater/index.ts";
 
 type Box = { id: string; running?: boolean; finishedAt?: string; labels?: Record<string, string>; goneAfterFirstRead?: boolean };
-type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tags?: string[]; rmErr?: string };
+type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tagged?: string; tags?: string[]; rmErr?: string };
 const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
@@ -40,7 +40,7 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
       if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).flatMap((i) => (i.tags ?? ["<none>:<none>"]).map((t) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: t.split(":")[0], Tag: t.split(":")[1] }))).join("\n"), err: "" };
       if (argv.includes("inspect")) {
         const img = o.images?.find((x) => x.id === argv.at(-1));
-        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100) }), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
+        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
       }
       if (argv.includes("rm")) {
         const bad = o.images?.find((x) => x.rmErr && (argv.includes(x.id) || (x.tags ?? []).some((t) => argv.includes(t))));
@@ -144,6 +144,8 @@ test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and r
       { id: "img-previous", digest: "sha256:previous" },
       { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
       { id: "img-unused", digest: "sha256:unused" },
+      // Built months ago, pulled by the launcher a minute ago for an app it is about to start: in use by nothing yet, and kept.
+      { id: "img-pulled", digest: "sha256:pulled", created: ago(24 * 90), tagged: ago(0.02) },
     ],
   });
   const out = await w.run();
