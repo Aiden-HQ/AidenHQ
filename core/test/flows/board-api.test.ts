@@ -40,9 +40,10 @@ function summaryWorld(o: { fail?: boolean; leaky?: boolean } = {}): { calls: str
     turn: async (r) => {
       calls.push(JSON.stringify(r.input));
       if (o.fail) throw new Error("the model is down");
-      const why = o.leaky ? "Approve the change in core/src/board/contract.ts for commit f9b55c2b5461 (sha256:9f2c)." : "You must decide whether an agent may remove a message from your account.";
+      const approved = JSON.stringify(r.input).includes("State: approved");
+      const why = o.leaky ? "Approve the change in core/src/board/contract.ts for commit f9b55c2b5461 (sha256:9f2c)." : approved ? "You approved the removal of a message from your account." : "You must decide whether an agent may remove a message from your account.";
       return {
-        value: { kind: "final", text: JSON.stringify({ why, what: "It removes one message that the agent selected.", needed: "The message is taking space and the agent needs it gone." }), output: [] },
+        value: { kind: "final", text: JSON.stringify({ why, what: "It removes one message that the agent selected.", needed: approved ? "The message was no longer needed." : "The message is taking space and the agent needs it gone." }), output: [] },
         receipt: { model: "cheap/model", tokens: { input: 5, cached: 0, output: 5 }, costUsd: 0.00001 },
       };
     },
@@ -704,6 +705,8 @@ test("a failed summary call leaves the card working with neutral words", async (
   const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
   expect(r.status).toBe(200);
   expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
+  const again = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
+  expect(again.body).toMatchObject({ summary: { why: "An agent asks for your approval." } });
   expect(m.calls).toHaveLength(1);
 });
 
@@ -714,6 +717,23 @@ test("a summary answer with internal detail is rejected for neutral words", asyn
   const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
   expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
   expect(m.calls).toHaveLength(1);
+});
+
+test("a decision change writes a new summary, and a later view reuses it", async () => {
+  const m = summaryWorld();
+  const { x, task, decision } = await cardWorld({ summary: m.summary });
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const Summary = z.object({ summary: z.object({ why: z.string(), what: z.string(), needed: z.string() }) });
+  const pending = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
+  expect(m.calls).toHaveLength(1);
+  await x.q("update core.decisions set state = 'approved' where id = $1", [decision.id]);
+  const decided = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
+  expect(decided).not.toEqual(pending);
+  expect(m.calls).toHaveLength(2);
+  expect(m.calls[1]).toContain("State: approved");
+  const again = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
+  expect(again).toEqual(decided);
+  expect(m.calls).toHaveLength(2);
 });
 
 test("a write the reviewer rejected is explained as refused, with its reason", async () => {

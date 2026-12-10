@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
-import { ApprovalSummary, DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
-import { summaryFor, type SummaryDeps } from "./summary.ts";
+import { DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
+import { cachedSummary, summaryFor, summaryState, type SummaryDeps } from "./summary.ts";
 import { identifier, iso } from "./common.ts";
 
 const Row = z.object({
@@ -104,6 +104,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), summary: z.unknown(), origin_task: z.string().nullable() }).parse(rows[0]);
   const row = rowOf(r);
   const who = decider(r);
+  const kind = r.d_state === "pending" ? "pending-owner" : (who ?? "none");
   const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
   const note = z.object({ reason: z.string().optional() }).safeParse(opened.rows[0]?.body);
   const asked = r.origin_task ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.origin_task]) : undefined;
@@ -122,12 +123,11 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const args = JSON.stringify(r.args, null, 2) ?? "null";
   const rendered = r.rendered === null ? null : (JSON.stringify(r.rendered, null, 2) ?? "null");
   const cut = (t: string) => (full ? t : t.slice(0, PREVIEW));
-  const cached = ApprovalSummary.safeParse(r.summary);
   return {
     id,
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
-    summary: cached.success ? cached.data : null,
-    decider: { kind: r.d_state === "pending" ? "pending-owner" : (who ?? "none"), words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
+    summary: cachedSummary(r.summary, summaryState(kind, r.d_state)),
+    decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
     path,
     review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,
     ownerReason: r.d_reason,
