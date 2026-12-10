@@ -132,7 +132,7 @@ export type Emit = { position: string; kind: "emit"; event: string; body: Record
 export async function wake(ctx: HostApi, position: string | undefined): Promise<Emit[]> {
   if (!position) return [];
   const owed = await ctx.db.query(
-    `select exists (select 1 from due where ready_at <= now()) or exists (select 1 from inbox where ready_at <= now()) or exists (select 1 from stops)
+    `select exists (select 1 from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now()) or exists (select 1 from inbox where ready_at <= now()) or exists (select 1 from stops)
        or exists (select 1 from finished) or exists (select 1 from runs where check_id is null and status = 'queued')
        or exists (select 1 from runs where status = 'done' and posted = 'pending' and receipt is not null and post_position is null) as owed`,
   );
