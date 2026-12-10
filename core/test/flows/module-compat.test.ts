@@ -77,6 +77,9 @@ test("a refused local module, and one the waiting release would refuse, are the 
   await owner("update core.modules set state = 'refused', why = $2 where workspace_id = $1 and name = 'library'", [stale]);
   await refusals();
   expect((await tasks()).filter((t) => t.marker.endsWith("refused:library")).map((t) => t.status)).toEqual(["done", "open"]);
+  // A range that names the new major at a later minor still misses it: the fix keeps the running major's terms.
+  await waiting([{ name: "later", tier: "local", core: "^2.0.0 || ^3.1.0" }]);
+  expect((await tasks()).find((t) => t.marker.endsWith("next-api:later") && t.status === "open")?.body).toContain("set `core: ^2.0.0 || ^3.0.0`");
   // A release within the running major never refuses a module that loads now.
   await waiting([{ name: "minor", tier: "local", core: "^2.1.0" }], { release: "core-2026.12.12", api: "2.0.0" });
   expect((await tasks()).filter((t) => t.marker.includes("next-api:") && t.status === "open")).toEqual([]);

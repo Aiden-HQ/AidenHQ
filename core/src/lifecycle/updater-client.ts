@@ -321,7 +321,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      return d.client.check().then((s) => consider(s, true, current(refusedUpdate, s))).catch(defer).catch(told);
+      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, current(refusedUpdate, s)))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever

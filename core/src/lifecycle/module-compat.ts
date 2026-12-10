@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { clip, coreCovers } from "@aidenhq/core-sdk";
+import { clip, coreCovers, MODULE_API } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -83,16 +83,17 @@ export async function checkNextRelease(d: { ws: WorkspaceId; run: IncidentPort; 
   for (const m of next ? d.added : []) {
     // Only a new major refuses a module that loads now (a release never lowers the module API within one). A third-party
     // module's publisher ships its own fix; the owner hears it if it is refused after the update.
-    if (!next || m.tier !== "local" || coreCovers(m.core, next.api) || !m.core.split(" || ").every((t) => majorOf(t) < majorOf(next.api))) continue;
-    const major = majorOf(next.api);
+    const major = majorOf(next?.api ?? "0");
+    if (!next || m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api)) continue;
+    // The terms for the running kernel's majors stay (it loads only a range covering its own API), and the new major's base joins them.
+    const range = [...m.core.split(" || ").filter((t) => majorOf(t) < major), `^${major}.0.0`].join(" || ");
     wanted.set(`next-api:${m.name}`, {
       key: hash(`${next.release} ${m.core}`),
       cause: `next-api:${m.name}`,
       title: `The local module ${m.name} will be refused after the update to ${next.release}`,
       body: [
         `${next.release} is waiting to install here (in the night window, or on Update now). It provides module API ${next.api}, and the local module ${m.name} declares \`core: ${m.core}\`, so the loader would refuse it after the update.`,
-        // The running kernel loads only a range that covers its own API too, so the fix it can pin now names both.
-        `Once the module works with module API ${major} (that release's notes say what changed), set \`core: ${m.core} || ^${major}.0.0\` in modules/${m.name}/manifest.yaml with a reviewed change (\`aidenhq apply\` from a computer). ${PINS} For the library, whose header the kernel writes, nothing can be pinned before the update: right after it, make any \`library_change\`, which rewrites the header for the new kernel.`,
+        `Once the module works with module API ${major} (that release's notes say what changed), set \`core: ${range}\` in modules/${m.name}/manifest.yaml with a reviewed change (\`aidenhq apply\` from a computer). ${PINS} For the library, whose header the kernel writes, nothing can be pinned before the update: right after it, make any \`library_change\`, which rewrites the header for the new kernel.`,
         "The update installs either way; a module left unfixed stops loading until it is fixed.",
       ].join("\n\n"),
     });
