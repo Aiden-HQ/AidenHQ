@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { inspected, renderReclaim, reclaimDocker, stoppedFor, type ReclaimDeps } from "../../src/updater/index.ts";
 import type { Result } from "../../src/updater/index.ts";
 
@@ -8,7 +11,7 @@ const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
-function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean; keep?: string[] | null; images?: Image[] } = {}) {
+function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean; keep?: string[] | null; images?: Image[]; preparing?: { dir: string; lock: string } } = {}) {
   const calls: string[][] = [];
   const seen = new Set<string>();
   const fail = (what: string) => (o.fail ?? []).includes(what);
@@ -57,7 +60,7 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
   };
   // The release manifests' digests, as wire.ts reads them; `null` is a manifest that could not be read.
   const keep = o.keep === null ? undefined : (o.keep ?? ["sha256:current"]);
-  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}), ...(keep ? { keep } : {}) };
+  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}), ...(keep ? { keep } : {}), ...(o.preparing ? { preparing: o.preparing } : {}) };
   return { calls, run: () => reclaimDocker(deps), order: () => calls.map((c) => c.join(" ")) };
 }
 
@@ -225,4 +228,37 @@ test("images go by id; one a container uses or one tagged twice stays quietly, a
   expect(out.problems.join(" ")).toContain("storage driver failed");
   expect(out.problems.join(" ")).not.toContain("conflict");
   expect(out.last_success).toBeNull();
+});
+
+test("an image a launch pulled and no container names yet is kept until its marker goes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-preparing-"));
+  const dir = join(root, "preparing");
+  const lock = join(root, "preparing.lock");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "a1.prep"), "");
+  const images: Image[] = [{ id: "img-unused", digest: "sha256:unused" }];
+  const held = world([], { tight: true, images, preparing: { dir, lock } });
+  const out = await held.run();
+  expect(held.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
+  expect(out.removed_images).toBe(0);
+  expect(out.problems).toEqual([]);
+
+  // The launch's containers exist and its marker is gone: the same sweep takes the image.
+  rmSync(join(dir, "a1.prep"));
+  const free = world([], { tight: true, images, preparing: { dir, lock } });
+  const done = await free.run();
+  expect(free.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-unused"]);
+  expect(done.removed_images).toBe(1);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("preparation markers that cannot be read keep the images rather than risk one a launch needs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-preparing-bad-"));
+  // A file where the marker folder belongs: the read fails, and an unknown preparation is not a missing one.
+  writeFileSync(join(root, "preparing"), "");
+  const w = world([], { tight: true, images: [{ id: "img-unused", digest: "sha256:unused" }], preparing: { dir: join(root, "preparing"), lock: join(root, "preparing.lock") } });
+  const out = await w.run();
+  expect(w.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
+  expect(out.problems).toEqual([]);
+  rmSync(root, { recursive: true, force: true });
 });

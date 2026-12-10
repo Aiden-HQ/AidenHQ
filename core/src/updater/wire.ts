@@ -17,7 +17,7 @@ import type { Secrets } from "./grafana-token.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
 import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
-import { releaseDigests } from "./images.ts";
+import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
@@ -388,7 +388,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         } catch (e) {
           console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
         }
-        const out = await reclaimDocker({ run: exec, now: Date.now, ...(tight ? { tight: true } : {}), ...(keep ? { keep } : {}) });
+        const out = await reclaimDocker({ run: exec, now: Date.now, preparing: launcherPreparing(paths.data), ...(tight ? { tight: true } : {}), ...(keep ? { keep } : {}) });
         const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
         writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
       }).catch((e: unknown) => {

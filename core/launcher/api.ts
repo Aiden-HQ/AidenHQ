@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
+import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
@@ -442,14 +443,20 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
-    await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
-    if (job.cancelled) return;
-    const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
-    if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
-    if (job.cancelled) return;
-    const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
-    rmSync(join(next, "base.tar"), { force: true });
-    if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    const done = await beginPreparing(cfg.state);
+    if (!done) throw new Error("an image sweep is running, so the base image was not pulled: it will be staged again");
+    try {
+      await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
+      if (job.cancelled) return;
+      const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
+      if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+      if (job.cancelled) return;
+      const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
+      rmSync(join(next, "base.tar"), { force: true });
+      if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    } finally {
+      done();
+    }
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
@@ -593,6 +600,8 @@ export function controlServer(cfg: Config, runtime: string) {
       claim?.release();
       cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
+      // The generation's containers exist now, so the sweep may take its images once it no longer needs them.
+      if (app && "done" in app) app.done();
     }
     for (const b of kept) await rmBox(b.name);
     const now = latest(await boxes(id));
@@ -697,24 +706,31 @@ export function controlServer(cfg: Config, runtime: string) {
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
-    const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
-    for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
-      await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
-      const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
-      const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
-      const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
-      if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
-      blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
-      // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
-      const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
-      volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+    const done = await beginPreparing(cfg.state);
+    if (!done) throw new Problem(503, "busy", "an image sweep is running: start the app again");
+    try {
+      const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
+      for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
+        await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
+        const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
+        const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
+        const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
+        if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
+        blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
+        // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
+        const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
+        volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+      }
+      const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+      if (spec.stateful) await ensureVolume(id, appVolume(id));
+      for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
+        for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
+      writeSecrets(id, gen, spec.secrets);
+      return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes, done };
+    } catch (e) {
+      done();
+      throw e;
     }
-    const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
-    if (spec.stateful) await ensureVolume(id, appVolume(id));
-    for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
-      for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
-    writeSecrets(id, gen, spec.secrets);
-    return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes };
   }
 
   // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for

@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { errText } from "../kinds/index.ts";
 import type { Result } from "./host.ts";
-import { pruneUnusedImages } from "./images.ts";
+import { pruneUnusedImages, type Preparing } from "./images.ts";
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
@@ -143,6 +143,8 @@ export type ReclaimDeps = {
   /** The digests the current and previous release manifests name: kept as `aidenhq.keep` images are. Absent or empty when they
    * could not be read, and then no image is removed. */
   keep?: string[];
+  /** The launcher's in-flight preparations: no image is removed while one exists (it has no container yet). */
+  preparing?: Preparing;
 };
 
 export type ReclaimOutcome = ReclaimState & { problems: string[] };
@@ -229,7 +231,7 @@ export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
   try {
     // A manifest that could not be read is not permission to remove the rollback images: keep every image and say so.
     if (!d.keep?.length) throw new Error("the release images could not be read, so every image was kept");
-    const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: d.tight ? 0 : IMAGE_MIN_AGE_MS, now: d.now() });
+    const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: d.tight ? 0 : IMAGE_MIN_AGE_MS, now: d.now(), ...(d.preparing ? { preparing: d.preparing } : {}) });
     if (out.listing) throw new Error((out.listing.err || out.listing.out).trim().slice(0, 300) || `docker image ls exited ${out.listing.code}`);
     images = out.removed;
     for (const p of out.problems) fail("pruning the images", new Error(p));

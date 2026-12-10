@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { pruneUnusedImages, releaseDigests } from "./images.ts";
+import { launcherPreparing, pruneUnusedImages, releaseDigests } from "./images.ts";
 import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
@@ -977,7 +977,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
     // launcher's warmed images); other unused images go, then the build cache over its cap.
     async prune(keep) {
-      const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)));
+      const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)), { preparing: launcherPreparing(paths.data) });
       if (out.listing) throw failure("listing images", out.listing);
       await capBuildCache();
       if (out.problems.length) throw new Error(out.problems.join("; "));
