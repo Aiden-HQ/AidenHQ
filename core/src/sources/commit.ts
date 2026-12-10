@@ -379,8 +379,9 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
   // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
   if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
-  // A history walk's snapshot is older than a row the live feed wrote, so it never replaces it; a delete still lands.
-  if (o.history && o.baseline && !deleting && cur.x_baseline === false) return { up: "same", row };
+  // A history walk's snapshot replaces a row the live feed wrote only when its own edit is at least as new (a replay
+  // repairing an update the live feed missed); otherwise it is older and never replaces it. A delete still lands.
+  if (o.history && o.baseline && !deleting && cur.x_baseline === false && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();

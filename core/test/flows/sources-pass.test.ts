@@ -1123,6 +1123,32 @@ test("source_replay announces a row a vendor lists beyond the replay's end", () 
     expect(await s.events()).toEqual(["acct/message:c1/late"]);
   }), 30_000);
 
+test("source_replay repairs a live row whose update the live feed missed", () =>
+  run({ historyDays: 7, overlapMs: 0, pageSize: 3 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const live = new Date((await s.scope()).live_since).getTime();
+    const sent = new Date(live - 6 * MIN).toISOString();
+    // The live feed's row, from before the update it missed; only the replay will list the newer edit.
+    await s.w.q(
+      "insert into src_test.message (workspace_id, channel_id, ts, text, sent_at, edited_at, deleted, baseline) values ($1, 'c1', 'm1', 'before', $2, $2, false, false)",
+      [s.w.ws, sent],
+    );
+    const edited = new Date(live - 5 * MIN).toISOString();
+    v.add("c1", "m1", live - 5 * MIN, "after");
+    v.items.at(-1)!.item = { at: edited, table: "message", row: { channel_id: "c1", ts: "m1", text: "after", sent_at: sent, edited_at: edited, deleted: false } };
+
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", new Date(live - DAY).toISOString())).toMatchObject({ from: expect.any(String) });
+    await s.api.due();
+    await until("the replay walk ends", async () => {
+      const sc = await s.scope();
+      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
+    });
+    const [row] = await s.w.q("select text, baseline from src_test.message where ts = 'm1'");
+    expect(row).toEqual({ text: "after", baseline: false });
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
 test("source_replay refuses superseded while a pass holds the scope", () =>
   run({}, async (s) => {
     await s.connect();

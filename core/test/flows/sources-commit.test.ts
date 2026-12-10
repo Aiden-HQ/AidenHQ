@@ -101,6 +101,21 @@ test("a history update to a baseline row is visible but not news", () =>
     expect(after.baseline).toBe(true);
   }));
 
+// A replay repairs a live row whose update the live feed missed: its own newer edit lands in place, with no news.
+test("a history replay repairs a live row with a newer edit", () =>
+  run({ history: true }, async (s) => {
+    const row = (text: string, edited: string) => ({ at: edited, table: "message", row: { channel_id: "c1", ts: "1", text, sent_at: at(1000), edited_at: edited, deleted: false } });
+    await s.commit([row("first", at(1000))]);
+    const [before] = await s.q("select text, baseline, seq, ingested_at from src_test.message where ts = '1'");
+    expect(before).toMatchObject({ text: "first", baseline: false });
+    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-HOUR), to: at(5000) })]);
+    await s.commit([row("repaired", at(2000))], { walk: "history" });
+    const [after] = await s.q("select text, baseline, seq, ingested_at from src_test.message where ts = '1'");
+    expect(after).toEqual({ text: "repaired", baseline: false, seq: before.seq, ingested_at: before.ingested_at });
+    // The repair is history: the original live item's one event stands and the replay adds none.
+    expect(await s.events()).toHaveLength(1);
+  }));
+
 // A history replay is older than anything the live feed wrote, so it never overwrites a live row.
 test("a history replay leaves a newer live row alone", () =>
   run({}, async (s) => {
