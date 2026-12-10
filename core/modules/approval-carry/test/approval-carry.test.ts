@@ -356,6 +356,29 @@ test("approval_carry_dismiss refuses in observe and while the check passes, and 
   await expect(x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H })).rejects.toThrow(/observe/);
 });
 
+test("a dismissal asked for while the checker App is gone is kept, not retried, and applied once the App is back", async () => {
+  const x = await open("enforce", A);
+  await x.compare({ [`${A}>${H}`]: { status: "diverged", merge_base: M }, [`main>${H}`]: { status: "ahead", merge_base: B1 } });
+  await x.pr({ head: H });
+  await push(x, H);
+  await x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H });
+  const [asked] = await events(x, "approval_carry.dismiss_requested");
+  // The App is removed: the dismissal event finishes instead of stalling, and the ask is kept.
+  await x.db.owner.pool.query(`insert into mod_github.answers (k, v) values ('pr:7', '"app_required"') on conflict (k) do update set v = excluded.v`);
+  expect(await x.deliver("on_own", "approval_carry.dismiss_requested", asked)).toEqual([]);
+  expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([{ repo: REPO }]);
+  expect(await rows(x, `select repo, number, head from "mod_approval_carry".pending_dismissals`)).toEqual([{ repo: REPO, number: 7, head: H }]);
+  // The App is back: the hourly settings pass applies the kept dismissal and asks the reviewer again.
+  await x.pr({ head: H });
+  await x.openPrs([{ number: 7, head: H }]);
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  const applied = await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 1, head: H }) }));
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya"] } }));
+  expect(await rows(x, `select repo from "mod_approval_carry".pending_dismissals`)).toEqual([]);
+  expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([]);
+});
+
 test("a repo the checker App is not installed on is recorded once, not retried on every event, and resumes when the App is installed", async () => {
   const x = await open("observe", A);
   await x.openPrs("app_required");

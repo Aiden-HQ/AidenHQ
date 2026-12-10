@@ -61,7 +61,10 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
     try {
       const prs = await openPrs(ctx, repo);
       for (const p of prs) out.push(...(await evaluate(ctx, repo, p.number, position)));
-      if (await waitingForApp(ctx.db.query, repo)) out.push(...(await groupsAgain(ctx, repo, position)));
+      if (await waitingForApp(ctx.db.query, repo)) {
+        out.push(...(await groupsAgain(ctx, repo, position)));
+        out.push(...(await dismissPending(ctx, repo, position)));
+      }
       await haveApp(ctx.db.query, repo);
     } catch (err) {
       // The checker App missing is a set-up state: said once on the page, looked at again in an hour, never retried per event.
@@ -111,11 +114,8 @@ export const onCore = (input: unknown, ctx: HostApi) =>
 const Dismiss = z.object({ repo: z.string(), number: z.number(), head: z.string(), review_ids: z.array(z.number()) });
 const Reeval = z.object({ repo: z.string(), number: z.number() });
 
-/** The dismissal a person or Ship asked for, made again from the stored verdict: only approvals the current failing verdict at that head still lists. */
-async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
-  const d = Dismiss.safeParse(e.body.data);
-  if (!d.success) return [];
-  const { repo, number, head } = d.data;
+/** The dismissal made from live facts: only approvals the current failing verdict at that head still lists. */
+async function dismissNow(ctx: HostApi, repo: string, number: number, head: string, requested: number[], position: string): Promise<CallEffect[]> {
   const set = repoSetting((await readSetting(ctx)).value, repo);
   if (set?.enabled !== true || set.mode !== "enforce") return [];
   // The failure must still be the PR's current verdict: bound to its live head, reviews, target and settings.
@@ -126,10 +126,37 @@ async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
   const v = (await ctx.db.query("select conclusion, uncovered from verdicts where repo = $1 and number = $2 and binding = $3 and mode = 'enforce'", [repo, number, binding])).rows[0];
   if (v?.conclusion !== "failure") return [];
   const uncovered = new Set(z.array(z.coerce.number()).parse(v.uncovered));
-  const ids = d.data.review_ids.filter((id) => uncovered.has(id));
+  const ids = requested.filter((id) => uncovered.has(id));
   if (!ids.length) return [];
   const reviewers = [...new Set((await ctx.db.query("select reviewer from baseline where review_id = any($1)", [ids])).rows.map((r) => text(r.reviewer)))];
-  return [...ids.map((id) => call(e.position, "checker_dismiss_review", { repo, number, review_id: id, head, message: DISMISS_MESSAGE })), call(e.position, "checker_request_reviewers", { repo, number, reviewers })];
+  return [...ids.map((id) => call(position, "checker_dismiss_review", { repo, number, review_id: id, head, message: DISMISS_MESSAGE })), call(position, "checker_request_reviewers", { repo, number, reviewers })];
+}
+
+/** The dismissal a person or Ship asked for is never dropped: with the App gone the event finishes and the ask waits in `pending_dismissals` for the settings pass. */
+async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
+  const d = Dismiss.safeParse(e.body.data);
+  if (!d.success) return [];
+  const { repo, number, head, review_ids } = d.data;
+  try {
+    return await dismissNow(ctx, repo, number, head, review_ids, e.position);
+  } catch (err) {
+    if (!(err instanceof AppRequired) || !err.repo) throw err;
+    await needApp(ctx.db.query, err.repo);
+    await ctx.db.query(
+      "insert into pending_dismissals (repo, number, head, review_ids) values ($1, $2, $3, $4) on conflict (repo, number, head) do update set review_ids = excluded.review_ids, at = now()",
+      [err.repo, number, head, review_ids],
+    );
+    return [];
+  }
+}
+
+/** Dismissals kept while the checker App was gone, applied now it works; a refusal leaves every row for the next look. */
+async function dismissPending(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
+  const waiting = (await ctx.db.query("select number, head, review_ids from pending_dismissals where repo = $1 order by at", [repo])).rows;
+  const out: CallEffect[] = [];
+  for (const r of waiting) out.push(...(await dismissNow(ctx, repo, Number(r.number), text(r.head), z.array(z.coerce.number()).parse(r.review_ids), position)));
+  if (waiting.length) await ctx.db.query("delete from pending_dismissals where repo = $1 and head = any($2::text[])", [repo, waiting.map((r) => text(r.head))]);
+  return out;
 }
 
 export const onOwn = (input: unknown, ctx: HostApi) =>
@@ -140,7 +167,7 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
       return r.success ? pausing(ctx, () => evaluate(ctx, r.data.repo.toLowerCase(), r.data.number, e.position)) : [];
     }
     return [];
-  }, false); // a dismissal an owner asked for is never dropped: with the App gone it fails loudly and is delivered again
+  }, false); // each path pauses itself: a dismissal is kept until the App is back, a re-evaluation waits
 
 // One transaction per event: the verdict, the due row and the effects it owes commit together. A judging that fails rolls all
 // of that back; the PR is then backed off on its own and the event records only the ask for the next pass, so one failing PR
