@@ -62,7 +62,8 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
     classify: o.classify ?? ((_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text)),
   };
   const logs: string[] = [];
-  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", log: (m: string) => void logs.push(m) };
+  // A probe that is rate limited is asked again by the gateway until its deadline, which a test shortens.
+  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", idleMs: 400, log: (m: string) => void logs.push(m) };
   return { db, ws, or, deps, logs };
 }
 
@@ -124,7 +125,7 @@ test("a probe refused once is asked again: a transient routing 404 that clears i
 test("a stream that fails before any output is a refusal, one that fails after output is not", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [on("vendor/early"), on("vendor/late")]);
-  expect(report.problems).toEqual([{ model: "vendor/early", route: "responses", status: 200, error: "stream refused" }]);
+  expect(report.problems).toEqual([{ model: "vendor/early", route: "responses", status: 400, error: "stream refused" }]);
 });
 
 test("a code-review target is probed on its engine's route: a Messages-only refusal is named and the same model's Responses call stays quiet", async () => {
@@ -157,13 +158,13 @@ test("a Chat Completions engine is probed on its own route with an OpenAI-comple
 test("an empty Messages block before a stream failure is not output", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_EARLY, provider: "openrouter", engine: "claude-code", route: "messages" }]);
-  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, route: "messages", status: 200, error: "stream refused" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, route: "messages", status: 400, error: "stream refused" }]);
 });
 
 test("a Messages stream refusal carrying the Anthropic error type is named", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_REFUSED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
-  expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, route: "messages", status: 200, error: "stream refused: messages not supported" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, route: "messages", status: 400, error: "stream refused: messages not supported" }]);
   // A refusal is probed once more.
   expect(w.or.requests.map((r) => r.path)).toEqual(["/messages", "/messages"]);
   // The vendor ran nothing, so neither probe's reservation is spend.

@@ -263,6 +263,7 @@ export function createModels(o: ModelsOptions): Models {
     limit.start();
     // Whether the vendor may have run (and billed) the call: it named a generation, or sent output.
     let named = false;
+    let retryHeader: string | null = null;
     try {
       let res: Response;
       try {
@@ -275,6 +276,7 @@ export function createModels(o: ModelsOptions): Models {
         }
         throw e;
       }
+      retryHeader = res.headers.get("retry-after");
       const header = res.headers.get("x-generation-id") ?? "";
       const gen = GENERATION.test(header) ? header : undefined;
       if (gen) {
@@ -335,11 +337,12 @@ export function createModels(o: ModelsOptions): Models {
         // a generation id was already named. Any other failure keeps its hold for the true-up.
         const c = p.classify(200, e.data);
         const refused = !e.produced && refusedInBand(e.data);
-        const kind = e.produced ? (c.kind === "transient" ? "ambiguous" : c.kind) : judged(c.kind, refused ? 400 : 200, named);
-        if (refused || (!e.produced && !named && kind === "transient")) await x.release(rec(kind));
+        const ran = e.produced || e.started || named;
+        const kind = refused ? c.kind : ran && c.kind === "transient" ? "ambiguous" : c.kind;
+        if (refused || (!ran && kind === "transient")) await x.release(rec(kind));
         else await x.note?.(rec(kind));
         if (kind === "model_unavailable") memory.set(scope, r.model, c.message);
-        throw await failure(p.id, startedAt, kind, c, {});
+        throw await failure(p.id, startedAt, kind, c, { retryAfter: retryHeader });
       }
       if (e instanceof StreamCut) {
         const ran = e.ran || named;

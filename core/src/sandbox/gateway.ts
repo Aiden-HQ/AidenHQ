@@ -93,6 +93,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   let refused = false;
   // The tools an answer called without the arguments their schemas require, by name.
   const lost: string[] = [];
+  const checked = new Set<string>();
   // Events that are not a failure: a stream that sent any may be running at the vendor, ids or no ids (a plan names none of ours).
   let started = 0;
   let failedData: string | undefined;
@@ -134,8 +135,15 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     const errored = failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])));
     // A failure event is not output, whatever else it carries; a role-only or empty delta is none either.
     if (mayOutput && !errored && emitted(j)) produced = true;
-    if (isMap(j["item"]) && j["type"] === "response.output_item.done" && j["item"]["type"] === "function_call") {
-      const it = j["item"];
+    // A call is checked once, whether its item event or the final output (a whole body's, a stream's last event) lists it.
+    const calls: unknown[] = [];
+    if (j["type"] === "response.output_item.done") calls.push(j["item"]);
+    for (const out of [j["output"], isMap(j["response"]) ? j["response"]["output"] : undefined]) if (Array.isArray(out)) calls.push(...out);
+    for (const it of calls) {
+      if (!isMap(it) || it["type"] !== "function_call") continue;
+      const id = typeof it["call_id"] === "string" ? it["call_id"] : `#${lost.length}:${String(it["name"])}`;
+      if (checked.has(id)) continue;
+      checked.add(id);
       if (needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"])) lost.push(String(it["name"]));
     }
     if (failure && !errored && !whole) started++;
@@ -174,6 +182,8 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     output: () => produced,
     started: () => started,
     usage: () => usage,
+    // Usage was reported, or a Messages stream's input at `message_start`: the call billed something.
+    billed: () => usage !== undefined || anthropic !== undefined,
     unbilled,
     failure: () => failedData,
     lost: () => lost,
@@ -311,7 +321,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 
 type Out = { res: Response } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
@@ -336,7 +346,8 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const scope = (topic: string) => `${provider}:${d.account?.(provider) ?? ""}:${topic}`;
   const memory = d.memory ?? PROCESS_MEMORY;
   // What the install already learned: this model has no route for this account now.
-  const gone = memory.get(scope("unavailable"), model);
+  // A confirming probe asks the upstream again whatever was remembered.
+  const gone = call.confirm ? undefined : memory.get(scope("unavailable"), model);
   if (gone) return typed("model_unavailable", gone);
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider, !memory.get(scope("deferral"), "*") && !memory.get(scope("deferral"), model));
   if (prepared instanceof Response) return prepared;
@@ -461,20 +472,26 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       streamed,
       stamp,
       async (data) => {
-        failure = data.slice(0, 300);
+        failure = data;
         await pausedBy(200, data);
       },
       needs,
     );
     const reader = res.body.getReader();
-    const settleOutcome = (): string => (failure === undefined ? "ambiguous" : read(200, failure).kind);
+    // How the call came to, whatever settled its cost: a stream that failed after output, or after billing, is not `ok`.
+    const outcomeOf = (usage: boolean): string => {
+      if (failure === undefined) return usage ? "ok" : "ambiguous";
+      const kind = read(200, failure).kind;
+      return kind === "transient" && (tap.output() || usage || generation !== undefined) ? "ambiguous" : kind;
+    };
+    const settleOutcome = (): string => outcomeOf(false);
     const finish = async () => {
       const { usage, unbilled } = await tap.end();
       if (tap.lost().length) void recordLostArguments(d.store, env.ws, { affinity: call.affinity, model, tools: tap.lost(), offered: functionCount(body["tools"]) });
       if (usage) {
         const p = d.price(model, provider);
         const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
-        await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output }, call: rec("ok", res.status) });
+        await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output }, call: rec(outcomeOf(true), res.status) });
         return;
       }
       // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
@@ -483,7 +500,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
       // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
       await leaveUnpriced(d.store, c, rec(settleOutcome(), res.status));
-      console.warn(`sandbox gateway: a ${model} call ended without usage (${generation ?? "no generation"}): ${failure ?? "its stream just stopped"}`);
+      console.warn(`sandbox gateway: a ${model} call ended without usage (${generation ?? "no generation"}): ${failure?.slice(0, 300) ?? "its stream just stopped"}`);
       if (generation && d.trueUp) {
         const gen = generation;
         void d.trueUp(gen).then(
@@ -532,13 +549,14 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
           await settle();
           return { res: typed("ambiguous", `${LABEL[provider]} gave no output in time: the call may have run, so it is not made again`) };
         }
-        if (failure !== undefined && (unbilled || !named)) {
+        // A failure that came after billed usage (a Messages stream's input) settles that usage, never a release.
+        if (failure !== undefined && !tap.billed() && (unbilled || !named)) {
           const r = read(200, failure);
           await reader.cancel().catch(() => undefined);
           limit.clear();
           if (r.kind === "transient") {
             await releaseChild(d.store, c, rec("transient", res.status));
-            return { retry: {} };
+            return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
           }
           // Quota, a lost sign-in or a refusal: its failure event goes on to the box, which ends the turn.
           if (!(r.kind === "quota" || r.kind === "auth")) {
@@ -546,14 +564,14 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
             await releaseChild(d.store, c, rec(r.kind, res.status));
             return { res: typed(r.kind, r.message) };
           }
-        } else if (failure === undefined && !named) {
+        } else if (failure === undefined && !named && broke === undefined) {
           // Ended or cut before any event, output or generation: nothing started.
           await reader.cancel().catch(() => undefined);
           limit.clear();
           await releaseChild(d.store, c, rec("transient", res.status));
           return { retry: {} };
         } else if (failure === undefined) {
-          // A generation was named and the stream ended with no output and no usage: it may have run.
+          // A generation was named (or an event came, or the connection broke) and the stream ended with no output and no usage: it may have run.
           limit.clear();
           await settle();
           return { res: typed("ambiguous", `${LABEL[provider]} ended a call it had started without any output: it may have run, so it is not made again`) };

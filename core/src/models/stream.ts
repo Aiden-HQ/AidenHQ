@@ -6,10 +6,13 @@ import type { Call, Item, Tokens, Turn } from "./types.ts";
 export class StreamFailure extends Error {
   readonly data: string;
   readonly produced: boolean;
-  constructor(data: string, produced: boolean) {
+  /** Any event that was not a failure came first: the vendor accepted the call. */
+  readonly started: boolean;
+  constructor(data: string, produced: boolean, started = false) {
     super("the model's stream reported a failure");
     this.data = data;
     this.produced = produced;
+    this.started = started;
   }
 }
 /** The stream ended before `response.completed` or `response.incomplete`. */
@@ -159,7 +162,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data, produced);
+    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data, produced, started);
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;
