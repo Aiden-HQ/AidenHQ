@@ -20,7 +20,7 @@ import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fl
 import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, oweAccountTx, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -1024,6 +1024,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
     resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
     replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
+    gap: (ws: WorkspaceId, source: string, account: string, scopes: string[] | undefined, from?: Date) => owe(d, ws, source, account, scopes, from ? { from } : {}),
     due: () => dueSources(d),
     spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).

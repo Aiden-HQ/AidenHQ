@@ -40,6 +40,10 @@ export const Table = z.strictObject({
   // A history write never revives a row whose `deleted` column is true, nor overwrites one whose `edited` time is newer.
   deleted: Ident.optional(),
   edited: Ident.optional(),
+  // A timestamptz column that takes the written row's value on every write of an existing row, whether or not anything else
+  // changed: when the vendor last showed the row. Writing it is never a change (no `seq` move, no change-log entry), so a
+  // module can tell what a complete listing did not return.
+  seen: Ident.optional(),
   // Readers (agents' warehouse_query, an app's reads) select the table itself, as they do a view: a people table that other
   // tables' rows join (`USERS`).
   open: z.boolean().optional(),
@@ -126,6 +130,9 @@ export const Item = z.strictObject({
   row: RowSchema.optional(),
   // Blank text, keep no copy: earlier text revisions in the change log are blanked too.
   tombstone: z.literal(true).optional(),
+  // The module has just read this object at the vendor, available to the account (a listing page, a read of the one object): the
+  // row revives a deleted one without a newer edit (a file shared again, restored), but never replaces a newer edit it holds.
+  present: z.literal(true).optional(),
   events: z.array(SourceEvent).optional(),
   // The features that need this item with bulk ingest off; it replaces its table's `requiredBy` for the row and its events.
   // `[]`: only with bulk ingest on.
