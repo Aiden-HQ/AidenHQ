@@ -529,16 +529,19 @@ export async function interruptChildren(tx: Tx, env: SpendRef, o: { trueUp?: Tru
     "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' and ($3::timestamptz is null or at < $3) for update",
     [env.ws, env.id, o.before ?? null],
   );
+  // Every provider lookup first, then one update: spend's trigger then takes its bins once, in order, with no lookup waiting
+  // inside. A lookup that fails settles at the estimate, as one that returns no cost does.
+  const closed: { id: string; status: string; cost: string }[] = [];
   for (const r of rows.map((x) => Reserved.parse(x))) {
-    // A lookup that fails settles at the estimate, as one that returns no cost does.
     const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id).catch(() => undefined) : undefined;
-    await tx.query("update core.spend set status = $3, cost_usd = $4 where workspace_id = $1 and id = $2 and status = 'reserved'", [
-      r.workspace_id,
-      r.id,
-      cost === undefined ? "estimated" : "interrupted",
-      cost ?? r.reserved_usd,
-    ]);
+    closed.push({ id: r.id, status: cost === undefined ? "estimated" : "interrupted", cost: String(cost ?? r.reserved_usd) });
   }
+  if (!closed.length) return;
+  await tx.query(
+    `update core.spend s set status = v.status, cost_usd = v.cost from unnest($2::uuid[], $3::text[], $4::numeric[]) v(id, status, cost)
+     where s.workspace_id = $1 and s.id = v.id and s.status = 'reserved'`,
+    [env.ws, closed.map((c) => c.id), closed.map((c) => c.status), closed.map((c) => c.cost)],
+  );
 }
 
 /** What a vendor says of a generation id: its cost, or `absent` when it has no such generation (it never billed one). */

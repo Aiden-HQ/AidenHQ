@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import {
   chargeChild,
@@ -13,15 +13,10 @@ import {
   type Limits,
 } from "../../src/policy/index.ts";
 import { withDb } from "../harness.ts";
+import { sharedWorld } from "../shared-world.ts";
 
 // The day and month limits read settled spend from `core.spend_bins` and only open reservations row by row. These flows
 // hold that reading to the one it replaced: every row of core.spend summed as the limits counted it.
-
-type Db = Awaited<ReturnType<typeof withDb>>;
-const dbs: Db[] = [];
-afterEach(async () => {
-  for (const d of dbs.splice(0)) await d.drop();
-});
 
 // The reading before the bins, kept verbatim as the oracle.
 const ORACLE = `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0)::text as day, coalesce(sum(s.held), 0)::text as month
@@ -34,9 +29,8 @@ const ORACLE = `select coalesce(sum(s.held) filter (where s.at::date = current_d
     else 0 end as held from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
     union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s where s.at >= date_trunc('month', now())`;
 
-async function setup() {
+async function makeWorld() {
   const db = await withDb();
-  dbs.push(db);
   const ws = WorkspaceId.parse(crypto.randomUUID());
   const ids = await db.owner.tx(async (tx) => {
     await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
@@ -58,8 +52,9 @@ async function setup() {
       return { now: [now.spentDay.toFixed(6), now.spentMonth.toFixed(6)], oracle: [Number(rows[0].day).toFixed(6), Number(rows[0].month).toFixed(6)] };
     });
   const keyed = async (key: string, usd: number, l: Limits) => db.store.tx((tx) => reserveKeyed(tx, ws, { key, component: "search", estimateUsd: usd }, l));
-  return { db, ws, attempt, sql, both, keyed };
+  return { db, close: db.drop, ws, attempt, sql, both, keyed };
 }
+const setup = sharedWorld(makeWorld);
 
 test("settled bins and live reservations sum to what every row summed, through each way a row moves", async () => {
   const x = await setup();
@@ -96,8 +91,8 @@ test("settled bins and live reservations sum to what every row summed, through e
   expect((await x.both(l)).now).toEqual((await x.both(l)).oracle);
   // Every bin holds exactly its rows.
   const drift = await x.sql(
-    `select count(*)::int as n from (select core.spend_bin(at) as at, sum(cost_usd) as usd from core.spend where status in ('settled', 'interrupted') group by 1) r
-     full join core.spend_bins b using (at) where coalesce(r.usd, 0) <> coalesce(b.usd, 0)`,
+    `select count(*)::int as n from (select workspace_id, core.spend_bin(at) as at, sum(cost_usd) as usd from core.spend where status in ('settled', 'interrupted') group by 1, 2) r
+     full join core.spend_bins b using (workspace_id, at) where coalesce(r.usd, 0) <> coalesce(b.usd, 0)`,
   );
   expect(drift.rows[0].n).toBe(0);
 });
@@ -115,8 +110,10 @@ test("a timezone change moves past spend into the owner's new day, as the rows d
 
 test("concurrent reservations and settles admit spend exactly up to the limit", async () => {
   const x = await setup();
-  // $1.00 a day: four settled cents of history, then 20 racing $0.12 reservations, half settling at once at $0.10.
-  const l: Limits = { dayUsd: 1, monthUsd: 100 };
+  // $1.00 a day: four settled cents of history, then 20 racing $0.12 reservations, half settling at once at $0.10. The day is
+  // read in a zone whose midnight is hours away, so the race and its checks fall on one budget day.
+  const hour = new Date().getUTCHours();
+  const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: hour >= 2 && hour < 22 ? "UTC" : "Asia/Tokyo" };
   await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 's', 'settled', 0.04)", [x.ws]);
   const out = await Promise.all(
     Array.from({ length: 20 }, async (_, n) => {
