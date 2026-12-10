@@ -624,8 +624,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     async tidySecrets(backup) {
       const etc = o.etc ?? "/etc";
-      const unit = join(etc, "systemd", "system", VAULT_UNIT);
-      const units = VAULT_UNITS.map((name) => ({ name, file: join(etc, "systemd", "system", name) })).filter((u) => existsSync(u.file));
+      // A legacy installer's unit of the same name mounts its own folder: only a unit whose file names this view holds it.
+      const units = VAULT_UNITS.map((name) => ({ name, file: join(etc, "systemd", "system", name) }))
+        .filter((u) => existsSync(u.file) && readFileSync(u.file, "utf8").includes(paths.secrets));
       // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
       if (!units.length || !(await vaultTable())) return null;
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
@@ -668,8 +669,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         writeFileSync(backedUp, "");
       }
       // Docker's requirement that the old vault be up: put back when a move rolls back, so a reboot never starts Docker without it.
-      // Both names are removed before the stop: stopping a required unit stops Docker even when another unit holds the view.
-      const dropins = VAULT_UNITS.map((name) => join(etc, "systemd", "system", "docker.service.d", name.replace(/\.service$/, ".conf")));
+      // Removed before the stop: stopping a required unit stops Docker even when another unit holds the view.
+      const dropins = units.map(({ name }) => join(etc, "systemd", "system", "docker.service.d", name.replace(/\.service$/, ".conf")));
       const savedDropins = dropins.filter((f) => existsSync(f)).map((f) => [f, readFileSync(f, "utf8")] as const);
       const restoreDropins = async () => {
         if (!savedDropins.length) return;
@@ -732,12 +733,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
-      // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.
-      for (const f of [unit, join(etc, "credstore.encrypted", "aidenhq-core-vault"), join(o.home ?? "/root", "aidenhq-core-vault-recovery.txt")]) rmSync(f, { force: true });
+      // Last, so a run cut short is done again: each unit that held the view, its sealed password, the encrypted folder and its recovery key.
+      for (const { name } of units) {
+        const vault = name.replace(/\.service$/, "");
+        for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(o.home ?? "/root", `${vault}-recovery.txt`)]) rmSync(f, { force: true });
+      }
       rmSync(join(paths.data, "vault.enc"), { recursive: true, force: true });
       rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
-      await resetFailed(VAULT_UNITS);
+      await resetFailed(units.map((u) => u.name));
       return "the secrets now live in the database; the old encrypted vault folder and its unit are removed";
     },
 
