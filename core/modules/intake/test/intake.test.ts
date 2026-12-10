@@ -146,6 +146,14 @@ test("each label change on a thread is its own item, and the label back after a 
   expect(await sql(h, "select count(*)::int as n from intake.processed")).toEqual([{ n: 3 }]);
 }, 60_000);
 
+test("an agent outcome naming a teammate the team does not have leaves the item waiting, with why", async () => {
+  h = await fresh();
+  await seedItem(h, "slack:c2", { connection: "slack", resource: "C1", id: "C1:2", kind: "message", author: "U1", at: T0 }, "slack:C1:2");
+  const r = (await tool(h, "intake_decide", { decisions: [{ item: "slack:c2", outcome: "agent", agent: "ghost", title: "Fix it", body: "Asked to fix it." }] })).ok;
+  expect(r).toMatchObject({ decided: 0, refused: [{ item: "slack:c2", why: expect.stringContaining("ghost is not on the team") }] });
+  expect(await sql(h, "select state from intake.items where id = 'slack:c2'")).toEqual([{ state: "queued" }]);
+}, 60_000);
+
 test("two tasks' runs never read the same item; a retry on the same task takes its claims over", async () => {
   h = await fresh();
   await seedItem(h, "slack:c1", { connection: "slack", resource: "C1", id: "C1:1", kind: "message", author: "U1", at: T0 }, "slack:C1:1");

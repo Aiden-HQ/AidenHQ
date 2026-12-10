@@ -134,6 +134,15 @@ export async function refuser(host: HostApi["host"], connections: string[]): Pro
   };
 }
 
+/** Why the agent's chosen teammate can't be filed a task now (not on the team, or disabled), or undefined when it can. */
+export async function teammateGap(host: HostApi["host"]): Promise<(agent: string) => string | undefined> {
+  const team = await directory(host, []);
+  return (agent) => {
+    const m = team.find((x) => x.key === agent);
+    return !m ? `${agent} is not on the team (team lists who is)` : !m.enabled ? `${agent} is disabled` : undefined;
+  };
+}
+
 export type Base = Omit<Ctx, "marker">;
 /** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {

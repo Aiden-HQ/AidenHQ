@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
-import { asEv, base, find, isOpen, markers, refuser, storedRules, type Row } from "./store.ts";
+import { asEv, base, teammateGap, find, isOpen, markers, refuser, storedRules, type Row } from "./store.ts";
 import { chatTask, contextFor, DECIDED, evidenceOf, findingMarkers, itemKey, owe, settleItem, type Op } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
@@ -126,6 +126,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
   const r = await ctx.db.tx(async ({ query: q }) => {
     const c = await base(ctx, q);
+    const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
     const out: { decided: number; already: string[]; unknown: string[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [] };
     let owed = false;
     for (const d of ds) {
@@ -141,6 +142,12 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         continue;
       }
       const cv = String(row.conv);
+      // A teammate the kernel would refuse leaves the item waiting, with why, rather than owing a filing that never lands.
+      const missing = d.outcome === "agent" && d.agent ? gap(d.agent) : undefined;
+      if (missing) {
+        (out.refused ??= []).push({ item: d.item, why: `${missing}: decide the item again (owner, or another teammate)` });
+        continue;
+      }
       // An ask the owner already answered in the thread files nothing.
       // A bot's later message answers an ask, never an alert: only the owner's own word settles one.
       const stale = (d.outcome === "owner" || d.outcome === "alert") && (await answeredAfter(q, cv, ev, { bots: d.outcome === "owner" })) !== undefined;
