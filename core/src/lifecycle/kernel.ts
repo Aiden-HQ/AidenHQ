@@ -134,8 +134,8 @@ export async function runKernel(env: Env): Promise<void> {
     log: (m, f) => console.error(m, f ?? ""),
     // Each provider's last good price list survives a restart, so a start whose provider is slow still has prices.
     catalogs: {
-      load: async (provider, account) => (await lcStore.tx((tx) => tx.query("select models from core.model_catalogs where provider = $1 and account = $2", [provider, account]))).rows[0]?.models,
-      save: async (provider, account, list) => void (await lcStore.tx((tx) => tx.query("insert into core.model_catalogs (provider, account, models, fetched_at) values ($1, $2, $3, now()) on conflict (provider, account) do update set models = excluded.models, fetched_at = excluded.fetched_at", [provider, account, JSON.stringify(list)]))),
+      load: async (provider, account) => (await lcStore.tx((tx) => tx.query("select models from core.model_catalogs where workspace_id = $1 and provider = $2 and account = $3", [ws, provider, account]))).rows[0]?.models,
+      save: async (provider, account, list) => void (await lcStore.tx((tx) => tx.query("insert into core.model_catalogs (workspace_id, provider, account, models, fetched_at) values ($1, $2, $3, $4, now()) on conflict (workspace_id, provider, account) do update set models = excluded.models, fetched_at = excluded.fetched_at", [ws, provider, account, JSON.stringify(list)]))),
     },
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
