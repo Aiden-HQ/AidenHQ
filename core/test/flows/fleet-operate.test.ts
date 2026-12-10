@@ -125,6 +125,32 @@ test("a source pause sets the account's paused_until; resume clears it; an at-or
   expect(await paused()).toBeNull();
 }, 60_000);
 
+test("resume clears only the operator pause: a vendor rate-limit wait still holds, and a deferral moves to its end", async () => {
+  const { x, steward } = await open();
+  await sourceAccount(x, { scopes: ["c1"] });
+  const now = Date.now();
+  const operatorEnd = new Date(now + 6 * HOUR);
+  const vendorEnd = new Date(now + 2 * HOUR);
+  const account = async () => (await x.q("select paused_until, limited_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0];
+  const scope = async () => (await x.q("select next_at from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = 'c1'", [x.ws, SOURCE, "acct"]))[0].next_at;
+  await x.q("update core.source_accounts set paused_until = $3, limited_until = $4 where source = $1 and account = $2", [SOURCE, "acct", operatorEnd, vendorEnd]);
+  await x.q("update core.source_scopes set next_at = $3 where workspace_id = $1 and source = $2 and scope = 'c1'", [x.ws, SOURCE, operatorEnd]);
+  const r = await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "the operator's pause is over" });
+  expect(r).toMatchObject({ kind: "ok" });
+  expect(JSON.stringify(r)).toContain(`until ${vendorEnd.toISOString()}`);
+  expect((await account()).paused_until.toISOString()).toBe(vendorEnd.toISOString());
+  expect((await account()).limited_until.toISOString()).toBe(vendorEnd.toISOString());
+  expect((await scope()).toISOString()).toBe(vendorEnd.toISOString());
+  // Once the vendor's wait has passed too, the next resume clears what is left and releases the deferral to now.
+  x.clock.offsetMs += 3 * HOUR;
+  const later = new Date(Date.now() + x.clock.offsetMs + 2 * HOUR);
+  await x.q("update core.source_accounts set paused_until = $3 where source = $1 and account = $2", [SOURCE, "acct", later]);
+  await x.q("update core.source_scopes set next_at = $3 where workspace_id = $1 and source = $2 and scope = 'c1'", [x.ws, SOURCE, later]);
+  expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "the operator's pause is over" })).toMatchObject({ kind: "ok" });
+  expect((await account()).paused_until).toBeNull();
+  expect((await scope()).getTime()).toBeLessThanOrEqual(Date.now() + x.clock.offsetMs);
+}, 60_000);
+
 test("a settler demoted while the reviewer reads the write: the executor checks again and does nothing", async () => {
   const { x, steward, restarted } = await open({ onReview: async () => void (await w?.q("update core.agents set settler = false where key = 'steward'")) });
   const r = await operate(x, steward, { op: "restart_service", target: "code-review", reason: "hung" });

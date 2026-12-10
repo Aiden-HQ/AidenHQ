@@ -104,9 +104,9 @@ async function restartCheck(host: FleetHost | undefined, target: string): Promis
   return { sentence: `Restart service ${target} (recreated under the updater's lock).` };
 }
 
-const AccountRow = z.object({ pause_end: z.date().nullable() });
+const AccountRow = z.object({ pause_end: z.date().nullable(), limit_end: z.date().nullable() });
 const accountRow = (tx: Tx, ws: WorkspaceId, key: { source: string; account: string }, o: { lock?: boolean } = {}) =>
-  tx.query(`select paused_until as pause_end from core.source_accounts where workspace_id = $1 and source = $2 and account = $3${o.lock ? " for no key update" : ""}`, [ws, key.source, key.account]).then((r) => AccountRow.safeParse(r.rows[0]));
+  tx.query(`select paused_until as pause_end, limited_until as limit_end from core.source_accounts where workspace_id = $1 and source = $2 and account = $3${o.lock ? " for no key update" : ""}`, [ws, key.source, key.account]).then((r) => AccountRow.safeParse(r.rows[0]));
 const place = (a: { source: string; account: string; scope?: string | undefined }) => `${a.source}/${a.account}${a.scope ? ` (scope ${a.scope})` : ""}`;
 
 // The account is the row `paused_until` lives on; `scope`, when named, must be one of its scopes`.
@@ -243,13 +243,20 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
             await done(w, x.effectKey, { op: a.op, target, expiry: null });
             return { outcome: "delivered" as const, result: { text: `Nothing resumed: ${target} is not paused.` } };
           }
-          await tx.query("update core.source_accounts set paused_until = null where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account]);
+          // The operator pause shares paused_until with the runner's own waits: a vendor rate limit records its end in
+          // limited_until, so clearing the field to null would lift a vendor wait the pause merely covered. Keep it when
+          // it is still ahead; that is the runner's own row state, never reset or shortened here.
+          const vendorEnd = acct.data.limit_end && acct.data.limit_end.getTime() > now.getTime() ? acct.data.limit_end : null;
+          await tx.query("update core.source_accounts set paused_until = $4 where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account, vendorEnd]);
           // A pass that met a vendor limit while this pause held recorded the pause's end as its scope's next_at (the
-          // account pause is the later bound). Release exactly those deferrals; a later next_at is an independent vendor
-          // wait the pause did not create, so it stays.
-          await tx.query("update core.source_scopes set next_at = $5 where workspace_id = $1 and source = $2 and account = $3 and next_at = $4", [who.ws, a.source, a.account, pauseEnd, now]);
+          // account pause is the later bound). Release exactly those deferrals to the moment passes may start again: the
+          // vendor's end when it still holds, otherwise now. A later next_at is a wait the pause did not create, so it stays.
+          await tx.query("update core.source_scopes set next_at = $5 where workspace_id = $1 and source = $2 and account = $3 and next_at = $4", [who.ws, a.source, a.account, pauseEnd, vendorEnd ?? now]);
           await done(w, x.effectKey, { op: a.op, target, expiry: null });
-          return { outcome: "delivered" as const, result: { text: `Resumed ${target}: its scopes are eligible again at their next_at.` } };
+          const text = vendorEnd
+            ? `Resumed ${target}: the operator pause is cleared, and the vendor's rate-limit wait still holds its passes until ${vendorEnd.toISOString()}.`
+            : `Resumed ${target}: its scopes are eligible again at their next_at.`;
+          return { outcome: "delivered" as const, result: { text } };
         });
       }
       const who = await d.store.tx((tx) => claimant(tx, x.writeId));
