@@ -1446,13 +1446,13 @@ test("a model no upstream serves with the deferral protocol is asked again witho
   expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
 });
 
-test("a call for a provider whose list never loaded fails loudly as model_unavailable, with no upstream call and no wait", async () => {
+test("a call for a provider whose list never loaded fails loudly as transient, with no upstream call and no wait", async () => {
   const OTHER = "openai/gpt-late";
   const w = await world({ spec: { models: [MODEL, OTHER] }, price: (m) => (m === OTHER ? "cold" : "unlisted") });
   const t0 = Date.now();
   const refused = await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
   expect(refused.status).toBe(400);
-  expect(((await refused.json()) as { error: { type: string; message: string } }).error).toMatchObject({ type: "model_unavailable", message: expect.stringContaining("no model list") });
+  expect(((await refused.json()) as { error: { type: string; message: string; cold?: boolean } }).error).toMatchObject({ type: "transient", cold: true, message: expect.stringContaining("no model list") });
   expect(Date.now() - t0).toBeLessThan(2_000);
   expect(w.or.requests).toHaveLength(0);
   expect(await w.children()).toHaveLength(0);
