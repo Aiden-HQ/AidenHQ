@@ -31,6 +31,14 @@ function seed() {
 }
 async function seedOnce() {
   const db = await withDb();
+  try {
+    return await fill(db);
+  } catch (err) {
+    await db.drop();
+    throw err;
+  }
+}
+async function fill(db: Db) {
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.owner.tx(async (tx) => {
     await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
