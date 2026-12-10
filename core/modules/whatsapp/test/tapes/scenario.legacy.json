@@ -198,9 +198,11 @@
  "events": [
   "whatsapp_account:1203-1@g.us:G1:deleted",
   "whatsapp_account:1203-1@g.us:G3",
+  "whatsapp_account:5551@s.whatsapp.net:D0",
   "whatsapp_account:5551@s.whatsapp.net:M1",
-  "whatsapp_account:5551@s.whatsapp.net:M1:edit:1796558700:ab12cd34:1796558700:ab12cd34",
+  "whatsapp_account:5551@s.whatsapp.net:M1:1796558700:ab12cd34",
   "whatsapp_account:5551@s.whatsapp.net:M2",
+  "whatsapp_account:lid9@lid:X1",
   "whatsapp_account:lid9@lid:X1:deleted"
  ]
 }

@@ -1,0 +1,84 @@
+// The link's session leaves gap markers; the history reader serves a range from what was retained, in its original routing, and is done only
+// once the session's offline sync is; a deleted message replays as a revoke, never as lost; rows from before the original update was kept are lost.
+import { expect, test } from "bun:test";
+import { historyPage, type HistoryPage } from "../src/history.js";
+import { message, NOW_S, setup } from "./helpers.js";
+
+const CHAT = "5551@s.whatsapp.net";
+const GROUP = "1203-1@g.us";
+const updates = (s: ReturnType<typeof setup>) => s.feed.page(0, 100).updates as Record<string, any>[]; // as: the queue holds what events pushed
+const range = (page?: string) => ({ since: new Date((NOW_S - 3600) * 1000).toISOString(), until: new Date(NOW_S * 1000).toISOString(), ...(page === undefined ? {} : { page }) });
+const read = (s: ReturnType<typeof setup>, page?: string): HistoryPage => historyPage({ store: s.store, revoked: s.handle.revoked, synced: s.handle.synced, args: range(page) });
+
+test("a session start and a dropped link each leave a gap marker, the second naming when the link was last alive", () => {
+  const s = setup();
+  s.handle({ event: "connected" });
+  s.handle(message(CHAT, { id: "A1" }));
+  s.store.setKv("alive_at", String((NOW_S - 900) * 1000));
+  s.handle({ event: "disconnected", data: { reason: "closed" } });
+  const gaps = updates(s).filter((u) => u.kind === "gap");
+  expect(gaps).toHaveLength(2);
+  expect(gaps[1]).toMatchObject({ from: new Date((NOW_S - 900) * 1000).toISOString() });
+});
+
+test("a range is served from the retained updates, original routing intact, and the walk waits for the session's offline sync before it is done", () => {
+  const s = setup();
+  s.handle({ event: "connected" });
+  s.handle(message(CHAT, { id: "A1", text: "first" }));
+  s.handle(message(GROUP, { id: "G1", sender: "5552@s.whatsapp.net", text: "tagged" }));
+  const first = read(s);
+  expect(first.updates.filter((u) => u.kind === "message").map((u) => (u as { message_id: string }).message_id)).toEqual(["G1", "A1"]);
+  // Not synced: the same position again, with a wait, never done.
+  expect(first.next_page).toBeDefined();
+  expect(first.yield_ms).toBeGreaterThan(0);
+  s.handle({ event: "offline_sync", data: { count: 0, done: true } });
+  const done = read(s, first.next_page);
+  expect(done.next_page).toBeUndefined();
+  expect(done.updates).toEqual([]);
+});
+
+test("a new session is not synced until its own offline sync is, however many sessions came before", () => {
+  const s = setup();
+  s.handle({ event: "connected" });
+  s.handle({ event: "offline_sync", data: { count: 0, done: true } });
+  expect(s.handle.synced()).toBe(true);
+  s.handle({ event: "disconnected" });
+  s.handle({ event: "connected" });
+  expect(s.handle.synced()).toBe(false);
+});
+
+test("a deleted message replays as a revoke, not as lost; a row stored before the original update was kept is lost for its own span", () => {
+  const s = setup();
+  s.handle({ event: "offline_sync", data: { done: true } });
+  s.handle(message(CHAT, { id: "A1" }));
+  s.handle(message(CHAT, { id: "A2", ts: NOW_S - 120 }));
+  s.handle({ event: "message", data: { chat: CHAT, id: "R1", sender: CHAT, from_me: false, ts: NOW_S - 30, is_revoke: true, revoke_target: "A1" } });
+  s.store.db.prepare("UPDATE message SET update_body = NULL WHERE id = 'A2'").run(); // as an install before the body was kept holds it
+  const r = read(s);
+  expect(r.updates.map((u) => u.kind)).toEqual(["revoke"]);
+  expect(r.lost).toEqual([{ from: new Date((NOW_S - 120) * 1000).toISOString(), to: new Date((NOW_S - 120) * 1000).toISOString(), why: expect.stringContaining("original update") }]);
+  expect(r.next_page).toBeUndefined();
+});
+
+test("a long range pages by time, chat and id, and a page boundary inside one second drops nothing", () => {
+  const s = setup();
+  s.handle({ event: "offline_sync", data: { done: true } });
+  for (let i = 0; i < 450; i++) s.handle(message(CHAT, { id: `M${String(i).padStart(3, "0")}`, ts: NOW_S - 1000 + Math.floor(i / 10) }));
+  const seen: string[] = [];
+  let page: string | undefined;
+  for (let n = 0; n < 10; n++) {
+    const r = read(s, page);
+    seen.push(...r.updates.map((u) => (u as { message_id: string }).message_id));
+    if (!r.next_page) break;
+    page = r.next_page;
+  }
+  expect(new Set(seen).size).toBe(450);
+  expect(seen).toHaveLength(450);
+});
+
+test("a message names whom it concerns: who it replies to and who it tags, never the owner", () => {
+  const s = setup();
+  s.handle(message(GROUP, { id: "G1", sender: "5552@s.whatsapp.net" }));
+  s.handle({ event: "message", data: { chat: GROUP, id: "G2", sender: "5553@s.whatsapp.net", from_me: false, ts: NOW_S - 30, text: "see this", quoted_id: "G1", mentions: ["5554@s.whatsapp.net", "111@s.whatsapp.net"] } });
+  expect(updates(s).find((u) => u.message_id === "G2")).toMatchObject({ reply_to_sender: "5552@s.whatsapp.net", mentions: ["5554@s.whatsapp.net"] });
+});

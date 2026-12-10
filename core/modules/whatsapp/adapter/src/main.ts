@@ -10,6 +10,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAuth, sessionExists, type Log } from "./auth.js";
 import { createEvents } from "./events.js";
 import { aliases, exclusionEntries, exclusions, stripDevice } from "./filter.js";
+import { historyPage } from "./history.js";
 import { sender } from "./send.js";
 import { buildServer } from "./server.js";
 import { openStore } from "./store.js";
@@ -83,7 +84,7 @@ const http = createServer(async (req, res) => {
   if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: link state is behind the bearer (whatsapp_owner)
   if (!bearerOk(req.headers.authorization, bearer)) return void res.writeHead(401).end();
   if (req.url !== "/mcp") return void res.writeHead(404).end();
-  const server = buildServer({ auth, guard, send, store, aliases: names, excluded, feed });
+  const server = buildServer({ auth, guard, send, store, aliases: names, excluded, feed, history: (args) => historyPage({ store, revoked: handle.revoked, synced: handle.synced, args }) });
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();

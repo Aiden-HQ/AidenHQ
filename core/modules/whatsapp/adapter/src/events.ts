@@ -31,7 +31,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     hasName: db.prepare(`SELECT name FROM chat WHERE jid = ?`),
     chat: db.prepare(`SELECT name, kind, muted_until, archived, member_count FROM chat WHERE jid = ?`),
     contact: db.prepare(`SELECT name, push_name FROM contact WHERE jid = ?`),
-    parent: db.prepare(`SELECT from_me, quoted_id FROM message WHERE chat = ? AND id = ?`),
+    parent: db.prepare(`SELECT from_me, quoted_id, sender FROM message WHERE chat = ? AND id = ?`),
     upChat: db.prepare(`INSERT INTO chat (jid, name, kind) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, chat.name)`),
     setMute: db.prepare(`INSERT INTO chat (jid, kind, muted_until) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET muted_until = excluded.muted_until`),
     setArchive: db.prepare(`INSERT INTO chat (jid, kind, archived) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET archived = excluded.archived`),
@@ -44,6 +44,22 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
   settleAliases(store, aliases);
   const setBody = db.prepare(`UPDATE message SET update_body = ?, key = ? WHERE chat = ? AND id = ?`);
   const ownerLine = db.prepare(`INSERT OR IGNORE INTO owner_line (id, body) VALUES (?, ?)`);
+
+  // The link's session: a gap marker names what it could not prove (from the last moment it was alive: a dropped link still answers the feed, so
+  // core's own coverage cannot say where the silence began), and the vendor's redelivery of what queued while it was down is complete once its
+  // offline sync is done. The last is memory: every start is a new session.
+  let synced = false;
+  let lastAlive = 0;
+  const alive = (): string | null => {
+    const at = Number(store.getKv("alive_at"));
+    return at > 0 ? new Date(at).toISOString() : null;
+  };
+  const touch = () => {
+    if (now() - lastAlive < 60_000) return;
+    lastAlive = now();
+    store.setKv("alive_at", String(lastAlive));
+  };
+  const gap = () => feed.push({ kind: "gap", from: alive() });
 
   /** A chat as the source needs it: its name (a DM's is the contact's), and whether it is muted now. */
   function facts(jid: string): Chat {
@@ -111,10 +127,12 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     }
     const me = o.me();
     const owner = new Set([me?.jid, me?.lid].filter((j): j is string => !!j).flatMap((j) => [canon(j), stripDevice(j)]));
+    const parent = m.quoted === null ? undefined : (q.parent.get(chat, m.quoted) as { from_me: number; sender: string | null } | undefined); // as: the columns selected
     const update: Update = {
       kind: "message", chat: facts(chat), message_id: m.id, at: new Date(m.ts * 1000).toISOString(), sender: m.sender, sender_name: contactName(m.sender), outgoing: m.from_me, from_owner: m.from_me && !m.forwarded, text: m.text, media_kind: m.media_kind,
       reply_to_message_id: m.quoted, thread_root_id: root, mentions_me: m.mentions.some((j) => owner.has(canon(j))),
-      replies_to_me: m.quoted !== null && (q.parent.get(chat, m.quoted) as { from_me: number } | undefined)?.from_me === 1, history, agent_sent: agentSent, // as: the columns selected
+      replies_to_me: m.quoted !== null && parent?.from_me === 1, mentions: [...new Set(m.mentions.map(canon))].filter((j) => !owner.has(j)),
+      reply_to_sender: parent && parent.from_me === 0 && parent.sender ? parent.sender : null, history, agent_sent: agentSent, // as: the columns selected
     };
     feed.push(update);
     // Kept as queued, so a replay carries the message's original routing and provenance.
@@ -176,8 +194,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
         q.tombstone.run(chat, d.revoke_target!, secs(d.ts));
         q.unpend.run(chat, d.revoke_target!); // a held edit's text goes with the message
         const had = Number(q.revoke.run(chat, d.revoke_target!).changes) > 0;
-        const at = factsOf(chat, d.revoke_target!);
-        if (had) feed.push({ kind: "revoke", chat: at, message_id: d.revoke_target!, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) });
+        if (had) feed.push(revoked(chat, d.revoke_target!));
         return had;
       });
     }
@@ -219,7 +236,22 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
   /** Applies one event; the return value is whether a live message was kept. */
   function handle(e: WaEvent): boolean {
     const d = e.data ?? {};
+    if (e.event !== "disconnected" && e.event !== "connected" && e.event !== "paired") touch();
     switch (e.event) {
+      case "paired":
+      case "connected":
+        synced = false;
+        gap();
+        lastAlive = 0;
+        touch();
+        return false;
+      case "disconnected":
+        synced = false;
+        gap();
+        return false;
+      case "offline_sync":
+        if (d.done === true) synced = true;
+        return false;
       case "message":
         return message(d as Msg); // as: wa's message event carries a Msg (wa/events.go)
       case "history": {
@@ -262,5 +294,10 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     }
     return false;
   }
-  return Object.assign(handle, { sent });
+  /** A revoked message as an update, under every address its chat went by: what a replay of a deleted message announces. */
+  const revoked = (chat: string, id: string): Update => {
+    const at = factsOf(chat, id);
+    return { kind: "revoke", chat: at, message_id: id, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) };
+  };
+  return Object.assign(handle, { sent, revoked, synced: () => synced });
 }

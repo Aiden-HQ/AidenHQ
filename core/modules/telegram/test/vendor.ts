@@ -20,7 +20,7 @@ export function telegramVendor(pageSize = 2) {
     history,
     lost: new Array<{ from: string; to: string; why: string }>(),
     /** A page the walk answers once with a wait instead of its items. */
-    yieldOnce: undefined as number | undefined,
+    yieldOnce: undefined as number | undefined, // as: a typed absent value
     /** Every history read the source asked for, by its window. */
     reads: new Array<{ since: string; until: string; page?: string }>(),
     /** Everything that arrives after the connect. */
