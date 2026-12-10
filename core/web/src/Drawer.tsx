@@ -87,7 +87,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
               {mine && !issue.parent && !issue.recurring && <MoveMenu issue={issue} t={t} onMoved={() => void load()} />}
               {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
               {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
-              {issue.lane === "working" && <Button variant="danger" disabled={busy} onClick={() => void run("stop", () => tasksApi.stop(issue.id), "Stopped")}>Stop</Button>}
+              {issue.lane === "working" && <Button variant="danger" disabled={busy} onClick={() => void run("stop", () => tasksApi.stop(issue.id, issue.attempts.find((a) => a.state === "running")?.id), "Stopped")}>Stop</Button>}
               {!editing && <Button disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
               <Button disabled={busy} onClick={() => void run("dismiss", () => tasksApi.close(issue.id, "cancelled"), "Dismissed")}>Dismiss</Button>
             </>

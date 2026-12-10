@@ -6,7 +6,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
 import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, StopRun, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
 } from "./contract.ts";
@@ -357,13 +357,13 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "POST",
       path: "/api/tasks/:id/stop",
       auth: "session",
-      input: NoInput,
+      input: StopRun,
       output: Stopped,
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          const stopped = await stop(w(tx, ctx.ws), t.id, o.by);
+          const stopped = await stop(w(tx, ctx.ws), t.id, o.by, "stopped by the owner", ctx.input.run ? [ctx.input.run] : undefined);
           return typeof stopped === "boolean" ? { stopped } : stopped;
         }),
     }),

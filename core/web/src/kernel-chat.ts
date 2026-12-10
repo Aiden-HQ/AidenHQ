@@ -1,7 +1,7 @@
 // The chat's calls on the kernel's Board API (core/src/board/routes.ts). A chat is a task that names its agent, whose comments
 // are the conversation; an agent has as many as the owner starts, and `chat_task` is the one channels land in. Ids in paths
 // are task ids (uuids), never identifiers.
-import { kernel, path, type C, type Of } from "./kernel";
+import { kernel, path, type C, type In, type Of } from "./kernel";
 import { answerTask } from "./kernel-tasks";
 
 export type Chats = Of<typeof C.Chats>;
@@ -56,7 +56,7 @@ export const chatApi = {
   /** A message from the owner to the agent's channel chat (made by the first one): where an @-handoff lands. `request` as for `say`. */
   send: (agent: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${agent}/chat`, { body, request }),
   /** Ends the run in progress; refused (`delivery_pending`) while it waits on a delivery, so an unknown send is never hidden. */
-  stop: (task: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${task}/stop`),
+  stop: (task: string, run?: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${task}/stop`, (run ? { run } : {}) satisfies In<typeof C.StopRun>),
   /** "Not right": the owner's correction, tied to the agent reply it names. It wakes the agent. */
   notRight: (task: string, text: string, reply: string) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/not-right`, { text, reply }),
   /** A reply to the task's open question (`wait`: the question it answers), as the owner's comment on that task. */

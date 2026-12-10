@@ -130,7 +130,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
   // Stops the run in progress; the refusal (a delivery still unsettled) is said as it is.
   const stop = async () => {
     try {
-      const r = await chatApi.stop(task);
+      const r = await chatApi.stop(task, thread?.attempts.find((a) => a.state === "running")?.id);
       await Promise.resolve(load());
       return r.stopped ? "" : "Nothing was running.";
     } catch (e) {
