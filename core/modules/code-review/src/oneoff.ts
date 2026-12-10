@@ -12,16 +12,26 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
 
-/** The PR as GitHub has it now: its head, base branch and state, and for a merged PR the base it merged onto (the merge commit's first parent). */
+/**
+ * The PR as GitHub has it now: its head, base branch and state, and for a merged PR the base it merged onto (the merge commit's
+ * first parent). `pr_state` is the by-number read that works on an app repository, where the App refuses github_issue_read's
+ * issue read; a merged PR's merge parent comes from the pull request github_issue_read answers.
+ */
 async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ head: string; base_ref: string; open: boolean; merged: boolean; merge_parent: string | null }> {
-  const r = await ctx.tools.call("github", "github_issue_read", { repo, number });
+  const r = await ctx.tools.call("github", "pr_state", { repo, number });
   const v = isMap(r) && r.kind === "ok" ? r.result : undefined;
-  const pr = isMap(v) && isMap(v.pull_request) ? v.pull_request : undefined;
-  if (!isMap(v) || !pr) throw new Error(`that PR can't be read: ${JSON.stringify(r).slice(0, 200)}`);
-  const head = text(pr.head_sha);
+  if (!isMap(v)) throw new Error(`that PR can't be read: ${JSON.stringify(r).slice(0, 200)}`);
+  const head = text(v.head);
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("that PR's head commit can't be read");
-  const parent = text(pr.merge_parent);
-  return { head, base_ref: text(pr.base), open: v.state === "open", merged: pr.merged === true, merge_parent: /^[0-9a-f]{40}$/.test(parent) ? parent : null };
+  const merged = v.state === "MERGED";
+  let merge_parent: string | null = null;
+  if (merged) {
+    const issue = await ctx.tools.call("github", "github_issue_read", { repo, number });
+    const pr = isMap(issue) && issue.kind === "ok" && isMap(issue.result) && isMap(issue.result.pull_request) ? issue.result.pull_request : undefined;
+    const parent = text(pr?.merge_parent);
+    merge_parent = /^[0-9a-f]{40}$/.test(parent) ? parent : null;
+  }
+  return { head, base_ref: text(v.base_ref), open: v.state === "OPEN", merged, merge_parent };
 }
 
 /** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose (legacy). */

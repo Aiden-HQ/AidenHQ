@@ -105,10 +105,11 @@ worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no
 # task is ever filed for: no model reads what it fetches, and what it posts is rendered in code from the stored findings. A one-off
-# review reads its PR's head and base with github_issue_read (code takes those fields alone).
+# review reads its PR's head and base with pr_state, which an app repository's App can read; a merged PR's merge parent still
+# comes from github_issue_read.
 calls:
   as: review-status
-  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
+  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_state, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -130,8 +131,8 @@ subscribes:
         - call.outcome
         # The work pass (src/subscriber.ts `work`): what the event handlers recorded as due (a PR's tier and reviews, comments,
         # check boxes to stop, queued reviews to start) is done here, asked for by the module's own `code-review.due` or its
-        # tick (`ticks:` below), which also queues an opening review a PR is owed and runs a failed or unposted mandatory review
-        # again after a backoff.
+        # tick (`ticks:` below), which also queues an opening review a PR is owed and runs a failed, unposted or skipped
+        # mandatory review again after a backoff.
         - code-review.due
         - code-review.tick
   # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
@@ -151,7 +152,8 @@ subscribes:
         - pull_request.edited
         - pull_request.closed
         - pull_request.reopened
-        # `aiden review` (or `recheck`) runs the head's mandatory reviews again; `aiden why` asks the PR reviewer about a review.
+        # `aiden review` (or `recheck`) from a writer or the App bot runs the head's mandatory reviews again; `aiden why` asks
+        # the PR reviewer about a review.
         - issue_comment.created
         - pull_request_review_comment.created
         # A repo's resync (the feed's first read, as after a cutover) marks each PR it finds changed as due; its delivery also asks
@@ -225,6 +227,8 @@ agents:
         # The Check a repo form's read of a repo's head commit and file paths (src/tools.ts codeReviewRepoOptions).
         - repo_head
         - github_issue_read
+        # A one-off review reads its PR by number: an app repository's App refuses github_issue_read, while pr_state reads it.
+        - pr_state
         - github_commit_status
         - github_pr_review
         - github_pr_line_comment

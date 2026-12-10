@@ -200,8 +200,12 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
   // An App identity GitHub won't give is unknown, not a failed pass: a bot is judged again at the next one.
   let app: Promise<string | undefined> | undefined;
+  // The install's own App bot: only that exact login is the fleet's identity, never another bot or an agent's pasted footer.
+  async function isAppBot(who: string): Promise<boolean> {
+    return bot(who) && who.toLowerCase() === (await (app ??= appLogin().catch(() => undefined)))?.toLowerCase();
+  }
   async function kindOf(who: string, association: string, body: unknown): Promise<Kind> {
-    if (hasFooter(str(body)) || (bot(who) && who.toLowerCase() === (await (app ??= appLogin().catch(() => undefined)))?.toLowerCase())) return "agent";
+    if (hasFooter(str(body)) || (await isAppBot(who))) return "agent";
     return (await isMember(who, association)) ? "owner" : "outside";
   }
 
@@ -348,7 +352,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const url = str(dig(c, "html_url"));
     emit({
       id: `comment:${str(dig(c, "id"))}`, kind: "issue_comment.created", author, bot: bot(author), url, ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), created_at: str(dig(c, "created_at")) },
+      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(await isAppBot(author) ? { app_bot: true } : {}), created_at: str(dig(c, "created_at")) },
     });
   }
   for (const c of await creations("review comments", `/repos/${repo}/pulls/comments?sort=created&direction=desc`)) {
@@ -356,7 +360,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const author = str(dig(c, "user", "login")) || "ghost";
     emit({
       id: `review_comment:${str(dig(c, "id"))}`, kind: "pull_request_review_comment.created", author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")) },
+      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(await isAppBot(author) ? { app_bot: true } : {}) },
     });
   }
 

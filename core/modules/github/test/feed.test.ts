@@ -295,3 +295,23 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   gh.head("o/r", "a".repeat(40), 0);
   expect((await scope.pass()).items.length).toBe(1);
 });
+
+test("a comment carries the App bot's mark only on the install's own login", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => "Acme-Fleet[bot]" }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  clock.now += 60_000;
+  const created_at = new Date(clock.now).toISOString();
+  const said = (id: number, login: string) => ({ id, user: { login }, author_association: "NONE", body: "aiden review", created_at, html_url: `https://github.com/o/r/pull/1#issuecomment-${id}`, issue_url: "https://api.github.com/repos/o/r/issues/1" });
+  gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [said(30, "acme-fleet[bot]"), said(31, "other-app[bot]")]);
+  gh.set("/repos/o/r/pulls/comments?sort=created&direction=desc", [{ ...said(32, "acme-fleet[bot]"), pull_request_url: "https://api.github.com/repos/o/r/pulls/1", in_reply_to_id: 30 }]);
+  // Neither bot has a role on the repo: only the App's own login is the fleet's, by its identity and not its name.
+  for (const bot of ["acme-fleet%5Bbot%5D", "other-app%5Bbot%5D"]) gh.set(`/repos/o/r/collaborators/${bot}/permission`, { permission: "none" });
+  const got = events(await scope.pass());
+  const marks = got.filter((e) => e.kind === "issue_comment.created").map((e) => [e.author, (e.data as { app_bot?: boolean }).app_bot === true]);
+  expect(Object.fromEntries(marks)).toEqual({ "acme-fleet[bot]": true, "other-app[bot]": false });
+  expect((got.find((e) => e.kind === "pull_request_review_comment.created")?.data as { app_bot?: boolean }).app_bot).toBe(true);
+});

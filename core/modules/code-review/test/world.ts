@@ -26,7 +26,7 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, setup_pending]
+      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_state, setup_pending]
       write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
@@ -44,7 +44,9 @@ export default { tools: { github: {
   github_pr_files: async (a, ctx) => { await ctx.db.query("insert into reads (tool) values ('github_pr_files')"); const FILES = (await ans(ctx)).files; return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }; },
   repo_permission: (a) => ({ member: a.login === "maya" }),
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
-  github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr, github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
+  github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
+  pr_state: async (_a, ctx) => { const x = (await ans(ctx)).pr ?? {}; const pull = x.pull_request ?? {}; return { state: x.state === "open" ? "OPEN" : pull.merged === true ? "MERGED" : "CLOSED", head: pull.head_sha, base_ref: pull.base }; },
+  github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
   // The open setup PR the test names (or none): { pr: { number, files } }.
   setup_pending: async (_a, ctx) => (await ans(ctx)).pending
 } } };`,
