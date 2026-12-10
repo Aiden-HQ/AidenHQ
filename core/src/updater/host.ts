@@ -111,7 +111,7 @@ const unitCipher = (file: string, view: string): string | null => {
   const at = lines.map((line) => line.trimStart().startsWith("ExecStart=")).lastIndexOf(true);
   if (at < 0) return null;
   const argv: string[] = [];
-  for (let i = at; ; i++) {
+  for (let i = at; i < lines.length; i++) {
     const line = lines[i]!.trimEnd();
     const text = i === at ? line.trimStart().slice("ExecStart=".length) : line;
     argv.push(...text.replace(/\\$/, "").split(/\s+/).filter(Boolean));
@@ -779,7 +779,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         const vault = name.replace(/\.service$/, "");
         for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(o.home ?? "/root", `${vault}-recovery.txt`)]) rmSync(f, { force: true });
       }
-      for (const dir of new Set(units.map((u) => u.cipher))) rmSync(dir, { recursive: true, force: true });
+      // Only a folder that holds a vault's config is a ciphertext dir: an `ExecStart` option's own path is not one, and is left alone.
+      for (const dir of ciphers) rmSync(dir, { recursive: true, force: true });
       rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await resetFailed(units.map((u) => u.name));

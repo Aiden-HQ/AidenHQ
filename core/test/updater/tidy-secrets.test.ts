@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
-function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean; legacy?: boolean; otherLegacy?: boolean; legacyCipher?: boolean; mountChecks?: number; failed?: boolean; startFails?: boolean } = {}) {
+function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean; legacy?: boolean; otherLegacy?: boolean; legacyCipher?: boolean; legacyConfig?: boolean; trailingExec?: boolean; mountChecks?: number; failed?: boolean; startFails?: boolean } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const etc = join(tmp, "etc");
@@ -25,15 +25,21 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
     recovery: join(home, "aidenhq-core-vault-recovery.txt"),
     legacyUnit: join(etc, "systemd/system/aidenhq-vault.service"),
     legacyDropIn: join(etc, "systemd/system/docker.service.d/aidenhq-vault.conf"),
+    legacyConfig: join(etc, "gocryptfs.conf"),
   };
-  writeFileSync(files.unit, `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}\n`);
+  writeFileSync(files.unit, o.trailingExec
+    ? "[Service]\nExecStart=/usr/bin/gocryptfs \\"
+    : `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}\n`);
   for (const f of [files.dropIn, files.sealed, files.recovery]) writeFileSync(f, "x");
-  if (o.legacy || o.otherLegacy || o.legacyCipher) {
+  if (o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig) {
     const view = o.otherLegacy ? join(home, ".config/aidenhq") : paths.secrets;
-    writeFileSync(files.legacyUnit, `[Service]\nExecStart=/usr/bin/gocryptfs ${join(home, ".local/share/aidenhq/vault.enc")} ${view}\n`);
+    if (o.legacyConfig) writeFileSync(files.legacyConfig, "x");
+    writeFileSync(files.legacyUnit, o.legacyConfig
+      ? `[Service]\nExecStart=/usr/bin/gocryptfs -config ${files.legacyConfig} ${view}\n`
+      : `[Service]\nExecStart=/usr/bin/gocryptfs ${join(home, ".local/share/aidenhq/vault.enc")} ${view}\n`);
     writeFileSync(files.legacyDropIn, "x");
   }
-  const units = o.legacy || o.legacyCipher ? ["aidenhq-core-vault.service", "aidenhq-vault.service"] : ["aidenhq-core-vault.service"];
+  const units = o.legacy || o.legacyCipher || o.legacyConfig ? ["aidenhq-core-vault.service", "aidenhq-vault.service"] : ["aidenhq-core-vault.service"];
   let mounted = !o.unmounted;
   const active = new Set<string>(o.unmounted ? [] : ["aidenhq-core-vault.service"]);
   const failed = new Set<string>(o.failed ? ["aidenhq-core-vault.service"] : []);
@@ -94,7 +100,7 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
   };
   const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   return { host, log, files, paths, home, units, sleeps, failed, active, gone: () => {
-    const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
+    const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
     return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
   } };
 }
@@ -243,4 +249,17 @@ test("a legacy installer unit on another view is left alone", async () => {
   expect(existsSync(w.files.legacyUnit)).toBe(true);
   expect(existsSync(w.files.legacyDropIn)).toBe(true);
   expect(w.gone()).toMatchObject({ unit: true, dropIn: true, legacyUnit: false, legacyDropIn: false, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("the final cleanup leaves a path one unit's ExecStart names as an option", async () => {
+  const w = world({ legacyConfig: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  // `-config` names the vault's config file, not a ciphertext folder: only a folder holding `gocryptfs.conf` is a vault to delete.
+  expect(existsSync(w.files.legacyConfig)).toBe(true);
+  expect(existsSync(join(w.paths.data, "vault.enc"))).toBe(false);
+});
+
+test("a unit whose ExecStart continues past the file's last line names no vault", async () => {
+  const w = world({ trailingExec: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
 });
