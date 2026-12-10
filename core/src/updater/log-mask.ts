@@ -25,13 +25,15 @@ const PATTERNS: RegExp[] = [
 
 // A pre-authenticated link carries its credential in its query.
 const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
-// `scheme://user:password@host`: the password only, so the host the line connects to stays readable.
-const USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@"']+:)((?!\[secret masked\])[^@\s/"']+)(@)/gi;
+// `scheme://user:password@host`: the password only, so the host the line connects to stays readable. A password is
+// printed raw with `/` or `@` in it, so the delimiter is the `@` a host can follow (the last one), not the first.
+const USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@"']+:)((?!\[secret masked\])[^\s"']+)(@)(?=(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::\d+)?(?:[/?#\s"',;)}\]&]|$))/gi;
 const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
 const KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
 const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
-// A JSON document serialized inside a log line escapes its members' quotes: `\"password\":\"...\"` is a member too.
-const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")(?=\s*[,}]|$)`, "gi");
+// A JSON document serialized inside a log line escapes its members' quotes: `\"password\":\"...\"` is a member too. The
+// closing escaped quote ends the value, whatever follows it (`}`, `]`, `)`, `&` or the line's end).
+const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")`, "gi");
 
 // `password=…`, `secret: …`, `api_key = "…"` (any value, quoted ones may hold anything but their quote): the value is
 // masked, the name and the delimiters stay. Found in linear time: a single regex retries its leading class at every word

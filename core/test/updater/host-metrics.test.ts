@@ -297,6 +297,23 @@ test("the log tail masks credentials and the values a SQL error repeats before i
   expect(crashed).toContain("keeping this ordinary line");
 });
 
+test("a connection string's password holding / or @ is masked, and an escaped JSON secret ends at its closing quote", async () => {
+  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
+    code: 0,
+    out: [
+      "2026-12-10T19:09:20.100000000Z connecting to postgres://app:sup3r/secretpw@db:5432/x",
+      "2026-12-10T19:09:20.200000000Z connecting to postgres://app:p@ssword9@db:5432/x",
+      "2026-12-10T19:09:20.250000000Z connecting to postgres://app:p@ss/word@db:5432/x",
+      '2026-12-10T19:09:20.300000000Z config [\\"password\\":\\"hunter4hunter4\\"]',
+      '2026-12-10T19:09:20.400000000Z member (\\"token\\":\\"tok5tok5tok5\\")&',
+    ].join("\n"),
+    err: "",
+  }), new Map());
+  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  for (const secret of ["sup3r/secretpw", "p@ssword9", "p@ss/word", "hunter4hunter4", "tok5tok5tok5"]) expect(crashed).not.toContain(secret);
+  expect(crashed).toContain("postgres://app:[secret masked]@db:5432/x");
+});
+
 test("reclaim.prom carries the reclaim's last run, and a file exists before it has ever run", async () => {
   const fresh = host({ reclaim: () => null });
   await fresh.round();
