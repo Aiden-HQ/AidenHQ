@@ -471,3 +471,29 @@ test("a snapshot handled before its own pass's edges: the edges arriving after c
   expect(await reviews()).toEqual(after);
   expect(await rows(h, `select own, intent from ${T}.prs where number = 8`)).toEqual([{ own: true, intent: "Add the widget\n\nIt does one thing." }]);
 });
+
+test("a command on a PR the module has no row for yet waits for the live read that brings it in", async () => {
+  // A fork under `forks: manual` gets no review by itself: only the command reviews it.
+  h = await fresh({ code_review: { repos: [{ ...WATCHED.repos[0], forks: "manual" }] } }, FILES);
+  await setLive(h, { 7: { head: A, fork: true } });
+  await deliverPr(h, [event("issue_comment.created", { pr: true, number: 7, author_kind: "owner" }, { text: "aiden review" })]);
+  await until("the row read live", async () => { await workPass(h); return (await rows(h, `select head from ${T}.prs where number = 7`)).length === 1 || undefined; }, 20_000);
+  expect(await rows(h, `select 1 from ${T}.inbox`)).toHaveLength(1);
+  expect(await rows(h, `select 1 from ${T}.runs`)).toEqual([]);
+  await h.db.owner.pool.query(`update ${T}.inbox set ready_at = now()`);
+  await until("the command handled", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.inbox`)).length === 0 || undefined; }, 20_000);
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs where number = 7 and head = '${A}' and kind = 'command'`)).toEqual([{ n: 1 }]);
+});
+
+test("a PR event logged after the snapshot that marked a drift brings the facts: no live read is owed", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  await setLive(h, { 7: "fail" });
+  await deliverState(h, [snapshot([pr(7, B)])]);
+  expect(await rows(h, `select drift from ${T}.due where number = 7`)).toEqual([{ drift: true }]);
+  // GitHub can't be read, but the push's own event, logged after the snapshot, says where the PR is.
+  await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
+  await deliver(h, event("pull_request.synchronize", pr(7, B)));
+  expect(await rows(h, `select head from ${T}.prs where number = 7`)).toEqual([{ head: B }]);
+  expect(await rows(h, `select 1 from ${T}.runs where number = 7 and head = '${B}'`)).toHaveLength(1);
+});
