@@ -989,6 +989,41 @@ test("a pass past PASS_MS ends as a failed pass, releases the scope, and the nex
     await s.nextPass();
   }), 30_000);
 
+test("a history walk past PASS_MS ends unfinished with its cursor kept, and the next pass resumes live", () =>
+  run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (const [id, days] of [["old1", 3], ["old2", 2], ["old3", 1]] as const) v.add("c1", id, t0 - days * DAY);
+    // Let the live page through, then cross the pass budget on the first history page.
+    const slow = (_: unknown, mode: "live" | "history") => {
+      if (mode === "live") {
+        v.script.unshift(slow);
+        return undefined;
+      }
+      s.w.clock.offsetMs += 11 * MIN;
+      return undefined;
+    };
+    v.script.push(slow);
+    await s.connect();
+    await until("the history pass overran unfinished", async () => {
+      const sc = await s.scope();
+      return sc.live_run === null && sc.state === "history" && sc.history !== null;
+    });
+    const sc = await s.scope();
+    expect(sc.history.page).toBe("1");
+    expect(sc.last_error).toBeNull();
+    const overrun = (await s.w.q("select error, status, finished, finished_at from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' order by id desc limit 1"))[0];
+    expect(overrun.error).toBeNull();
+    expect(overrun.status).toBeNull();
+    expect(overrun.finished).toBe(false);
+    expect(overrun.finished_at).not.toBeNull();
+    // The committed page is banked, so the next pass resumes at the next history page and finishes to live.
+    const seen = v.log.length;
+    await s.nextPass();
+    expect(v.log.slice(seen).filter((l) => l.includes(":history:"))[0]).toContain('"page":"1"');
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.w.q("select ts from src_test.message order by ts")).map((r) => String(r.ts))).toEqual(["old1", "old2", "old3"]);
+  }), 30_000);
+
 test("the orphan sweep releases a stale running lease or a missing run, never a live lease or a queued/parked run", () =>
   run({}, async (s) => {
     await s.connect();

@@ -129,7 +129,7 @@ function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-// An overrun's failed row must not wait forever on a row lock the pass it is ending may still hold: an abandoned step
+// An overrun's finish row must not wait forever on a row lock the pass it is ending may still hold: an abandoned step
 // that is itself stuck in a transaction could park the scope again. A bounded lock wait lets the handler return; the
 // sweep releases the scope once that writer ends (and the engine's run has an outcome).
 const RELEASE_LOCK_MS = 5_000;
@@ -314,13 +314,18 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
   }));
   let rows = 0;
   const overrun = () => deps.now().getTime() - began.getTime() >= PASS_MS;
+  // A history walk resumes from its committed cursor, so the budget ending it leaves the walk unfinished rather than
+  // failed; every other scope reports the overrun as the failure it is.
+  const overrunEvent = (s: ScopeState | undefined, error: string): ScopeEvent =>
+    s?.state === "history" ? { kind: "ended", run: ctx.runId, unfinished: true } : { kind: "failed", run: ctx.runId, error };
   // The finish row and the release are one conditional transition: whichever terminal path gets the scope first wins.
   const recordOverrun = async (): Promise<boolean> => {
     const error = overrunError(label, began, deps.now());
     try {
-      const r = await releaseTx(deps.store, async (tx) =>
-        transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "failed", run: ctx.runId, error }, { decl: src.decl, now: deps.now(), startedAt: began, rows }),
-      );
+      const r = await releaseTx(deps.store, async (tx) => {
+        const s = await loadScope(tx, input.ws, key, { lock: true });
+        return transition(tx, input.ws, key, s, overrunEvent(s, error), { decl: src.decl, now: deps.now(), startedAt: began, rows });
+      });
       return !("kind" in r);
     } catch (err) {
       // The abandoned pass holds the scope row: it may still finish it, and once the run has an outcome the sweep
@@ -377,9 +382,9 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
         passTx(deps, async (tx) => {
           const s = await loadScope(tx, input.ws, key, { lock: true });
           // The lock may have been held past the deadline by a reconcile or a writer: recheck under it, so a pass
-          // that overran is recorded failed rather than as a success that clears live_run.
+          // that overran ends unfinished on a history walk and failed otherwise, never as a success that clears live_run.
           if (deps.now().getTime() - began.getTime() >= PASS_MS) {
-            await transition(tx, input.ws, key, s, { kind: "failed", run: ctx.runId, error: overrunError(label, began, deps.now()) }, { decl: src.decl, now: deps.now(), startedAt: began, rows });
+            await transition(tx, input.ws, key, s, overrunEvent(s, overrunError(label, began, deps.now())), { decl: src.decl, now: deps.now(), startedAt: began, rows });
             return false;
           }
           const unfinished = !liveDone || s?.state === "history";

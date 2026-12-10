@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
-import { close, comment, createAgent, createTask } from "../../src/work/index.ts";
+import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
+import { indexTask } from "../../src/board/index.ts";
+import { AttemptId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -10,6 +12,15 @@ afterEach(async () => {
   for (const c of closers.splice(0)) await c();
   await w?.close();
 });
+
+const waitFor = async (ok: () => Promise<boolean>, ms = 2000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await ok()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  expect(await ok()).toBe(true);
+};
 
 // A scripted OpenRouter embeddings endpoint: a text's vector points along the axis of the concept its words name.
 const CONCEPTS = [/invoice|billing|statement|payment/i, /deploy|release|rollout/i];
@@ -334,7 +345,7 @@ test("a summary written for a changed task joins its document, is found by its w
   expect(m.asked[1]).toContain("Match the invoices");
   expect((await w.q("select summary, tags from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["finance", "ledger"] });
   expect((await s.find("zeppelin")).rows.map((x) => x.id)).toEqual([t]);
-  // The task's own words unchanged: nothing is summarised again. A change of words keeps the old summary until a new one lands.
+  // The task's own words unchanged: nothing is summarised again. A change of words drops the old summary and the pass writes a new one.
   await s.indexer.pass();
   expect(m.asked).toHaveLength(2);
   await w.tx((x) => comment(x, t, { body: "paid in full", by: w.owner }));
@@ -373,12 +384,45 @@ test("a task no event named is indexed, and hidden text never reaches the index 
   const t = await s.task("Quarterly invoice run", "Pay the suppliers.\n<!-- aidenhq-secret: hunter2 -->");
   await s.indexer.pass();
   await w.q("delete from core.task_search where task_id = $1", [t]);
+  // Tasks no event names are looked for once per process, when the indexer first reads the workspace.
   await s.indexer.pass();
+  expect((await s.find("suppliers")).rows).toEqual([]);
+  const restarted = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  closers.push(() => restarted.close());
+  await restarted.pass();
   expect((await s.find("suppliers")).rows.map((x) => x.id)).toEqual([t]);
   expect((await s.find("hunter2")).rows).toEqual([]);
   expect(m.asked.join()).not.toContain("hunter2");
   // (The query the test typed is embedded too: only the task documents count.)
   expect(s.fake.requests.flatMap((q) => q.input).filter((x) => x.startsWith("T-1 ")).join()).not.toContain("hunter2");
+});
+
+test("a task imported after the bootstrap scan is indexed", async () => {
+  const s = await setup({ embeddings: false });
+  await s.task("Existing task");
+  await s.indexer.pass();
+  // The cutover's import emits no event, so nothing in the log names this task; the import's notice re-runs the scan.
+  const at = new Date("2026-01-02T03:04:05Z");
+  const imported = await w.tx((x) =>
+    importHistory(x.tx, w.ws, {
+      number: 901,
+      title: "Zeppelin archive",
+      body: "",
+      assignee: { user: w.ownerId },
+      createdBy: w.owner,
+      createdAuthority: "owner",
+      createdAt: at,
+      updatedAt: at,
+      comments: [],
+      status: "done",
+    }),
+  );
+  let hits: string[] = [];
+  await waitFor(async () => {
+    hits = (await s.find("zeppelin")).rows.map((x) => x.id);
+    return hits.length === 1 && hits[0] === imported.task;
+  });
+  expect(hits).toEqual([imported.task]);
 });
 
 test("while the embedder is not ready nothing is reserved, sent or marked failed", async () => {
@@ -392,4 +436,76 @@ test("while the embedder is not ready nothing is reserved, sent or marked failed
   ready = true;
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
+});
+
+test("a rebuild that finds nothing changed writes nothing, and a change writes the row", async () => {
+  const s = await setup({ embeddings: false });
+  const t = await s.task("Invoice reconciliation", "Match the invoices.");
+  await s.indexer.pass();
+  const version = async () => (await w.q("select xmin::text as v, updated_at from core.task_search where task_id = $1", [t]))[0];
+  const before = await version();
+  await w.core.store.tx((tx) => indexTask(tx, w.ws, t, EMBEDDING_MODEL));
+  await s.indexer.pass();
+  expect(await version()).toEqual(before);
+  await w.tx((x) => comment(x, t, { body: "paid in full", by: w.owner }));
+  await s.indexer.pass();
+  expect((await version())?.v).not.toBe(before?.v);
+});
+
+test("the summary pass moves past rows that fell behind their task, and covers only open or recently closed tasks", async () => {
+  const state = { on: false, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const stale: string[] = [];
+  for (let i = 0; i < 11; i++) stale.push(await s.task(`Stale task ${i}`, "first words"));
+  const old = await s.task("Closed long ago", "done and dusted");
+  const recent = await s.task("Closed yesterday", "done and dusted");
+  await s.indexer.pass();
+  await w.tx((x) => close(x, old, "done", w.owner));
+  await w.tx((x) => close(x, recent, "done", w.owner));
+  await w.q("update core.tasks set closed_at = now() - interval '31 days' where id = $1", [old]);
+  await w.q("update core.tasks set closed_at = now() - interval '1 day' where id = $1", [recent]);
+  // The words of every open task move on with no event: more rows behind their task than one batch holds.
+  await w.q("update core.tasks set body = 'second words' where id = any($1::uuid[])", [stale]);
+  state.on = true;
+  await s.indexer.pass();
+  await s.indexer.pass();
+  const summarised = (await w.q("select task_id from core.task_search where summary is not null")).map((r) => r.task_id).sort();
+  expect(summarised).toEqual([...stale, recent].sort());
+  expect(m.asked.join()).toContain("second words");
+});
+
+test("a rebuild drops a summary written for older words, even when the task is outside the summary window", async () => {
+  const state = { on: true, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const other = await w.agent("auditor");
+  const t = await s.task("Invoice reconciliation", "Match the invoices to the bank statement.");
+  await s.indexer.pass();
+  expect((await w.q("select summary from core.task_search where task_id = $1", [t]))[0]?.summary).toBe("Reconciled the quarterly zeppelin ledger.");
+  await w.tx((x) => close(x, t, "done", w.owner));
+  await w.q("update core.tasks set closed_at = now() - interval '40 days' where id = $1", [t]);
+  const asked = m.asked.length;
+  // An agent's comment does not reopen a closed task, so it stays outside the summary window while its text changes.
+  await w.tx((x) => comment(x, t, { body: "paid in full", by: { kind: "agent", agent: other, attempt: AttemptId.parse(crypto.randomUUID()) } }));
+  await s.indexer.pass();
+  // Outside the window the pass asks nothing, so the rebuild itself must drop the summary written for the old words.
+  expect(m.asked).toHaveLength(asked);
+  expect((await w.q("select summary, tags, summary_of from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: null, tags: null, summary_of: null });
+  expect((await s.find("zeppelin")).rows).toEqual([]);
+  expect((await s.find("paid")).rows.map((x) => x.id)).toEqual([t]);
+});
+
+test("a task's close time is set on close, cleared on reopen and kept by an import", async () => {
+  const s = await setup({ embeddings: false });
+  const t = await s.task("Closing task");
+  const closedAt = async () => (await w.q("select closed_at from core.tasks where id = $1", [t]))[0]?.closed_at;
+  expect(await closedAt()).toBeNull();
+  await w.tx((x) => close(x, t, "done", w.owner));
+  expect(await closedAt()).toBeInstanceOf(Date);
+  await w.tx((x) => reopen(x, t, { by: w.owner, authority: "owner" }));
+  expect(await closedAt()).toBeNull();
+  const at = new Date("2026-01-02T03:04:05Z");
+  const imported = await w.tx((x) => importHistory(x.tx, w.ws, { number: 900, title: "Old", body: "", assignee: { user: w.ownerId }, createdBy: w.owner, createdAuthority: "owner", createdAt: at, updatedAt: at, comments: [], attachments: [], status: "done" }));
+  expect((await w.q("select closed_at from core.tasks where id = $1", [imported.task]))[0]?.closed_at).toEqual(at);
 });
