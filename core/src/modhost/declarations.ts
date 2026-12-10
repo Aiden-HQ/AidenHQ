@@ -543,18 +543,32 @@ export async function pointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule, poi
 
 type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
 
-// The tools a connection has now, with `named` from its declaring module's manifest; undefined when none is loaded.
+// The tools a connection has now: the manifest of a module of this load that declares it, else the stored rows (the
+// core's own tools, and a connection no loaded module declares); undefined when it has none.
 async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolRow[] | undefined> {
-  const { rows } = await tx.query(
-    // The core's own grant-checked tools (connection `core`, the settings tools) have no module's connection row.
-    "select t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2",
-    [ws, connection],
-  );
+  // The manifest is the revision being loaded: its tools are visible before their owner publishes, and a tool it drops
+  // is not granted mid-load from the previous revision's rows.
+  for (const m of all.values()) {
+    const decl = m.manifest.connections?.[connection];
+    if (!decl) continue;
+    const tools = toolsOf(decl);
+    return tools.length ? tools.map((t) => ({ tool: t.tool, access: t.access, named: t.named })) : undefined;
+  }
+  const { rows } = await tx.query("select tool, access from core.tools where workspace_id = $1 and connection = $2", [ws, connection]);
   if (!rows.length) return undefined;
-  const parsed = rows.map((r) => z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]), module: z.string().nullable() }).parse(r));
-  const decl = all.get(parsed[0]?.module ?? "")?.manifest.connections?.[connection];
-  const named = new Set(decl ? toolsOf(decl).filter((t) => t.named).map((t) => t.tool) : []);
-  return parsed.map((t) => ({ tool: t.tool, access: t.access, named: named.has(t.tool) }));
+  return rows.map((r) => ({ ...z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r), named: false }));
+}
+
+/** Why an agent of `m` is granted a required connection that no admitted module declares, once admission is final. */
+export async function uncoveredRequiredConnection(l: Load, m: LoadedModule): Promise<string | undefined> {
+  for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
+    for (const raw of Object.keys(a.connections ?? {})) {
+      if (optional(raw)) continue;
+      const connection = bare(raw);
+      if (!(await toolsOn(l, connection))) return `agent ${key} is granted ${connection}, which no loaded module declares (write ${connection}? to grant it only while it is loaded)`;
+    }
+  }
+  return undefined;
 }
 
 // `read`: the unnamed read tools; `write`: those and the write tools; a list: exactly those. Named and destructive tools
