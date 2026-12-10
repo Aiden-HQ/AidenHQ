@@ -223,6 +223,25 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   expect((await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'"))[0]?.n).toBe(0);
 }, 240_000);
 
+// The kernel's `task.unarmed` (core/src/work/unarmed.ts), addressed to Ship as the task's filer: no idle clock in between.
+test("a fix task whose run finishes with nothing armed is told to Ship by the kernel: the fix ends at once and the PR backs off to ask again", async () => {
+  const w = await shipWorld(() => "FAILURE");
+  await feed(w, "pull_request.labeled", { number: 11, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [11] });
+  const fix = await until("the fix task", async () => (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#11:%'"))[0]?.id, 60_000);
+  // The Engineer's run finishes and pushes nothing, leaving nothing armed: the kernel tells Ship, and Ship closes the task.
+  const told = await until("the kernel's word", async () => (await w.h.q("select body from events.log where kind = 'task.unarmed' and task_id = $1", [fix]))[0]?.body, 90_000);
+  expect(told).toMatchObject({ module: "ship" });
+  await until("the fix ended", async () => ((await w.h.q("select status from core.tasks where id = $1", [fix]))[0]?.status === "cancelled" ? true : undefined), 60_000);
+  expect((await w.h.db.owner.pool.query("select ended from mod_ship.fixes where task = $1", [fix])).rows).toEqual([{ ended: true }]);
+  // Re-rounded at once: it waits out the backoff, then the CI fix is asked again (no clock was moved to get here).
+  await until("the backoff", async () => ((await w.h.db.owner.pool.query("select wait_code from mod_ship.adoptions where number = 11")).rows[0]?.wait_code === "fix_backoff" ? true : undefined), 60_000);
+  // The settler heard nothing: the report went to Ship alone.
+  expect(await w.h.q("select 1 from core.tasks where title = 'A delegated task has nothing to move it'")).toEqual([]);
+}, 240_000);
+
 test("a fix task left open and idle at an older head no longer holds the PR: it ends and a red newer head gets its own fix", async () => {
   const w = await shipWorld(() => "FAILURE");
   await feed(w, "pull_request.labeled", { number: 10, label: "ship", actor: "maya", head: HEAD });
@@ -233,12 +252,10 @@ test("a fix task left open and idle at an older head no longer holds the PR: it 
   expect(old.status).not.toBe("done");
   // Ship saw a run start and end on it.
   await until("its run seen", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where number = 10 and ran and not working")).rows.length ? true : undefined), 90_000);
-  // Its run is over and nothing wakes the open task (the test box retries a failed run; each round starts from "idle for 30 minutes");
-  // the branch moved on and is red again.
+  // Its run is over and nothing wakes the open task (the kernel tells Ship, `task.unarmed`); the branch moved on and is red again.
   cur = "b".repeat(40);
   await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
   const fresh = await until("the fix at the new head", async () => {
-    await w.h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '30 minutes' where number = 10 and head = $1 and not working", [HEAD]);
     await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where head = $1", [cur]);
     await feed(w, "check_run.completed", { head: cur, prs: [10] });
     await new Promise((r) => setTimeout(r, 3000));
