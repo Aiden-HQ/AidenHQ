@@ -26,7 +26,7 @@ function manifest() {
 }
 
 /** A write through the real executor with a fake store, net and grant: the module's own plan renders the request. */
-async function execute(tool: "docs_reply" | "docs_comment_create", scopes: string[]) {
+async function execute(tool: "docs_reply" | "docs_comment_create", scopes: string[] | undefined) {
   const m = manifest();
   const args = tool === "docs_reply" ? { document: doc, comment_id: "c1", content: "Thanks, done." } : { document: doc, content: "Please check this." };
   const rendered = await plans[tool]!(args, ctx);
@@ -51,7 +51,7 @@ async function execute(tool: "docs_reply" | "docs_comment_create", scopes: strin
       },
     } as never,
     credentials: { headers: async () => ({ authorization: "Bearer token-work" }) } as never,
-    creds: { grantedScopes: async () => scopes } as never,
+    creds: { accounts: async () => [{ account: "work", isDefault: true }], grantedScopes: async () => scopes } as never,
     vault: {} as never,
     board: BOARD,
     timeoutOf: () => 5_000,
@@ -97,7 +97,17 @@ test("without the drive grant both comment writes refuse before sending, naming 
     expect(why).toContain(DRIVE);
     expect(why).toContain(`${BOARD}/#/settings/connections?connect=${CONNECTION}`);
     expect(why).toContain("Docs AidenHQ created or uploaded work without it");
+    expect(why).toContain("account work");
   }
+});
+
+test("a saved account with no recorded scopes refuses the comment write before sending", async () => {
+  const { out, requests } = await execute("docs_comment_create", undefined);
+  expect(requests).toHaveLength(0);
+  expect(out).toMatchObject({ outcome: "failed" });
+  const why = out.outcome === "failed" ? out.error : "";
+  expect(why).toContain(DRIVE);
+  expect(why).toContain("account work");
 });
 
 test("with the drive grant both comment writes render and send", async () => {

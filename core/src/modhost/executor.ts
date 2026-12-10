@@ -383,12 +383,16 @@ export function createExecutor(d: Deps): Executor {
       const need = c.sends?.[r.tool]?.requires_scope;
       if (need && typeof auth === "object" && "oauth" in auth) {
         const group = auth.oauth.scopes.optional?.[need.group];
-        const scopes = group ? await d.creds.grantedScopes(r.connection, r.account ?? undefined) : undefined;
-        if (group && scopes && !group.every((scope) => scopes.includes(scope))) {
+        const accounts = group ? await d.creds.accounts(r.connection) : [];
+        const account = r.account && r.account !== "default" ? r.account : accounts.find((a) => a.isDefault)?.account;
+        const saved = account !== undefined && accounts.some((a) => a.account === account);
+        // A saved account whose scopes were never recorded cannot prove the group, so it reads as lacking it.
+        const scopes = saved ? await d.creds.grantedScopes(r.connection, account) : undefined;
+        if (group && saved && !group.every((scope) => (scopes ?? []).includes(scope))) {
           const label = auth.oauth.scopes.labels?.[need.group];
           const has = label ? `${label}; ${group.join(", ")}` : group.join(", ");
           const link = d.board ? `${d.board}/#/settings/connections?connect=${encodeURIComponent(r.connection)}` : undefined;
-          return failed(`${r.connection}'s grant does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${r.connection}: ${link}` : `Connect ${r.connection} in Settings → Connections`}`);
+          return failed(`${r.connection}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${r.connection}: ${link}` : `Connect ${r.connection} in Settings → Connections`}`);
         }
       }
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
