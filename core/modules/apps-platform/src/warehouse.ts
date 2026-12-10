@@ -234,16 +234,18 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   if (newest === null || Number(m[1]) > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
   const filterKey = m[2] ?? "";
   const served = await ctx.db.query("select seq from served_cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
-  const servedSeq = served.rows.length ? Number(served.rows[0]?.seq) : null;
-  // A served position above the view's newest row is stale (a seq reset), like a stored cursor: it guards nothing in this epoch.
-  if (servedSeq !== null && servedSeq <= newest && Number(m[1]) > servedSeq) {
+  const servedRaw = served.rows.length ? Number(served.rows[0]?.seq) : null;
+  // A position above the view's newest row is stale (a seq reset): it guards nothing in this epoch, so it cannot authorise an ack.
+  const servedSeq = servedRaw !== null && servedRaw <= newest ? servedRaw : null;
+  if (servedSeq !== null && Number(m[1]) > servedSeq) {
     throw new Refused(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
   }
   if (servedSeq === null) {
-    // No read has served this cursor: only a position the agent already acked may be repeated, so a warehouse_query read
+    // No read has served this cursor in this epoch: only a position the agent already acked may be repeated, so a warehouse_query read
     // (or any ack source_new never returned) cannot move the cursor past rows the agent was not served.
     const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
-    const storedSeq = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
+    const storedRaw = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
+    const storedSeq = storedRaw !== null && storedRaw <= newest ? storedRaw : null;
     if (storedSeq === null || Number(m[1]) > storedSeq) {
       throw new Refused(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
     }

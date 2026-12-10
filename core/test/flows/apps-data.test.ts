@@ -301,6 +301,10 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, reader)).toMatchObject({ ok: false, error: expect.stringContaining("past what source_new served for src_test.messages (unfiltered)") });
   expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[] }).rows.map((r) => r.text)).toEqual(["third"]);
+  // A served position left above the newest row by a seq reset (1000 while the view tops at 50) must not let an ack skip this epoch.
+  await a.mod("update <m>.served_cursors set seq = $1 where agent = 'reader-bot' and view = 'src_test.messages' and filter_key = ''", [newest + 1000]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, reader)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor") });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   // Another agent still starts at the beginning: acking moved only the reader's own cursor.
   expect(((await a.read("source_new", { view: "src_test.messages" }, owner)) as { rows: unknown[] }).rows).toHaveLength(3);
   expect(await a.mod("select agent, view, filter_key from <m>.cursors order by agent")).toEqual([{ agent: "reader-bot", view: "src_test.messages", filter_key: "" }]);
