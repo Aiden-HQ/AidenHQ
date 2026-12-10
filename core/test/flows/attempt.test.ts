@@ -632,7 +632,8 @@ test("retention prunes metadata, never domain rows", async () => {
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + 63 * DAY), attests: () => false });
   await s.retention();
   await s.close();
-  const left = await w.q("select work_item from core.effects");
+  // An episode's claim (a report made) outlives its record.
+  const left = await w.q("select work_item from core.effects where kind <> 'episode'");
   expect(left.every((e) => items.find((i) => i.id === e.work_item)?.state === "open")).toBe(true);
   expect(await w.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [task])).toEqual([]);
   expect((await w.q("select title from core.tasks where title = 'child'")).length).toBe(1);

@@ -175,13 +175,17 @@ test("stalled filed work is reported after 30 minutes, and chat messages never c
   w.replyAs(b, { events: answer("NO_REPLY") });
   await say(w, chat, "research the market");
   await w.settled(chat, 2);
+  // The child ended with nothing armed: its requester (this chat's agent) is told once, and answers it silently.
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  await w.core.pass();
+  await w.settled(chat, 3);
   const child = await childOf(w, chat, "long research");
   const check = await childOf(w, chat, `check task #${Number((await w.q("select number from core.tasks where id = $1", [child]))[0]?.number)}`);
   for (const [i, minutes] of [1, 10].entries()) {
     w.clock.offsetMs = minutes * 60_000;
     w.replyAs(agent, { events: answer(`answer ${i}`) });
     await say(w, chat, `message ${i}`);
-    await w.settled(chat, 3 + i);
+    await w.settled(chat, 4 + i);
     await w.core.pass();
   }
   expect((await w.attempts(check)).length).toBe(0);

@@ -36,7 +36,7 @@ const LIMIT = 20;
 const TITLE = 120;
 
 const Task = z.object({ number: z.coerce.number(), title: z.string(), agent: z.string(), since: z.date() });
-const Unarmed = Task.extend({ to: z.string().nullable() });
+const Unarmed = Task.extend({ to: z.string().nullable(), since: z.date().nullable() });
 const Queued = Task.extend({ agent_enabled: z.boolean() });
 const Asked = Task.extend({ requester_task: z.coerce.number().nullable() });
 const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.date() });
@@ -112,7 +112,7 @@ const Lost = z.object({ connection: z.string(), module: z.string(), status: z.st
 
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
-  // Open agent tasks left with nothing armed to move them, each already told once to whoever asked (`to`: agent, settler, owner or module).
+  // Open agent tasks left with nothing to move them (nothing armed, or a failed item parked), each already told once to whoever asked (`to`: agent, owner, module or parked).
   unarmed: List<z.infer<typeof Unarmed>>;
   queued: List<z.infer<typeof Queued>>;
   asked: List<z.infer<typeof Asked>>;
@@ -177,11 +177,19 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
     unarmed: await list(
       tx,
       Unarmed,
-      `select t.number, ${title}, a.key as agent, e.at as since, e.result->>'to' as to
-       from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
-       join core.agents a on a.workspace_id = t.workspace_id and a.id = u.agent
-       join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item
-       order by e.at`,
+      `select * from (
+         select t.number, ${title}, a.key as agent, e.at as since, e.result->>'to' as to
+         from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
+         join core.agents a on a.workspace_id = t.workspace_id and a.id = u.agent
+         join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item
+         union all
+         -- A failed item parked until input or a Retry: reported once under the same key, and left standing.
+         select t.number, ${title}, a.key, e.at, 'parked'
+         from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+         join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id and a.enabled
+         left join core.effects e on e.workspace_id = p.workspace_id and e.effect_key = 'failed:' || p.item
+         where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and p.revision <= p.failed_rev and t.status = 'open' and t.chat_agent is null
+       ) x order by since`,
       [ws],
     ),
     // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.

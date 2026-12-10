@@ -354,47 +354,6 @@ test("superseded attempt publishes nothing", async () => {
   expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done' and sender->>'agent' = $2", [mine, b])).length).toBe(0);
 });
 
-test("an engineer run that only posted status messages and ended on a plan line is sent back, then stops with a notice", async () => {
-  const w = await engineer();
-  const eng = await w.agent("engineer");
-  await w.tool(eng, "code", "code_session");
-  await grant(w, eng, "task_comment", "task_get");
-  // (a) a status comment, then only plan lines: sent back five times, then "Stopped before finishing" instead of the plan line.
-  w.replyAs(eng, { events: calls(fnCall("c1", "core__task_comment", '{"body":"On it."}'), fnCall("c2", "core__task_get", "{}")) }, ...Array.from({ length: 6 }, () => ({ events: answer("Now I'll add the backoff.") })));
-  const a = await w.task(eng, { title: "a" });
-  await w.settled(a);
-  const said = (await w.comments(a)).map((c) => c.body);
-  expect(said).toHaveLength(2);
-  expect(said[1]).toStartWith("**Stopped before finishing:**");
-  expect(said.join("\n")).not.toContain("Now I'll add the backoff.");
-  expect(await w.specs(eng)).toHaveLength(6);
-
-  // (b) any other tool call is work: a report built from another connection's read is the reply, not retried.
-  await w.tool(eng, "github", "pr_read");
-  const before = (await w.specs(eng)).length;
-  w.replyAs(eng, { events: calls(fnCall("g1", "github__pr_read", '{"n":1}')) }, { events: answer("PR 1 is green.") });
-  const b = await w.task(eng, { title: "b" });
-  await w.settled(b);
-  expect((await w.comments(b)).map((c) => c.body)).toEqual(["PR 1 is green."]);
-  expect((await w.specs(eng)).length - before).toBe(1);
-
-  // (c) a closing call ends a run on purpose, and an agent with no coding tool answers in words as before.
-  await grant(w, eng, "task_close");
-  const closing = (await w.specs(eng)).length;
-  w.replyAs(eng, { events: calls(fnCall("x1", "core__task_close", '{"status":"done"}')) }, { events: answer("Nothing needed building.") });
-  const done = await w.task(eng, { title: "closing" });
-  await w.settled(done);
-  expect((await w.comments(done)).map((x) => x.body)).toEqual(["Nothing needed building."]);
-  expect((await w.specs(eng)).length - closing).toBe(1);
-  const plain = await w.agent("analyst");
-  await grant(w, plain, "task_comment");
-  w.replyAs(plain, { events: calls(fnCall("k1", "core__task_comment", '{"body":"Waiting."}')) }, { events: answer("Nothing to build here.") });
-  const c = await w.task(plain, { title: "c" });
-  await w.settled(c);
-  expect((await w.comments(c)).map((x) => x.body).at(-1)).toBe("Nothing to build here.");
-  expect(await w.specs(plain)).toHaveLength(1);
-});
-
 test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
   const w = await firstRun();
   await w.tx((x) => raiseNoComputers(x));

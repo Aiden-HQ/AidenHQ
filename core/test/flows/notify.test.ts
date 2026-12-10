@@ -235,11 +235,13 @@ test("an owner task that first blocks agent work pages once, and the digest says
   const by = { kind: "agent" as const, agent, attempt: AttemptId.parse(crypto.randomUUID()) };
   const parent = await x.task(agent, { title: "Plan the launch" });
   await x.settled(parent);
-  // Filed under the agent's open task: it blocks that task's work from the start, so the owner is paged then.
+  // Filed under the agent's open task: it pushes nothing (the digest counts it).
   const ask = await x.tx((t) => createTask(t, { title: "Approve the budget", assignee: { user: x.ownerId }, parent, by, authority: "owner" }));
   const pages = async () => (await x.events("notice.owner")).filter((e) => String(e.body.text).startsWith("Waiting on you"));
+  expect(await pages()).toHaveLength(0);
+  // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
+  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
   expect(await pages()).toHaveLength(1);
-  // A later block on it, or a reassignment back, pages nothing more.
   await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
   expect(await pages()).toHaveLength(1);
   // An agent's own reply wait is not the owner's.

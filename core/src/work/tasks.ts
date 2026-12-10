@@ -12,7 +12,6 @@ import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
-import { blocksAgentWork } from "./blocking.ts";
 import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
@@ -760,20 +759,20 @@ export async function createTask(
     const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
     if (!greeted) await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
-  if ("user" in assignee) await ownerWaitStarts(w, id);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
 
 /**
- * The owner is told once, through the notice queue, when a task of theirs first starts blocking agent work (made under an agent's
- * open task, handed to them, or blocked on by one): that is the moment a wait on them begins. A task the owner was already paged
- * about (an ask's own notice is one) counts as told; each task claims `owner-wait:<task>` once, so a re-block pushes nothing.
- * The standing "still waiting on you" line is the daily digest's (notify/index.ts).
+ * The owner is told once, through the notice queue, when an agent's task first blocks on one of theirs (`task_block`, whenever the
+ * edge is added): that is the moment a wait on them begins. A task the owner was already paged about (an ask's own notice is one)
+ * counts as told; each task claims `owner-wait:<task>` once, so a re-block pushes nothing. An owner task merely filed under an
+ * agent's task pushes nothing; the daily digest's "still waiting on you" line (notify/index.ts) counts it.
  */
 export async function ownerWaitStarts(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<void> {
   const { rows } = await w.tx.query(
-    `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id is not null and t.status in ('open', 'waiting_owner') and ${blocksAgentWork("t")}`,
+    `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id is not null and t.status in ('open', 'waiting_owner')
+       and exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id)`,
     [w.ws, task],
   );
   const t = z.object({ number: z.coerce.number(), title: z.string() }).optional().parse(rows[0]);
@@ -953,9 +952,7 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) {
     await ended();
-    const out = await applyTask(w, task, event(b.to), b.by, undefined, hold);
-    await ownerWaitStarts(w, task);
-    return out;
+    return applyTask(w, task, event(b.to), b.by, undefined, hold);
   }
   // Work given to a team's address goes to one of its members.
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
@@ -967,8 +964,6 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
   await ended();
   const out = await applyTask(w, task, event({ agent: routed.agent }, routed.blocked ? true : undefined), b.by, undefined, hold);
-  // The owner's open tasks under it now block an agent's work: that is when a wait on them begins.
-  for (const c of (await w.tx.query("select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_user_id is not null and status in ('open', 'waiting_owner') order by id", [w.ws, task])).rows) await ownerWaitStarts(w, TaskId.parse(c.id));
   if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
   if (routed.placed || routed.blocked) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, task, routed.agent, routed.blocked === true]);
   if (routed.blocked) await tellBlocked(w, task, routed.decision ?? "");
