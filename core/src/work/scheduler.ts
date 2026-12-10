@@ -14,6 +14,7 @@ import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
+import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
@@ -228,8 +229,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   let lastRetention = 0;
   let lastReconcile = 0;
   let lastStale = 0;
+  let lastNet = 0;
   let lastBeat = 0;
   let reconciling: Promise<void> | undefined;
+  let unarming: Promise<void> | undefined;
   // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
   // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
   // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
@@ -466,7 +469,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
              select id, origin_key from core.work_items where workspace_id = $1 and state in ('done', 'abandoned') and ended_at < $2`,
           [ws, record],
         );
-        await w.tx.query("delete from core.effects e using gone g where e.workspace_id = $1 and e.work_item = g.id", [ws]);
+        // An episode's claim (a report made) outlives its record: the task may still be open, and the report is not made again.
+        await w.tx.query("delete from core.effects e using gone g where e.workspace_id = $1 and e.work_item = g.id and e.kind <> 'episode'", [ws]);
         await w.tx.query("delete from core.wait_results r using gone g where r.workspace_id = $1 and starts_with(r.wait, g.origin_key || ':')", [ws]);
         await w.tx.query("delete from core.contexts c using gone g where c.workspace_id = $1 and c.work_item = g.id", [ws]);
         await w.tx.query("delete from core.context_prefixes p where p.workspace_id = $1 and not exists (select 1 from core.contexts c where c.workspace_id = p.workspace_id and c.prefix_rev = p.rev)", [ws]);
@@ -528,6 +532,17 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     async () => {
       await wakes();
       await due();
+      // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
+      if (!unarming) {
+        const net = Date.now() - lastNet >= 3_600_000;
+        if (net) lastNet = Date.now();
+        unarming = (net ? drainUnarmed(store, deps).then(() => sweepUnarmed(store, deps)) : drainUnarmed(store, deps))
+          .then(() => undefined)
+          .catch((err: unknown) => console.error("scheduler: the unarmed checks failed", err))
+          .finally(() => {
+            unarming = undefined;
+          });
+      }
       await schedules();
       if (o.ticks !== false) await ticks();
       await beat();
@@ -561,6 +576,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     async close() {
       await loop.close();
       await reconciling;
+      await unarming;
     },
   };
 }

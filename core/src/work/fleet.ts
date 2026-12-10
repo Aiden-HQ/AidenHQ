@@ -2,6 +2,7 @@ import { z } from "zod";
 import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe.ts";
+import { unarmedSql } from "./unarmed.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -9,8 +10,6 @@ import type { ModuleGate } from "./subscribe.ts";
 // on a list that was not cut.
 
 const HOUR = 3_600_000;
-/** An agent's open task nobody is moving: no live run, nothing owed to it, untouched this long. */
-const STUCK_MS = 2 * HOUR;
 /** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
 const QUEUED_MS = HOUR;
 /** A child waiting on its requesting agent's answer this long. */
@@ -37,6 +36,7 @@ const LIMIT = 20;
 const TITLE = 120;
 
 const Task = z.object({ number: z.coerce.number(), title: z.string(), agent: z.string(), since: z.date() });
+const Unarmed = Task.extend({ to: z.string().nullable(), since: z.date().nullable() });
 const Queued = Task.extend({ agent_enabled: z.boolean() });
 const Asked = Task.extend({ requester_task: z.coerce.number().nullable() });
 const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.date() });
@@ -112,7 +112,8 @@ const Lost = z.object({ connection: z.string(), module: z.string(), status: z.st
 
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
-  stuck: List<z.infer<typeof Task>>;
+  // Open agent tasks left with nothing to move them (nothing armed, or a failed item parked), each already told once to whoever asked (`to`: agent, owner, module or parked).
+  unarmed: List<z.infer<typeof Unarmed>>;
   queued: List<z.infer<typeof Queued>>;
   asked: List<z.infer<typeof Asked>>;
   owner_stale: List<z.infer<typeof Owner>>;
@@ -173,18 +174,23 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
   const before = (ms: number) => new Date(now.getTime() - ms);
   const title = `left(t.title, ${TITLE}) as title`;
   return {
-    stuck: await list(
+    unarmed: await list(
       tx,
-      Task,
-      `select t.number, ${title}, a.key as agent, t.updated_at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
-       where t.workspace_id = $1 and t.status = 'open' and a.enabled and t.chat_agent is null and t.updated_at < $2
-         and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
-         and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and ((p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)) or p.live_run is not null))
-         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
-         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
-         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-       order by t.updated_at`,
-      [ws, before(STUCK_MS), now],
+      Unarmed,
+      `select * from (
+         select t.number, ${title}, a.key as agent, e.at as since, e.result->>'to' as to
+         from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
+         join core.agents a on a.workspace_id = t.workspace_id and a.id = u.agent
+         join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' is distinct from 'seeded'
+         union all
+         -- A failed item parked until input or a Retry: reported once under the same key, and left standing.
+         select t.number, ${title}, a.key, e.at, 'parked'
+         from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+         join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id and a.enabled
+         left join core.effects e on e.workspace_id = p.workspace_id and e.effect_key = 'failed:' || p.item
+         where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and p.revision <= p.failed_rev and t.status = 'open' and t.chat_agent is null
+       ) x order by since`,
+      [ws],
     ),
     // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.
     queued: await list(

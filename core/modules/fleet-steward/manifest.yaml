@@ -83,6 +83,8 @@ routines:
       Now {{timestamp}}. Follow your fleet-check skill: read `fleet_status`, settle each open item, own each incident to a
       live fix and log it on your log task. Then close this task with one line.
     concurrency: skip_if_active
+    # Code asks the core first: an hour with no list holding rows files no run.
+    only_if: { tool: core.fleet_due, nonempty: [lists] }
     schedules:
       - { schedule: "10 * * * *", timezone: "${settings.timezone}", label: "every hour" }
   owner-triage:
@@ -95,6 +97,7 @@ routines:
     # Slack-sourced asks are read when Slack is connected; an optional need never holds the routine.
     needs: [slack?]
     concurrency: skip_if_active
+    only_if: { tool: core.fleet_due, nonempty: [owner_due] }
     schedules:
       - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
   fleet-ops-digest:

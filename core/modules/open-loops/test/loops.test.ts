@@ -238,3 +238,39 @@ test("the same promise restated elsewhere joins the loop: its origin is evidence
   await x.core.pass();
   expect((await obligation(x, "test:s")).evidence).toHaveLength(1);
 }, 180_000);
+
+test("only a message answers an ask: a label change in its conversation does not make the loop due", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "i");
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:i")));
+  const item = (kind: string, id: string) => ({ position: "9", source: "slack", connection: "slack", kind, at: "2026-12-02T09:00:00Z", body: { resource: "C1", id, object: id, thread: "1700000000.000100", author: "u-sam", text: "x" } });
+  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
+  await invoke(item("label_change", "C1:1700000000.000100:label:1"));
+  await invoke(item("reaction_added", "C1:1700000000.000100:reaction:1"));
+  expect((await obligation(x, "test:i")).rev).toBe(0);
+  await invoke(item("message", "C1:1700000000.000200"));
+  expect((await obligation(x, "test:i")).rev).toBe(1);
+}, 180_000);
+
+test("a filing's raw origin (resource and thread, no conversation) is read first: the row keeps the source's own thread id and matches by the key Intake stores", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "j", { origin: { connection: "slack", account: "", resource: "C1", thread: "abc=def+1", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:j")));
+  expect(await obligation(x, "test:j")).toMatchObject({ thread: "abc=def+1", resource: "C1", conv: "slack:C1:abc-def-1" });
+  await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ position: "9", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:1700000000.000200", thread: "abc=def+1", author: "u-sam", text: "x" } }] }, 20_000);
+  expect((await obligation(x, "test:j")).rev).toBe(1);
+}, 180_000);
+
+test("a workspace-qualified Slack channel in the origin's conversation keeps its whole resource", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "k", { origin: { connection: "slack", account: "", conversation: "slack:T1:C9:1700000000.000100", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:k")));
+  expect(await obligation(x, "test:k")).toMatchObject({ resource: "T1:C9", conv: "slack:T1:C9:1700000000.000100" });
+  // The read names the channel alone, not the workspace in front of it.
+  const claim = await handOff(x, "test:k", "8");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  expect(JSON.stringify((due?.loops as Dict[])[0]?.thread)).toContain("(C9:1700000000.000100)");
+}, 180_000);

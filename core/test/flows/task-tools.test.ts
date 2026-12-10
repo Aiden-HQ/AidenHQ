@@ -400,7 +400,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const archChat = TaskId.parse((await l.q("select chat_task from core.agents where id = $1", [architect]))[0]?.chat_task);
   expect((await l.q("select author, authority from core.comments where task_id = $1", [archChat]))[0]).toEqual({ author: l.owner, authority: "owner" });
   expect(r.out[5]).toContain("unknown_agent");
-  expect(r.out[6]).toContain("stuck");
+  expect(r.out[6]).toContain("unarmed");
   // A refusal or a mention is no request to run it.
   expect(r.out[7]).toContain("not_a_request");
   // Nor is a request cut out of the owner's refusal.

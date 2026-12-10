@@ -40,11 +40,11 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   const steward = await l.agent("steward", true);
   const b = await l.agent("b");
   const c = await l.agent("c");
-  // b's task ran once and was left open with nothing owed: nobody is moving it.
+  // b's task ran once and was left open with nothing armed: nobody is moving it, and the core has said so once.
   l.replyAs(b, { events: answer("Started.") });
   const stuck = await l.task(b, { title: "export the report" });
   await l.settled(stuck);
-  await l.q("update core.tasks set updated_at = now() - interval '3 hours' where id = $1", [stuck]);
+  await until("the unarmed report", async () => ((await l?.q("select 1 from core.effects where kind = 'episode'"))?.length ?? 0) > 0);
   const n = await numberOf(l, stuck);
 
   l.replyAs(steward, { events: calls(call("s1", "core__fleet_status", {})) }, { events: calls(call("s2", "core__task_assign", { task: n, to: "c" })) }, { events: answer("Moved it.") });
@@ -52,8 +52,8 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   const check = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(check);
   const said = texts(l, steward);
-  // The read is fenced data: the stuck task is in it with its agent.
-  expect(said[0]).toMatch(new RegExp(`"stuck":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
+  // The read is fenced data: the unarmed task is in it with its agent.
+  expect(said[0]).toMatch(new RegExp(`"unarmed":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
   expect(said[1]).toBe(`task #${n} reassigned to c`);
   expect((await l.q("select assignee_agent_id from core.tasks where id = $1", [stuck]))[0].assignee_agent_id).toBe(c);
 

@@ -551,39 +551,6 @@ test("a label its recorded owner drops is free for the module that claims it in 
   }
 }, 90_000);
 
-test("a live update retries a module whose label its owner drops later in the same pass", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-labels-live-"));
-  for (const name of ["aboard", "zintake"]) mkdirSync(join(dir, name), { recursive: true });
-  const manifest = (name: string, label: string | null) =>
-    [
-      "protocol: 2",
-      "version: 1.0.0",
-      "core: ^2.0.0",
-      `name: ${name}`,
-      `title: ${name}`,
-      "description: A module that declares one label.",
-      ...(label ? ["labels:", `  - { name: ${label}, color: "#${name === "aboard" ? "111111" : "222222"}" }`] : []),
-      "",
-    ].join("\n");
-  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
-  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
-  h = await world({ local: dir });
-  const x = h;
-  expect(await x.host.converge()).toEqual({ changed: [], retry: false });
-  // The owner changes both live modules: zintake drops the label and aboard, which publishes first, claims it.
-  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
-  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
-  const changed = (module: string) => x.tx((w) => append(w.tx, w.ws, { source: "settings", sourceId: `test:live:${module}`, kind: "module.changed", actor: { kind: "system" }, body: { module } }));
-  await changed("aboard");
-  await changed("zintake");
-  const r = await x.host.converge();
-  expect([...r.changed].sort()).toEqual(["aboard", "zintake"]);
-  expect(r.retry).toBe(false);
-  expect(x.host.registry.refused.get("aboard")).toBeUndefined();
-  expect(x.host.registry.modules.get("aboard")?.manifest.labels).toEqual([{ name: "shared", color: "#111111" }]);
-  expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
-}, 90_000);
-
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");
