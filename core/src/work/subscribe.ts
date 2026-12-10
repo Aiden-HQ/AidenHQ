@@ -183,25 +183,31 @@ const Template = z.object({ title: z.string(), body: z.string().default(""), too
 // re-registration looks for the task as it was actually filed.
 const standingTitle = (t: z.infer<typeof Template>): string => taskTitle(t.title, t.body).title;
 
-// An open standing task a re-registration of `sub` can carry on: one its predecessor filed for the same agent and title
-// and left unowned when a load dropped its subscription row (a release or restart, a rename, a module turned off and on).
-// Two candidates are no guess, so none is adopted; the next event files a fresh task and the scheduler retires the rest.
+// An open standing task a re-registration of `sub` can carry on: one its predecessor filed for the same agent, title and
+// body (the template it filed, never rendered) and left unowned when a load dropped its subscription row (a release or
+// restart, a rename, a module turned off and on). The predecessor is demonstrable, never just a title: a task a module
+// stamped at retraction (`created_by.module`) is only adopted by that module, so another module's routine of the same
+// title and body cannot take it. Two candidates are no guess, so none is adopted; the next event files a fresh task and
+// the scheduler retires the rest.
 async function adoptStandingTask(
   tx: Tx,
   ws: WorkspaceId,
   sub: { id: string; agent_id: AgentId; schedule_id: string | null },
   title: string,
+  body: string,
 ): Promise<TaskId | undefined> {
   const { rows } = await tx.query(
     `select t.id, (t.created_by->>'schedule' = $4::text) as mine from core.tasks t
       where t.workspace_id = $1 and t.assignee_agent_id = $2 and t.status in ('open', 'waiting_owner')
-        and t.title = $3 and t.schedule_id is null and t.chat_agent is null
+        and t.title = $3 and t.body = $5 and t.schedule_id is null and t.chat_agent is null
         and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+        and (t.created_by->>'module' is null
+          or t.created_by->>'module' = (select split_part(s.routine, '.', 1) from core.subscriptions s where s.workspace_id = $1 and s.id = $6))
       order by (t.created_by->>'schedule' = $4::text) desc, t.created_at, t.id
       limit 2
       for update of t`,
-    [ws, sub.agent_id, title, sub.schedule_id],
+    [ws, sub.agent_id, title, sub.schedule_id, body, sub.id],
   );
   const pick = rows.length === 1 ? rows[0] : rows.length === 2 && rows[0]?.mine === true && rows[1]?.mine === false ? rows[0] : undefined;
   const task = TaskId.optional().parse(pick?.id);
@@ -223,7 +229,7 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   if (!sc.rowCount) return undefined;
   const t = Template.parse(sc.rows[0]?.task_template);
   // A row that lost its task (a load that dropped it, a rename) carries on the open task its predecessor left.
-  const adopted = await adoptStandingTask(w.tx, w.ws, s, standingTitle(t));
+  const adopted = await adoptStandingTask(w.tx, w.ws, s, standingTitle(t), t.body);
   if (adopted) return adopted;
   // The task a move left behind is locked before the new one is made (task, then numbering and head: the order its runs take).
   const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
@@ -1507,7 +1513,10 @@ export async function syncRoutineSubscription(
     .parse((await tx.query("select id, agent_id, task_id, handoff_from, schedule_id from core.subscriptions where workspace_id = $1 and routine = $2", [ws, r.routine])).rows[0]);
   if (cur.task_id === null && cur.handoff_from === null) {
     const tpl = await tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [ws, r.schedule]);
-    if (tpl.rowCount) await adoptStandingTask(tx, ws, cur, standingTitle(Template.parse(tpl.rows[0]?.task_template)));
+    if (tpl.rowCount) {
+      const t = Template.parse(tpl.rows[0]?.task_template);
+      await adoptStandingTask(tx, ws, cur, standingTitle(t), t.body);
+    }
   }
 }
 
@@ -1529,10 +1538,14 @@ export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, modul
 // A routine's standing task no longer has a routine to run it: its event subscription is gone (the routine was retracted,
 // renamed away, or its module turned off) and no subscription has adopted the task. The scan only finds candidates. Each
 // task is locked and its shape read again before it closes, so a task a re-registration adopts meanwhile is left alone.
-const RetiredStanding = `t.status in ('open', 'waiting_owner') and t.schedule_id is null and t.chat_agent is null
+// A task that still owes work (an unprocessed input or a live run) or waits on the owner is never closed: closing retires
+// that work, and nothing would deliver it again.
+const RetiredStanding = `t.status = 'open' and t.schedule_id is null and t.chat_agent is null
   and t.assignee_agent_id is not null and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
   and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id
-    and (s.task_id = t.id or s.handoff_from = t.id))`;
+    and (s.task_id = t.id or s.handoff_from = t.id))
+  and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id
+    and (p.live_run is not null or p.revision > p.acked))`;
 
 export async function closeRetiredRoutineTasks(store: Store, deps: WorkDeps): Promise<number> {
   const found = await store.pool.query(`select t.workspace_id, t.id from core.tasks t where ${RetiredStanding} order by t.created_at limit 100`);

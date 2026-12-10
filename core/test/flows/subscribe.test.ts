@@ -816,6 +816,7 @@ test("a retracted routine with no successor has its orphaned standing task close
     await s.post({ id: "i1", text: "new invoice attached" });
     await s.w.core.pass();
     const before = TaskId.parse(await r.task());
+    await s.w.settled(before);
     // The routine is gone and no successor takes it: its subscription and schedule row both go, the task stays open.
     await s.w.tx(async (x) => {
       await retractRoutineSubscriptions(x.tx, x.ws, "billing", []);
@@ -825,6 +826,68 @@ test("a retracted routine with no successor has its orphaned standing task close
     expect(await closeRetiredRoutineTasks(store, { engine, now: () => new Date(), attests: () => false })).toBe(1);
     expect(await s.w.q("select status from core.tasks where id = $1", [before])).toEqual([{ status: "cancelled" }]);
     expect(await standingTasks(s)).toEqual([]);
+  }));
+
+test("a retired standing task that still owes work is left open", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    await s.w.settled(before);
+    // The routine is gone while its agent is off and an event it never read is still owed: closing would lose it.
+    await s.w.q("update core.agents set enabled = false where id = $1", [r.agent]);
+    await s.w.q("update core.pending set revision = revision + 1 where task_id = $1", [before]);
+    await s.w.tx(async (x) => {
+      await retractRoutineSubscriptions(x.tx, x.ws, "billing", []);
+      await x.tx.query("delete from core.schedules where workspace_id = $1 and id = $2", [x.ws, r.sched]);
+    });
+    const { store, engine } = s.w.core;
+    expect(await closeRetiredRoutineTasks(store, { engine, now: () => new Date(), attests: () => false })).toBe(0);
+    expect(await s.w.q("select status from core.tasks where id = $1", [before])).toEqual([{ status: "open" }]);
+  }));
+
+test("a standing task the owner reassigns is not retired", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    await s.w.settled(before);
+    const other = await s.w.agent("other");
+    await s.w.tx((w) => assign(w, before, { to: { agent: other }, by: s.w.owner, authority: "owner" }));
+    await s.w.settled(before, 2);
+    await s.w.tx(async (x) => {
+      await retractRoutineSubscriptions(x.tx, x.ws, "billing", []);
+      await x.tx.query("delete from core.schedules where workspace_id = $1 and id = $2", [x.ws, r.sched]);
+    });
+    const { store, engine } = s.w.core;
+    expect(await closeRetiredRoutineTasks(store, { engine, now: () => new Date(), attests: () => false })).toBe(0);
+    expect(await s.w.q("select status, assignee_agent_id from core.tasks where id = $1", [before])).toEqual([{ status: "open", assignee_agent_id: other }]);
+  }));
+
+test("another module's routine does not adopt a standing task by title", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    const sched = await respawn(s, "other.invoices", r.agent, "routine biller");
+    // Turning the first module off stamps its standing task with the module it came from (declarations.ts), so a routine
+    // registered later under another module cannot claim it.
+    await s.w.q("update core.tasks set created_by = created_by || '{\"module\": \"billing\"}'::jsonb where id = $1", [before]);
+    await s.w.tx(async (x) => {
+      await retractRoutineSubscriptions(x.tx, x.ws, "billing", []);
+      await x.tx.query("delete from core.schedules where workspace_id = $1 and id = $2", [x.ws, r.sched]);
+      await syncRoutineSubscription(x.tx, x.ws, { routine: "other.invoices", agent: r.agent, filter, schedule: sched });
+    });
+    // The task carries `billing`, so a routine of `other` can never prove it is the predecessor.
+    expect((await s.w.q("select task_id from core.subscriptions where routine = 'other.invoices'"))[0]?.task_id ?? null).toBeNull();
+    await s.post({ id: "i2", text: "another invoice" });
+    await s.w.core.pass();
+    const after = TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = 'other.invoices'"))[0]?.task_id ?? null);
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(before);
   }));
 
 test("Day 0 history never wakes an event routine, while a live event does and a module subscription still hears both", () =>

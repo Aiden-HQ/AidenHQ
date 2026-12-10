@@ -379,15 +379,33 @@ test("a recipe run is held to its uses on every route", async () => {
   expect((await h.q("select tools from core.tasks where id = $1", [child]))[0]?.tools).toEqual(["core.task_create", "kit.kit_list", "web.fetch", "web.search"]);
   // `write` expands as a grant does, to the write tools the agent holds.
   const recipe = mod(h, "kit-recipe");
-  expect(await h.host.publish({ ...recipe, manifest: { ...recipe.manifest, uses: { kit: "write" } } })).toEqual({ ok: true });
+  // The event block gives the recipe an agent subscription: the route an open standing task can be adopted from.
+  const digest = recipe.manifest.routines?.["kit-digest"] ?? fail("no kit-digest routine");
+  const asEvent = (manifest: typeof recipe.manifest) => ({ ...manifest, routines: { ...manifest.routines, "kit-digest": { ...digest, event: { connection: "kit", resource: "*" } } } });
+  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, uses: { kit: "write" } }) })).toEqual({ ok: true });
   const [w] = await h.q("select task_template from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.fetch", "web.search"]);
+  // A same-title standing task an earlier routine left has no tools of its own; the recipe's subscription adopted it, so
+  // the narrowing gives it the recipe's scope whole rather than an empty intersection.
+  await h.tx(async (x) => {
+    const adopted = TaskId.parse(
+      (
+        await x.tx.query(
+          `insert into core.tasks (workspace_id, number, title, body, assignee_agent_id, created_by, created_authority, status, tools)
+           values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'Kit digest', '', $2, $3::jsonb, 'owner', 'open', null) returning id`,
+          [x.ws, bot, JSON.stringify({ kind: "schedule", schedule: "00000000-0000-0000-0000-000000000001", standing: true })],
+        )
+      ).rows[0]?.id,
+    );
+    await x.tx.query("update core.subscriptions set task_id = $3 where workspace_id = $1 and routine = $2", [x.ws, "kit-recipe.kit-digest", adopted]);
+  });
   // A revision that narrows its uses narrows the recipe's open runs too.
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
   const { web_search: _web, ...plain } = recipe.manifest;
-  expect(await h.host.publish({ ...recipe, manifest: { ...plain, uses: { kit: ["kit_list"] } } })).toEqual({ ok: true });
+  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...plain, uses: { kit: ["kit_list"] } }) })).toEqual({ ok: true });
   const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
-  expect(open.map((t) => t.tools)).toEqual([["kit.kit_list"]]);
+  expect(open).toHaveLength(2);
+  for (const t of open) expect(t.tools).toEqual(["kit.kit_list"]);
 }, 60_000);
 
 

@@ -331,14 +331,15 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
 }
 
 // A recipe schedule's open tasks already filed keep only what its tools still resolve to, once admission has settled
-// (mid-boot a provider not yet loaded would narrow them for good).
+// (mid-boot a provider not yet loaded would narrow them for good). A task the recipe's subscription adopted from another
+// routine carries no tools of its own (`tools is null`): it takes the recipe's scope whole, never an empty intersection.
 async function narrowOpen(c: Load, schedule: string, tools: string[]) {
   if (!c.settled) return;
   await c.tx.query(
-    `update core.tasks set tools = array(select t from unnest(tools) t where t = any($3)) where workspace_id = $1 and status in ('open', 'waiting_owner')
-       and created_by->>'kind' = 'schedule' and tools is not null
-       and (created_by->>'schedule' = $2
-         or id in (select task_id from core.subscriptions where workspace_id = $1 and schedule_id = $2 and task_id is not null))`,
+    `update core.tasks t set tools = array(select x from unnest(coalesce(t.tools, $3::text[])) x where x = any($3::text[]))
+      where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and t.created_by->>'kind' = 'schedule'
+        and (t.created_by->>'schedule' = $2::text
+          or t.id in (select s.task_id from core.subscriptions s where s.workspace_id = $1 and s.schedule_id = $2::uuid and s.task_id is not null))`,
     [c.ws, schedule, tools],
   );
 }
@@ -369,6 +370,18 @@ export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o
   }
 }
 
+// A standing task about to lose its schedule keeps the module that filed it, so a successor routine can prove the task is
+// its predecessor's, and another module's routine with the same title and body can never adopt it.
+async function stampStandingModule(tx: Tx, ws: WorkspaceId, module: string) {
+  await tx.query(
+    `update core.tasks t set created_by = created_by || jsonb_build_object('module', $2)
+       from core.schedules sc
+      where t.workspace_id = $1 and sc.workspace_id = t.workspace_id and sc.id::text = t.created_by->>'schedule'
+        and sc.module = $2 and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'`,
+    [ws, module],
+  );
+}
+
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const { tx, ws } = c;
   const man = m.manifest;
@@ -380,6 +393,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     return Array.from({ length: lines }, (_, i) => (i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`));
   });
   const events = Object.entries(man.routines ?? {}).filter(([, r]) => r.event !== undefined).map(([rkey]) => `${m.name}.${rkey}`);
+  await stampStandingModule(tx, ws, m.name);
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
   await retractRoutineSubscriptions(tx, ws, m.name, events);
   const needs = await recipeNeeds(c, man);
@@ -845,6 +859,7 @@ async function checkSkillTools(l: Load, key: string, a: AgentDecl, skills: Skill
 
 /** Retracts what a refused or removed module declared: its routines, ticks, prompts, labels and contributions; its agents stop. */
 export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: string) {
+  await stampStandingModule(tx, ws, module);
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
