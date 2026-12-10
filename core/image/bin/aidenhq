@@ -1,6 +1,7 @@
 #!/bin/sh
 # The `aidenhq` commands of an agent run's computer (ADR 0024). The computer holds no credential: each is a call to the kernel with the
 # box's sandbox token (on curl's stdin, never argv).
+#   (every <org/repo> also takes the repository's github.com address, git@ and ssh:// forms, .git and /tree or /pull tails: read as owner/name)
 #   aidenhq publish <org/repo> <branch>     the branch onto its repository: it goes to the kernel as a bundle of its commit
 #       (POST /git/<org>/<repo>/publish), and the run's own `code.publish` pushes it under code.push's rules (the write record, grants,
 #       review); a push the rules send to review goes as `code.publish_reviewed`. Only a head that `self-review.ts` left its record
@@ -22,7 +23,16 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum 
 REPO_RE='^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$'
 # Whole-argument checks: a newline, a space or anything else outside the set is no match (grep alone would match one line of a longer value).
 plain() { case $1 in ''|*[!A-Za-z0-9_./:%@-]*) return 1;; esac; }
-valid_repo() { { plain "$1" && printf '%s' "$1" | grep -Eq "$REPO_RE"; } || { say "$1 is not <org/repo>"; exit 2; }; }
+# The repository as owner/name from any form people paste (the SDK's one parser, run by bun: a github.com address with .git, a /tree or /pull/<n>
+# tail, git@ or ssh://, whitespace), into `repo`; another host or a malformed value is refused with an example.
+# as_repo:begin
+REPO_NAME=${AIDENHQ_REPO_NAME:-/opt/aidenhq/repo-name.ts}
+[ -f "$REPO_NAME" ] || REPO_NAME=$(dirname "$0")/../../sdk/src/repo-name.ts
+as_repo() {
+  repo=$(AIDENHQ_REPO_INPUT=$1 bun -e 'const { repoName } = await import(process.argv[1]); const r = repoName(process.env.AIDENHQ_REPO_INPUT); if (r) console.log(r); else process.exit(3)' "$REPO_NAME" 2>/dev/null) || { say "$1 is not a repository: give owner/name, for example acme/api or https://github.com/acme/api"; exit 2; }
+}
+# as_repo:end
+valid_repo() { as_repo "$1"; { plain "$repo" && printf '%s' "$repo" | grep -Eq "$REPO_RE"; } || { say "$repo is not <org/repo>"; exit 2; }; }
 full_sha() { case $1 in ''|*[!0-9a-f]*) return 1;; esac; [ ${#1} -eq 40 ]; }
 
 # The kernel's answer to a POST: its body, then the status on the last line.

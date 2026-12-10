@@ -10,6 +10,8 @@ WORKDIR /src/core/web
 COPY core/web/package.json core/web/bun.lock core/web/bunfig.toml ./
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY core/web ./
+# The one repository-address parser the web imports (core/sdk/src/repo-name.ts, no imports of its own).
+COPY core/sdk/src/repo-name.ts /src/core/sdk/src/repo-name.ts
 RUN bun run build
 
 # The kernel's production dependencies (the SDK is a workspace package).

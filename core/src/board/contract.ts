@@ -401,6 +401,7 @@ export const SettingDeclWire = z.object({
   default: z.unknown().optional(),
   values: z.array(Scalar).optional(),
   pattern: z.string().optional(),
+  repo: z.boolean().optional(),
   host: z.string().optional(),
   min: z.number().optional(),
   max: z.number().optional(),

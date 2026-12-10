@@ -34,6 +34,7 @@ settings:
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$
+    repo: true
 routines:
   standup-draft:
     title: Standup draft

@@ -1643,6 +1643,9 @@
           "pattern": {
             "type": "string"
           },
+          "repo": {
+            "type": "boolean"
+          },
           "host": {
             "type": "string"
           },

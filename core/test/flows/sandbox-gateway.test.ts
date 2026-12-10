@@ -1316,6 +1316,11 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/main")).toBe(second);
   expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
   expect((await aidenhq("clone", "--keep", "acme/app")).out).toContain("kept as it is");
+  // The full address people paste is the same repository.
+  expect((await aidenhq("clone", "--keep", " https://github.com/acme/app.git ")).out).toContain("acme/app: kept as it is");
+  const gitlab = await aidenhq("clone", "https://gitlab.com/acme/app");
+  expect(gitlab.code).toBe(2);
+  expect(gitlab.err).toContain("for example acme/api or https://github.com/acme/api");
   // A repo outside the run's own is refused, and a bad name never reaches the kernel.
   const out = await aidenhq("clone", "acme/secret");
   expect(out.code).toBe(1);

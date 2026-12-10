@@ -24,6 +24,7 @@ settings:
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$
+    repo: true
   pr_digest_stale_days:
     title: Days before a review counts as stale
     default: 3

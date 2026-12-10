@@ -916,6 +916,7 @@ settings:
   github_product_repo:
     title: Product repo for bug reports
     pattern: ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$
+    repo: true
     # The security scan inventories it where this install may fix it.
     read_by:
       - security
@@ -964,6 +965,7 @@ settings:
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$
+    repo: true
   github_oauth_client_id:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
