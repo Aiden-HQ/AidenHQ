@@ -116,6 +116,25 @@ export async function settlePost(tx: Tx, run: string, state: "posted" | "refused
   return r.rowCount > 0;
 }
 
+/** A post GitHub may have taken though it never said so: never posted again by itself (a second review would duplicate it). */
+export const UNCONFIRMED = "GitHub did not confirm the post";
+/** How long a finished review's post waits for the host's word on it: past this the outcome never came, so the run is refused as unconfirmed and stops holding the merge gate. */
+export const POST_CONFIRM_MS = 15 * 60_000;
+
+/**
+ * The PR's posts that were handed to GitHub but whose outcome never arrived: settled to refused after the bound, so the gate stops
+ * waiting on them. A post that may have landed is never re-sent at that head; heal only reviews a newer one. The count settled.
+ */
+export async function expirePost(tx: Tx, p: Ref, ageMs = POST_CONFIRM_MS): Promise<number> {
+  const r = await tx.query(
+    `update runs set posted = 'refused', why = $3 where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'
+       and status = 'done' and posted = 'pending' and receipt is not null and post_position is not null
+       and coalesce(ended_at, created_at) < now() - ($4::double precision * interval '1 millisecond')`,
+    [p.repo, p.number, UNCONFIRMED, ageMs],
+  );
+  return r.rowCount;
+}
+
 /** The repo, PR number and head a run reviews (undefined for an unknown run). */
 export async function runHead(tx: Tx, run: string): Promise<(Ref & { head: string }) | undefined> {
   const r = (await tx.query("select repo, number, head from runs where id = $1", [run])).rows[0];

@@ -13,7 +13,7 @@ import { DUE, startQueued, statusFor, storeTail, tickRoom, wake, type Emit } fro
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
-import { factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
+import { expirePost, factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, UNCONFIRMED, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -566,19 +566,18 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
 }
 
 const TICK = "code-review.tick";
-/** A post GitHub may have taken though it never said so: never posted again by itself (a second review would duplicate it). */
-const UNCONFIRMED = "GitHub did not confirm the post";
 /** How long after the PR's `n`th failed or unposted mandatory review the gate's reviews run again: the first at once, then 5 minutes doubling to an hour. */
 export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
 
 /**
  * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed or was not
  * posted is run again after its backoff, as `aiden review` would. A review that failed for a system reason never stays failed.
- * Whether it queued anything.
+ * A post whose outcome never arrived is refused first, so it stops holding the gate. Whether it changed anything the status follows.
  */
 async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; head: string }): Promise<boolean> {
   const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
   const before = await queued();
+  const expired = await expirePost(tx, at);
   await queueOwedOpening(tx, entry, at);
   const facts = await factsFor(tx, entry, at, at.head);
   const v = verdict(facts);
@@ -604,7 +603,7 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
       await queueRuns(tx, at, retries.length ? retries : await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
     }
   }
-  return (await queued()) > before;
+  return expired > 0 || (await queued()) > before;
 }
 
 /** Most effects one work pass returns (a subscriber reply holds 500; a heal adds up to 100 statuses). */

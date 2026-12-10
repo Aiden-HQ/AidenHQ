@@ -5,6 +5,7 @@ import { append } from "../../../src/events/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
+import { POST_CONFIRM_MS } from "../src/state.ts";
 import { deliverPr, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
@@ -701,6 +702,25 @@ test("a skipped opening retry after a failed opening review runs again at the ne
   await tick(h);
   expect(await started(h)).toEqual([]);
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${B}' and moment = 'open'`))[0]).toEqual({ n: 1 });
+});
+
+test("a post whose outcome never comes is refused after the bound, so heal reviews the current head", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // The opening review records; the host never reports what became of the post it handed to GitHub.
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [imp("f1")] });
+  expect(await rows(h, `select status, posted, why, post_position is not null as claimed from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending", why: null, claimed: true }]);
+  // The head moves on while the outcome is lost: the unposted review still holds B, which owes its own opening review.
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
+  // Past the bound the next tick settles the post as unconfirmed and queues the opening review at B.
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+  const [again] = await startedSome(h);
+  expect((await rows(h, `select moment, head from ${T}.runs where id = '${again}'`))[0]).toEqual({ moment: "open", head: B });
+  // The unconfirmed post's findings never gate: the review of B is what the gate waits on now.
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
 });
 
 const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {

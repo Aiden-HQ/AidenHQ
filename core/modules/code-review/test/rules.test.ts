@@ -92,10 +92,12 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
 
 test("a review of an earlier head still unposted holds the head the PR moved on to", () => {
   const B = "b".repeat(40);
+  const C = "c".repeat(40);
   const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "done", posted: "pending" });
   const standing = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
-  expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
-  expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
+  const waiting = verdict(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), earlier] }));
+  expect(waiting.reasons).toEqual([{ code: "running", text: `the mandatory review of ${B.slice(0, 7)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" }]);
+  expect(verdict(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
 });
 
 test("the newest attempt of a reviewer combo at a head decides, not an older opening run", () => {
