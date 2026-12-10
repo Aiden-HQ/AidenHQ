@@ -434,7 +434,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const composeFile = join(paths.opt, "compose.yaml");
   const CaddyPorts = z.object({ services: z.object({ caddy: z.object({ ports: z.array(z.string()).optional() }).loose().optional() }).loose() }).loose();
   const publishedOnDisk = (): TrustedWeb[] => {
-    const ports = existsSync(composeFile) ? (CaddyPorts.safeParse(Bun.YAML.parse(readFileSync(composeFile, "utf8"))).data?.services.caddy?.ports ?? []) : [];
+    let ports: string[] = [];
+    try {
+      ports = CaddyPorts.safeParse(Bun.YAML.parse(readFileSync(composeFile, "utf8"))).data?.services.caddy?.ports ?? [];
+    } catch {
+      // No file or an unreadable one: nothing is known to be published, and the next render writes it again.
+    }
     return TRUSTED_WEB.filter((t) => ports.some((p) => p.endsWith(`:${t.port}`)));
   };
   const project = o.project ?? PROJECT;
