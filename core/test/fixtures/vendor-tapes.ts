@@ -1,4 +1,4 @@
-import type { SourceImpl } from "@aidenhq/core-sdk";
+import { HISTORY_ALL_DAYS, type SourceImpl } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -31,10 +31,11 @@ const digest = (xs: string[]) => createHash("sha256").update([...xs].sort().join
 // for the same one.
 const windowed = (impl: (now: () => Date) => SourceImpl, days: number) => (now: () => Date) => {
   const s = impl(now);
+  const clamp = (h: number): number => (h === HISTORY_ALL_DAYS ? days : Math.min(h, days));
   return {
     ...s,
-    decl: { ...s.decl, historyDays: Math.min(s.decl.historyDays, days) },
-    scopes: async (...a: Parameters<SourceImpl["scopes"]>) => (await s.scopes(...a)).map((x) => (x.historyDays === undefined ? x : { ...x, historyDays: Math.min(x.historyDays, days) })),
+    decl: { ...s.decl, historyDays: clamp(s.decl.historyDays) },
+    scopes: async (...a: Parameters<SourceImpl["scopes"]>) => (await s.scopes(...a)).map((x) => (x.historyDays === undefined ? x : { ...x, historyDays: clamp(x.historyDays) })),
   };
 };
 

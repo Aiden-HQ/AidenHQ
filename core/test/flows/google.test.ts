@@ -13,8 +13,11 @@ import { until } from "../until.ts";
 let one: GoogleWorld;
 let two: GoogleWorld;
 let g: GoogleWorld;
+const DRIVE = "https://www.googleapis.com/auth/drive";
+const DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
 beforeAll(async () => {
-  await Promise.all([googleWorld().then((x) => (one = x)), googleWorld({ accounts: ["work", "home"] }).then((x) => (two = x))]);
+  // `one` holds drive.file only: the optional broad Drive scope is not granted. `two` holds both, for the granted path.
+  await Promise.all([googleWorld({ scopes: [DRIVE_FILE], board: "https://board.example" }).then((x) => (one = x)), googleWorld({ accounts: ["work", "home"], scopes: [DRIVE_FILE, DRIVE] }).then((x) => (two = x))]);
 }, 120_000);
 afterAll(async () => {
   await Promise.all([one?.close(), two?.close()]);
@@ -245,6 +248,35 @@ test("a new Doc keeps the Markdown's hyphens and list items", async () => {
   const sent = JSON.stringify(json(fill));
   expect(sent).toContain("well-known risk, due 2026-12-02");
   expect(sent).toContain("createParagraphBullets");
+}, 60_000);
+
+test("without the optional drive scope both comment writes refuse before sending, naming the scope and the connection", async () => {
+  g = fresh(one);
+  const doc = "https://docs.google.com/document/d/shared1/edit";
+  for (const [tool, args] of [
+    ["docs_comment_create", { document: doc, content: "Please check this." }],
+    ["docs_reply", { document: doc, comment_id: "c1", content: "Thanks, done." }],
+  ] as const) {
+    const r = await g.call(tool, args);
+    expect(r.kind).toBe("failed");
+    const why = r.kind === "failed" ? r.error : "";
+    expect(why).toContain("Full Drive access");
+    expect(why).toContain(DRIVE);
+    expect(why).toContain("https://board.example/#/settings/connections?connect=google_workspace");
+    expect(why).toContain("Docs AidenHQ created or uploaded work without it");
+  }
+  expect(g.vendor.seen).toHaveLength(0);
+}, 60_000);
+
+test("with the optional drive scope granted both comment writes reach Google", async () => {
+  g = fresh(two);
+  g.vendor.state.answer = () => ({ status: 200, body: { id: "c2" } });
+  const doc = "https://docs.google.com/document/d/doc9/edit";
+  expect(await g.call("docs_comment_create", { document: doc, content: "Please check this.", account: "work" })).toMatchObject({ kind: "ok" });
+  expect(await g.call("docs_reply", { document: doc, comment_id: "c1", content: "Thanks, done.", account: "work" })).toMatchObject({ kind: "ok" });
+  const posts = writes(g);
+  expect(posts.map((r) => path(r))).toEqual(["/drive/v3/files/doc9/comments", "/drive/v3/files/doc9/comments/c1/replies"]);
+  expect(posts.every((r) => r.headers.authorization === "Bearer token-work")).toBe(true);
 }, 60_000);
 
 test("a whole tab read by name continues where its page stopped", async () => {

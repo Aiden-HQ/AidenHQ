@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { isMap, parseManifest, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
-import { advance, recordRound } from "../src/rounds.ts";
+import { advance, onCheck, recordRound } from "../src/rounds.ts";
+import { onSecurity } from "../src/subscriber.ts";
 import { seedRows, seedState, seedStep } from "../src/seed.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
@@ -495,5 +496,42 @@ test("a pass settles a target holding more findings than one page, creating, upd
   const next = [...many(4_500, 7), ...many(4_501).slice(4_500)];
   expect((await record(s.query, pass(next), new Date())).written).toBe(2);
   expect((await s.query("select count(*)::int as n from findings where present")).rows[0]?.n).toBe(4_500);
+  s.release();
+});
+
+// The kernel refuses an event handler every host function but the database; a handler that calls one fails here too.
+const dbOnly = (x: { db: HostApi["db"] }): HostApi => ({ db: x.db, host: async (fn: string) => { throw new Error(`event handler called ${fn}`); }, events: { append: async () => { throw new Error("event handler appended"); } } }) as unknown as HostApi;
+
+test("check.finished is database only: a finished check of the open round asks for the work pass, any other asks nothing", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  await advance(hostFor(s, script), "90");
+  // The scripted checks end at once; these two are put back as running, as a real round holds them.
+  await s.query("update scans set status = 'running' where check_id in ('check-1', 'check-2')");
+  const finished = (position: string, sandbox: string) => ({ position, kind: "check.finished", body: { sandbox, gen: 1, verdict: "pass" } });
+  const ctx = dbOnly(s);
+  expect(await onCheck({ events: [finished("91", "someone-elses-check")] }, ctx)).toEqual([]);
+  expect(await onCheck({ events: [{ position: "92", kind: "task.done", body: {} }] }, ctx)).toEqual([]);
+  // Two of the round's checks in one page ask once.
+  expect(await onCheck({ events: [finished("93", "check-1"), finished("94", "check-2")] }, ctx)).toEqual([{ position: "94", kind: "emit", event: "security.due", body: {} }]);
+  // The check ended and was settled: a repeat delivery has nothing running to ask for.
+  await s.query("update scans set status = 'done' where check_id = 'check-1'");
+  expect(await onCheck({ events: [finished("93", "check-1")] }, ctx)).toEqual([]);
+  s.release();
+});
+
+test("a finding batch is database only and moves no round; the tick and the due event do the work", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const finding = { position: "100", kind: "security.finding", body: { resource: "host", data: { finding_id: "x1", target: "host", severity: "low", present: true } } };
+  expect(await onSecurity({ events: [finding] }, dbOnly(s))).toEqual([]);
+  expect((await s.query("select count(*)::int as n from rounds")).rows).toEqual([{ n: 0 }]);
+  const effects = await onSecurity({ events: [{ position: "101", kind: "security.due", body: null }] }, hostFor(s, script));
+  expect(script.started.length).toBeGreaterThan(0);
+  expect(effects).toMatchObject([{ kind: "call", tool: "security_record_scan" }]);
   s.release();
 });

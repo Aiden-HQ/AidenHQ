@@ -94,7 +94,8 @@ export type Response = z.infer<typeof Response>;
 // Error codes the kernel answers a host call with; a refusal never says more than which check failed.
 // `declined`: module code threw `Refused` (an argument or precondition it checked before sending anything).
 // `none`: the module defines no handler for the op (an optional hook it may leave out).
-export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, none: 5, later: 6, declined: 7, unauthorized: 8, parse: -32700, method: -32601 } as const;
+// db_only: an event delivery called a host function other than database work (it belongs in the module's work pass).
+export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, none: 5, later: 6, declined: 7, unauthorized: 8, db_only: 9, parse: -32700, method: -32601 } as const;
 
 export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
 

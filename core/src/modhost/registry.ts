@@ -35,6 +35,16 @@ type Refused = { refused: string };
 const TierName = z.enum(["official", "local", "third-party"]);
 const sha256 = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 
+/** Why an official module's name is refused when a local or third-party folder uses it too. */
+const reservedNameWhy = (name: string, tier: Tier, at: string) =>
+  `${name} is an official module's name, and the ${tier} module at ${at} uses it too: official names are reserved, so rename that module`;
+
+/** The local or third-party tier in a reserved-name refusal, if `why` is one: the install's own problem, never a product bug. */
+export function reservedNameClaim(why: string): { tier: "local" | "third-party" } | undefined {
+  const m = / is an official module's name, and the (local|third-party) module at /.exec(why);
+  return m ? { tier: m[1] === "third-party" ? "third-party" : "local" } : undefined;
+}
+
 // A module's identity is its tree: every file's relative path and bytes, in the order a sorted walk of its folders
 // visits them. The share export (share.ts) digests the files it sends the same way, so an installed share's digest is
 // the one its owner previewed.
@@ -451,7 +461,7 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
     // whose manifest names another module is no clash.
     let clash: Folder | undefined;
     if (f.tier === "official") for (const g of all) if (!clash && g.tier !== "official" && (claimOf(g) ?? name) === name && (await readFolder(g, o, kernel)).name === name) clash = g;
-    if (clash) return { name, tier: "official" as const, digest: sha256(f.dir), why: `${name} is an official module's name, and the ${clash.tier} module at ${clash.dir || name} uses it too: official names are reserved, so rename that module` };
+    if (clash) return { name, tier: "official" as const, digest: sha256(f.dir), why: reservedNameWhy(name, clash.tier, clash.dir || name) };
     const got = await readFolder(f, o, kernel);
     // The folder that claims the name decides, even when its manifest names another module.
     if (claims === name) return got.name === name ? got : { ...got, name, why: got.why ?? `its folder holds module ${got.name}` };
@@ -499,7 +509,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     // so neither runs on the other's schema, grants or ledger until the owner renames theirs.
     const reserved = official.get(name);
     if (tier !== "official" && reserved !== undefined) {
-      await refuse(name, "official", `${name} is an official module's name, and the ${tier} module at ${f.dir || name} uses it too: official names are reserved, so rename that module`, reserved);
+      await refuse(name, "official", reservedNameWhy(name, tier, f.dir || name), reserved);
       continue;
     }
     // Otherwise a later folder claiming a name already taken, readable or not, is skipped: the first (a pin before a local

@@ -26,6 +26,14 @@ repository whose admins opt in. It is off by default and independent of Ship.
 - **Dismissal.** `approval_carry_dismiss` (enforce only, and only while the check fails for approvals it could not carry)
   dismisses those approvals and asks their reviewers again; GitHub's own count and code-owner rules then decide what is needed.
 
+## How work is split
+
+The event handlers (the GitHub feed, the kernel's events and the module's own tool requests) only record, in the database: a push,
+review, retarget or merge group marks its PR due, a finished judge check records its result and marks its PR due, a repo newly
+enabled or switched is recorded for a listing, and a dismissal request is kept. Each owes one `approval_carry.due`. The due pass
+(that event, and a minute tick for a backed-off item whose wait ended) reads GitHub, starts the judge and owes the check runs, one
+item per pass: a due PR, else a repo listing (its open PRs marked due), else a merge group, else a kept dismissal.
+
 ## Prerequisite
 
 The repository must already be covered by the install's GitHub App: the kernel lays the judge's trees with it, and a check run

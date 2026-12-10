@@ -65,8 +65,8 @@ export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
-export { callbackOrigin, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { hasSettingRef, KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, seedKernelModule } from "./registry.ts";
+export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { hasSettingRef, KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -725,7 +725,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);

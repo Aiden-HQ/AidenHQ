@@ -16,7 +16,6 @@ import { replier } from "./reply.js";
 import { createSubscriber } from "./subscriber.js";
 import { connectorToken, tokenAuth } from "./token.js";
 import { agentOf, primerAgentHeader, type PrimerAgent } from "./agent.js";
-import { DEVICE_SCOPES, primerDevice } from "./device.js";
 import { oauth } from "@aidenhq/sdk/vendor/oauth";
 import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 
@@ -40,9 +39,6 @@ const auth = selfHost
       name: "Primer",
       get mcpUrl() { return primerUrl() ?? ""; },
       stateDir,
-      // Connect is the device grant (one approval per instance): its endpoint and client id resolve on the first sign-in.
-      device: primerDevice(stateDir),
-      scopes: { supported: [...DEVICE_SCOPES] },
     });
 const serviceKey = readToken(process.env.MCP_TOKEN_FILE);
 const jwks = kernelJwks();

@@ -4,14 +4,17 @@ import { append, pagedSince } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
+import { reservedNameClaim } from "../modhost/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
 // repo"). For a day after a release opens, the update loop runs it; each problem it can see in its own tables becomes one
 // `upgrade.problem` event, which the module that files product bugs (github: `github_product_issue`) turns into an issue or a
 // comment on the issue carrying its fingerprint. What goes public is built here from a closed vocabulary: fixed text, the
-// names of official modules, connections, settings and routines, and an official module's own load error. A local or
-// third-party module, agent or routine is counted, never named. Nobody filed it within a few minutes (GitHub not connected,
+// names of official modules, connections, settings and routines, and an official module's own load error. An enabled official
+// module refused at load is filed; a local or third-party one (or one using an official name) is the install's own code, so
+// the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A local or
+// third-party agent or routine is counted, never named. Nobody filed a problem within a few minutes (GitHub not connected,
 // no product repo set, the github module off): the owner is told once, with a prefilled new-issue link for each.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
@@ -74,14 +77,33 @@ function group(items: { key: string; module: string; title: string; check: strin
 type Q = (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
 type Decl = (key: string) => string | undefined;
 
-/** Enabled modules refused at load. An official module's own error names only product things; another tier's is not told. */
+/**
+ * Enabled official modules refused at load: their code is the product's, so the error is filed. An official name a local or
+ * third-party folder claims is that folder's problem instead (its reason names the folder), told to the owner, never filed.
+ */
 async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
-  const rows = await q("select name, tier, why from core.modules where workspace_id = $1 and enabled and state = 'refused' order by name", [ws]);
-  return group(rows.map((r) => {
-    const tier = Tiers.parse(r.tier);
-    const name = tier === "official" ? String(r.name) : tier;
-    return { key: fp("module", name), module: tier === "official" ? name : "kernel", title: `Upgrade: the ${tier === "official" ? `${name} module` : `a ${tier} module`} is refused at load`, check: "the loaded modules (core.modules) after the update", line: tier === "official" ? loadError(String(r.why)) : `a ${tier} module was refused at load` };
+  const rows = await q("select name, why from core.modules where workspace_id = $1 and enabled and state = 'refused' and tier = 'official' order by name", [ws]);
+  return group(rows.filter((r) => reservedNameClaim(String(r.why ?? "")) === undefined).map((r) => {
+    const name = String(r.name);
+    return { key: fp("module", name), module: name, title: `Upgrade: the ${name} module is refused at load`, check: "the loaded modules (core.modules) after the update", line: loadError(String(r.why)) };
   }));
+}
+
+type OwnerRefusal = { name: string; tier: Tier; why: string; reserved: boolean };
+/**
+ * Enabled local and third-party modules refused at load, and official names a local or third-party module uses: the
+ * owner's to hear, never the product repo's.
+ */
+async function refusedOtherModules(q: Q, ws: WorkspaceId): Promise<OwnerRefusal[]> {
+  const rows = await q("select name, tier, why from core.modules where workspace_id = $1 and enabled and state = 'refused' order by name", [ws]);
+  return rows.flatMap((r): OwnerRefusal[] => {
+    const name = String(r.name);
+    const why = String(r.why ?? "");
+    const tier = Tiers.parse(r.tier);
+    if (tier !== "official") return [{ name, tier, why, reserved: false }];
+    const claim = reservedNameClaim(why);
+    return claim ? [{ name, tier: claim.tier, why, reserved: true }] : [];
+  });
 }
 
 /** The cutover's import report, on the release the cutover opened: what legacy had that was not carried as legacy ran it. */
@@ -260,6 +282,16 @@ export function upgradeProblems(d: ProblemDeps) {
           if ("position" in e) await tx.query("update core.upgrade_problems set position = $4 where workspace_id = $1 and scope = $2 and fingerprint = $3", [d.ws, scope, f.problem.fingerprint, e.position.toString()]);
         }
       });
+    }
+    // A refused local or third-party module (or one using an official name) is the install's own code: the owner hears it
+    // once, never the product repo. Its loader text stays on its Modules page: a channel notice is a daily digest, not the
+    // board alone, so the notice names the module and points there instead of carrying the text.
+    for (const r of await refusedOtherModules(q, d.ws)) {
+      const id = `local-module-refused:${r.name}:${createHash("sha256").update(r.why).digest("hex").slice(0, 16)}`;
+      const text = r.reserved
+        ? `The ${r.tier} module using the official name ${r.name} is refused at load after updating to ${release}: official names are reserved, so rename that module. No product issue was filed. Its reason is on the ${r.name} page in Modules.`
+        : `The ${r.tier} module ${r.name} is refused at load after updating to ${release}. It is not part of AidenHQ, so no product issue was filed for it. Its own reason is on the ${r.name} page in Modules.`;
+      await d.owner.once(id, text, "info");
     }
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);

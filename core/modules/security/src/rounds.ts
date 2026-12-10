@@ -2,7 +2,7 @@
 // first app) is the anchor, whose check also inventories the host and every running image; each other repo and each app is a
 // check of its own, run one after another. A round is recorded once, as one pass, when every check has ended, so `scan_done`
 // (and the triage run it wakes) comes once per round, and `settle` sees the whole inventory. Checks start from the hourly tick
-// (`ticks:`), and `check.finished` moves a round on at once. A check's result is read back from the kernel's record of it and
+// (`ticks:`), and a finished check of the open round asks (`security.due`, from the DB-only `check.finished` handler) for it to move on at once. A check's result is read back from the kernel's record of it and
 // its receipt verified before it counts (as code review's runs are): nothing a worker says becomes a scan.
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
@@ -21,6 +21,7 @@ const STRANDED = "15 minutes";
 // A settle that is refused or cannot complete must not hold the scanner open: after this long the round fails and the next starts.
 const SETTLE_WAIT = "90 minutes";
 
+type DueEffect = { position: string; kind: "emit"; event: "security.due"; body: Record<string, never> };
 export type CallEffect = { position: string; kind: "call"; connection: "security"; tool: "security_record_scan"; ref: string; args: { round: number } };
 // `also`: the other targets that name this same tree, which share its scan (each keeps its own findings under its own name).
 type Target = { target: string; repo: string; branch?: string; anchor: boolean; also: string[] };
@@ -144,7 +145,17 @@ async function step(ctx: HostApi, round: number, position: string): Promise<Call
   return [{ position, kind: "call", connection: "security", tool: "security_record_scan", ref: `round:${round}`, args: { round } }];
 }
 
-/** The tick and `check.finished`: starts a round when one is due, and moves the open one on. Nothing runs before the legacy findings are carried in. */
+/** `check.finished`, database only: a check this module's open round is running asks for the work pass (`security.due`); any other check is not its concern. */
+export async function onCheck(input: unknown, ctx: HostApi): Promise<DueEffect[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
+  const ended = events.flatMap((e) => (e.kind === "check.finished" && isMap(e.body) && typeof e.body.sandbox === "string" ? [{ position: String(e.position), id: e.body.sandbox }] : []));
+  if (!ended.length) return [];
+  const mine = (await ctx.db.query("select check_id from scans where check_id = any($1::text[]) and status = 'running'", [ended.map((e) => e.id)])).rows.map((r) => r.check_id);
+  const last = ended.filter((e) => mine.includes(e.id)).pop();
+  return last ? [{ position: last.position, kind: "emit", event: "security.due", body: {} }] : [];
+}
+
+/** The work pass (`security.tick` or `security.due`): starts a round when one is due, and moves the open one on. Nothing runs before the legacy findings are carried in. */
 export async function advance(ctx: HostApi, position: string): Promise<CallEffect[]> {
   if (!(await seedState(ctx.db.query)).done) return [];
   await maybeStart(ctx);

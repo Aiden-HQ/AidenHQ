@@ -1448,6 +1448,24 @@
                 "recheck": {
                   "type": "boolean",
                   "const": true
+                },
+                "requires_scope": {
+                  "type": "object",
+                  "properties": {
+                    "group": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "detail": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "group",
+                    "detail"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -1760,6 +1778,10 @@
               },
               "loopback_only": {
                 "type": "boolean"
+              },
+              "callback_under": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
               }
             },
             "additionalProperties": false
@@ -2869,6 +2891,9 @@
                 "type": "string",
                 "minLength": 1
               },
+              "check": {
+                "type": "boolean"
+              },
               "by_entry": {
                 "type": "object",
                 "propertyNames": {
@@ -3820,5 +3845,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.0.0)"
+  "title": "AidenHQ module manifest (module API 2.1.0)"
 }

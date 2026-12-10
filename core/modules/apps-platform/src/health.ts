@@ -2,7 +2,6 @@ import { z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Effect } from "./previews.ts";
 import { CLAIM_STALE_S } from "./incidents.ts";
-import { reconcileTick } from "./reconcile.ts";
 import { incidentHost, ownerOf } from "./deploy.ts";
 
 // The periodic health tick (ported from apps-mcp loops.ts healthTick): every deployed app is looked at once a minute, an outage opens
@@ -37,8 +36,6 @@ export function judge(s: { state: string; healthy: boolean; restarts: number; ex
 export async function healthTick(ctx: HostApi, position: string, now = Date.now()): Promise<Effect[]> {
   const kept = (await ctx.db.query("select effects from health_effects where position = $1", [position])).rows[0];
   if (kept) return z.array(EffectRow).parse(kept.effects);
-  // The reconcile pass rides the same tick; it files its deploys itself, in the background.
-  await reconcileTick(ctx);
   const { calls, looks } = await look(ctx, position, now);
   // The fleet's escalations go through the kernel's incidents (each call idempotent: raised every pass while the condition holds).
   await escalate(ctx, looks, now).catch((err: unknown) => console.error("apps: the app escalations failed", err));

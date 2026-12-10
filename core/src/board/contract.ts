@@ -1002,7 +1002,8 @@ export type ConnectionTile = z.infer<typeof ConnectionTile>;
  * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `empty`: the source's tables
  * hold no rows while a recent pass reported rows; `why`: why a retired scope was left out (`retired` only); `resync`: the owner may press
  * Resync (it restarts a scope behind its cursor, walks a gap, clears a refused authorisation, or re-baselines a retired one or an empty
- * one that walks history).
+ * one that walks history). `historyAll`: the scope reads every record, not a day window; `baselineFrom`: where its baseline walk started
+ * (null until one is recorded).
  * Messages from the vendor are data.
  */
 export const SourceRow = z.object({
@@ -1011,6 +1012,8 @@ export const SourceRow = z.object({
   scope: z.string(),
   state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
   coveredTo: At.nullable(),
+  baselineFrom: At.nullable(),
+  historyAll: z.boolean(),
   fails: z.number(),
   error: Fenced.nullable(),
   auth: z.object({ cause: z.string(), message: Fenced, url: z.string().optional() }).nullable(),

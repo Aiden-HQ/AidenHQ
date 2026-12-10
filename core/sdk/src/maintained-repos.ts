@@ -1,7 +1,7 @@
-import { z } from "@aidenhq/core-sdk";
+import { z } from "zod";
 
 // `maintainer_repos`: the repos the Maintainer looks after (issues only; pull requests are Ship's), each duty opt-in. Copied
-// from the legacy kernel/sdk/src/maintained-repos.ts: parsed once for the Maintainer's tools and its subscriber.
+// from the legacy kernel/sdk/src/maintained-repos.ts: parsed by the github module's tools and by the Maintainer's handlers (which read the setting, `read_by: [maintainer]`, and make no tool call).
 
 export const AGENT_FIX = "agent-fix";
 // Fixed decision-flow labels: an issue asking for new or changed behaviour waits on a trusted collaborator's decision, and that

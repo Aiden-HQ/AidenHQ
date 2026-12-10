@@ -96,7 +96,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const reads = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_notices", STATUS_TOOL, "aidenhq_account"];
   const signin = tools.map((t) => t.name).filter((n) => n.startsWith("aidenhq_pair_") || n === "aidenhq_unpair");
   const writes = tools.map((t) => t.name).filter((n) => ![...reads, ...signin].includes(n));
-  expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send", "telegram_summon_reply"]);
+  expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send", "telegram_summon_react", "telegram_summon_reply"]);
   const args: Record<string, Record<string, unknown>> = {
     telegram_block_user: { chat_id: "-1" },
     telegram_delete_incoming: { chat_id: "-1", message_id: "2" },
@@ -108,6 +108,7 @@ test("every write tool the server registers is in the guarded table, and none ru
     telegram_save_draft: { chat_id: "-1", text: "x" },
     telegram_send: { chat_id: "-1", text: "x" },
     telegram_summon_reply: { conversation: "telegram_account|a|-1|", message: "-1:2", text: "x" },
+    telegram_summon_react: { conversation: "telegram_account|a|-1|", message: "-1:2", emoji: "eyes" },
   };
   for (const name of writes) expect(await call(c, name, args[name]!), name).toMatchObject({ outcome: "refused" });
   expect(vendorCalls(w)).toBe(0);

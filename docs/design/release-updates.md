@@ -79,7 +79,8 @@ is `kernel/src/updates.ts`.
   `auto_update` on, a verified release installs on the reviewer's yes with no owner approval (owner, 2026-11-18). The code host
   that owns the instance repo lands it and the kernel's apply executor runs `ops/apply-config.sh` once.
 - **The outcome.** The kernel follows the record: done is installed; anything else (a rejected card, a failed apply) is failed
-  with its reason, and the night never files that release again (Update now does, while it is still newer). A failed apply leaves
+  with its reason, and the night never files that release again — except one that failed only at the image pull, which is retried
+  as above (Update now does, while it is still newer). A failed apply leaves
   its pin landed, as any apply does: apply's own health check has put the host back on the last good generation. The page
   reports the release this host is **running**, read from the newest `good` apply generation (its product commit), apart from
   the pin the instance checkout follows; when they differ — a failed apply or a rollback — it shows both.

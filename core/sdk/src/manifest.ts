@@ -17,7 +17,7 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
-export const MODULE_API = "2.0.0";
+export const MODULE_API = "2.1.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any 1.x kernel can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.
@@ -47,6 +47,11 @@ export function coreCovers(range: string, api: string = MODULE_API): boolean {
     return t.major === a.major && (t.minor < a.minor || (t.minor === a.minor && t.patch <= a.patch));
   });
 }
+/**
+ * Module API 2.1: a module's event deliveries (anything but its own `.due`, ticks and call receipts) are database work only, in
+ * 5 s. A module whose `core:` range still admits 2.0 keeps 2.0's delivery (30 s, any host call), in its own lane, until module API 3.
+ */
+export const dbOnlyEvents = (range: string): boolean => !coreCovers(range, "2.0.0");
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
 const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
@@ -219,6 +224,9 @@ const Send = z
     // Fields of the answer saved as the module's secrets, never recorded (Slack's new app's client id and signing secret).
     save: Saves.optional(),
     recheck: z.literal(true).optional(),
+    // An optional scope group the account must have granted at Connect for this write to be sent: the executor refuses
+    // before the first request when its grant lacks any scope in the group. `detail` says what works without it.
+    requires_scope: z.strictObject({ group: text, detail: text }).optional(),
   })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
@@ -336,6 +344,11 @@ const Connection = z
     if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: none" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+      if (send.requires_scope) {
+        const oauth = c.transport.kind === "http" && typeof c.transport.auth === "object" && "oauth" in c.transport.auth ? c.transport.auth.oauth : undefined;
+        if (!oauth) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope"], message: "requires_scope is checked against an http connection's sign-in: only an http oauth connection can declare it" });
+        else if (!Object.hasOwn(oauth.scopes.optional ?? {}, send.requires_scope.group)) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope", "group"], message: `requires_scope names ${send.requires_scope.group}, which is not one of the connection's optional scope groups` });
+      }
     }
     const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
@@ -444,8 +457,10 @@ const Signin = z.strictObject({
   id: name,
   label: text,
   connection: name,
-  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client).
-  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional() }),
+  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client). `callback_under`, with it: one of
+  // this module's settings holding the vendor's reserved domain; a board whose https host is one label under it (no port)
+  // returns to the board's own callback instead.
+  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional(), callback_under: name.optional() }),
   // The path the vendor returns to, as its client registered it (default `/<id>/callback`; Glean's is `/callback`).
   callback_path: z.string().regex(/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback").optional(),
   secrets: z.array(text).optional(),
@@ -531,7 +546,10 @@ const SourceEntry = z.strictObject({
   // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
   // `reply_first`: a tool tried before `reply` for a conversation with no entry point (the owner's own): where the vendor refuses it
   // (Slack's bot, not in that channel), `reply` answers, so the bot answers wherever it can post and the owner's account only elsewhere.
-  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
+  // `check` (default true): the source answers `summon_check` (whether the summoned conversation is one the owner excluded), asked before
+  // the reaction. A source that never stores an excluded chat (Telegram, WhatsApp) declares `check: false`: its 👀 goes out at once, and a
+  // summons whose 👀 did not land is still filed (the chat's eligibility was settled at ingest).
+  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
@@ -966,6 +984,10 @@ export const Manifest = z.strictObject({
   if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
   if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
+  for (const [i, s] of (m.signins ?? []).entries()) {
+    const under = s.route.callback_under;
+    if (under !== undefined && (!s.route.loopback_only || !m.settings?.[under])) fail(["signins", i, "route", "callback_under"], `callback_under lifts loopback_only: it needs loopback_only: true and names one of this module's own settings (${under})`);
+  }
   if (m.kind === "recipe") {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");

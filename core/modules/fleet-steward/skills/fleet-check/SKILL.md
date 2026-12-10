@@ -75,7 +75,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   hour ago and never ran, error or not: with `connected` false its connection is the cause (the chief of staff once, naming
   the connection, since reconnecting is the owner's); with `connected` true the scheduler is not starting it, a product bug.
 - `dead_events` (events no reader acts on, one row per `subject` and `outcome`, with the `reader` and a `count`): `poison`
-  (a handler failed three times on an event and its subscription moved past it), `refused` (an effect the kernel refused),
+  (a handler failed three times on an event and its subscription moved past it; a module's poison already has the kernel's
+  delivery incident for that module, below `feed_lag`, so work it there), `refused` (an effect the kernel refused),
   `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope). Each is a product bug in the reader or source named: one
   incident, key `<subject>:<outcome>`, the `why` as data. A fixed bug's poisoned events go again through the Board's Replay
   on that subscription (they then leave this list); a gap through its Resync.
@@ -114,6 +115,9 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   events may wait after it. A `behind` row is retention that overtook it (its missed events are gone): it never drains by itself, so
   tell the owner to search its `subscription` id in the Board's "Why didn't it arrive?" and press Resync, and file a product bug when
   a healthy subscription fell behind unnoticed. It recovers when the subscription drains or is resynced and the row leaves.
+  A module's `feed_lag` and `poison` rows come with one kernel incident per module (title "<module> is falling behind on its
+  events" or "<module>'s event delivery broke its contract", producer `core:consumer`): work that task instead of filing your
+  own; it names the slowest handler and closes itself once the module is caught up and quiet.
 - `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):
   one incident, key `connection:<name>`. The owner is never asked to connect an extra, so this is yours: tell the affected
   agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the

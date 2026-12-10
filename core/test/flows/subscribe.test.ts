@@ -6,7 +6,7 @@ import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -17,18 +17,21 @@ import { channelChat } from "../chat-fixture.ts";
 setDefaultTimeout(30_000);
 const CONN = "attesting";
 
-type Handle = (events: Delivered[], handler?: string) => Promise<unknown>;
+type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
 async function setup() {
   const sent: { tool: string; args: unknown }[] = [];
-  const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
+  // `sendMs`: how long the vendor takes to answer each write.
+  const vendor = { sendMs: 0 };
+  const executor: Executor = { execute: async (c) => (vendor.sendMs && (await Bun.sleep(vendor.sendMs)), sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
+  const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
   const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> } } = { handle: async () => [], calls: { tools: {} } };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
     sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
     consumer: {
-      subscribers: { handle: async (_m, h, events) => (handled.push(events), ref.handle(events, h)) },
+      subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
     },
   });
@@ -48,7 +51,13 @@ async function setup() {
   };
   const subRow = async (id: string) => (await w.q("select position, state, tries from core.subscriptions where id = $1", [id]))[0];
   const head = async () => BigInt((await w.q("select position from events.heads"))[0].position);
-  return { w, sent, handled, ref, post, postAll, position, sub, subRow, head };
+  // The module's own work: a subscription on its own name, and the events it emitted for itself.
+  const ownSub = async () => {
+    await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_due", filter: { connection: "watcher", resource: "*", kind: ["watcher.due"] } }]));
+    return z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_due'"))[0]?.id);
+  };
+  const emitOwn = (id: string) => w.tx((x) => append(x.tx, x.ws, { source: "watcher", sourceId: `sub:test:${id}`, kind: "watcher.due", actor: { kind: "system" }, body: { id } }));
+  return { w, sent, vendor, handled, asked, ref, post, postAll, position, sub, subRow, head, ownSub, emitOwn };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(fn: (s: S) => Promise<void>) {
@@ -561,9 +570,167 @@ test("a subscription behind by many pages drains them on one kick", () =>
     expect(s.handled.map((b) => b.length)).toEqual([50, 50, 20]);
   }));
 
-test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
+const incidentOf = (s: S, module: string) =>
+  s.w.q("select t.id, t.body from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = $1 and t.status = 'open'", [`incident:core:consumer|module:${module}`]);
+
+test("a module's work pass held in its handler never delays another module's delivery", () =>
+  run(async (s) => {
+    await s.sub();
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "slow", [{ handler: "on_due", filter: { connection: "slow", resource: "*" } }]));
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const fast: string[] = [];
+    s.ref.handle = async (events, _h, module) => {
+      if (module === "slow") await held;
+      else fast.push(...ids(events));
+      return [];
+    };
+    await s.w.tx((x) => append(x.tx, x.ws, { source: "slow", sourceId: "sub:test:s1", kind: "slow.due", actor: { kind: "system" }, body: { id: "s1" } }));
+    await s.post({ id: "a1" });
+    const draining = s.w.core.pass();
+    await until("the slow module's work pass", async () => s.asked.some((a) => a.module === "slow"));
+    await until("the other module's first batch", async () => fast.includes("a1"));
+    // The slow module is still inside its handler; a new event still reaches the other module.
+    await s.post({ id: "a2" });
+    await until("the other module's second batch", async () => fast.includes("a2"));
+    expect(s.asked.filter((a) => a.module === "slow")).toEqual([{ module: "slow", handler: "on_due", dbOnly: false, deadlineMs: 30_000 }]);
+    release();
+    await draining;
+  }));
+
+test("a page mixing the module's own work with other events is delivered one kind at a time, in order", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_own", filter: { connection: "watcher", resource: "*" } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    const vendor = (id: string) => ({ source: "watcher", sourceId: id, kind: "message", actor: { kind: "connector" as const, connection: "watcher", externalId: "U9", attestedOwner: false }, body: { id, kind: "message", resource: "C1", text: id, author: "U9", connection: "watcher" } });
+    await s.w.tx(async (x) => {
+      await append(x.tx, x.ws, vendor("c1"));
+      await append(x.tx, x.ws, { source: "watcher", sourceId: "sub:test:d1", kind: "watcher.due", actor: { kind: "system" }, body: { id: "d1" } });
+      await append(x.tx, x.ws, vendor("c2"));
+    });
+    await drained(s, sub);
+    expect(s.handled.map(ids)).toEqual([["c1"], ["d1"], ["c2"]]);
+    expect(s.asked.map((a) => [a.dbOnly, a.deadlineMs])).toEqual([
+      [true, 5_000],
+      [false, 30_000],
+      [true, 5_000],
+    ]);
+  }));
+
+test("an event delivery that breaks its contract opens the module's incident once, even when its events then succeed one by one", () =>
   run(async (s) => {
     const sub = await s.sub();
+    let broke = 0;
+    s.ref.handle = async (events) => {
+      if (events.length > 1) {
+        broke++;
+        throw new HandlerBreach("timeout: no answer before the call's deadline", "timeout");
+      }
+      return [];
+    };
+    await s.postAll([{ id: "t1" }, { id: "t2" }, { id: "t3" }]);
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat ran past its 5 s budget");
+    await s.postAll([{ id: "t4" }, { id: "t5" }]);
+    await drained(s, sub);
+    expect(broke).toBe(2);
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [open?.id])).toHaveLength(0);
+  }));
+
+test("an event delivery whose calls take it past its budget is delivered as is and opens the module's incident", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post"] } };
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: {} }));
+    s.vendor.sendMs = 5_100;
+    await s.post({ id: "v1" });
+    await drained(s, sub);
+    expect(s.sent).toHaveLength(1);
+    expect(await s.subRow(sub)).toMatchObject({ tries: 0, state: "active" });
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat returned calls whose filing took its event delivery past its 5 s budget");
+    expect(open?.body).toContain("nothing is retried or set aside");
+  }));
+
+test("an event delivery cannot hold its cursor with a reset: it counts as a failure", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    s.ref.handle = async () => {
+      throw new HandlerRetry("rate limited", Date.now() + 600_000);
+    };
+    await s.post({ id: "r1" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(1);
+  }));
+
+test("a module with events set aside gets one incident, closed once they are replayed", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let broken = true;
+    s.ref.handle = async () => {
+      if (broken) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "p1" });
+    await drained(s, sub);
+    await s.w.core.subscriptions.health();
+    await s.w.core.subscriptions.health();
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat set aside 1 event(s)");
+    broken = false;
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("p1"), s.w.owner)).toBeUndefined();
+    // Recovered, but not yet quiet for ten minutes since the incident opened.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    s.w.clock.offsetMs += 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
+test("a module with an event waiting over ten minutes gets one incident naming its slowest handler, closed when it drains", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    // The log's times are the database's: ten minutes on the kernel's clock makes what is posted now look old.
+    s.w.clock.offsetMs += 11 * 60_000;
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("w1")) await held;
+      return [];
+    };
+    await s.post({ id: "w0" });
+    await drained(s, sub);
+    await s.post({ id: "w1" });
+    const draining = s.w.core.pass();
+    await until("the held delivery", async () => s.handled.some((b) => ids(b).includes("w1")));
+    await s.w.core.subscriptions.health();
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat has 1 event(s) waiting");
+    expect(open?.body).toContain("Its slowest recent handler: on_chat (event)");
+    release();
+    await draining;
+    // Drained, but quiet for less than ten minutes since the incident opened.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    s.w.clock.offsetMs += 11 * 60_000;
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(0);
+  }));
+
+test("a work pass's failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
+  run(async (s) => {
+    const sub = await s.ownSub();
     const reset = s.w.clock.offsetMs + Date.now() + 600_000;
     let runs = 0;
     const seen: string[] = [];
@@ -573,7 +740,7 @@ test("a failure that names a reset parks the subscription until then: no retry b
       seen.push(...ids(events));
       return [];
     };
-    for (let i = 1; i <= 4; i++) await s.post({ id: `e${i}` });
+    for (let i = 1; i <= 4; i++) await s.emitOwn(`e${i}`);
     for (let i = 0; i < 6; i++) await s.w.core.pass();
     // Asked once, then held: six passes before the reset made one call, and the batch is still owed whole.
     expect(runs).toBe(1);

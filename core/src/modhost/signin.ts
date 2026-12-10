@@ -16,7 +16,7 @@ import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
-import { resolveRoute, type Redirect, type Route } from "./route.ts";
+import { redirectOf, resolveRoute, type Route } from "./route.ts";
 import { legacySignedOut, reportStatus } from "./status.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
@@ -141,7 +141,6 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const when = t.oauth.install?.when;
     return when !== undefined && redirectUri.startsWith("https:") && !shared && Boolean(d.setting?.(t.m.name, when));
   };
-  const redirectOf = (t: Target): Redirect => (t.decl.route.https_only ? "https" : t.decl.route.loopback_only ? "loopback" : t.oauth.register === "dynamic" ? "register" : "preregistered");
   const routeFor = async (t: Target, account: string, host: string, paste: boolean, shared: Shared): Promise<Route> => {
     const client = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
     const { rows } = client
@@ -150,7 +149,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const remembered = z.string().optional().parse(rows[0]?.origin);
     const signedBefore = (await d.creds.accounts(t.decl.connection)).some((a) => a.account === account);
     return resolveRoute({
-      redirect: shared?.desktop ? "loopback" : redirectOf(t),
+      redirect: shared?.desktop ? "loopback" : redirectOf(t.decl.route, t.oauth.register, d.board, (key) => d.setting?.(t.m.name, key)),
       ...(t.decl.route.named_host ? { namedHost: true } : {}),
       ...(t.decl.route.also_loopback ? { alsoLoopback: true } : {}),
       ...(d.board ? { board: d.board } : {}),

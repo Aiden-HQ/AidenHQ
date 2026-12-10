@@ -36,6 +36,18 @@ export const WRITES: Record<string, Write> = {
       return { chat_id: m.slice(0, at), reply_to_message_id: m.slice(at + 1), text: String(a.text) };
     },
   },
+  // The kernel's acknowledgement of a summons: 👀 on the summoning message, at once (it takes no place in the account's pace).
+  whatsapp_summon_react: {
+    description: "The kernel's own: 👀 on the message a summons came in by, so the owner sees it was picked up. Agents never call it.",
+    decl: { none: "the kernel's 👀 on a summoning message carries no text" },
+    input: z.strictObject({ account: z.string().max(200).optional(), conversation: z.string().max(500), message: eventMessage, emoji: z.literal("eyes") }),
+    destructive: false,
+    toSend: (a) => {
+      const m = String(a.message);
+      const at = m.lastIndexOf(":");
+      return { chat_id: m.slice(0, at), message_id: m.slice(at + 1), emoji: "👀" };
+    },
+  },
   whatsapp_react: { description: `React to a message with an emoji as the owner.${FILED}`, decl: { none: "a reaction carries no message text" }, input: z.strictObject({ chat_id: jid, message_id: msgId, emoji }), destructive: true },
   whatsapp_forward: { description: "Forward one stored message to a chat as the owner. Agents cannot forward: send a new message with a note.", decl: { refuse: FORWARD }, input: z.strictObject({ from_chat_id: jid, message_id: msgId, chat_id: jid }), destructive: true },
   whatsapp_edit_own: { description: `Edit one of the owner's own messages.${WITH_TEXT}`, decl: { signs: "text" }, input: z.strictObject({ chat_id: jid, message_id: msgId, text: messageText }), destructive: true },

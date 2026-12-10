@@ -1,8 +1,8 @@
 import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
 import { sourceOp } from "./source.ts";
-import { advance } from "./rounds.ts";
-import { onFinding } from "./subscriber.ts";
+import { onCheck } from "./rounds.ts";
+import { onSecurity } from "./subscriber.ts";
 import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAuditStarted, securityReport } from "./tools.ts";
 
 const DECLARED = {
@@ -65,15 +65,12 @@ export default defineModule({
   ops: {
     source: sourceOp,
     legacy_import: legacyImport,
-    // `on_security`: the module's own events (a finding the mirror announced, the hourly tick); `on_check`: the kernel's `check.finished`.
+    // `on_security`: a finding the mirror announced (database only, an event) and the module's own `security.tick` and `security.due`
+    // (the work pass, which alone calls out); `on_check`: the kernel's `check.finished`, database only.
     subscriber: async (rest, input, ctx) => {
-      const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-      const position = String(events[events.length - 1]?.position ?? "");
-      if (rest === "security.on_check") return position ? advance(ctx, position) : [];
-      if (rest !== "security.on_security") throw new Error(`security has no subscriber ${rest}`);
-      const tick = events.some((e) => e.kind === "security.tick");
-      const findings = await onFinding({ ...(isMap(input) ? input : {}), events: events.filter((e) => e.kind === "security.finding") }, ctx);
-      return [...findings, ...(tick && position ? await advance(ctx, position) : [])];
+      if (rest === "security.on_check") return onCheck(input, ctx);
+      if (rest === "security.on_security") return onSecurity(input, ctx);
+      throw new Error(`security has no subscriber ${rest}`);
     },
   },
 });

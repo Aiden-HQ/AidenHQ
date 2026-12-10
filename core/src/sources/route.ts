@@ -53,6 +53,9 @@ const Fields = z.looseObject({
   ns: z.string().optional(),
   day0: z.boolean().optional(),
   data: z.looseObject({ agent_address: z.array(z.string()).optional() }).optional(),
+  // A revision of a message logged earlier: `deleted` is its removal, `object` the message it names when the event's own id differs (Slack).
+  deleted: z.boolean().optional(),
+  object: z.string().optional(),
 });
 type Fields = z.infer<typeof Fields>;
 
@@ -61,14 +64,34 @@ export { conversationKey } from "../conversation/index.ts";
 // Where a summoned task's answer goes: its agent's newest filed claim on the task, and the reply tool its source names for the
 // conversation's entry point. A chat answers through its own notice instead (work/attempt.ts `replyToChannel`), so a task that
 // is one has no reply here.
-const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string(), chat: z.boolean() });
+const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string(), chat: z.boolean(), events: z.array(z.coerce.string()) });
 // Whether a call is the summoned task's own reply: the claim's tool, into the claim's conversation and message only. The
 // account is the kernel's (bound on the call, checked by the adapter), so it is not the agent's to name here.
 const ReplyArgs = z.object({ conversation: z.string(), message: z.string() });
 export function isSummonReply(to: ReplyTarget | undefined, c: { connection: string; tool: string; args?: unknown }): boolean {
   if (!to || ![{ connection: to.connection, tool: to.tool }, ...(to.first ? [to.first] : [])].some((t) => t.connection === c.connection && t.tool === c.tool)) return false;
   const args = ReplyArgs.safeParse(c.args);
-  return args.success && args.data.conversation === to.conversation && args.data.message === to.message;
+  return args.success && args.data.conversation === to.conversation && [to.message, ...(to.lines ?? [])].includes(args.data.message);
+}
+
+// A line that says nothing on a task: a message's removal, or a revision with no words (the line it revises is already there).
+const blank = (f: Fields) => f.deleted === true || !(f.text ?? "").trim();
+
+// The message a claim's reply answers: the summoning message while it stands. One its author deleted is answered through their latest
+// line on the claim in the same place (thread, topic) that still stands (the same ask, sent again), and the reply may name the summoning message or any line of theirs on
+// it (`lines`), so a deletion that lands between the reply and its check refuses nothing. With none left, the deleted one stays the target: the source
+// posts the answer in the conversation without a reply-to.
+async function liveTarget(tx: Tx, ws: WorkspaceId, events: string[], message: string): Promise<{ message: string; lines: string[] }> {
+  const { rows } = await tx.query("select position, actor, body from events.log where workspace_id = $1 and position = any($2::bigint[]) order by position", [ws, events]);
+  // Where a line sits inside the conversation: its thread, and the thread its source names in its data (a Telegram forum topic).
+  const place = (b: Fields) => JSON.stringify([b.thread ?? null, b.data?.["thread"] ?? null]);
+  const logged = rows.map((r) => ({ actor: JSON.stringify(r.actor), body: Fields.safeParse(r.body).data ?? {} }));
+  const gone = new Set(logged.filter((e) => e.body.deleted === true).map((e) => e.body.object ?? e.body.id));
+  const original = logged.find((e) => e.body.id === message && e.body.deleted !== true);
+  const theirs = logged.filter((e) => original && e.actor === original.actor && place(e.body) === place(original.body) && !blank(e.body)).flatMap((e) => (e.body.id === undefined ? [] : [e.body.id]));
+  const standing = theirs.filter((id) => !gone.has(id));
+  const target = gone.has(message) ? (standing.at(-1) ?? message) : message;
+  return { message: target, lines: [...new Set([message, ...theirs])].filter((id) => id !== target) };
 }
 
 export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"], attempt?: string): Promise<ReplyTarget | undefined> {
@@ -88,7 +111,7 @@ export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent
        where n.workspace_id = $1 and n.task_id = $2 and n.agent_id = $3
          and n.revision <= (select a.handled from core.attempts a where a.workspace_id = $1 and a.id = $7::text)
      )
-     select c.connection, c.conversation, c.message, c.account from core.summon_claims c, bound
+     select c.connection, c.conversation, c.message, c.account, c.events from core.summon_claims c, bound
      where c.workspace_id = $1 and c.agent_id = $3 and c.state = 'filed'
        and ((c.task_id = $2 and (not $4::boolean or $5::text is null or c.conversation = $5::text)) or ($4::boolean and c.conversation = $6::text))
      order by (c.conversation = $5::text) desc nulls last,
@@ -108,9 +131,10 @@ export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent
   // The parent's thread chat answers in its own thread: the reply names that conversation and the thread's root as its message, never the
   // timeline the parent claim sits on.
   const inThread = c.chat && t.data.conversation !== null && c.conversation !== t.data.conversation;
-  const [conversation, message] = inThread ? [t.data.conversation ?? c.conversation, `${t.data.channel ?? ""}:${t.data.thread ?? ""}`] : [c.conversation, c.message];
+  const target = inThread ? { message: `${t.data.channel ?? ""}:${t.data.thread ?? ""}`, lines: [] } : await liveTarget(tx, ws, c.events, c.message);
+  const conversation = inThread ? (t.data.conversation ?? c.conversation) : c.conversation;
   const first = replyFirstFor(c.connection, summon ?? {}, entry);
-  return { ...to, account: c.account, conversation, message, ...(c.chat ? { chat: c.connection } : {}), ...(first ? { first } : {}) };
+  return { ...to, account: c.account, conversation, message: target.message, ...(target.lines.length ? { lines: target.lines } : {}), ...(c.chat ? { chat: c.connection } : {}), ...(first ? { first } : {}) };
 }
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
@@ -165,6 +189,23 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const connection = e.actor.connection;
   const parsed = Fields.safeParse(e.body);
   const f: Fields = parsed.success ? parsed.data : {};
+  // A deletion names the message, not always its thread (Slack's carries none): it is held with every open claim that holds that
+  // message, so the claim's reply target follows it, and says nothing on any task.
+  if (e.kind === "message" && f.deleted === true && (f.object ?? f.id) !== undefined) {
+    const { rows } = await tx.query(
+      `update core.summon_claims c set events = array_append(c.events, $3::bigint)
+       where c.workspace_id = $1 and c.connection = $2 and c.state in ('pending', 'filed') and split_part(c.conversation, '|', 2) = $5
+         and (c.message = $4 or exists (select 1 from events.log l where l.workspace_id = c.workspace_id and l.position = any(c.events) and l.body->>'id' = $4))
+       returning c.task_id`,
+      [ws, connection, e.position.toString(), f.object ?? f.id, f.ns ?? f.account ?? ""],
+    );
+    if (rows.length) {
+      const task = rows.find((r) => r.task_id !== null)?.task_id;
+      await setRoute(tx, ws, e.position, task ? "held" : "pending", task ?? undefined);
+      await eventDisposition(tx, ws, e, "held", "held: a deletion of a summoned line", { claims: rows.length });
+      return;
+    }
+  }
   const attests = d.attests(connection);
   const owner = attests && e.actor.attestedOwner;
   const account = f.account ?? "";
@@ -249,7 +290,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   for (const { id, t, aside } of targets) {
     const effect = { key: `summon:${id}:${e.position}`, item: `summon:${id}` };
-    await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect });
+    // A removal or a wordless revision is held with the claim (its reply target follows it) but says nothing on the task and wakes no one.
+    if (!blank(f)) await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
     await eventDisposition(tx, ws, e, "held", `held: ${t}`, { task: t });
@@ -395,8 +437,8 @@ async function loadClaim(tx: Tx, ws: WorkspaceId, id: string, lock: boolean): Pr
   return rows[0] ? ClaimRow.parse(rows[0]) : undefined;
 }
 
-// The settle run of one pending claim: the source says whether the chat is excluded, the kernel reacts 👀 as a system
-// write, and only then is the task filed. Excluded, unanswered or unreacted: the held lines go back to triage, once.
+// The settle run of one pending claim: the source says whether the chat is excluded (when it `check`s), the kernel reacts 👀 as a
+// system write, and only then is the task filed. Excluded, unanswered or unreacted: the held lines go back to triage, once.
 export function settleSummon(d: SettleDeps) {
   return handler({
     contract: 1,
@@ -418,7 +460,9 @@ export function settleSummon(d: SettleDeps) {
       // The conversation key ends in the entry point the message came through, when it has one.
       const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
       if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
-      let answer: "ok" | "excluded" | "timeout" | undefined;
+      // A source that stores no excluded chat (`check: false`) has nothing to ask: its reaction goes out at once.
+      const checks = sum.src.summon?.check !== false;
+      let answer: "ok" | "excluded" | "timeout" | undefined = checks ? undefined : "ok";
       for (let k = 0; !answer; k++) {
         const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
         if ("answer" in out) answer = out.answer;
@@ -441,7 +485,8 @@ export function settleSummon(d: SettleDeps) {
       // The vendor definitively refusing the acknowledgement (a sign-in without the scope to react) is no reason to drop a
       // summons it let the kernel read: it is filed, unreacted. A reaction that was never sent or whose outcome is unknown
       // (not connected, a plan that failed, no answer) still sends the lines back to triage.
-      if (!reacted.ok && !reacted.failed) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
+      // A source that does not check settled the chat's eligibility at ingest, so only the acknowledgement is missing: it is filed.
+      if (!reacted.ok && !reacted.failed && checks) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
       return settle(d, ctx, ws, id, { file: true, reacted: reacted.ok });
     },
   });
@@ -554,6 +599,11 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   };
   const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
   for (const e of events) {
+    // A removal or a wordless revision is held with the claim and says nothing on the task.
+    if (blank(Fields.safeParse(e.body).data ?? {})) {
+      await setRoute(tx, ws, e.position, "held", task);
+      continue;
+    }
     const to = destOf(e);
     const aside = asideLine(e, to);
     const g = groups.at(-1);

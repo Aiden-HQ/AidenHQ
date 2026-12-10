@@ -38,7 +38,8 @@ test("a problem is filed once on the repository the release came from; before an
     return { status: 404, body: {} };
   };
   const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
-  const refused = (name: string) => owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [h.ws, name]);
+  const refused = (name: string, tier = "official") => owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, $3, 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [h.ws, name, tier]);
+  const reserved = (name: string) => owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', $3)", [h.ws, name, `${name} is an official module's name, and the local module at /srv/${name} uses it too: official names are reserved, so rename that module`]);
   const outcomes = async (outcome: string) => (await h.q("select 1 from events.log where kind = 'call.outcome' and body->>'outcome' = $1", [outcome])).length;
   const notices = async () => (await h.q("select 1 from events.log where kind = 'notice.owner'")).length;
   await opened(owner);
@@ -53,10 +54,12 @@ test("a problem is filed once on the repository the release came from; before an
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await notices()).toBe(1);
-  // Once a release from upstream-org/product settles, the next problem is filed there, on the same subscription, and the owner
-  // hears nothing more.
+  // Once a release from upstream-org/product settles, the next official problem is filed there, on the same subscription; the
+  // local module beside it is told to the owner, never filed.
   await fileDeploySettled(h.core.store, h.ws, { release: RELEASE, product: PRODUCT, previous: null, at: new Date(), repo: "upstream-org/product" });
   await refused("kit2");
+  await refused("acme-ledger", "local");
+  await reserved("probe");
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   await until("the issue is posted", async () => posted.length === 1 || undefined, 20_000);
@@ -67,15 +70,20 @@ test("a problem is filed once on the repository the release came from; before an
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(posted.length).toBe(1);
-  expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(2);
-  expect(await notices()).toBe(1);
+  const recorded = (await h.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
+  expect(recorded).toEqual(["product-bug:upgrade-module-kit", "product-bug:upgrade-module-kit2"]);
+  const info = await h.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'");
+  expect(info).toHaveLength(3);
+  expect(info.filter((n) => String((n.body as { text?: string }).text).includes("acme-ledger"))).toHaveLength(1);
+  expect(info.filter((n) => String((n.body as { text?: string }).text).includes("probe"))).toHaveLength(1);
 }, 90_000);
 
-test("with no filer the owner gets each problem once as a link, and nothing names the install", async () => {
+test("with no filer the owner gets each problem once as a link, and nothing public names the install", async () => {
   const w = await world();
   close = w.close;
   const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
-  // Owner data the check must never pass on: a local module's name and error, a setting's value, an org in a grant's reason.
+  // Owner data the check must never pass on publicly (the install's own board notice may name it): a local module's name and
+  // error, a setting's value, an org in a grant's reason.
   const secret = ["acme-ledger", "ada@acme.test", "10.1.2.3", "acme-private", "acme_private"];
   // The chat connection said connected before the release opened (the check's first release: no kept set) and asks for a
   // sign-in after it.
@@ -87,6 +95,7 @@ test("with no filer the owner gets each problem once as a link, and nothing name
     `insert into core.modules (workspace_id, name, tier, digest, state, why) values
        ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has: setting kit_url is "https://acme-private.example"'),
        ($1, 'acme-ledger', 'local', 'd', 'refused', 'agent ledger reports to ada@acme.test at 10.1.2.3'),
+       ($1, 'probe', 'official', 'd', 'refused', 'probe is an official module''s name, and the third-party module at /srv/acme-private/probe uses it too: official names are reserved, so rename that module'),
        ($1, 'chat', 'official', 'd', 'loaded', null)`,
     [w.ws],
   );
@@ -111,26 +120,43 @@ test("with no filer the owner gets each problem once as a link, and nothing name
     "product-bug:upgrade-connection-chat",
     "product-bug:upgrade-grant-local",
     "product-bug:upgrade-module-kit",
-    "product-bug:upgrade-module-local",
     "product-bug:upgrade-setting-chat",
     "product-bug:upgrade-setting-undeclared",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
-  // The lost chat sign-in is the owner's to redo: paged at once. Within the wait no link is sent; past it, the notices hold
-  // every link, each ending with its fingerprint; then never again.
-  const links = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'";
+  // The local module's refusal, and the official name a third-party folder claims, are the owner's own: told at once and
+  // never filed. Their loader text (a path, an address) stays on their Modules pages; the notice names the module and where
+  // it shows. The lost chat sign-in is paged at once. Within the wait no link is sent; past it, the notices hold every link,
+  // each ending with its fingerprint; then never again.
+  const info = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info' order by position";
   expect((await w.q("select body->>'subject' as s from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).map((r) => r.s)).toEqual(["connection:chat"]);
-  expect(await w.q(links)).toHaveLength(0);
+  const first = await w.q(info);
+  expect(first).toHaveLength(2);
+  const localText = String((first[0]?.body as { text?: string } | undefined)?.text ?? "");
+  expect(localText).toContain("acme-ledger");
+  expect(localText).toContain("local");
+  expect(localText).toContain(RELEASE);
+  expect(localText).toContain("Modules");
+  expect(localText).not.toContain("agent ledger reports to ada@acme.test at 10.1.2.3");
+  const reservedText = String((first.find((n) => String((n.body as { text?: string }).text).includes("probe"))?.body as { text?: string } | undefined)?.text ?? "");
+  expect(reservedText).toContain("probe");
+  expect(reservedText).toContain("official names are reserved");
+  expect(reservedText).toContain(RELEASE);
+  expect(reservedText).not.toContain("/srv/acme-private");
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
-  const notices = await w.q(links);
-  const text = JSON.stringify(notices.map((n) => n.body));
+  const notices = await w.q(info);
+  const links = notices.filter((n) => String((n.body as { text?: string }).text).includes("issues/new?title="));
+  const text = JSON.stringify(links.map((n) => n.body));
   for (const p of problems) expect(text).toContain(encodeURIComponent(`Fingerprint: ${p.fingerprint}`));
   expect(text).toContain("https://github.com/Aiden-HQ/AidenHQ/issues/new?title=");
   for (const s of secret) expect(decodeURIComponent(text)).not.toContain(s);
+  // The notices are the install's own: one names the local module, never its loader text, which the public links never do.
+  expect(notices.filter((n) => String((n.body as { text?: string }).text).includes("acme-ledger"))).toHaveLength(1);
+  expect(notices.filter((n) => String((n.body as { text?: string }).text).includes("ada@acme.test"))).toHaveLength(0);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
-  expect(await w.q(links)).toHaveLength(notices.length);
+  expect(await w.q(info)).toHaveLength(notices.length);
 }, 60_000);
 
 // 2026-12-09: Slack, connected under the release before, lost its sign-in half an hour into the next one (its 12-hour token ran

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { closedIssues, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
+import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, parseRepos, RepoInput, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
-import { ACTIONS, AUTHORITIES, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "./maintained.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";

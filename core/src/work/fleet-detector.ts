@@ -152,15 +152,15 @@ async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filte
  * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
  * A subscription retention overtook has stopped (`behind`) and keeps its row until it is resynced.
  */
-async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}): Promise<ModuleReader[]> {
+async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: string[]): Promise<ModuleReader[]> {
   const { rows } = await tx.query(
     `select s.id, s.module, s.handler, s.position, s.filter, s.state,
        (select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired') as behind_since
-     from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' order by s.module, s.handler`,
-    [ws],
+     from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and ($2::uuid[] is null or s.id = any($2::uuid[])) order by s.module, s.handler`,
+    [ws, only ?? null],
   );
   const wsId = WorkspaceId.parse(ws);
-  const head = z.coerce.bigint().parse((await tx.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as position", [ws])).rows[0]?.position ?? 0);
+  const head = await routed(tx, ws);
   const out: ModuleReader[] = [];
   for (const row of rows) {
     const s = Sub.parse(row);
@@ -217,6 +217,61 @@ function feedLag(readers: ModuleReader[], t: number): { subscription: string; re
     }
   }
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
+}
+
+/** How far delivery reads: the router's checkpoint (the log's head when no router runs). */
+async function routed(tx: Tx, ws: string): Promise<bigint> {
+  const { rows } = await tx.query(
+    "select coalesce((select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router'), (select position from events.heads where workspace_id = $1), 0) as position",
+    [ws],
+  );
+  return z.coerce.bigint().parse(rows[0]?.position ?? 0);
+}
+
+/**
+ * What is wrong with each module's delivery now, for the consumer's incident: a subscription stopped behind a retention gap,
+ * one holding events it set aside (unresolved poison), and one with an event it takes waiting over ten minutes (the
+ * `feed_lag` rule). Only subscriptions with an event older than that below the router's checkpoint are scanned. `unknown`: a
+ * scan stopped short with nothing confirmed, so recovery cannot be told.
+ */
+export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: ModuleGate = {}): Promise<Map<string, { why: string[]; unknown: boolean }>> {
+  const out = new Map<string, { why: string[]; unknown: boolean }>();
+  const of = (module: string) => {
+    const known = out.get(module);
+    if (known) return known;
+    const fresh = { why: [], unknown: false };
+    out.set(module, fresh);
+    return fresh;
+  };
+  const poison = await tx.query(
+    `select s.module, s.handler, count(*)::int as count, left((array_agg(d.why order by d.at desc))[1], 300) as why
+     from core.dispositions d join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
+     where d.workspace_id = $1 and s.owner_kind = 'module' and d.outcome = 'poison' and d.resolved_at is null
+       -- Only what can still be replayed: a set-aside event retention has since removed is listed in dead_events, not here.
+       and (d.position is null or d.position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = d.workspace_id), 0))
+     group by 1, 2`,
+    [ws],
+  );
+  for (const r of poison.rows.map((x) => z.object({ module: z.string(), handler: z.string(), count: z.number(), why: z.string() }).parse(x))) {
+    of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (replay them on the Board once fixed); the newest: ${r.why}`);
+  }
+  const head = await routed(tx, ws);
+  const old = await tx.query(
+    `select s.id from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and (s.state = 'behind' or (s.state = 'active' and s.position < $2
+       and exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position > s.position and e.position <= $2 and e.at < $3)))`,
+    [ws, head.toString(), new Date(now.getTime() - LAG_MS)],
+  );
+  const ids = old.rows.map((r) => z.string().parse(r.id));
+  if (!ids.length) return out;
+  const readers = await moduleReaders(tx, ws, gate, ids);
+  const lagging = new Set(feedLag(readers, now.getTime()).map((r) => r.subscription));
+  for (const r of readers) {
+    const [, module = "", handler = ""] = r.reader.split(":");
+    if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): resync it on the Board`);
+    else if (lagging.has(r.subscription) && r.waiting > 0) of(module).why.push(`${handler} has ${r.waiting}${r.scan === "cut" ? "+" : ""} event(s) waiting since ${(r.oldest ?? now).toISOString()}`);
+    else if (r.scan === "cut") of(module).unknown = true;
+  }
+  return out;
 }
 
 // A row asked for this many times and still owed keeps failing, however short its current wait.
