@@ -5,3 +5,7 @@ where state = 'held' and held_kind = 'stall'
   and held_why in ('the code host won''t merge it: GitHub won''t merge it (blocked by a branch rule)', 'GitHub did not merge it after 3 asks at this head',
     -- The legacy import's words for the same BLOCKED read.
     'blocked by a branch rule ship doesn''t handle');
+
+-- The base each adopted PR was last seen on: a change (a retarget by anyone) brings the new base in before the PR merges, so CI
+-- runs against it (ci.yml no longer runs on a PR's `edited`). Null until the next round records it.
+alter table adoptions add column base text;

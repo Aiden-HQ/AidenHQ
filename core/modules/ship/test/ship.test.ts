@@ -906,7 +906,7 @@ test("a merge refused at its head is asked again within minutes, never held: a s
   const due = async () => Number((await rows(h, "select extract(epoch from merge_asked_at + interval '10 minutes' - now())::float8 as s from mod_ship.adoptions where number = 30"))[0]?.s);
   // The code host's recheck right before sending found a check re-run after the round read it green: nothing was sent, and the
   // merge is asked again a minute later, with no hold and no note.
-  expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: wait: acme/api#30 checks are still running on its head")).toEqual([]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: wait: acme/api#30 GitHub has not said it can merge it yet (it reads UNKNOWN)")).toEqual([]);
   expect(await due()).toBeGreaterThan(0);
   expect(await due()).toBeLessThanOrEqual(60);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
@@ -925,6 +925,38 @@ test("a merge refused at its head is asked again within minutes, never held: a s
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 30, head: "h2" })), "pr_merge")).toEqual([{ repo: REPO, number: 30, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: the vendor refused the write: 409 Head branch was modified. Review and try the merge again.")).toEqual([]);
   expect((await rows(h, "select head, merge_asked, refused from mod_ship.adoptions where number = 30"))[0]).toEqual({ head: "h2", merge_asked: "h2", refused: null });
+});
+
+test("a green PR GitHub has not yet said it can merge (its merge state stale after main moved) is read again within minutes, never held", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", settling: true });
+  // Nothing is sent while GitHub reads BLOCKED; the PR is due again a minute later, and no hold or note follows.
+  expect(calls(await feed(h, event("pull_request.opened", { number: 50, head: "h1" }, { author: "aidenhq" })), "pr_merge")).toEqual([]);
+  const row = async () => (await rows(h, "select state, held_kind, merge_asked, (extract(epoch from merge_asked_at + interval '10 minutes' - now()))::float8 > 0 as waiting from mod_ship.adoptions where number = 50"))[0];
+  expect(await row()).toEqual({ state: "active", held_kind: null, merge_asked: "h1", waiting: true });
+  // Read again while it still settles: the wait doubles, still no hold.
+  for (let i = 0; i < 3; i++) {
+    await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 50");
+    expect(calls(await tick(h), "pr_merge")).toEqual([]);
+    expect(await row()).toEqual({ state: "active", held_kind: null, merge_asked: "h1", waiting: true });
+  }
+  // GitHub caught up: the next read merges it. A push to the default branch brings that read forward to the next tick.
+  await h.facts({ task: "t1" });
+  await feed(h, event("push", { ref: "refs/heads/main" }));
+  expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 50, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+});
+
+test("a PR moved onto another base by a person brings that base in before it merges, so CI runs against it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 }, base: "main" });
+  await feed(h, event("pull_request.opened", { number: 51, head: "h1" }, { author: "aidenhq" }));
+  // Retargeted by hand at the same head: Ship asks GitHub's branch update rather than merging on CI that tested the old base.
+  await h.facts({ task: "t1", base: "release" });
+  const round = await feed(h, event("status", { head: "h1", prs: [51] }));
+  expect(calls(round, "pr_merge")).toEqual([]);
+  expect(calls(round, "pr_update_branch")).toEqual([{ repo: REPO, number: 51, head: "h1" }]);
 });
 
 test("each move of the default branch makes the repo's longest-refused PR due on the next tick: one PR a move, never a read of every PR", async () => {

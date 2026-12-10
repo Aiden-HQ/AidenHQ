@@ -77,6 +77,7 @@ const RowSchema = z.object({
   saying: z.string().nullable(),
   held_kind: z.enum(["cap", "stall", "fork"]).nullable().catch(null),
   retargeted: z.boolean(),
+  base: z.string().nullable(),
   carry_head: z.string().nullable(),
   held_for: z.string().nullable(),
   held_why: z.string().nullable(),
@@ -96,7 +97,7 @@ const refusedWait = (asks: string) => `least(60, power(2, least(greatest(${asks}
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 const NOTE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, carry_head, held_for, held_why, regen, refused, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, base, carry_head, held_for, held_why, regen, refused, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
@@ -346,6 +347,15 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
+  // The PR moved onto another base (a retarget, by anyone): CI tested its old one, so the new base is brought in first (the branch
+  // update's new head runs CI), as after Ship's own retarget. The first base seen is only recorded.
+  if (f.state === "open" && f.base && r.base !== f.base) {
+    const moved = r.base !== null && !r.retargeted;
+    await q("update adoptions set base = $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [repo, n, f.base, moved]);
+    // An update asked at this head before the move brought the old base in: the new one is asked afresh.
+    if (moved) await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'update'", [repo, n, f.head]);
+    r = { ...r, base: f.base, retargeted: r.retargeted || moved };
+  }
   // A hold on the code host's refusal lifts once it no longer refuses at that head (a change request dismissed, a rule changed).
   // A verdict that still fails for a new reason is lifted too, so the round re-decides and the PR says its current blocker.
   // Work that arrived at this head (a conflict, a red required check, a member's comment, a finding, an open thread) is still
@@ -466,6 +476,12 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "resolve") {
     // Once per head: each open thread resolved by its root comment (a thread already resolved is gone from the list).
     if ((await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, 'resolve') on conflict do nothing returning kind", [repo, n, f.head])).rowCount) for (const comment of d.threads) out.push(call(e.position, RESOLVE_THREAD, { repo: e.repo, number: n, comment }));
+  }
+  if (d.kind === "settle") {
+    // Kept as an ask at this head on the merge's backoff (a minute, doubling, at most an hour), so the tick reads it again then, and
+    // sooner when the default branch moves (`refused_at`, `baseMoved`); nothing is sent and nothing is held.
+    const asks = "(case when merge_asked = $3 then merge_asks + 1 else 1 end)";
+    await q(`update adoptions set merge_asks = ${asks}, merge_asked = $3, merge_asked_at = now() + ${refusedWait(asks)} - interval '${MERGE_WAIT}', refused_at = now() where repo = $1 and number = $2`, [repo, n, f.head]);
   }
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old

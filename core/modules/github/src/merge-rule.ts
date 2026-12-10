@@ -190,7 +190,7 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };
 export type Decision =
   | { do: "merge"; method: "squash" | "merge" | "rebase"; via: "direct" | "queue" }
-  | { do: "wait"; why: string; retarget?: string; approval?: true }
+  | { do: "wait"; why: string; retarget?: string; approval?: true; settling?: true }
   | { do: "done" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. */
@@ -245,13 +245,16 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
     case "HAS_HOOKS":
     case "UNSTABLE":
       return merge;
-    // BLOCKED, or a state GitHub has not worked out (UNKNOWN) with every gate above green. Its rules ask for an approving review: the
-    // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. Otherwise GitHub computes its merge
-    // state lazily and reads it stale while it recomputes after the base moved, so it is advisory: the merge is asked bound to the
-    // head (the merge's `sha`), GitHub enforces its own rules when it answers, and a refusal comes back with its reason.
+    // BLOCKED, or a state GitHub has not worked out (UNKNOWN), with every gate above green. Its rules ask for an approving review: the
+    // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. On a merge-queue branch a direct merge
+    // always reads BLOCKED: entering the queue is the path, and GitHub's refusal of it is its own answer.
     default:
       if (pr.reviewDecision === "REVIEW_REQUIRED" && review !== "unchecked") return { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
-      return merge;
+      if (path.queue) return merge;
+      // Otherwise GitHub computes its merge state lazily and reads it stale for a while after the base moved: a wait that clears by
+      // itself (`settling`, read again on a short backoff), never a failure. Not a merge either: a merge sent as an identity that
+      // may bypass the branch rules (an admin's sign-in where the App isn't installed) would skip a required check no rollup shows yet.
+      return review === "unchecked" ? merge : { do: "wait", why: `GitHub has not said it can merge it yet (it reads ${pr.mergeStateStatus ?? "UNKNOWN"})`, settling: true };
   }
 }
 

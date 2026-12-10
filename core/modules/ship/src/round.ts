@@ -62,6 +62,9 @@ export type Decision =
   | { kind: "resolve"; threads: number[] }
   | { kind: "ask"; ask: Ask; title?: string }
   | { kind: "merge" }
+  // Everything Ship judges passes and GitHub has not said it can merge yet (its merge state is stale after the base moved): read
+  // again on the merge's backoff, never held (subscriber.ts).
+  | { kind: "settle"; why: string }
   // `quiet`: a merge GitHub would not make waits for a person on the PR itself; its task's agent is not woken (its push
   // would cancel a person's approval).
   | { kind: "hold"; hold: HoldKind; why: string; quiet?: true; repair?: true };
@@ -208,9 +211,10 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // Steward see why; waiting on it would never end. The hold is quiet: only a person can clear its blocker, and a push from the fix's
   // agent would cancel an approval without clearing it (subscriber.ts rechecks the verdict as branch rules change).
   if (!f.ready && f.verdict.do === "fail") return { kind: "hold", hold: "stall", why: refusesWhy(f.verdict.why), quiet: true };
-  if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
+  if (!f.ready && f.settling && rule === "ready") return b.mergeAsked === f.head ? { kind: "idle", why: `waiting for GitHub: ${f.verdict.why}` } : { kind: "settle", why: f.verdict.why };
+  if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   if (rule !== "ready") return { kind: "idle", why: "this repo's settings leave the merge to a person" };
   if (b.mergeAsked === f.head) return { kind: "idle", why: "the merge was asked for at this head" };
   return { kind: "merge" };
@@ -241,6 +245,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped"
       return PAUSED;
     // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
     case "fix":
+    case "settle":
     case "ask":
     case "resolve":
     case "idle":
