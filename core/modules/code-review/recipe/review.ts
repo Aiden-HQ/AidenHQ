@@ -34,7 +34,7 @@ import { answer, brief, cap, DESIGN_NOTE, clean, downgrade, fence, SCENARIO, SEV
 import type { Cleaned, Excluded, Placed, Severity } from "./brief.ts";
 import { checklistText, gitPath, globRe, matchChecklist } from "./review-checklist.ts";
 import type { ChecklistItem } from "./review-checklist.ts";
-import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
+import { changed, generatedRules, guidePaths, place, placeAll, scope } from "./scope.ts";
 import type { Changed } from "./scope.ts";
 import { asker, comboProblem, plan, runEngine } from "./engines.ts";
 import { setupPath } from "./deepsec.ts";
@@ -580,6 +580,8 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const imp = kept.filter((f) => f.severity === "important"), rest = kept.filter((f) => f.severity !== "important");
   const room = Math.max(0, 100 - imp.length);
   result.findings = [...imp, ...rest.slice(0, room)];
+  // Where each can sit on the pull request, from its own diff: the post places it there with no read of the code host.
+  if (!tree) result.findings = placeAll(h.git, h.base, result.findings);
   for (const k of Object.keys(withheld) as Severity[]) result.withheld[k] += withheld[k];
   for (const f of rest.slice(room)) result.withheld[f.severity]++;
 

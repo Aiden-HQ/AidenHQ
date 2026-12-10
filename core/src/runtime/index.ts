@@ -28,6 +28,7 @@ import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, 
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindFactWaits } from "./fact-waits.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
@@ -42,7 +43,7 @@ export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
 export { consumerGate } from "./routing.ts";
-export { catalogsLoaded, configuredModels, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
+export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
 export { mountHttpTimings } from "./timings.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -394,8 +395,8 @@ export async function startCore(
       : vendor.execute(w),
     status: (w) =>
       w.connection === CORE_CONNECTION ? coreStatus(w)
-      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
-      : (vendor.status?.(w) ?? Promise.resolve("unknown")),
+      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unsupported" as const))
+      : (vendor.status?.(w) ?? Promise.resolve("unsupported" as const)),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const origin = deps.board?.origin;
@@ -428,7 +429,7 @@ export async function startCore(
       return filing;
     };
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
-    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
+    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
     const bound = appsPart.bindAppHostFns(host, appsHost);
     bindDeployBranches(host, bound.deployBranches);
     appsPart.bindPreviewHostFns(host, appsHost);
@@ -602,9 +603,11 @@ export async function startCore(
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };
+  if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
   const sd = sourcesDeps;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
+  let proving = false;
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
@@ -737,6 +740,13 @@ export async function startCore(
         }
         await modulesLive?.kick();
         await w.reconcileSends();
+        // On its own pass, so a slow module's proof holds up no other reconciling and never overlaps itself.
+        if (!proving) {
+          proving = true;
+          void w.proveUnknowns()
+            .catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err))
+            .finally(() => void (proving = false));
+        }
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
         if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();

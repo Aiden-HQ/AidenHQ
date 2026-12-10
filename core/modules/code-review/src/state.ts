@@ -66,7 +66,7 @@ async function openImportant(tx: Tx, p: Ref): Promise<OpenFinding[]> {
   )).rows.map((r) => ({ id: text(r.id), title: text(r.title), path: text(r.path), line: num(r.line) }));
 }
 
-export type Finding = { id: string; severity: "important" | "nit" | "pre_existing"; path: string; line: number; title: string; why?: string; evidence?: string; anchor?: string; alt?: string };
+export type Finding = { id: string; severity: "important" | "nit" | "pre_existing"; path: string; line: number; title: string; why?: string; evidence?: string; anchor?: string; alt?: string; place?: "line" | "file" };
 
 const SEVERITIES = ["important", "nit", "pre_existing"] as const;
 const HEX = /^[0-9a-f]{16}$/;
@@ -75,7 +75,8 @@ const finding = (v: unknown): Finding | undefined => {
   const severity = SEVERITIES.find((s) => s === v.severity);
   if (!severity || typeof v.id !== "string" || typeof v.path !== "string" || typeof v.title !== "string") return undefined;
   return { id: v.id, severity, path: v.path, line: typeof v.line === "number" ? v.line : 0, title: v.title.slice(0, 300), ...(typeof v.why === "string" ? { why: v.why.slice(0, 4000) } : {}), ...(typeof v.evidence === "string" ? { evidence: v.evidence.slice(0, 4000) } : {}),
-    ...(typeof v.anchor === "string" && HEX.test(v.anchor) ? { anchor: v.anchor } : {}), ...(typeof v.alt === "string" && HEX.test(v.alt) ? { alt: v.alt } : {}) };
+    ...(typeof v.anchor === "string" && HEX.test(v.anchor) ? { anchor: v.anchor } : {}), ...(typeof v.alt === "string" && HEX.test(v.alt) ? { alt: v.alt } : {}),
+    ...(v.place === "line" || v.place === "file" ? { place: v.place } : {}) };
 };
 
 /**
@@ -107,7 +108,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
     const held = (await tx.query("select outcome, outcome_by from findings where repo = $1 and number = $2 and id = $3", [at.repo, at.number, given.id])).rows[0];
     const answered = held?.outcome != null && held.outcome_by !== "review";
     const f = answered && given.alt && given.alt !== given.id ? { ...given, id: given.alt } : given;
-    await tx.query("insert into run_findings (run, id, severity, path, line, title, why, evidence, anchor) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing", [run, f.id, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, f.anchor ?? null]);
+    await tx.query("insert into run_findings (run, id, severity, path, line, title, why, evidence, anchor, place) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict do nothing", [run, f.id, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, f.anchor ?? null, f.place ?? null]);
     const n = await tx.query(
       `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence, anchor) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12)
        on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = case when $11 then excluded.severity else findings.severity end, path = case when $11 then excluded.path else findings.path end,

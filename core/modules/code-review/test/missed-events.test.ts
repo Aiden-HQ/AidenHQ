@@ -277,7 +277,7 @@ test("a finding posted only in the review body is answered by a PR comment namin
   await finishCheck(h, run, { findings: [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }] });
   await postOutcome(h, run);
   // The review body shows the finding's id and the form of its answer.
-  const { body } = render({ repo: REPO, number: 7, head: A, run, partial: null, gated: true }, [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }], new Map());
+  const { body } = render({ repo: REPO, number: 7, head: A, run, partial: null, gated: true }, [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }]);
   expect(body).toContain("fixed: f9 what changed");
   const answerTop = (author: string, kind: string, text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: kind }, { author, text });
   // A comment naming no open finding, a stranger's, and a member's without write access close nothing.

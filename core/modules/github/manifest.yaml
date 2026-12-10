@@ -556,9 +556,12 @@ connections:
           member:
             - { arg: commit_id, at: /commit_id }
             - { arg: path, at: /path }
-          only: { body: [commit_id, path, line, side, start_line, start_side, body] }
+          only: { body: [commit_id, path, subject_type, line, side, start_line, start_side, body] }
+          allowed:
+            /subject_type: [line, file]
           fixed:
             /side: RIGHT
+          fixed_when: { at: /subject_type, in: [line] }
       github_pr_thread_reply:
         signs: body
         verify:

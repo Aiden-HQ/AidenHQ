@@ -79,6 +79,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
       raise: async (a) => void told.push(`raise:${a.cause}:${a.episode}|${a.text}${a.severity ? `|${a.severity}` : ""}`),
       resolve: async (a) => (told.push(`resolve:${a.cause}:${a.episode}|${a.evidence}`), true),
     },
+    rebooted: async (id, text) => void told.push(`reboot:${id}|${text}`),
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
       has: async (sha) => seen.has(sha),
@@ -171,6 +172,24 @@ test("an updater incident goes to the fleet (critical ones say so), its recovery
   expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
 });
 
+test("the host's idle reboot is the fleet's event and never the owner's notice, even with nobody to file it", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("reboot:1", "The host rebooted itself.", "info");
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual(["reboot:reboot:1|The host rebooted itself."]);
+  expect((await p.client.state()).alerts).toEqual([]);
+});
+
+test("a reboot that comes back on the old kernel reaches the owner, not only the fleet's reboot event", async () => {
+  const p = pair({ available: null });
+  const text = "The host rebooted to apply kernel 6.8.0-50 but came back running 6.8.0-45: the bootloader still selects the older kernel.";
+  await p.store.alert("reboot:kernel:6.8.0-45:6.8.0-50", text);
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual([`updater:reboot:kernel:6.8.0-45:6.8.0-50|${text}`]);
+  expect((await p.client.state()).alerts).toEqual([]);
+});
 test("an informational updater alert reaches the owner as an info notice, not a paging alert", async () => {
   const p = pair({ available: null });
   await p.store.alert("a1", "AidenHQ is updated to 1.2.3.", "info");
@@ -218,6 +237,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
     incidents: { raise: async () => {}, resolve: async () => true },
+    rebooted: async () => undefined,
     deployed: async () => {},
     refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
     autoUpdate: () => auto,

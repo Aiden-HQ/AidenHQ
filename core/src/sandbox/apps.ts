@@ -41,11 +41,19 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
       return AppResponse.parse(await r.json());
     },
+    async release(name, gen) {
+      if (gen > 1) await call(`/runs/${appRunId(name)}?gen=${gen - 1}&remove=1`, { method: "DELETE" });
+    },
+    async restore(name, gen, from) {
+      const s = await call(`/runs/${appRunId(name)}/restore`, { method: "POST", body: JSON.stringify({ gen, from }) });
+      if (s === undefined) throw new Error(`app ${name} has no run to restore`);
+      return AppStatus.parse(s);
+    },
     async stats() {
       return z.record(z.string(), AppStats).parse((await call("/apps/stats")) ?? {});
     },
-    async logs(name, { service, tail } = {}) {
-      const q = new URLSearchParams({ ...(service ? { service } : {}), ...(tail ? { tail: String(tail) } : {}) }).toString();
+    async logs(name, { service, tail, since } = {}) {
+      const q = new URLSearchParams({ ...(service ? { service } : {}), ...(tail ? { tail: String(tail) } : {}), ...(since ? { since: String(since) } : {}) }).toString();
       const r = await call(`/runs/${appRunId(name)}/logs${q ? `?${q}` : ""}`);
       return r === undefined ? "" : z.object({ log: z.string() }).parse(r).log;
     },

@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountHttpTimings, openCanaryTargets, settleCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, mountHttpTimings, openCanaryTargets, settleCanary, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -245,6 +245,8 @@ export async function runKernel(env: Env): Promise<void> {
   // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
   // what fails is the fleet's incident, probed again hourly until it answers (`settleCanary`).
   let canary: ReturnType<typeof startCanary> | undefined;
+  mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
+  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
   mountHttpTimings(core.http, { probeKey: env.AIDENHQ_PROBE_KEY });
   const gateway = core.gateway;
   if (gateway) {

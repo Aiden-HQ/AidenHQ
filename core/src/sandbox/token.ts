@@ -53,7 +53,7 @@ async function resolveCaller(tx: Tx, claim: { id: SandboxId; gen: number }): Pro
     `select s.workspace_id as ws, s.gen, s.kind, s.work_item, s.envelope::text as envelope,
             (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = coalesce(wi.task_id, s.task_id))) as untrusted
      from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
-     where s.id = $1 and s.state in ('launching', 'running')`,
+     where s.id = $1 and s.state in ('launching', 'running') and s.stop_reason is distinct from 'superseded'`,
     [claim.id],
   );
   if (rows.length !== 1) return { refused: "ended" };

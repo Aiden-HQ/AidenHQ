@@ -397,7 +397,7 @@ const RUN = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
 const FINDING = /<!-- aidenhq-finding: ([\w-]{1,80}) -->/;
 const MAX_PAGES = 30;
 
-const Posted = z.looseObject({ user: z.looseObject({ login: z.string().nullish() }).nullish(), body: z.string().nullish(), commit_id: z.string().nullish() });
+const Posted = z.looseObject({ id: z.number().nullish(), user: z.looseObject({ login: z.string().nullish() }).nullish(), body: z.string().nullish(), commit_id: z.string().nullish(), in_reply_to_id: z.number().nullish() });
 type Posted = z.infer<typeof Posted>;
 
 /** Every item of a REST list (100 a page); more than MAX_PAGES pages throws, so a caller never takes a partial list for the whole. */
@@ -497,7 +497,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_review_runs: read(
-    "Which of code review's posts landed on a pull request, by evidence: `reviews` (each review of this install's own identities that carries a review-run marker: `run` and the `commit` it was left on) and `comments` (each line comment of theirs carrying a run and a finding marker: `run` and `finding`). Anyone else's review or comment is ignored, marker or not. Every page is read; a pull request with more than 30 pages of either fails the read rather than answer partly.",
+    "Which of code review's posts landed on a pull request, by evidence: `reviews` (each review of this install's own identities that carries a review-run marker: `run` and the `commit` it was left on) and `comments` (each line or file comment of theirs carrying a run and a finding marker: `run`, `finding`, and `comment`, the id of the thread it starts). Anyone else's review or comment is ignored, marker or not. Every page is read; a pull request with more than 30 pages of either fails the read rather than answer partly.",
     z.object({ repo: repoArg, number }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -522,7 +522,8 @@ export const codehostReads: Record<string, Read> = {
       const comments = (await allPages(gh, `${base}/comments`)).flatMap((c) => {
         const run = mine(c.user) ? RUN.exec(c.body ?? "")?.[1] : undefined;
         const finding = run ? FINDING.exec(c.body ?? "")?.[1] : undefined;
-        return run && finding ? [{ run, finding }] : [];
+        // `comment`: the id of the thread it starts, which a reply or a resolve names.
+        return run && finding ? [{ run, finding, ...(typeof c.id === "number" && c.in_reply_to_id == null ? { comment: c.id } : {}) }] : [];
       });
       return { reviews, comments };
     },
@@ -954,13 +955,14 @@ export const codehostWrites: Record<string, Write> = {
 
 const PullState = z.looseObject({ state: z.string(), merged: z.boolean(), merge_commit_sha: z.string().nullish(), head: z.looseObject({ sha: z.string() }) });
 const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message: z.string() }) });
-export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" };
+// `unsupported`: no proof of this write exists, so none is coming; `unknown`: not proven yet.
+export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" | "unsupported" };
 
 /**
  * What a write whose answer was lost did (`hook:status`).
  * - An open: the PR open from its branch into its repository whose body carries this write's own mark.
  * - A merge: the PR merged at its head with this write's own mark in its merge commit.
- * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown.
+ * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown; any other write has no proof.
  */
 export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
   if (tool === "pr_open") {
@@ -973,7 +975,7 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
     const ours = pr && pr.baseRepository.nameWithOwner.toLowerCase() === `${owner}/${name}`.toLowerCase() && pr.body.includes(mark);
     return ours ? { state: "delivered", result: { number: pr.number, html_url: pr.url } } : { state: "unknown" };
   }
-  if (tool !== "pr_merge") return { state: "unknown" };
+  if (tool !== "pr_merge") return { state: "unsupported" };
   const a = mergeInput.safeParse(args);
   if (!a.success || !a.data.mark) return { state: "unknown" };
   const { owner, name } = splitRepo(a.data.repo);

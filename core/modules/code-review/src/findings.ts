@@ -39,7 +39,13 @@ export async function answer(tx: Tx, at: { repo: string; number: number; id: str
     "update findings set outcome = $4, outcome_at = now(), outcome_reason = $5, outcome_by = $6 where repo = $1 and number = $2 and id = $3 and outcome is null",
     [at.repo, at.number, at.id, word === "fixed" ? "fixed" : "dismissed", claim, by.slice(0, 100)],
   );
+  if (r.rowCount) await threadDue(tx, at);
   return r.rowCount > 0;
+}
+
+/** An answered or dismissed finding's review thread, queued for the work pass to resolve (`resolveThreads`), however it was answered. */
+async function threadDue(tx: Tx, at: { repo: string; number: number; id: string }): Promise<void> {
+  await tx.query("insert into thread_due (repo, number, finding) values ($1, $2, $3) on conflict (repo, number, finding) do update set ready_at = now(), queued_at = now()", [at.repo, at.number, at.id]);
 }
 
 /** The owner's dismissal: closes the finding like an answer, with the owner's reason. */
@@ -49,5 +55,6 @@ export async function dismiss(tx: Tx, at: { repo: string; number: number; id: st
     "update findings set outcome = 'dismissed', outcome_at = now(), outcome_reason = $4, outcome_by = $5 where repo = $1 and number = $2 and id = $3 and outcome is null",
     [at.repo, at.number, at.id, reason, by.slice(0, 100)],
   );
+  if (r.rowCount) await threadDue(tx, at);
   return r.rowCount > 0;
 }
