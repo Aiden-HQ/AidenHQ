@@ -548,9 +548,10 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           for (const t of [task, i.task].sort()) await lockTask(w.tx, { ws: w.ws, task: t });
           await auth(w.tx, ref);
           // The note is context on the task, in the close's own step: it wakes nobody, so the close starts no run.
+          // The closer's note is the answer the task's requester hears with the close, after what was said on it before.
+          const said = note ? { reply: note, earlier: await saidOn(w, task) } : undefined;
           if (note) await notice(w, task, { body: note, by: actor, effectKey: key(`close:${name}:note`).key, item: i.item });
-          // The closer's note is the answer the task's requester hears with the close, after what the task's own runs said.
-          await close(w, task, status, actor, key(`close:${name}`), note ? { reply: note, earlier: await saidOn(w, task) } : undefined);
+          await close(w, task, status, actor, key(`close:${name}`), said);
         }),
       )),
     ask: (name, question, route) => ask(name, question, route),

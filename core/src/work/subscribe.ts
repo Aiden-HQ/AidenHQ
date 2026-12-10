@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentNotice, append, read, recordNotice, type Logged } from "../events/index.ts";
+import { AgentNotice, append, lockHead, read, recordNotice, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachOnce, lockNumbering, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -165,6 +165,9 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   const sc = await w.tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [w.ws, s.schedule_id]);
   if (!sc.rowCount) return undefined;
   const t = Template.parse(sc.rows[0]?.task_template);
+  // The task a move left behind is locked before the new one is made (task, then numbering and head: the order its runs take).
+  const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
+  if (left) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, left]);
   const task = await createTask(w, { title: t.title, body: t.body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
   await routineModel(w, task, s.schedule_id);
   // The routine moved to another agent (`handoff_from`): the standing task it left is handed over here, in the same transaction
@@ -208,6 +211,10 @@ export async function handOverRoutines(w: W): Promise<void> {
     [w.ws],
   );
   for (const r of rows.map((x) => z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), handoff_from: TaskId, due_at: z.date().nullable() }).parse(x))) {
+    // Under the former task's lock and the event head, so no input reaches it between this check and its close.
+    await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.handoff_from]);
+    await lockNumbering(w.tx, w.ws);
+    await lockHead(w.tx, w.ws);
     const owed = await w.tx.query("select 1 from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and t.assignee_agent_id = p.agent_id where p.workspace_id = $1 and p.task_id = $2 and p.revision > p.acked", [w.ws, r.handoff_from]);
     if (owed.rowCount) {
       const task = await routineTask(w, r);
