@@ -69,6 +69,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       },
     },
     trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
+    closesLabelled: (module) => host.registry.modules.get(module)?.manifest.closes_labelled ?? [],
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;
       if (!calls) return undefined;

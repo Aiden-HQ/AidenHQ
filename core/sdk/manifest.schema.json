@@ -2458,6 +2458,15 @@
         "additionalProperties": false
       }
     },
+    "closes_labelled": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+      }
+    },
     "prompts": {
       "type": "array",
       "items": {
