@@ -24,7 +24,7 @@ import { applySchema, recordConnection, accountsHandler, connectAccount, disconn
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -818,10 +818,12 @@ export async function startCore(
           }
         : {}),
     });
-    const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    const cports = { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) };
+    const consumer = startConsumer(store, work, { route: router.pass, ports: cports });
+    const health = cports.workspace ? startDeliveryHealth(store, work, { ws: cports.workspace, gate: consumerGate(host), delivery: consumer.delivery }) : undefined;
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
-    return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now, ...(deps.hostStartup === false ? { startup: false } : {}) }) };
+    return { scheduler, consumer, health, hostApply: startHostApply(store, ports, deps.updater, { now: base.now, ...(deps.hostStartup === false ? { startup: false } : {}) }) };
   };
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
@@ -970,6 +972,8 @@ export async function startCore(
       : {}),
     subscriptions: {
       replay: replaySubscription,
+      // One look at every module's delivery (the minute check), now.
+      health: async () => await writers?.health?.check(),
     },
     async pass() {
       await writers?.consumer.pass();
@@ -990,6 +994,7 @@ export async function startCore(
       await runners?.close();
       await writers?.hostApply.close();
       await view.close();
+      await writers?.health?.close();
       await writers?.consumer.close();
       await writers?.scheduler.close();
       if (sourcesDeps) await drainPasses(sourcesDeps);
@@ -1005,7 +1010,7 @@ export async function startCore(
   };
 }
 
-type SubscriptionsApi = { replay(ws: WorkspaceId, sub: string, position: bigint, by: Actor): Promise<void | Refusal> };
+type SubscriptionsApi = { replay(ws: WorkspaceId, sub: string, position: bigint, by: Actor): Promise<void | Refusal>; health(): Promise<void> };
 
 // The source runner's entries for connection lifecycle and the owner's resync (phase 5's Board and 3a's sign-ins call
 // these).

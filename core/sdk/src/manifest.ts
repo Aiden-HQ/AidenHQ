@@ -47,6 +47,11 @@ export function coreCovers(range: string, api: string = MODULE_API): boolean {
     return t.major === a.major && (t.minor < a.minor || (t.minor === a.minor && t.patch <= a.patch));
   });
 }
+/**
+ * Module API 2.1: a module's event deliveries (anything but its own `.due`, ticks and call receipts) are database work only, in
+ * 5 s. A module whose `core:` range still admits 2.0 keeps 2.0's delivery (30 s, any host call), in its own lane, until module API 3.
+ */
+export const dbOnlyEvents = (range: string): boolean => !coreCovers(range, "2.0.0");
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
 const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 

@@ -42,8 +42,9 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 type Ev = { at: number; position: string; kind: string; body: Record<string, unknown>; member: boolean; ref: string; label?: string; labels: string[]; comment: number };
 
 // The stand-in answers from a file the replay rewrites before each batch: each issue's labels now, and each comment's trust.
+const maintained = (repos: string[]) => repos.map((repo) => ({ repo, fixes: true, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 5 }));
 const github = (repos: string[], stateFile: string) => `import { readFileSync } from "node:fs";
-const repos = ${JSON.stringify(repos.map((repo) => ({ repo, fixes: true, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 5 })))};
+const repos = ${JSON.stringify(maintained(repos))};
 const state = () => JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
 export default {
   tools: { github: {
@@ -84,7 +85,8 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
   const dir = mkdtempSync(join(tmpdir(), "ahq-maint-eval-"));
   const stateFile = join(dir, "state.json");
   const labels: Record<string, string[]> = {};
-  const h = await maintainerWorld(github([...repos], stateFile));
+  // The Maintainer reads its repos from the setting.
+  const h = await maintainerWorld(github([...repos], stateFile), maintained([...repos]));
   o.log?.(`delivering ${events.length} issue events on ${refs.size} issues`);
   // Each task filed, as its kind and issue (a build relabelled after an edit is filed again, and counts again).
   const filed: string[] = [];
