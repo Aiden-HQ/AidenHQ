@@ -44,13 +44,18 @@ test("run_log returns both logs' first pages, masks a secret, and pages from the
   const target = await seed(l, reader);
   // The token starts just before the first page's end, so a page beginning inside it must still mask its head; a bearer value starts the harness.
   files.set(`${target.sandbox}/events.jsonl`, Buffer.from(`${"e".repeat(7_994)}\nghp_${"a".repeat(40)} after-token\n`));
-  files.set(`${target.sandbox}/harness.log`, Buffer.from(`Authorization: Bearer ${"b".repeat(30)}\n${"h".repeat(9_000)} HARNESS-END`));
+  files.set(`${target.sandbox}/harness.log`, Buffer.from(`Authorization: Bearer ${"b".repeat(30)}\nahqs_${"s".repeat(40)}.${"m".repeat(43)}\n${"h".repeat(9_000)} HARNESS-END`));
   const progress = await seed(l, reader);
-  files.set(`${progress.sandbox}/progress.jsonl`, Buffer.from(`{"output":"{\\"password\\":\\"hunter2\\"}"}\nprogress-event\n`));
+  // A JSON document inside a serialized string escapes its members, and a value can carry an escaped quote of its own.
+  const escaped = String.raw`{"output":"{\"password\":\"ab\\\"zqx\"}"}`;
+  const simple = String.raw`{"output":"{\"api_key\":\"hunter2\"}"}`;
+  files.set(`${progress.sandbox}/progress.jsonl`, Buffer.from(`${escaped}\n${simple}\nprogress-event\n`));
+  const plain = await seed(l, reader);
+  files.set(`${plain.sandbox}/harness.log`, Buffer.from("p".repeat(20_000)));
 
   l.replyAs(
     reader,
-    { events: calls(call("c1", "core__run_log", { run: target.run }), call("c2", "core__run_log", { run: target.run, file: "events", from: 7_500 }), call("c3", "core__run_log", { run: target.run, file: "events", from: 8_000 }), call("c4", "core__run_log", { run: target.run, file: "harness", from: 8_000 }), call("c5", "core__run_log", { run: target.run, file: "harness" }), call("c6", "core__run_log", { run: progress.run })) },
+    { events: calls(call("c1", "core__run_log", { run: target.run }), call("c2", "core__run_log", { run: target.run, file: "events", from: 7_500 }), call("c3", "core__run_log", { run: target.run, file: "events", from: 8_000 }), call("c4", "core__run_log", { run: target.run, file: "harness", from: 8_000 }), call("c5", "core__run_log", { run: target.run, file: "harness" }), call("c6", "core__run_log", { run: progress.run }), call("c7", "core__run_log", { run: plain.run, file: "harness" })) },
     { events: answer("Done.") },
   );
   const asker = await l.task(reader, { title: "read a log" });
@@ -64,6 +69,7 @@ test("run_log returns both logs' first pages, masks a secret, and pages from the
   expect(out[0]).toContain("[secret masked]");
   expect(out[0]).not.toContain("ghp_");
   expect(out[0]).not.toContain("b".repeat(30));
+  expect(out[0]).not.toContain("ahqs_");
   // A page from the offset the first one named starts at it and carries the token's mask, then the rest of the events.
   expect(out[1]).toContain("from 7500");
   expect(out[1]).toContain("[secret masked]");
@@ -74,8 +80,12 @@ test("run_log returns both logs' first pages, masks a secret, and pages from the
   expect(out[2]).not.toContain("ghp_");
   expect(out[2]).not.toContain("a".repeat(30));
   expect(out[3]).toContain("HARNESS-END");
+  // Masking a token shrinks the text, so the page carries no bytes from after the raw range its cursor names.
+  const shrunk = /Harness: harness\.log, \d+ bytes\n([\s\S]*?)\n\(…more: call again with file "harness" and from (\d+)\)/.exec(out[4] ?? "");
+  expect(shrunk?.[1]?.length).toBeLessThan(8_000);
+  expect(Number(shrunk?.[2])).toBe(8_000);
   // One file's page is capped at 8,000 characters, and the page names the offset for the next one.
-  const capped = /Harness: harness\.log, \d+ bytes\n([\s\S]*?)\n\(…more: call again with file "harness" and from (\d+)\)/.exec(out[4] ?? "");
+  const capped = /Harness: harness\.log, \d+ bytes\n([\s\S]*?)\n\(…more: call again with file "harness" and from (\d+)\)/.exec(out[6] ?? "");
   expect(capped?.[1]?.length).toBe(8_000);
   expect(Number(capped?.[2])).toBe(8_000);
   // The events half prefers events.jsonl, and reads progress.jsonl when a run has no events.
@@ -84,6 +94,7 @@ test("run_log returns both logs' first pages, masks a secret, and pages from the
   // A JSON document serialized inside a string escapes its quotes; the credential inside is masked too.
   expect(out[5]).toContain("[secret masked]");
   expect(out[5]).not.toContain("hunter2");
+  expect(out[5]).not.toContain("zqx");
   // Every read asked the launcher for a bounded range, never the whole file.
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every((q) => q.includes("from=") && q.includes("max="))).toBe(true);
@@ -102,7 +113,8 @@ test("run_log's cursor moves only over the text a mask-expanded page showed", as
   const [out] = l.calls(reader).map((c) => c.text);
   expect(out).toContain("[secret masked]");
   const body = /Harness: harness\.log, \d+ bytes\n([\s\S]*?)\n\(…more/.exec(out ?? "")?.[1];
-  expect(body).toHaveLength(8_000);
+  expect(body?.length).toBeLessThanOrEqual(8_000);
+  expect(body?.length).toBeGreaterThan(7_000);
   // The page ended before the marker (it sits just after the secret); the next page must start before it, not at 8,000.
   expect(Number(/and from (\d+)\)/.exec(out ?? "")?.[1])).toBeLessThan(8_000);
 });

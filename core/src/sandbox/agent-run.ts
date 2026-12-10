@@ -238,11 +238,17 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
           }
           // A page ended inside a secret: the full window masks its head too, so leave room for the marker the page-only mask misses.
           const edge = pageMask.length <= masked.length && pageMask.slice(at) !== masked.slice(at, pageMask.length);
-          const need = pageMask.length - at + (edge ? MASK.length : 0);
-          const text = masked.slice(at, at + max);
+          let need = pageMask.length - at;
+          if (edge) {
+            let atPage = at;
+            while (atPage < pageMask.length && atPage < masked.length && pageMask[atPage] === masked[atPage]) atPage++;
+            need = atPage - at + MASK.length;
+          }
+          need = Math.max(0, need);
+          const text = masked.slice(at, at + Math.min(max, need));
           // A mask can be longer than the value it hides; if it pushed the page past the cap, read less and move the cursor only
           // over what the reply shows, so no raw text between pages is skipped.
-          if (need <= text.length || tries === 20 || bodyEnd - bodyStart <= 1) return { name, size: got.size, text, from: start + bodyEnd, more: start + bodyEnd < got.size };
+          if (need <= max || tries === 20 || bodyEnd - bodyStart <= 1) return { name, size: got.size, text, from: start + bodyEnd, more: start + bodyEnd < got.size };
           const room = bodyEnd - bodyStart;
           bodyEnd -= tries < 8 ? Math.max(1, Math.min(need - text.length, Math.floor(room / 2))) : Math.floor(room / 2);
         }

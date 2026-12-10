@@ -18,6 +18,8 @@ const PATTERNS: RegExp[] = [
   /\bxapp-[A-Za-z0-9-]{10,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
+  // The kernel's own credentials (an agent, capability, sandbox, invite or job token): never a log's to keep.
+  /\bahq[a-z]_[A-Za-z0-9_.-]{16,}/g,
   JWT,
   /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
 ];
@@ -30,7 +32,7 @@ const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,}
 const KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
 const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
 // A JSON document serialized inside a log line's string escapes its members' quotes: `\"password\":\"...\"` is a member too.
-const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")`, "gi");
+const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")(?=\s*[,}]|$)`, "gi");
 
 // `found`, when given, hears each original value masked (a tape uses it to mask the same value wherever it comes back).
 export function maskSecrets(text: string, found?: (original: string) => void): string {
