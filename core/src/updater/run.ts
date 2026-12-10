@@ -45,8 +45,8 @@ export interface Host {
   tidySecrets(backup: () => Promise<void>): Promise<string | null>;
   /** Remove unused images outside these releases, and cap the build cache. */
   prune(keep: CoreManifest[]): Promise<void>;
-  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling). */
-  capBuildCache(): Promise<void>;
+  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling); `tight` removes all unused build cache with no age filter. */
+  capBuildCache(tight?: boolean): Promise<void>;
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
   /** Replace the updater binary with the release's (replaceBinary). */

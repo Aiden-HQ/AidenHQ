@@ -13,6 +13,21 @@ const modes: Record<string, Exposure> = {
 const sites = (text: string) => [...text.matchAll(/^((?:https?:\/\/)[^\s{]+) \{/gm)].map((m) => m[1]);
 const block = (text: string, site: string) => text.slice(text.indexOf(`${site} {`)).split(/\n\}\n/)[0] ?? "";
 
+test("every mode compresses what the kernel serves, by an allow list of text types that cannot match an event stream; the apps' proxies are left alone", () => {
+  for (const [name, e] of Object.entries(modes)) {
+    const text = renderCaddy(e);
+    expect([name, text.match(/\bimport compress\b/g)?.length]).toEqual([name, 2]);
+    const snippet = text.slice(text.indexOf("(compress) {"), text.indexOf("(upstream) {"));
+    expect(snippet).toContain("encode zstd gzip");
+    expect(snippet).not.toMatch(/event-stream|text\/\*/);
+    // The board's two proxy snippets carry it; the gate's do not.
+    expect(block(text, "(upstream)")).toContain("import compress");
+    expect(block(text, "(outside)")).toContain("import compress");
+    expect(block(text, "(gate_loop)")).not.toContain("import compress");
+    expect(block(text, "(gate_outside)")).not.toContain("import compress");
+  }
+});
+
 test("every mode forwards every site to the one kernel listener, and keeps the two loopback sites", () => {
   for (const [name, e] of Object.entries(modes)) {
     const text = renderCaddy(e);

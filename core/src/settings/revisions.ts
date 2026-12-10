@@ -227,7 +227,7 @@ export async function seedDefault(tx: Tx, ws: WorkspaceId, s: Subject, value: un
   if (kindOf(s).stored !== "home") throw new Error(`seedDefault: ${s.kind} defaults come from declarations`);
   const key = subjectKey(s);
   const [locked] = [...(await lockAll(tx, ws, [key])).values()];
-  await tx.query("update core.subject_revs set seeded = $3 where workspace_id = $1 and subject_key = $2", [ws, key, JSON.stringify(value ?? null)]);
+  await tx.query("update core.subject_revs set seeded = $3::jsonb where workspace_id = $1 and subject_key = $2 and seeded is distinct from $3::jsonb", [ws, key, JSON.stringify(value ?? null)]);
   if (locked?.overridden) return "kept";
   await kindOf(s).write(tx, ws, s, s.kind === "module" ? ModuleValue.parse(value) : value);
   return "written";

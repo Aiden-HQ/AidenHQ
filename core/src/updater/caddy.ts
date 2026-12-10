@@ -104,7 +104,25 @@ const GLOBAL = `{
 	# Only the gate and the kernel share the gate secret: a visitor's copy of this header is never passed on.
 	header_up -X-Aidenhq-Gate
 }
+# Compression is the proxy's job in every mode (the kernel sends plain bytes). The allow list names text types only, so an event
+# stream (text/event-stream) can never match and keeps flushing frame by frame.
+(compress) {
+	encode zstd gzip {
+		minimum_length 512
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type application/manifest+json*
+			header Content-Type image/svg+xml*
+			header Content-Type text/plain*
+		}
+	}
+}
 (upstream) {
+	import compress
 	reverse_proxy ${KERNEL} {
 		import strip
 		header_up X-Forwarded-Proto {scheme}
@@ -112,6 +130,7 @@ const GLOBAL = `{
 }
 # From outside (a public name, the tailnet, the tunnel) the probe header is dropped; the loopback sites keep it, for the updater.
 (outside) {
+	import compress
 	reverse_proxy ${KERNEL} {
 		import strip
 		header_up -X-Aidenhq-Probe

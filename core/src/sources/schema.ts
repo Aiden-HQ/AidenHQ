@@ -140,7 +140,9 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
       await owner.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
       await owner.query(`revoke all on schema ${ident(schema)} from public`);
       await owner.query(`grant usage on schema src_meta to ${ident(role)}`);
-      await asSchemaRole(d.databaseUrl, { ws, role, password, schema }, decl, statements);
+      // A declaration already applied whole leaves its views alone: replacing one takes an exclusive lock that queues behind every reader.
+      const applied = await d.store.pool.query("select ddl_sha256 from core.source_schemas where workspace_id = $1 and source = $2", [ws, decl.name]);
+      await asSchemaRole(d.databaseUrl, { ws, role, password, schema }, decl, statements, applied.rows[0]?.ddl_sha256 === sha);
       await owner.query(`grant usage on schema ${ident(schema)} to aidenhq_app, agents_open`);
       // The writer gets the tables only: it never reads a module's view, whose functions would run with its rights.
       const tables = [...HOST_TABLES, ...decl.tables.map((t) => t.name)].map((t) => `${ident(schema)}.${ident(t)}`);
@@ -160,7 +162,7 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
   return decl;
 }
 
-async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: string; password: string; schema: string }, decl: ParsedSourceDecl, statements: string[]) {
+async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: string; password: string; schema: string }, decl: ParsedSourceDecl, statements: string[], applied: boolean) {
   const { ws, role, password, schema } = as;
   const pool = await loginPool(databaseUrl, role, password, 1);
   const c = await pool.connect();
@@ -185,7 +187,9 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
         if (!before.cols.has(`${t.name}.${col}`)) await run(`ALTER TABLE ${ident(schema)}.${ident(t.name)} ADD COLUMN IF NOT EXISTS ${ident(col)} ${type}`);
       }
     }
-    for (const v of decl.views) {
+    // Views exist as the applied declaration made them: nothing to replace unless one is missing (dropped since).
+    const held = applied && decl.views.length > 0 && Number((await run("select count(*) as n from pg_class where relnamespace = $1::regnamespace and relkind = 'v' and relname = any($2::text[])", [schema, decl.views.map((v) => v.name)])).rows[0]?.n) === decl.views.length;
+    for (const v of held ? [] : decl.views) {
       // The select goes last, after a newline, so a trailing comment in it can swallow nothing the kernel wrote.
       const create = (verb: string) => run(`${verb} VIEW ${ident(schema)}.${ident(v.name)} AS\n${v.select}`);
       // Postgres replaces a view only when its old columns keep their places: one that inserts, moves or drops a column is
