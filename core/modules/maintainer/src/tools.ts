@@ -10,11 +10,20 @@ const Entry = z.record(z.string(), z.unknown());
 const Listed = z.object({ set: z.array(z.unknown()), repos: z.array(Entry), defaults: z.unknown() });
 // A repo is named in any form people paste (owner/name, its GitHub address); the change works on the canonical owner/name.
 const asRepo = (v: string) => repoName(v) ?? v;
+const uniqueRepos = (repos: Record<string, Record<string, unknown>>) => {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [k, v] of Object.entries(repos)) {
+    const name = asRepo(k);
+    if (Object.keys(out).some((o) => o.toLowerCase() === name.toLowerCase())) throw new Error(`${name} is named twice in edits: give each repo once`);
+    out[name] = v;
+  }
+  return out;
+};
 const Change = z
   .strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(RepoInput).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() })
   .transform((c) => ({
     ...c,
-    ...(c.edits ? { edits: { repos: Object.fromEntries(Object.entries(c.edits.repos).map(([k, v]) => [asRepo(k), v])) } } : {}),
+    ...(c.edits ? { edits: { repos: uniqueRepos(c.edits.repos) } } : {}),
     ...(c.remove === undefined ? {} : { remove: Array.isArray(c.remove) ? c.remove.map(asRepo) : asRepo(c.remove) }),
   }));
 

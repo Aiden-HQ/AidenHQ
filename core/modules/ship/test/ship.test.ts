@@ -1502,6 +1502,10 @@ test("ship_configure's owner-only forms: the owner's page proposes add, remove, 
   };
   const added = await page({ repo: "acme/new", add: true, change: "full" });
   expect(added).toMatchObject({ changes: ["acme/new: added to Ship"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/new": "full" } } }] } });
+  // The repository as people paste it: the setting keeps owner/name; another host is refused with an example.
+  expect(await page({ repo: " https://github.com/acme/new/ ", add: true, change: "full" })).toEqual(added);
+  expect(await page({ edits: { repos: { "https://github.com/acme/web.git": "full" } } })).toMatchObject({ changes: ["acme/web changed"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/web": "full" } } }] } });
+  expect(await page({ repo: "https://gitlab.com/acme/new", add: true })).toContain("for example acme/api or https://github.com/acme/api");
   const removed = await page({ repo: "acme/web", remove: true });
   expect(Object.keys((removed as { _aidenhq: { settings_change: { value: { repos: object } }[] } })._aidenhq.settings_change[0]?.value.repos ?? {})).toEqual([REPO]);
   const edited = await page({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] }, "acme/web": "full" }, paused: true } });

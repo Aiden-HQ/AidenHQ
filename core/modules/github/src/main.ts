@@ -2,7 +2,7 @@ import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk
 import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
 import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
-import { client, GITHUB, Refused, type Api } from "./client.ts";
+import { agree, client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
@@ -39,8 +39,9 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
   const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...setupWrites, ...shareWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
-  const words = async <T>(f: () => Promise<T>): Promise<T> => {
+  const words = async <T>(f: () => Promise<T>, input?: unknown): Promise<T> => {
     try {
+      agree(input);
       return await f();
     } catch (err) {
       if (err instanceof Refused) throw new Error(err.message);
@@ -50,7 +51,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
   // A read that failed on a repository the install's settings don't name (a guessed owner/name) says which ones they do.
   const read = async (t: Read, input: unknown, ctx: HostApi): Promise<unknown> => {
     try {
-      return await words(() => t.run(input, ctxOf(ctx)));
+      return await words(() => t.run(input, ctxOf(ctx)), input);
     } catch (err) {
       const repo = repoOf(input);
       const hint = repo ? await unknownRepoHint(ctx, repo).catch(() => undefined) : undefined;
@@ -62,13 +63,13 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
   return defineModule({
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => read(t, input, ctx)])),
-      [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
-      [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)), input)])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)), input)])),
     },
     plans: {
-      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
-      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
-      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)), input)])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)), input)])),
+      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)), input)])),
     },
     ops: {
       legacy_import: legacyImport,

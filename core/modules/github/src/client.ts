@@ -34,6 +34,17 @@ export function parseRef(input: { url?: string | undefined; repo?: string | unde
   throw new Refused("give an issue or pull request URL (https://github.com/owner/repo/issues/12), owner/repo#12, or repo (owner/repo) and number");
 }
 
+/** A `repo` or `url` that is a pull request's or issue's address, beside a `number` that names another: refused before any read or write picks one of the two. */
+export function agree(input: unknown): void {
+  if (typeof input !== "object" || input === null) return;
+  const a = input as { repo?: unknown; url?: unknown; number?: unknown };
+  if (typeof a.number !== "number") return;
+  for (const field of [a.repo, a.url]) {
+    const at = numberedRef(field);
+    if (at && at.number !== a.number) throw new Refused(`the address names #${at.number} but number is ${a.number}: give one`);
+  }
+}
+
 export function splitRepo(repo: string): { owner: string; name: string } {
   const r = repoName(repo);
   if (r === undefined) throw new Refused(`repo is owner/name, for example ${REPO_EXAMPLE}`);

@@ -1,7 +1,7 @@
 // Ship's tools on its worker connection `ship`. The owner's Fleet page reads (`ship_config`, `ship_status`) and proposes
 // (`ship_configure` with no attempt: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
-import { z, type HostApi, isMap, REPO_NAME, RepoInput, repoName } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap, REPO_NAME, RepoInput, repoArg, repoName } from "@aidenhq/core-sdk";
 import { isWaitCode, waitOf } from "./round.ts";
 import { readConfig } from "./subscriber.ts";
 import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, validate } from "./settings.ts";
@@ -136,7 +136,7 @@ export const shipTools = {
   },
 
   ship_status: async (input: unknown, ctx: HostApi) => {
-    const only = isMap(input) && typeof input.repo === "string" ? input.repo.toLowerCase() : undefined;
+    const only = isMap(input) && input.repo !== undefined && input.repo !== "" ? repoArg(input.repo).toLowerCase() : undefined;
     const { raw, paused, fleet } = await readConfig(ctx);
     // The PRs that need someone: stopped, held for a person (round.ts `WAITS`), late past a machine wait's bound, or whose merge GitHub refuses. `owner` says who acts.
     const { rows: all } = await ctx.db.query("select repo, number, state, via, refused, wait_code, wait_why, needs_handoff, at, (extract(epoch from now() - wait_since) * 1000)::float8 as age from adoptions where state <> 'closed' and ($1::text is null or repo = $1) order by at", [only ?? null]);
