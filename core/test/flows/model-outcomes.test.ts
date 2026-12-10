@@ -136,6 +136,31 @@ test("a try's outcome is typed and recorded: 503 with no generation is transient
   expect(await run("s#5")).toMatchObject({ kind: "final" });
 });
 
+test("a call that ends with no generation, no usage and no output is a transient pre-output failure, and an error answer that goes quiet is recorded ambiguous", async () => {
+  const db = await withDb();
+  const base = createOpenRouter({ secret: { secret: () => "k" } });
+  const events = (...e: object[]) => new Response(e.map((x) => `data: ${JSON.stringify(x)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+  const quiet = new Response(new ReadableStream({ start: (c) => c.error(new Error("reset")) }), { status: 500 });
+  const sends = [events({ type: "response.completed", response: {} }), quiet];
+  const provider: Provider = { ...base, prices: async () => [{ id: "m", in: 1, cachedIn: 1, out: 1, output: 1000 }], send: async () => sends.shift()! };
+  const models = createModels({ providers: [provider], active: () => undefined, log: () => undefined });
+  stop.push(async () => {
+    models.close();
+    await db.drop();
+  });
+  await models.refresh();
+  const a = await attempt(db.store);
+  const run = (n: string) => modelStep(db.store, a, { limits })(n, { schema: Turn, estimateUsd: 0.1, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) }).catch((e: unknown) => e);
+  const empty = await run("e#1");
+  expect(empty instanceof ModelError && [empty.kind, disposition(empty.kind)]).toEqual(["transient", "resume"]);
+  const cut = await run("e#2");
+  expect(cut instanceof ModelError && cut.kind).toBe("ambiguous");
+  expect((await spend(db.store, a.ref.ws)).map((r) => [r.status, r.outcome, r.http_status])).toEqual([
+    ["settled", "transient", 200],
+    ["reserved", "ambiguous", 500],
+  ]);
+});
+
 test("an abort settles the reservation: released when it never started, closed by the reconciler once its attempt stops when it did", async () => {
   const db = await withDb();
   const or = fakeServer({ models: { data: [listed("m")] } });
