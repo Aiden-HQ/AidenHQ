@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson, listDriveFiles, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
-import { renderNote } from "./note.ts";
+import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
 import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
@@ -550,6 +550,7 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     // Keys are the meeting's for life: a re-extraction that rewords an action keeps its key, so a filed action is never filed again.
     x = { ...x, actions: keyedActions(withoutKeys(x).actions, m.extraction?.actions ?? []) };
     const title = m.id.startsWith(UNSCHEDULED) && a.title ? inline(a.title).slice(0, 120) : m.title;
+    await assertHandEditedActionsAccounted(q, m, x);
     await setStatus(q, s.id, "processed");
     // A kept draft is spent once its revision is published.
     if (s.draft) await q("update sources set draft = null where id = $1", [s.id]);
@@ -562,6 +563,29 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     const changed = await saveNote(q, m, title, x, cfg.timezone);
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed };
   });
+}
+
+/**
+ * A note the owner edited by hand keeps its text, so a publish must not leave one of its Actions lines without an extraction
+ * action: every bullet must match an action line, in any list marker or check state, or be listed in keep_as_prose. A line the
+ * module rendered for an action that still carries its key stays accounted after a re-extraction rewords it, so the note's
+ * stale wording never blocks a publish; an action dropped from the extraction leaves its line unaccounted.
+ */
+async function assertHandEditedActionsAccounted(q: Query, m: Meeting, x: Extraction): Promise<void> {
+  if (m.note_edited !== true || m.note === undefined) return;
+  const live = new Set(x.actions.flatMap((a) => (a.key ? [a.key] : [])));
+  const { rows } = await q("select actions from publications where meeting_id = $1", [m.id]);
+  const rendered = [...(m.extraction?.actions ?? []), ...rows.flatMap((r) => (Array.isArray(r.actions) ? stored<Action[]>(r.actions) : []))];
+  const accounted = new Set(
+    [...actionLines(x), ...rendered.filter((a) => a.key !== undefined && live.has(a.key)).map(actionLine), ...(x.keep_as_prose ?? [])].map(comparableActionLine),
+  );
+  const missing = noteActionLines(m.note).filter((line) => !accounted.has(comparableActionLine(line)));
+  if (missing.length) {
+    refuse(
+      `the note's Actions section lists lines the extraction does not: ${missing.join("; ")}. ` +
+        "Add each to the extraction's actions (each action gets exactly one task) or list it in keep_as_prose if it is prose.",
+    );
+  }
 }
 
 /**
