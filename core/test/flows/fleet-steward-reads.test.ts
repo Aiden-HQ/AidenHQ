@@ -200,13 +200,14 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
 
-test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes is listed; a current one is quiet", async () => {
+test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
   w = await world();
-  // Two subscriptions on one connection, each a different resource, so one event cannot age both.
+  // Three subscriptions on one connection, each a different resource, so one event cannot age two.
   await w.tx((x) =>
     syncModuleSubscriptions(x.tx, x.ws, "watcher", [
       { handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } },
       { handler: "on_new", filter: { connection: "github", resource: ["new"], kind: ["pull_request.opened"] } },
+      { handler: "on_behind", filter: { connection: "github", resource: ["behind"], kind: ["pull_request.opened"] } },
     ]),
   );
   const now = new Date("2026-12-10T04:30:00Z");
@@ -214,8 +215,15 @@ test("fleet_status feed_lag: a module subscription whose events have waited over
     w!.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: id, kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource, id }, at: new Date(now.getTime() - minsAgo * 60_000) }));
   await event("old-1", "old", 11);
   await event("new-1", "new", 1);
+  // Retention took events this subscription never read: it stopped, and the row stays until a resync.
+  const behind = String((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_behind'"))[0]?.id);
+  await w.q("update core.subscriptions set state = 'behind' where id = $1", [behind]);
+  await w.q("insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, at) values ($1, 'subscription', $2, 'window_expired', 'retention removed events this subscription had not read', $3)", [w.ws, `subscription:${behind}`, new Date(now.getTime() - 30 * 60_000)]);
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
-  expect(s.feed_lag.items).toEqual([{ reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, since: new Date(now.getTime() - 11 * 60_000) }]);
+  expect(s.feed_lag.items).toEqual([
+    { reader: "module:watcher:on_behind", connection: "github", position: expect.any(String), waiting: 0, state: "behind", since: new Date(now.getTime() - 30 * 60_000) },
+    { reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, state: "active", since: new Date(now.getTime() - 11 * 60_000) },
+  ]);
 }, 30_000);
 
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {

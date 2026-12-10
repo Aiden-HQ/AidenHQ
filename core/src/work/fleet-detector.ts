@@ -36,7 +36,7 @@ const SPEND_BASELINE_DAYS = 3;
 const SPEND_FLOOR_USD = 10;
 /** A module subscription with events waiting this long is behind (the legacy readers view's window). */
 const LAG_MS = 10 * MIN;
-/** The events one waiting count scans, as the legacy readers view did. */
+/** The most matching events one subscription counts as waiting; the read walks the retained log past the ones it does not take. */
 const WAITING_SCAN = 50_000;
 
 type List<T> = { items: T[]; more: boolean };
@@ -60,46 +60,67 @@ export type DetectorLists = {
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
-  feed_lag: List<{ reader: string; connection: string; position: string; waiting: number; since: Date }>;
+  feed_lag: List<{ reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
 };
 
-const Sub = z.object({ module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector });
-type ModuleReader = { reader: string; connection: string; position: string; waiting: number; oldest: Date | null };
+const Sub = z.object({ module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
+type ModuleReader = { reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null };
 
 /**
  * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
  * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
+ * A subscription retention overtook has stopped (`behind`) and keeps its row until it is resynced.
  */
 async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
   const { rows } = await tx.query(
-    "select module, handler, position, filter from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' order by module, handler",
+    `select s.module, s.handler, s.position, s.filter, s.state,
+       (select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired') as behind_since
+     from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' order by s.module, s.handler`,
     [ws],
   );
+  const wsId = WorkspaceId.parse(ws);
   const head = z.coerce.bigint().parse((await tx.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as position", [ws])).rows[0]?.position ?? 0);
   const out: ModuleReader[] = [];
   for (const row of rows) {
     const s = Sub.parse(row);
     const reader = `module:${s.module}:${s.handler}`;
-    if (s.position >= head) {
-      out.push({ reader, connection: s.filter.connection, position: s.position.toString(), waiting: 0, oldest: null });
-      continue;
+    let waiting = 0;
+    let oldest: Date | null = null;
+    // A subscription retention overtook already stopped on the gap: its row is the incident, and the events that survive
+    // after its position are not what it missed, so it is listed without a scan.
+    if (s.state === "active" && s.position < head) {
+      // The same selector delivery applies, so an event the subscription would never be handed is not counted as waiting.
+      // Pages scan past events the selector does not take; only its matches count toward the bound.
+      for (let after = s.position; after < head && waiting < WAITING_SCAN; ) {
+        const { rows: page } = await read(tx, wsId, after, { limit: 1_000, through: head, ...(s.filter.kind ? { kinds: s.filter.kind } : {}) });
+        const last = page.at(-1);
+        if (!last) break;
+        for (const e of page) {
+          if (moduleSelects(e, s.filter, s.module) === undefined) continue;
+          waiting += 1;
+          if (oldest === null || e.at < oldest) oldest = e.at;
+          if (waiting >= WAITING_SCAN) break;
+        }
+        after = last.position;
+      }
     }
-    // The same selector delivery applies, so an event the subscription would never be handed is not counted as waiting.
-    const pending = (await read(tx, WorkspaceId.parse(ws), s.position, { limit: WAITING_SCAN, through: head, ...(s.filter.kind ? { kinds: s.filter.kind } : {}) })).rows
-      .filter((e) => moduleSelects(e, s.filter, s.module) !== undefined);
-    const oldest = pending.reduce<Date | null>((o, e) => (o === null || e.at < o ? e.at : o), null);
-    out.push({ reader, connection: s.filter.connection, position: s.position.toString(), waiting: pending.length, oldest });
+    out.push({ reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since });
   }
   return out;
 }
 
-/** The legacy `feedLag` rule: a subscription with events waiting over ten minutes, oldest first; `since` is the oldest event. */
-function feedLag(readers: ModuleReader[], t: number): { reader: string; connection: string; position: string; waiting: number; since: Date }[] {
-  return readers
-    .filter((r): r is ModuleReader & { oldest: Date } => r.waiting > 0 && r.oldest !== null && t - r.oldest.getTime() > LAG_MS)
-    .sort((a, b) => a.oldest.getTime() - b.oldest.getTime())
-    .map((r) => ({ reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, since: r.oldest }));
+/**
+ * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
+ * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
+ */
+function feedLag(readers: ModuleReader[], t: number): { reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] {
+  const out: { reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] = [];
+  for (const r of readers) {
+    if (r.state === "behind") out.push({ reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
+    else if (r.waiting > 0 && r.oldest !== null && t - r.oldest.getTime() > LAG_MS) out.push({ reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.oldest });
+  }
+  return out.sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
 /** The same failure on several tasks is one component down: failed runs of the last 30 minutes (the newest 30), grouped by their
