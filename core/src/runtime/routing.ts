@@ -2,7 +2,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
+import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -75,6 +75,16 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       for (const [k, v] of Object.entries(calls)) if (k !== "as" && Array.isArray(v)) tools[k] = v;
       return { ...(typeof calls.as === "string" ? { as: calls.as } : {}), tools };
     },
+  };
+}
+
+/** The read gate delivery applies, without the consumer: module reads the detector must judge as delivery would. */
+export function consumerGate(host: ModuleHost | undefined): ModuleGate {
+  const ports = consumerPorts({ ...(host ? { host } : {}), writes: () => undefined, sources: () => [] });
+  return {
+    ...(ports.readsOf ? { readsOf: ports.readsOf } : {}),
+    ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
+    ...(ports.callsOf ? { callsOf: ports.callsOf } : {}),
   };
 }
 
