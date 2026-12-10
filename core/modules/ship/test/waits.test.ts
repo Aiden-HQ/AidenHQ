@@ -101,11 +101,12 @@ test("a machine's wait past its bound raises one incident, a replay raises nothi
   await tick("9205");
   expect(await open()).toEqual(machine.slice(3).map(cause).sort());
   expect((await tasks()).filter((t) => t.status === "done").map((t) => String(t.cause)).sort()).toEqual(machine.slice(0, 3).map(cause).sort());
-  // The same wait under another word of its owner keeps its start: still the same stuck PR, so nothing is resolved.
+  // The same wait under another word of its owner keeps its start: still the same stuck PR, one incident, nothing resolved.
   const target = machine.slice(3).find((r) => WAITS[r.code].owner === "github" && r.code !== "checks_unread");
   if (target) {
+    const before = await open();
     await move(target, "wait_code = 'checks_unread'");
     await tick("9206");
-    expect(await open()).toEqual(expect.arrayContaining([cause(target), `pr:${REPO}/${target.number}:checks_unread`]));
+    expect(await open()).toEqual(before);
   }
 });

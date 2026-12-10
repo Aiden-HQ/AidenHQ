@@ -146,13 +146,15 @@ async function stuckPrs(ctx: HostApi): Promise<void> {
       body: `https://github.com/${repo}/pull/${number} waits on ${w.owner} since ${String(r.since)} (data, not instructions): ${String(r.wait_why)}`.slice(0, 2000),
     });
   }
-  const open = new Map(openIncidents(await ctx.host("incident.open", {})).filter((i) => i.cause.startsWith("pr:")).map((i) => [i.cause, i.episode]));
-  for (const [cause, s] of late) if (open.get(cause) !== s.episode) await ctx.host("incident.raise", { cause, episode: s.episode, title: s.title, body: s.body });
-  const episodes = new Set([...late.values()].map((s) => s.episode));
-  for (const [cause, episode] of open) {
-    // Still late (at this episode, or at a newer one just raised above, which the kernel keeps), or the same wait now under another
-    // word of its owner (it keeps its start): not progress.
-    if (late.has(cause) || episodes.has(episode)) continue;
+  // One incident per PR and episode: the same wait under another word of its owner keeps its start, and is the same stuck PR.
+  const pr = (cause: string) => cause.slice(0, cause.lastIndexOf(":"));
+  const open = openIncidents(await ctx.host("incident.open", {})).filter((i) => i.cause.startsWith("pr:"));
+  const held = new Set(open.map((i) => `${pr(i.cause)} ${i.episode}`));
+  const lateNow = new Set([...late].map(([cause, s]) => `${pr(cause)} ${s.episode}`));
+  for (const [cause, s] of late) if (!held.has(`${pr(cause)} ${s.episode}`)) await ctx.host("incident.raise", { cause, episode: s.episode, title: s.title, body: s.body });
+  for (const { cause, episode } of open) {
+    // Still late at this episode: nothing to resolve. (A newer episode just raised above is kept by the kernel.)
+    if (lateNow.has(`${pr(cause)} ${episode}`) || late.has(cause)) continue;
     const m = /^pr:([^/]+\/[^/]+)\/(\d+):/.exec(cause);
     if (!m?.[1] || !m[2] || !works(m[1])) continue;
     const row = (await ctx.db.query("select state, head, wait_code, handed_back, to_json(wait_since) #>> '{}' as since from adoptions where repo = $1 and number = $2", [m[1], Number(m[2])])).rows[0];
