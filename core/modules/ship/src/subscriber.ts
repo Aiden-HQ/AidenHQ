@@ -350,9 +350,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // The PR moved onto another base (a retarget, by anyone): CI tested its old one, so the new base is brought in first (the branch
   // update's new head runs CI), as after Ship's own retarget. The first base seen is only recorded.
   if (f.state === "open" && f.base && r.base !== f.base) {
-    const moved = r.base !== null && !r.retargeted;
+    const moved = r.base !== null;
     await q("update adoptions set base = $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [repo, n, f.base, moved]);
-    // An update asked at this head before the move brought the old base in: the new one is asked afresh.
+    // An update asked at this head before the move (or before a second move) brought another base in: the new one is asked afresh.
     if (moved) await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'update'", [repo, n, f.head]);
     r = { ...r, base: f.base, retargeted: r.retargeted || moved };
   }
