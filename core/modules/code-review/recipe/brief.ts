@@ -130,9 +130,12 @@ export function answer(message: unknown, ok: (j: Record<string, unknown>) => boo
   let found: Record<string, unknown> | undefined;
   for (let at = text.search(/[{[]/); at >= 0 && at < text.length;) {
     const t = balanced(text, at);
-    if (!t) break;
+    // A cut-off object after an answer is its malformed final version (`[` is never the answer, so a stray one is prose).
+    if (!t) { if (text[at] === "{") return undefined; break; }
     const j = plain(parse(t));
-    if (j && ok(j)) found = j;
+    // A malformed object is a cut-off final answer only once an answer-shaped object precedes it (else it is quoted prose).
+    if (text[at] === "{" && !j) { if (found) return undefined; }
+    else if (j && ok(j)) found = j;
     at += t.length;
     const next = text.slice(at).search(/[{[]/);
     at = next < 0 ? -1 : at + next;

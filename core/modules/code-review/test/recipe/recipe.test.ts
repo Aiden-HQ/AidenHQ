@@ -14,7 +14,7 @@ import { deepsec } from "../../recipe/deepsec.ts";
 import { page, tools } from "../../recipe/review-tools.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { plan, runEngine } from "../../recipe/engines.ts";
+import { plan, runEngine, skillOutcome } from "../../recipe/engines.ts";
 import { engineError } from "../../recipe/proc.ts";
 import { checkVerdict } from "../../../../src/sandbox/index.ts";
 
@@ -579,11 +579,24 @@ test("an answer is found with prose around it, a fence in the middle, or text af
   assert.deepEqual(answer(`Example: \`\`\`json\n{"findings":[]}\n\`\`\`\nMy answer:\n${J}`, shape), f, "the final answer wins over an earlier example of the same shape");
   assert.equal(answer(`[{"findings":[]}]`, shape), undefined, "an array is no answer, nor is an object inside one");
   assert.equal(answer(`{"draft": 1, "findings": [{"path": "a"}], "more": [`, shape), undefined, "a cut-off answer is none");
+  assert.equal(answer(`Example: {"findings":[]}\nMy answer: {"findings": [{"path": "a.js"}`, shape), undefined, "a cut-off final answer never leaves an earlier example standing");
+  assert.equal(answer(`Example: {"findings":[]}\nMy answer: {"findings": [}`, shape), undefined, "a malformed final answer never leaves an earlier example standing");
+  assert.deepEqual(answer(`Quoting { x } then my answer:\n${J}`, shape), f, "quoted non-JSON prose before the answer is skipped");
+  assert.deepEqual(answer(`${J}\nsee [1`, shape), f, "a stray unclosed bracket after the answer is prose");
+  assert.deepEqual(answer(`${J}\nFor example {"example":true}`, shape), f, "a trailing unrelated object is prose");
   assert.equal(answer(`prose only {not json}`, shape), undefined);
   assert.equal(answer(`{"other": 1}`, shape), undefined, "the shape is not loosened");
   assert.match(fault("prose only", "\"findings\" list", shape), /no JSON object/);
   assert.match(fault(`{"other": 1}`, "\"findings\" list", shape), /no valid "findings" list/);
   assert.equal(fault(J, "x", shape), undefined);
+});
+
+test("a skill restate keeps its findings when trailing prose holds an object", () => {
+  const restated = { findings: [{ path: "a.js", title: "kept" }], skills: [{ skill: "review", ran: true, partial: false }] };
+  const r = skillOutcome({ message: `Here is my answer:\n${JSON.stringify(restated)}\nFor example {"example":true}`, read: true }, ["review"]);
+  assert.equal(r.read, true);
+  assert.equal(r.cause, undefined);
+  assert.deepEqual(answer(r.message, (j) => Array.isArray(j.skills)), restated);
 });
 
 function fakeCodex(answers: string[]) {

@@ -200,18 +200,19 @@ const skillRun = (cwd: string, target?: "tree" | "pr" | undefined) => `You run a
 
 /** A finished skill run as the review takes it: the restated answer says, per skill in order, whether it reviewed the code and all of it. One that reviewed only part (a sampled pass, steps left out) keeps its findings and leaves the review incomplete, as does one that didn't review at all (stopped, failed, asked, found nothing). None that reviewed anything, or an answer that doesn't say, is no review. A run that reviewed counts as read, its coverage untracked. */
 type Said = { skill?: unknown | undefined; ran?: unknown | undefined; partial?: unknown | undefined; why?: unknown | undefined }[];
+const saidAnswer = (j: Record<string, unknown>) => Array.isArray(j.skills);
 /** The restated answer's per-skill statements when it gives one valid entry per skill that started (all, or those up to the one stopped at the time limit). */
 const skillsSaid = (message: unknown, names: string[], cut?: number | undefined) => {
-  const said = answer(message)?.skills as Said | undefined;
+  const said = answer(message, saidAnswer)?.skills as Said | undefined;
   return Array.isArray(said) && said.length === (cut ?? names.length - 1) + 1 && !said.some((s, i) => s?.skill !== names[i] || typeof s?.ran !== "boolean" || (s.ran && typeof s.partial !== "boolean")) ? said : undefined;
 };
 /** Asked once when the restate didn't give them (a long run's last message came back with words around the JSON, or without the "skills"): the same answer again, as the JSON alone. */
 const REASK = `Your last message wasn't the single JSON object asked for, or its "skills" list didn't have one valid entry per command run. Reply again with that one JSON object alone (the findings you restated, and the "skills" entries as asked, one per command run, each with its command as "skill"): no words before or after it, no code fence.`;
 /** Asked once when the final message isn't the answer's shape (`check`): the same answer again, as the JSON alone. */
-const repairAsk = (problem: string) => `Your last message couldn't be used: ${problem}. Reply again with the one JSON object asked for, alone, holding the same findings and answers you gave: no words before or after it, no code fence.`;
+const repairAsk = (problem: string) => `The previous message could not be used: ${problem}. The answer is the one JSON object asked for, alone, with no words before or after it and no code fence.`;
 /** The retry's statements on the first restate's own answer: its findings (the retry was asked only for the statement) are kept. */
 const withSaid = (first: unknown, retry: unknown) => {
-  const a = answer(first), b = answer(retry);
+  const a = answer(first, saidAnswer), b = answer(retry, saidAnswer);
   return a && b ? JSON.stringify({ ...b, ...(Array.isArray(a.findings) ? { findings: a.findings, ...(a.stale_guidance !== undefined ? { stale_guidance: a.stale_guidance } : {}) } : {}), skills: b.skills }) : String(retry ?? "");
 };
 export function skillOutcome(r: EngineResult, names: string[], idle = new Set<number>(), cut?: number | undefined): EngineResult {
