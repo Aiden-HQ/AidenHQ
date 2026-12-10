@@ -458,6 +458,11 @@ const exportBox = async (a: DataWorld, agentKey: string, sandbox: string, volume
     "insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, volume, gen) values ($1, $2, 'session', $3, 'run', $4, $5, 'running', '{\"mode\":\"agent\"}', $6, 1)",
     [a.ws, sandbox, item, agent, task, volume],
   );
+  // The kernel's attempt record the export's own authority recheck reads: the box alone is not the caller.
+  await a.q(
+    "insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $5, $6, 'external', 'running', 1)",
+    [a.ws, `attempt-${sandbox}`, agent, task, sandbox, item],
+  );
   const ref = { ws: a.ws, agent, task, attempt: `attempt-${sandbox}`, fence: 1, authority: "external", box: { sandbox, gen: 1 } } as never;
   const invoke = (r: unknown, args: Record<string, unknown>) => a.host.workers.invoke("apps-platform", "tool:apps.source_export", args, 60_000, { ref: r as never, bound: { connection: "apps", account: "default" } });
   const run = async (args: Record<string, unknown>) => {
@@ -557,6 +562,34 @@ test("source_export writes one bounded JSON Lines batch into the attempt's works
   const rest = await reader.run({ view: "src_test.messages", channels: ["C9"], bytes: 262_144 });
   expect([...textsOf(a, firstPart), ...textsOf(a, rest)]).toEqual(Array.from({ length: 14 }, (_, i) => `big-${i}-${"x".repeat(19_000)}`));
   expect(rest.first_seq).toBe((firstPart.last_seq ?? 0) + 1);
+}, 120_000);
+
+test("source_export reads past the warehouse page's row cap in one bounded batch", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-c", "ws-cccccccccccc");
+  // More than the 1,001 rows an agent's ordinary read is capped at: a bulk export asks its own bounded limit.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     select $1, 'C12', (5000 + i)::text, 'U1', 'bulk-' || lpad(i::text, 4, '0'), false, false from generate_series(0, 1199) i`,
+    [a.ws],
+  );
+  const out = await reader.run({ view: "src_test.messages", channels: ["C12"], rows: 5_000 });
+  expect(out.rows).toBe(1_200);
+  expect(linesOf(a, out)).toHaveLength(1_200);
+  expect(textsOf(a, out)).toEqual(Array.from({ length: 1_200 }, (_, i) => `bulk-${String(i).padStart(4, "0")}`));
+  expect(JSON.stringify(out).length).toBeLessThan(500);
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
+  expect(await reader.run({ view: "src_test.messages", channels: ["C12"], rows: 5_000 })).toMatchObject({ file: null, rows: 0, cursor: null });
+}, 120_000);
+
+test("source_export withholds the file when the grant was revoked before the write", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-d", "ws-dddddddddddd");
+  await message(a, "C13", "6000", "revoked-grant");
+  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
+  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
+  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  expect(a.files.size).toBe(0);
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {

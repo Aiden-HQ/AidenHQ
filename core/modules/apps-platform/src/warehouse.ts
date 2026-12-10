@@ -161,7 +161,8 @@ const EXPORT_ROW_CHARS = 200_000;
  * JSON. The byte cap ends at a row boundary (a later row comes back with `r` null), so the caller's last written seq is the
  * cursor and no row inside it is skipped; the first row always comes, so a batch never stalls.
  */
-export function exportRowsSql(s: Stream, f: Filter, cursor: number | null, limit: number, bytes: number): { text: string; values: unknown[] } {
+export function exportRowsSql(o: { s: Stream; f: Filter; cursor: number | null; limit: number; bytes: number }): { text: string; values: unknown[] } {
+  const { s, f, cursor, limit, bytes } = o;
   const values: unknown[] = [];
   const p: (x: unknown) => string = (x) => (values.push(x), `$${values.length}`);
   const view = `${ident(s.schema)}.${ident(s.view)}`;
@@ -171,7 +172,8 @@ export function exportRowsSql(s: Stream, f: Filter, cursor: number | null, limit
 }
 
 /** The position a read of `view` under `key` starts after, and the view's newest seq: the later of the filter's own cursor and the unfiltered one, unless a stored one is past the newest row (a seq reset). */
-export async function readCursor(ctx: HostApi, agent: string, s: Stream, view: string, key: string): Promise<{ cursor: number | null; newest: number | null }> {
+export async function readCursor(ctx: HostApi, o: { agent: string; s: Stream; view: string; key: string }): Promise<{ cursor: number | null; newest: number | null }> {
+  const { agent, s, view, key } = o;
   const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
@@ -180,7 +182,8 @@ export async function readCursor(ctx: HostApi, agent: string, s: Stream, view: s
 }
 
 /** Records the last row an export wrote, so one source_ack of its cursor is accepted: a file is complete before this runs, so an interrupted export never moves it. */
-export async function recordServed(ctx: HostApi, agent: string, view: string, key: string, seq: number, newest: number | null): Promise<void> {
+export async function recordServed(ctx: HostApi, o: { agent: string; view: string; key: string; seq: number; newest: number | null }): Promise<void> {
+  const { agent, view, key, seq, newest } = o;
   // A read can only move this position up; one above the view's newest row is from a seq reset and is replaced.
   await ctx.db.query(
     `insert into served_cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { agentSigner, accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
@@ -22,12 +22,21 @@ export type AppsData = {
   reader: ReturnType<typeof warehouseReader>;
   /** Writes a bounded export file into the calling attempt's own workspace; absent when this build runs no launcher. */
   workspace?: WorkspaceWrite;
+  /** Rechecks the caller's authority and keeps it share-locked while the export file is written. */
+  exportAuthority: ExportAuthority;
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
   runWaitMs?: number;
 };
 
 /** The one channel from a module into an attempt's workspace: a name the kernel made and bytes the kernel bounded. */
 export type WorkspaceWrite = (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => Promise<{ file: string; bytes: number }>;
+
+/**
+ * A write's authority is checked again after the read that gathered it and before the file exists, in one transaction that
+ * holds the attempt, task, agent, grant and tool rows share-locked until the write finishes: a revocation that raced the read
+ * waits, and its outcome withholds the file rather than the model's answer alone.
+ */
+export type ExportAuthority = (ref: AttemptRef, write: () => Promise<void>) => Promise<{ ok: true } | { refused: string }>;
 
 // Session headers outlive the 300 s identity token, so the agent never gets them.
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
@@ -345,7 +354,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (!s || s.agent_id !== ref.agent || s.task_id !== ref.task || s.kind !== "session" || !["launching", "running"].includes(String(s.state)) || typeof s.volume !== "string" || !/^ws-[0-9a-f]{12}$/.test(s.volume)) {
       throw new HostRefused("this call's own attempt is not running with a workspace: use source_new");
     }
-    const raw = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())) });
+    const raw = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), rows: a.rows + 1 });
     const lines: string[] = [];
     let bytes = 0, first: number | null = null, last: number | null = null;
     for (const row of raw) {
@@ -366,7 +375,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     }
     if (!lines.length) return { file: null, rows: 0, first_seq: null, last_seq: null, bytes: 0 };
     const data = new TextEncoder().encode(`${lines.join("\n")}\n`);
-    const out = await d.workspace(box, `source-export-${randomBytes(6).toString("hex")}.jsonl`, data);
+    const write = d.workspace;
+    const name = `source-export-${randomBytes(6).toString("hex")}.jsonl`;
+    let out: { file: string; bytes: number } | undefined;
+    const checked = await d.exportAuthority(ref, async () => {
+      out = await write(box, name, data);
+    });
+    if ("refused" in checked) throw new HostRefused(checked.refused);
+    if (!out) throw new HostRefused("the export file was not written");
     return { file: out.file, rows: lines.length, first_seq: first, last_seq: last, bytes: data.length };
   });
 }

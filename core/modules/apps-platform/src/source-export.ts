@@ -43,14 +43,14 @@ export async function sourceExport(input: unknown, ctx: HostApi): Promise<unknow
   const { stream: s, siblings } = await pick(ctx, view);
   const key = filterKey(filter);
   // Validate the filter against the view before any work (an unknown scope is refused with the real ones).
-  exportRowsSql(s, filter, null, 1, bytes);
+  exportRowsSql({ s, f: filter, cursor: null, limit: 1, bytes });
   await checkScopes(ctx, s, filter, siblings);
   // The same start source_new uses: the later of this filter's own cursor and the unfiltered one, else a day back.
-  const { cursor, newest } = await readCursor(ctx, agent, s, view, key);
-  const q = exportRowsSql(s, filter, cursor, rows, bytes);
+  const { cursor, newest } = await readCursor(ctx, { agent, s, view, key });
+  const q = exportRowsSql({ s, f: filter, cursor, limit: rows, bytes });
   const got = Manifest.parse(await ctx.host("apps.workspace_export", { sql: q.text, params: q.values, rows, bytes }));
   if (got.rows === 0 || got.last_seq === null) return { file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0 };
   // Only a complete file records what was served; the ack gate reads this, and an interrupted export never wrote it.
-  await recordServed(ctx, agent, view, key, got.last_seq, newest);
+  await recordServed(ctx, { agent, view, key, seq: got.last_seq, newest });
   return { ...got, cursor: key ? `${got.last_seq}.${key}` : String(got.last_seq) };
 }

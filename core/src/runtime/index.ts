@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
-import type { AppsHost, AppsPart, WorkspaceWrite } from "../apps/index.ts";
+import type { AppsHost, AppsPart, ExportAuthority, WorkspaceWrite } from "../apps/index.ts";
 import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
@@ -442,7 +442,16 @@ export async function startCore(
     // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
     // or a kernel with no computers) answers that an export has nowhere to write, and source_new stays the path.
     const workspace = deps.apps.workspace ?? (launcher ? (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => launcher.workspace(box.sandbox, box.gen, name, data) : undefined);
-    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(workspace ? { workspace } : {}), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
+    // The file is released only while the grant that gathered it still holds: the same authorize the outer call ran, again
+    // inside one transaction whose share locks last until the launcher has written the bytes.
+    const exportAuthority: ExportAuthority = (ref, write) =>
+      store.tx(async (tx) => {
+        const v = await authorize(tx, ref, { connection: "apps", tool: "source_export" }, await limits(tx, ref.ws));
+        if (v.kind === "refused") return { refused: v.why };
+        await write();
+        return { ok: true } as const;
+      });
+    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), exportAuthority, ...(workspace ? { workspace } : {}), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
   }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
