@@ -198,7 +198,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
   }
-  const silent = page.silent === true || (guard.kind === "pass" && guard.walk === "history" && scope?.resync != null);
+  // A replay or resync is silent only up to its own end: a vendor that lists past the window still yields news.
+  const replayTo = guard.kind === "pass" && guard.walk === "history" && scope?.resync != null ? Date.parse(scope.resync.to) : undefined;
+  const silentAt = (at: Date) => page.silent === true || (replayTo !== undefined && at.getTime() < replayTo);
   const history = guard.kind === "pass" && guard.walk === "history";
 
   let moduleState: Record<string, unknown> | undefined;
@@ -223,6 +225,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     }
     const item = parsed.data;
     const at = new Date(item.at);
+    const silent = silentAt(at);
     if (!high || at > high) high = at;
     const table = item.table === undefined ? undefined : tables.get(item.table);
     if (item.table !== undefined && !table) {

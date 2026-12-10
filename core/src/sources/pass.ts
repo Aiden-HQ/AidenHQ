@@ -992,7 +992,7 @@ export async function replay(
   account: string,
   scope: string,
   from: string | undefined,
-  o: { reason?: string; effectKey?: string; claim?: (tx: Tx) => Promise<ReplayClaim> } = {},
+  o: { reason?: string; effectKey?: string; to?: string; claim?: (tx: Tx) => Promise<ReplayClaim> } = {},
 ): Promise<{ from: string; to: string } | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
@@ -1012,22 +1012,28 @@ export async function replay(
   );
   if (!acct.success) return refuse("unknown_account", `no account ${account} for source ${source}`);
   if (acct.data.paused_until && acct.data.paused_until > now) return refuse("rate_limited", `the account is paused until ${acct.data.paused_until.toISOString()}: replay after it`);
+  // The reviewed card names the end: a write reviewed or waiting an hour never silently covers a later range.
+  const askedTo = o.to === undefined ? now : new Date(Date.parse(o.to));
+  if (Number.isNaN(askedTo.getTime())) return refuse("bad_args", "the replay's end is not an ISO 8601 instant");
+  const to = (askedTo < now ? askedTo : now).toISOString();
   const floor = new Date(s.liveSince.getTime() - s.historyDays * DAY);
   let target = from === undefined || from === "start" ? floor : new Date(Date.parse(from));
   if (Number.isNaN(target.getTime())) return refuse("bad_args", "from is an ISO 8601 instant or start");
   if (target < floor) target = floor;
-  if (target.getTime() >= now.getTime()) return refuse("bad_args", "from must be before now");
+  if (target.getTime() >= Date.parse(to)) return refuse("bad_args", "from must be before the replay's end");
   // The vendor may list only from later: the same windowExpired retry resync() makes.
   let history = await startCursor(deps, src, key, target, CALL_MS, now);
   if ("windowExpired" in history) {
     target = new Date(history.windowExpired.earliest);
-    if (target.getTime() >= now.getTime()) return refuse("window_expired", `the vendor can list only from ${target.toISOString()}, after now`);
+    if (target.getTime() >= Date.parse(to)) return refuse("window_expired", `the vendor can list only from ${target.toISOString()}, after the replay's end`);
     history = await startCursor(deps, src, key, target, CALL_MS, now);
     if ("windowExpired" in history) return refuse("window_expired", `the vendor can list only from ${history.windowExpired.earliest}`);
   }
   const at = target.toISOString();
-  const to = now.toISOString();
   return deps.store.tx(async (tx) => {
+    // Authority first, then the event head, then the scope: an attempt's end holds the task lock before the head.
+    const by = o.claim ? await o.claim(tx) : undefined;
+    if (by && "failed" in by) return claimRefusal(by.failed);
     // Same lock order as a page commit: the event head before the scope.
     await lockHead(tx, ws);
     const locked = await loadScope(tx, ws, key, { lock: true });
@@ -1040,9 +1046,6 @@ export async function replay(
     // Retention is accepted again under the row lock: a window that moved past the cursor means the range is no longer retained.
     const floorNow = new Date(locked.liveSince.getTime() - locked.historyDays * DAY);
     if (new Date(at) < floorNow) return refuse("superseded", "the scope's retained window changed while the replay ran: file it again");
-    // Authority is checked in the transaction that acts: a grant or task revoked while the vendor call ran changes nothing.
-    const by = o.claim ? await o.claim(tx) : undefined;
-    if (by && "failed" in by) return claimRefusal(by.failed);
     const step = await transition(tx, ws, key, locked, { kind: "resync", live: null, history, from: at, to }, { decl: src.decl, now: deps.now() });
     if ("kind" in step) return step;
     if (by && o.effectKey !== undefined) {

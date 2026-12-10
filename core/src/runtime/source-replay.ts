@@ -98,6 +98,7 @@ export function sourceReplayOps(d: { store: Store; now: () => Date; sources: () 
       const r = await replay(deps, x.ws, a.source, a.account, a.scope, a.bound.from, {
         reason: a.reason,
         effectKey: x.effectKey,
+        to: a.bound.to,
         claim: async (tx) => {
           const who = await claimedWrite(tx, x.writeId, SOURCE_REPLAY);
           return "failed" in who ? who : { agent: who.agent, attempt: who.attempt };

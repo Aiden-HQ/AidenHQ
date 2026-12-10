@@ -1049,7 +1049,7 @@ test("source_replay is a reviewed destructive core write that re-reads from a ch
     expect(after.module_state).toEqual({ kept: true });
     expect(after.live_run).toBeNull();
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ source: "test", account: "acct", scope: "c1", reason: "backfill the missing day", bound: { from, to: expect.any(String) } });
+    expect(seen[0]).toMatchObject({ source: "test", account: "acct", scope: "c1", reason: "backfill the missing day", bound: { from, to: after.resync.to } });
     expect((await s.w.q("select access, review, needs_owner from core.tools where connection = 'core' and tool = 'source_replay'"))[0]).toEqual({ access: "destructive", review: "ai", needs_owner: false });
 
     await s.api.due();
@@ -1103,6 +1103,24 @@ test("source_replay refuses a scope that keeps no history", () =>
     await s.connect();
     await s.idle();
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "not_replayable" });
+  }), 30_000);
+
+test("source_replay announces a row a vendor lists beyond the replay's end", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const sc = await s.scope();
+    const from = new Date(new Date(sc.live_since).getTime() - DAY).toISOString();
+    const at = new Date(s.now().getTime() + MIN).toISOString();
+    // The live read is the pass's first fetch; the history read then answers a row past the window's end.
+    v.script.push(() => undefined, () => ({ page: { items: [{ at, table: "message", row: { channel_id: "c1", ts: "late", text: "late", sent_at: at, deleted: false } }], done: true } }));
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    await s.api.due();
+    await until("the replay walk ends", async () => {
+      const row = await s.scope();
+      return row.state === "live" && row.live_run === null && row.resync === null && row;
+    });
+    expect(await s.events()).toEqual(["acct/message:c1/late"]);
   }), 30_000);
 
 test("source_replay refuses superseded while a pass holds the scope", () =>
