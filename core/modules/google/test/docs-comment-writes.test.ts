@@ -22,7 +22,7 @@ test("docs_reply posts a reply in the thread its comment_id names", async () => 
 
 test("docs_comment_create posts a new thread on the Doc its URL or id names", async () => {
   expect(sent(await plans.docs_comment_create!({ document: "https://drive.google.com/open?id=doc2", content: "  Please check this.  " }, ctx))).toEqual([
-    { method: "POST", path: `${GOOGLE.www}/drive/v3/files/doc2/comments`, body: { content: "  Please check this.  " } },
+    { method: "POST", path: `${GOOGLE.www}/drive/v3/files/doc2/comments`, query: { fields: "id,content,author,createdTime,modifiedTime" }, body: { content: "  Please check this.  " } },
   ]);
 });
 

@@ -63,7 +63,9 @@ function upload(url: string, metadata: unknown, media: Buffer, mime: string): Pl
 function commentPlan(base: string, document: string, content: string, comment_id?: string): PlanResult {
   const file = encodeURIComponent(fileIdFrom(document));
   const path = comment_id === undefined ? `${base}/drive/v3/files/${file}/comments` : `${base}/drive/v3/files/${file}/comments/${encodeURIComponent(comment_id)}/replies`;
-  return { requests: [request("POST", path, { body: { content } })] };
+  // comments.create is the one Drive write that refuses a request without `fields`.
+  const query = comment_id === undefined ? { fields: "id,content,author,createdTime,modifiedTime" } : undefined;
+  return { requests: [request("POST", path, { ...(query ? { query } : {}), body: { content } })] };
 }
 
 // Sheets
