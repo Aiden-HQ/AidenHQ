@@ -141,7 +141,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
 // A history walk over a source that cannot read a past range answers the range it was asked for as lost, never an empty read.
 function unserved(from: FetchFrom): FetchResult {
   if (!("until" in from)) throw new Error("a history read names a window");
-  return { page: { items: [], done: true, lost: { from: from.since, to: from.until } } };
+  return { page: { items: [], done: true, lost: [{ from: from.since, to: from.until }] } };
 }
 
 // One branch's moves (an auto-deploying app's): a conditional read of its head, the first read a baseline. A move is a `push`

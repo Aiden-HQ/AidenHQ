@@ -84,7 +84,7 @@ async function fetch(input: unknown, ctx: HostApi): Promise<unknown> {
   // The store holds no time index a range read could use: a history walk names the range it could not serve.
   if (isMap(input) && input.mode === "history") {
     if (typeof from.since !== "string" || typeof from.until !== "string") throw new Error("a history read names a window");
-    return { page: { items: [], done: true, lost: { from: from.since, to: from.until } } };
+    return { page: { items: [], done: true, lost: [{ from: from.since, to: from.until }] } };
   }
   const token = typeof from.token === "string" && /^\d+$/.test(from.token) ? from.token : "0";
   const { rows } = await ctx.db.query(`select * from meetings where published_at is not null and rev > $1 order by rev limit ${PAGE}`, [token]);

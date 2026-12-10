@@ -64,7 +64,7 @@ export function whatsapp(now: () => Date = callNow): SourceImpl {
       // The queue cannot be read by time: a history walk names the range it could not serve.
       if (mode === "history") {
         if (!("until" in from)) throw new Error("a history read names a window");
-        return { items: [], done: true, lost: { from: from.since, to: from.until } };
+        return { items: [], done: true, lost: [{ from: from.since, to: from.until }] };
       }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
       await raiseNotices(ctx, CONNECTION, "whatsapp_notices");

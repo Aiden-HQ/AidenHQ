@@ -66,5 +66,5 @@ test("a revoke after a message under a LID in the same page blanks that address 
 test("a history walk reports its whole range as lost and ends, without reading the queue", async () => {
   const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
   const ctx = { tools: { call: async () => { throw new Error("the queue is not read"); } }, host: async () => ({}) } as unknown as HostApi;
-  expect(await whatsapp().fetch({ account: "a", scope: "chats" }, from, "history", {}, ctx)).toEqual({ items: [], done: true, lost: { from: from.since, to: from.until } });
+  expect(await whatsapp().fetch({ account: "a", scope: "chats" }, from, "history", {}, ctx)).toEqual({ items: [], done: true, lost: [{ from: from.since, to: from.until }] });
 });

@@ -828,5 +828,5 @@ test("a history walk over the meetings source reports its range as lost and ends
   h = await fresh("history");
   const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
   const r = await h.host.workers.invoke("meetings", "source:meetings.fetch", { account: "default", scope: "meetings", from, mode: "history" }, 20_000, { bound: { connection: "meetings", account: "default" } });
-  expect("ok" in r && r.value).toEqual({ page: { items: [], done: true, lost: { from: from.since, to: from.until } } });
+  expect("ok" in r && r.value).toEqual({ page: { items: [], done: true, lost: [{ from: from.since, to: from.until }] } });
 });

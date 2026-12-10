@@ -602,6 +602,6 @@ test("a history walk over a feed, an emails read or a branch reports the range i
   const source = githubSource({ http: gh.http, now: () => T, config: config({ orgs: [], coverage: [], repos: [] }) });
   const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
   for (const scope of ["feed:acme/repo", "emails:acme", "branch:acme/repo@main"]) {
-    expect(await source.fetch(scope, from, "history", {}), scope).toEqual({ page: { items: [], done: true, lost: { from: from.since, to: from.until } } });
+    expect(await source.fetch(scope, from, "history", {}), scope).toEqual({ page: { items: [], done: true, lost: [{ from: from.since, to: from.until }] } });
   }
 });
