@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { OpenRouterModels, openRouterModel } from "../prices.ts";
 import { typedErrorStatus } from "../stream.ts";
@@ -46,6 +47,8 @@ export function marksCache(body: unknown): boolean {
 const ONE_REQUEST = /requires more credits|fewer max_tokens|can only afford/i;
 // The key's own words for being spent (OpenRouter answers a key limit 402 or 403 depending on the limit).
 const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of credits/i;
+// A 404 that says the model has no usable route (zero data retention, or an empty allow-list), not a missing path.
+const NO_ROUTE = /no endpoints? found|no allowed providers|data policy|zero data retention/i;
 const ErrorFields = z.looseObject({
   message: z.unknown().optional(),
   reset_at: z.unknown().optional(),
@@ -82,9 +85,11 @@ function classifyOpenRouter(status: number, text: string): Classified {
   }
   if (at === 401) return { kind: "auth", message };
   // A rate limit by status, or by its code in a stream's failure event (`rate_limit_exceeded`, which rides a 200).
-  if (at === 429 || e.code === "rate_limit_exceeded") return { kind: "transient", message, limited: true };
+  if (at === 429 || e.code === "rate_limit_exceeded") return { kind: "transient", message };
+  // The model has no route this account may use now (no zero-data-retention endpoint, none allowed): asking again changes nothing.
+  if (at === 404 && NO_ROUTE.test(said)) return { kind: "model_unavailable", message };
   if (at < 400 || at === 408 || at >= 500) return { kind: "transient", message };
-  return { kind: "refused", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
+  return { kind: "request", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
 }
 
 const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().optional() }).optional() });
@@ -136,6 +141,11 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
     terms: "Zero data retention on every call.",
     key: { secret: OPENROUTER_KEY },
     boundsOutput: true,
+    // The account a list and what was learned about its models belong to: a digest of the key, never the key.
+    catalogKey: () => {
+      const k = key();
+      return k ? createHash("sha256").update(k).digest("hex").slice(0, 12) : "";
+    },
     picks: () => OPENROUTER_PICKS,
     async prices(): Promise<CatalogModel[]> {
       const res = await fetch(`${upstream}/models`, { signal: AbortSignal.timeout(20_000) });

@@ -180,7 +180,7 @@ test("a Messages refusal after message_start keeps the input it reported", async
 
 test("the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", async () => {
   // A model priced so its call cannot fit under the day limit: the gateway answers 402 without contacting the vendor.
-  const w = await world({ dayUsd: 0.05, priceIn: 1e6, classify: (_p, _s, text) => ({ kind: "refused", message: text }) });
+  const w = await world({ dayUsd: 0.05, priceIn: 1e6, classify: (_p, _s, text) => ({ kind: "request", message: text }) });
   const report = await runCanary(w.deps, [on(GOOD)]);
   expect(w.or.requests).toHaveLength(0);
   expect(report.problems).toEqual([]);

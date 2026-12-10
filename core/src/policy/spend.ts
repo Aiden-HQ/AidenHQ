@@ -13,7 +13,11 @@ export const TASK_USD = 20;
 // The start of the refusal a task's attempt fails with at its cap; `cappedTasks` finds those attempts by it.
 export const CAP_REFUSAL = "Task spend cap reached";
 export type TrueUp = (generationId: string) => Promise<number | undefined>;
-export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object };
+/** What one model call is recorded as beside its cost: its time, its time to first output, what it came to and the HTTP status. */
+export type CallRecord = { latencyMs?: number | undefined; firstTokenMs?: number | undefined; outcome?: string | undefined; httpStatus?: number | undefined };
+const recordSet = (n: number) => `latency_ms = coalesce($${n}, latency_ms), first_token_ms = coalesce($${n + 1}, first_token_ms), outcome = coalesce($${n + 2}, outcome), http_status = coalesce($${n + 3}, http_status)`;
+const recordArgs = (c?: CallRecord) => [c?.latencyMs === undefined ? null : Math.round(c.latencyMs), c?.firstTokenMs === undefined ? null : Math.round(c.firstTokenMs), c?.outcome ?? null, c?.httpStatus ?? null];
+export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object; call?: CallRecord };
 export type BilledOpts<T> = {
   schema: z.ZodType<T>;
   estimateUsd: number;
@@ -21,6 +25,8 @@ export type BilledOpts<T> = {
   taskSince?: Date;
   // `reservationId` names this try's core.spend row, for `stampGeneration` and `releaseUnstarted`.
   call: (signal: AbortSignal, effectKey: string, reservationId: string) => Promise<{ value: T; receipt: Receipt }>;
+  // Ends the call when its caller does (an attempt that stopped), so a retry owner never outlives its work.
+  signal?: AbortSignal;
 };
 export type ModelStep = <T>(name: string, o: BilledOpts<T>) => Promise<T>;
 // The engine's journaled step, passed in so policy stays below the engine.
@@ -227,16 +233,16 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
   );
   await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
   const { id, meter } = await reserve(store, ref, name, key, o, d.limits);
-  const out = await o.call(new AbortController().signal, key, id);
+  const out = await o.call(o.signal ?? new AbortController().signal, key, id);
   const r = out.receipt;
   // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
   const valid = o.schema.safeParse(out.value);
   const settled = await store.tx(async (tx) => {
     // A receipt that lands after a retry closed this reservation at its estimate still settles it, at the real cost.
     await tx.query(
-      `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = $4, model = $5, tokens = $6
+      `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = $4, model = $5, tokens = $6, ${recordSet(7)}
        where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')`,
-      [ws, id, r.costUsd ?? null, r.generationId ?? null, r.model, JSON.stringify(r.tokens)],
+      [ws, id, r.costUsd ?? null, r.generationId ?? null, r.model, JSON.stringify(r.tokens), ...recordArgs(r.call)],
     );
     if (!valid.success) return { invalid: valid.error };
     // The first output wins, so a zombie's late call can never replace what the journal already acted on.
@@ -276,11 +282,16 @@ export async function stampGeneration(tx: Tx, ws: WorkspaceId, reservationId: st
 // A call that produced nothing billable cost nothing: refused (a 4xx other than a timeout, in its answer or in its stream
 // before any output, even after it named a generation), or failed before any generation started (a connect error, a 5xx
 // with no generation id), even when a retry or the reconciler already closed its reservation at the estimate.
-export async function releaseUnstarted(tx: Tx, ws: WorkspaceId, reservationId: string): Promise<void> {
+export async function releaseUnstarted(tx: Tx, ws: WorkspaceId, reservationId: string, call?: CallRecord): Promise<void> {
   await tx.query(
-    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')",
-    [ws, reservationId],
+    `update core.spend set status = 'settled', cost_usd = 0, tokens = '{}', ${recordSet(3)} where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')`,
+    [ws, reservationId, ...recordArgs(call)],
   );
+}
+
+// Records how a try came to when nothing settles its row now (an ambiguous end): the row stays held for the true-up.
+export async function noteCall(tx: Tx, ws: WorkspaceId, reservationId: string, call: CallRecord): Promise<void> {
+  await tx.query(`update core.spend set ${recordSet(3)} where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')`, [ws, reservationId, ...recordArgs(call)]);
 }
 
 export type KeyedStatus = "reserved" | "settled" | "interrupted" | "estimated";
@@ -310,9 +321,9 @@ export async function reserveKeyed(
 
 export async function settleKeyed(tx: Tx, ws: WorkspaceId, key: string, r: Receipt): Promise<void> {
   await tx.query(
-    `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = $4, model = $5, tokens = $6
+    `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = $4, model = $5, tokens = $6, ${recordSet(7)}
      where workspace_id = $1 and effect_key = $2 and attempt_id is null and status in ('reserved', 'estimated')`,
-    [ws, key, r.costUsd ?? null, r.generationId ?? null, r.model, JSON.stringify(r.tokens)],
+    [ws, key, r.costUsd ?? null, r.generationId ?? null, r.model, JSON.stringify(r.tokens), ...recordArgs(r.call)],
   );
 }
 
@@ -478,14 +489,14 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
 
 // A plan session's cost, as Claude Code reported it when the box ended: a settled child of its envelope (an API-equivalent
 // estimate the plan pays; legacy engine-claude settled its hold from `total_cost_usd`). Never refused: it is already spent.
-export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, model: string): Promise<void> {
+export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, model: string, call?: CallRecord): Promise<void> {
   if (!Number.isFinite(costUsd) || costUsd <= 0) return;
   await tx.query(
-    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens)
+    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status)
      select e.workspace_id, e.attempt_id, e.effect_key || ':plan', e.step, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $2),
-            'settled', $3, $3, $4, e.id, 'sandbox', '{}'
+            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8
      from core.spend e where e.workspace_id = $1 and e.id = $2 and e.parent_id is null and e.status = 'reserved'`,
-    [env.ws, env.id, costUsd, model],
+    [env.ws, env.id, costUsd, model, ...recordArgs(call)],
   );
 }
 
@@ -497,11 +508,11 @@ export async function stampChild(store: Store, c: SpendRef, generationId: string
 }
 
 // Phase 2's releaseUnstarted rule for a child: refused or unreachable, it cost nothing.
-export async function releaseChild(store: Store, c: SpendRef): Promise<void> {
+export async function releaseChild(store: Store, c: SpendRef, call?: CallRecord): Promise<void> {
   await store.tx((tx) =>
     tx.query(
-      "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated')",
-      [c.ws, c.id],
+      `update core.spend set status = 'settled', cost_usd = 0, tokens = '{}', ${recordSet(3)} where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated')`,
+      [c.ws, c.id, ...recordArgs(call)],
     ),
   );
 }
@@ -510,18 +521,18 @@ export async function releaseChild(store: Store, c: SpendRef): Promise<void> {
 // vendor's record not yet there): closed at its estimate now, as `closeEnvelope` would hours later, so its worst-case hold no
 // longer counts against the task's cap or the install's limits while the session runs. `settleEstimates` prices it from the
 // vendor's record, or at nothing when the vendor never billed one.
-export async function leaveUnpriced(store: Store, c: SpendRef): Promise<void> {
+export async function leaveUnpriced(store: Store, c: SpendRef, call?: CallRecord): Promise<void> {
   await store.tx((tx) =>
-    tx.query("update core.spend set status = 'estimated', cost_usd = reserved_usd where workspace_id = $1 and id = $2 and parent_id is not null and status = 'reserved'", [c.ws, c.id]),
+    tx.query(`update core.spend set status = 'estimated', cost_usd = reserved_usd, ${recordSet(3)} where workspace_id = $1 and id = $2 and parent_id is not null and status = 'reserved'`, [c.ws, c.id, ...recordArgs(call)]),
   );
 }
 
-export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: number; generationId?: string; tokens: object }): Promise<void> {
+export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: number; generationId?: string; tokens: object; call?: CallRecord }): Promise<void> {
   await store.tx((tx) =>
     tx.query(
-      `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = coalesce($4, generation_id), tokens = $5
+      `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = coalesce($4, generation_id), tokens = $5, ${recordSet(6)}
        where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated')`,
-      [c.ws, c.id, r.costUsd ?? null, r.generationId ?? null, JSON.stringify(r.tokens)],
+      [c.ws, c.id, r.costUsd ?? null, r.generationId ?? null, JSON.stringify(r.tokens), ...recordArgs(r.call)],
     ),
   );
 }

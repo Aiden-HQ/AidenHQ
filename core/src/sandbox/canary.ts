@@ -73,14 +73,14 @@ export function problemOf(model: string, provider: BoxProvider, route: ModelRout
       if (!e) continue;
       if (e.output) return undefined;
       const c = e.failure ? classify(provider, a.status, data) : undefined;
-      if (c?.kind === "refused") return { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
+      if (c?.kind === "request" || c?.kind === "model_unavailable") return { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
     }
     return undefined;
   }
   // 402 is the gateway's own spend refusal (or a vendor's no-credit): never the model's.
   if (!refusalStatus(a.status) || a.status === 402) return undefined;
   const c = classify(provider, a.status, a.text);
-  return c.kind === "refused" ? { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
+  return c.kind === "request" || c.kind === "model_unavailable" ? { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
 }
 
 export type CanaryDeps = {

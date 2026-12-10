@@ -132,6 +132,11 @@ export async function runKernel(env: Env): Promise<void> {
     // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
     authFailed: (id, startedAt) => lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
     log: (m, f) => console.error(m, f ?? ""),
+    // Each provider's last good price list survives a restart, so a start whose provider is slow still has prices.
+    catalogs: {
+      load: async (provider, account) => (await lcStore.tx((tx) => tx.query("select models from core.model_catalogs where provider = $1 and account = $2", [provider, account]))).rows[0]?.models,
+      save: async (provider, account, list) => void (await lcStore.tx((tx) => tx.query("insert into core.model_catalogs (provider, account, models, fetched_at) values ($1, $2, $3, now()) on conflict (provider, account) do update set models = excluded.models, fetched_at = excluded.fetched_at", [provider, account, JSON.stringify(list)]))),
+    },
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
@@ -231,6 +236,7 @@ export async function runKernel(env: Env): Promise<void> {
   started = { registry: core.modules?.registry };
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
+  await models.hydrate();
   await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
   bound();
   // A new provider's price list loads now, not at the next hourly refresh.

@@ -1,6 +1,6 @@
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
-import { ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
-import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
+import { ModelError, backoffMs, modelCall, retryable, Turn, type CallRecord, type Models, type TurnRequest } from "../models/index.ts";
+import { noteCall, releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { BilledCall } from "./core-kit.ts";
 
@@ -20,7 +20,8 @@ function billingPorts(store: Store, ws: WorkspaceId) {
   };
   return {
     stamp: (id: string, gen: string) => guard(() => store.tx((tx) => stampGeneration(tx, ws, id, gen))),
-    release: (id: string) => guard(() => store.tx((tx) => releaseUnstarted(tx, ws, id))),
+    release: (id: string, call?: CallRecord) => guard(() => store.tx((tx) => releaseUnstarted(tx, ws, id, call))),
+    note: (id: string, call: CallRecord) => guard(() => store.tx((tx) => noteCall(tx, ws, id, call))),
     rethrow() {
       if (failed !== undefined) throw failed;
     },
@@ -33,25 +34,40 @@ type TurnOpts = {
   onText?: (delta: string) => void;
   /** The price and output bound to send; priced from the request by default. */
   estimate?: { usd: number; maxOutput: number };
+  /** Ends the retries when its caller does. */
+  signal?: AbortSignal;
 };
 
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((done) => {
+    if (signal?.aborted) return done();
+    const t = setTimeout(done, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
+  });
+
 /**
- * One model turn, priced and settled by the policy under `step`. The provider's own failure comes back as its
- * ModelError for the caller to judge; a policy, billing or storage failure throws as usual.
+ * One model turn, priced and settled by the policy under `step`, and the one owner of its retries: a call proven to have run
+ * nothing (`transient`) is made again as a new `try` row after a backoff that honours the provider's `Retry-After`, with no
+ * cap on the tries (a caller that stopped holding its work ends them: the reservation refuses). Any other failure comes back
+ * as its ModelError for the caller to judge, never replayed; a policy, billing or storage failure throws as usual.
  */
 export async function billedTurn(d: TurnDeps, ref: AttemptRef, step: string, req: TurnRequest, o: TurnOpts = {}): Promise<Turn | ModelError> {
-  const ports = billingPorts(d.store, ref.ws);
-  try {
-    const est = o.estimate ?? d.models.estimateUsd(req, TASK_USD);
-    return await d.billedCall(ref, step, {
-      schema: Turn,
-      estimateUsd: est.usd,
-      ...(o.taskSince ? { taskSince: o.taskSince } : {}),
-      call: modelCall(d.models, { ...req, maxOutput: est.maxOutput }, { ...ports, ...(o.onText ? { onText: o.onText } : {}) }),
-    });
-  } catch (err) {
-    ports.rethrow();
-    if (err instanceof ModelError) return err;
-    throw err;
+  for (let n = 1; ; n++) {
+    const ports = billingPorts(d.store, ref.ws);
+    try {
+      const est = o.estimate ?? d.models.estimateUsd(req, TASK_USD);
+      return await d.billedCall(ref, step, {
+        schema: Turn,
+        estimateUsd: est.usd,
+        ...(o.taskSince ? { taskSince: o.taskSince } : {}),
+        ...(o.signal ? { signal: o.signal } : {}),
+        call: modelCall(d.models, { ...req, maxOutput: est.maxOutput }, { ...ports, ...(o.onText ? { onText: o.onText } : {}) }),
+      });
+    } catch (err) {
+      ports.rethrow();
+      if (!(err instanceof ModelError)) throw err;
+      if (!retryable(err.kind) || o.signal?.aborted) return err;
+      await pause(backoffMs(n, err.retryAfterMs), o.signal);
+    }
   }
 }
