@@ -30,10 +30,9 @@ const STATUS_MARKER = "aidenhq-ship";
 /** The quiet-PR notes: the nudge, and the closing words once the close is confirmed. */
 export const QUIET_MARKER = "aidenhq-ship-quiet";
 const CLOSED_MARKER = "aidenhq-ship-closed";
-/** A fix task's grace after a run that did not finish cleanly (failed, refused, stopped) or a reopen with no run, before it counts as
- *  idle. A clean finish is the kernel's to report (`task.unarmed`). */
-const IDLE_GRACE = "10 minutes";
-/** How long a fix with no activity is believed at all: a run whose end was never heard, or a clean finish whose report never came. */
+/** The only clock on a fix task: how long one with no activity is believed at all. The kernel's `task.unarmed` ends a fix when a run ends
+ *  with nothing armed (done, parked or refused); this backstop covers what it does not report (a reopen that starts no run on a blocked
+ *  team route) and a report missed during an upgrade or a run end never heard. */
 const STALE_MS = 3 * 60 * 60_000;
 /** The start of the kernel's refusal when a run hits its task's own spend cap (core/src/policy/spend.ts `CAP_REFUSAL`): that task
  *  parks and resumes by itself once there is room, so Ship keeps it rather than ending it and filing a fix with a fresh budget. */
@@ -402,25 +401,24 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   // item, so the kernel closes the task only while it is still the newest work item and still unarmed; a run or input that arrived
   // since keeps it, and the round waits for the run's next event. When the close lands, the task's `task.cancelled` ends the fix. One
   // whose push landed was ended above.
-  const unarmed = await q("select marker, unarmed_item from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and unarmed and not capped and pushed is null", [repo, n]);
+  const unarmed = await q("select marker, unarmed_item from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and unarmed_item is not null and not capped and pushed is null", [repo, n]);
   for (const r of [...unarmed.rows].sort((a, b) => String(a.marker).localeCompare(String(b.marker)))) {
     const item = z.string().min(1).max(500).safeParse(r.unarmed_item);
     // The guard is the close's whole point: a row with no episode item waits out `STALE_MS` instead of closing blind.
     if (item.success) close([String(r.marker)], `Ship ended this task: its run ended with nothing left to carry it on, so ${url(repo, n)} asks its fix afresh at the PR's head.`, item.data);
   }
-  // A fix task whose run finished cleanly is ended by the kernel's `task.unarmed` when nothing is left to wake it (`onTask`), and waits
-  // while its run armed something (a reminder, a child, a question). The kernel tells the filing module nothing after a run that failed,
-  // was refused or stopped, or a reopen with no run since: such a task with nothing at work ends here after `IDLE_GRACE`, and its fix is
-  // asked afresh. Any fix quiet for `STALE_MS` ends too: a run whose end was never heard, or a report that never reached Ship (one the
-  // kernel made before Ship read the event goes to the settler). The threads it was asked are no answer: they stay open for the next fix.
-  const idle = await q(`update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and not capped and at < now() - interval '${IDLE_GRACE}' and (not working and not run_done or at < now() - $3 * interval '1 millisecond') returning marker`, [repo, n, STALE_MS]);
-  close(idle.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: it was idle and ${url(repo, n)} needs its fix asked afresh at the PR's head.`);
+  // Only the kernel's `task.unarmed` ends a fix whose run is over (a finish, a parked failure or a refusal), and a task waiting on
+  // something (a reminder, a child, a question, a hook wait such as `github_wait`) is armed, so it is never reported. The one clock is
+  // `STALE_MS`: a fix quiet that long ends, for what the kernel does not report (a reopen that starts no run on a blocked team route)
+  // and a report that was missed. The threads it was asked are no answer: they stay open for the next fix.
+  const idle = await q(`update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and not capped and at < now() - $3 * interval '1 millisecond' returning marker`, [repo, n, STALE_MS]);
+  close(idle.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: it was quiet for hours and ${url(repo, n)} needs its fix asked afresh at the PR's head.`);
   // A fix whose run never started within the hour (its wake may have been dropped, or no Engineer was free): it ends and is asked afresh.
   const queued = await q(`update fixes set ended = true, ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and not ran and at < now() - interval '${QUEUED_MS / 60_000} minutes' returning marker`, [repo, n]);
   close(queued.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: its run did not start within an hour, so ${url(repo, n)} asks its fix afresh.`);
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
   // Only a row Ship filed counts, never an import (not `filed`).
-  const open = (await q("select task is null as unlinked, ran, working, run_done, capped, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rows;
+  const open = (await q("select task is null as unlinked, ran, working, capped, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rows;
   const ms = (x: Record<string, unknown>) => Number(x.age);
   const working = open.find((x) => x.working === true);
   // A push that is not yet known as the fix's own: the round comes back when its grace ends, to end the fix if it was someone else's.
@@ -433,8 +431,8 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   // asked afresh here. Its resume (`attempt.started`) makes the PR due again.
   if (open.find((x) => x.capped === true)) return { out, busy: { kind: "capped" } };
   const settling = open[0];
-  // A clean finish waits on the kernel's word (`task.unarmed`), up to `STALE_MS`; any other end on its idle grace.
-  if (settling) return { out, busy: { kind: "settling", leftMs: Math.min(grace, (settling.run_done === true ? STALE_MS : GRACE_MS) - ms(settling)) } };
+  // A run's end waits on the kernel's word (`task.unarmed`), up to `STALE_MS`.
+  if (settling) return { out, busy: { kind: "settling", leftMs: Math.min(grace, STALE_MS - ms(settling)) } };
   return { out, busy: null };
 }
 
@@ -768,12 +766,12 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
   if (e.data.kind === "task.reopened") {
     // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
     // A newer row filed but not yet linked is at work too: the round waits for it in its first minutes.
-    const { rows } = await q("update fixes set ended = false, ended_at = null, at = now(), run_done = false, capped = false, unarmed = false, unarmed_item = null where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
+    const { rows } = await q("update fixes set ended = false, ended_at = null, at = now(), capped = false, unarmed_item = null where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
     return dueAll(q, rows);
   }
   // A run started: the task is at work. Its PR is due, so one closed meanwhile (the close not yet heard) ends the task before it works.
   if (e.data.kind === "attempt.started") {
-    const { rows } = await q("update fixes set working = true, ran = true, run_done = false, capped = false, unarmed = false, unarmed_item = null, at = now() where task = $1 and not ended returning repo, number", [id]);
+    const { rows } = await q("update fixes set working = true, ran = true, capped = false, unarmed_item = null, at = now() where task = $1 and not ended returning repo, number", [id]);
     const closed = (await q("select f.marker, f.repo, f.number from fixes f join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1 and a.state = 'closed'", [id])).rows;
     const out: Effect[] = [];
     for (const r of closed) {
@@ -783,13 +781,13 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     await dueAll(q, rows);
     return out;
   }
-  // A run ended: the PR is due now, whatever the run did (its push, a failure, nothing): the round ends a fix whose push landed. A clean
-  // finish (`attempt.done`) is the kernel's to report if nothing is left to wake the task; any other end counts its idle grace from here.
+  // A run ended: the PR is due now, whatever the run did (its push, a failure, nothing): the round ends a fix whose push landed. A run's
+  // end with nothing left to wake the task is the kernel's to report (`task.unarmed`).
   if (e.data.kind === "attempt.done" || e.data.kind === "attempt.failed" || e.data.kind === "attempt.stopped" || e.data.kind === "attempt.refused") {
     const why = typeof e.data.body["why"] === "string" ? e.data.body["why"] : "";
     // A run that failed at its task's cap is parked, not done: the kernel resumes it once there is room, so the fix is kept.
     const capped = e.data.kind === "attempt.failed" && why.startsWith(CAP_REFUSAL);
-    const { rows } = await q("update fixes set working = false, run_done = $2, capped = $3, at = now() where task = $1 and not ended returning repo, number", [id, e.data.kind === "attempt.done", capped]);
+    const { rows } = await q("update fixes set working = false, capped = $2, at = now() where task = $1 and not ended returning repo, number", [id, capped]);
     return dueAll(q, rows);
   }
   // The kernel's word that the fix task has nothing left to wake it (its run finished; no reminder, child or wait is armed): recorded, and
@@ -801,10 +799,10 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     const reason = typeof e.data.body["reason"] === "string" ? e.data.body["reason"] : "";
     // A task parked at its spend cap is not unarmed: its own resume wakes it, and a fresh fix would spend past that cap.
     if (reason.startsWith(CAP_REFUSAL)) {
-      const { rows } = await q("update fixes set capped = true, unarmed = false, unarmed_item = null, working = false where task = $1 and filed and not ended returning repo, number", [id]);
+      const { rows } = await q("update fixes set capped = true, unarmed_item = null, working = false where task = $1 and filed and not ended returning repo, number", [id]);
       return dueAll(q, rows);
     }
-    const { rows } = await q("update fixes set unarmed = true, unarmed_item = $2, working = false where task = $1 and filed and not ended and not capped returning repo, number", [id, item.data]);
+    const { rows } = await q("update fixes set unarmed_item = $2, working = false where task = $1 and filed and not ended and not capped returning repo, number", [id, item.data]);
     return dueAll(q, rows);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
