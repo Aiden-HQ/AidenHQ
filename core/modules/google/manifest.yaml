@@ -55,6 +55,12 @@ connections:
               - https://www.googleapis.com/auth/presentations
               - https://www.googleapis.com/auth/drive.file
               - https://mail.google.com/
+            # Full Drive access is opt-in at Connect: commenting needs it only on Docs the app did not create and the owner did not open with it.
+            optional:
+              drive:
+                - https://www.googleapis.com/auth/drive
+            labels:
+              drive: "Full Drive access: comment on any Doc your account can access (add the drive scope to your Google app first)"
           resource: false
           endpoints:
             authorize: https://accounts.google.com/o/oauth2/v2/auth
@@ -107,6 +113,8 @@ connections:
         - gmail_trash
         - gmail_untrash
         - docs_write
+        - docs_reply
+        - docs_comment_create
         - drive_create_file
         - sheets_write
         - slides_write
@@ -351,6 +359,24 @@ connections:
           - "POST /v1/documents"
           - "POST /v1/documents/[^/]+:batchUpdate"
           format: json
+      docs_reply:
+        none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /drive/v3/files/[^/]+/comments/[^/]+/replies"
+          format: json
+          content:
+            arg: content
+            at: /content
+      docs_comment_create:
+        none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /drive/v3/files/[^/]+/comments"
+          format: json
+          content:
+            arg: content
+            at: /content
       drive_create_file:
         none: edits the owner's own document or file; it sends no message to a person
         verify:

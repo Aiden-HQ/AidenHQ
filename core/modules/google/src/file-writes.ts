@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z, type PlanResult } from "@aidenhq/core-sdk";
-import { Refused, request } from "./client.ts";
+import { fileIdFrom, Refused, request } from "./client.ts";
 import { docsPlan, DocsChange } from "./docs-plans.ts";
 import { account, type Write } from "./tool.ts";
 import { sharePlan, shareInput } from "./share.ts";
@@ -21,6 +21,15 @@ const doc = z.string().min(5).max(2000);
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 const DocsInput = z.object({ change: DocsChange, account });
+// Doc comments: a thread of its own, or a reply in an existing one.
+const DocComment = z.object({
+  document: doc,
+  content: z.string().trim().min(1).max(10_000).describe("The comment or reply text, as it appears in the Doc's thread"),
+  account,
+});
+const DocReply = DocComment.extend({
+  comment_id: z.string().min(1).max(200).describe("The thread's id from docs_comments (a thread is Drive's own comment object)"),
+});
 // drive_create_file
 const base64 = z
   .string()
@@ -43,6 +52,13 @@ function upload(url: string, metadata: unknown, media: Buffer, mime: string): Pl
   const boundary = `aiden_${sha(meta).slice(0, 16)}${createHash("sha256").update(media).digest("hex").slice(0, 16)}`;
   const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`), media, Buffer.from(`\r\n--${boundary}--`)]);
   return { requests: [{ ...request("POST", url, { query: { uploadType: "multipart", fields: "id,name,webViewLink", supportsAllDrives: true }, headers: { "content-type": `multipart/related; boundary=${boundary}` } }), body_base64: body.toString("base64") }] };
+}
+
+/** One Drive comment write: a new thread, or a reply in the thread `comment_id` names. */
+function commentPlan(base: string, document: string, content: string, comment_id?: string): PlanResult {
+  const file = encodeURIComponent(fileIdFrom(document));
+  const path = comment_id === undefined ? `${base}/drive/v3/files/${file}/comments` : `${base}/drive/v3/files/${file}/comments/${encodeURIComponent(comment_id)}/replies`;
+  return { requests: [request("POST", path, { body: { content } })] };
 }
 
 // Sheets
@@ -151,6 +167,24 @@ export const fileWrites: Record<string, Write> = {
       "Write Google Docs as you. create: a new Doc in My Drive from `markdown` (# headings, - or 1. list items and **bold** become formatting; other markdown stays as typed). append: add `text` at the end of a tab of an existing Doc. replace_text: replace every literal, case-sensitive `find` with `replacement` in one tab of an existing Doc. insert_section: insert `blocks` (one paragraph each: `text` on one line, `namedStyle` HEADING_1, HEADING_2 or NORMAL, `bullet: true` for a list item; an empty bullet is allowed) at `index` of a tab, a paragraph start from docs_read's `paragraphs`, with the `revision_id` that read answered (the write is refused if the document changed since). batch_update: pass Google's documents.batchUpdate `requests` (1-100, each an API Request object such as insertText or deleteContentRange) to a Doc as they are; write_mode SUGGEST makes insertions and deletions suggestions (docs_read with suggestions_view_mode SUGGESTIONS_INLINE gives the indexes such a write uses, marked `{+...+}` and `[-...-]`), EDIT applies them directly; revision_id from that read binds the write to it, and each request names its tab with tabId (or tabsCriteria for replaceAllText): on a ?tab= URL every request must name that tab. Reviewed before it runs. The result is Google's own answer to the write's last request and names the Doc as `documentId`.",
     input: DocsInput,
     plan: (a, c) => docsPlan(DocsInput.parse(a).change, c),
+  },
+  docs_reply: {
+    description:
+      "Reply in an existing Google Doc comment thread as you: `document` (a Doc URL or ID) and `comment_id` (the thread's id from docs_comments). By default Drive allows this only on Docs this app created or you opened with it; Google refuses other shared Docs unless the optional full Drive scope is granted. Reviewed before it runs. The result is Google's reply object.",
+    input: DocReply,
+    plan: async (a, c) => {
+      const o = DocReply.parse(a);
+      return commentPlan(c.g.api.www, o.document, o.content, o.comment_id);
+    },
+  },
+  docs_comment_create: {
+    description:
+      "Create a Google Doc comment thread as you: `document` (a Doc URL or ID) and `content` (the comment text; no anchor, so Google posts it as a comment on the document). By default Drive allows this only on Docs this app created or you opened with it; Google refuses other shared Docs unless the optional full Drive scope is granted. Reviewed before it runs. The result is Google's comment object, whose `id` a docs_reply can answer.",
+    input: DocComment,
+    plan: async (a, c) => {
+      const o = DocComment.parse(a);
+      return commentPlan(c.g.api.www, o.document, o.content);
+    },
   },
   drive_create_file: {
     description:
