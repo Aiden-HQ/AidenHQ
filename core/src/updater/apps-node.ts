@@ -75,7 +75,7 @@ export function appsServeConfig(node: Pick<LegacyAppsNode, "name" | "ports">, ip
 /**
  * Runs legacy's apps node as the redirecting node: its state copied once (never over one already there), the unit enabled and started,
  * and its serve config set. Idempotent: a rerun converges. `enable --now` returns before the daemon has its socket and identity, so the
- * serve config is retried for up to a minute.
+ * serve config is retried for up to two minutes.
  */
 export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: string; dir: string; unitDir?: string; sleep?: (ms: number) => Promise<void> }): Promise<void> {
   const ok = async (argv: string[], what: string) => {
@@ -88,18 +88,21 @@ export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: st
   await ok(["systemctl", "enable", "--now", APPS_NODE_UNIT], `starting ${APPS_NODE_UNIT}`);
   const config = join(o.dir, "serve.json");
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (let tries = 1; ; tries++) {
+  // One budget for the whole wait: the apps node is optional, and the board's switch waits on it.
+  const end = Date.now() + 120_000;
+  for (;;) {
     // The routes go on the name the daemon has now (a node renamed since legacy wrote APPS_URL_BASE keeps its URLs).
-    const status = await o.run(["tailscale", "--socket", SOCKET, "status", "--json"], { timeoutMs: 30_000 });
+    const status = await o.run(["tailscale", "--socket", SOCKET, "status", "--json"], { timeoutMs: 15_000 });
     const name = status.code === 0 ? selfName(status.out) : null;
-    let why = "the node has no name yet (is it still signed in to the tailnet?)";
+    const tail = (r: { code: number; out: string; err: string }) => `exit ${r.code}: ${(r.err || r.out).trim().slice(0, 300)}`;
+    let why = status.code === 0 ? "the node has no name yet (is it still signed in to the tailnet?)" : `its status: ${tail(status)}`;
     if (name) {
       writeWhole(config, appsServeConfig({ ...o.node, name }, o.ip), 0o600);
-      const r = await o.run(["tailscale", "--socket", SOCKET, "serve", "set-raw"], { stdinFile: config, timeoutMs: 60_000 });
+      const r = await o.run(["tailscale", "--socket", SOCKET, "serve", "set-raw"], { stdinFile: config, timeoutMs: 15_000 });
       if (r.code === 0) return;
-      why = `exit ${r.code}: ${(r.err || r.out).trim().slice(0, 300)}`;
+      why = tail(r);
     }
-    if (tries >= 30) throw new Error(`setting the apps node's serve config failed: ${why}`);
+    if (Date.now() >= end) throw new Error(`setting the apps node's serve config failed: ${why}`);
     await sleep(2_000);
   }
 }
