@@ -35,7 +35,7 @@ test("a restore stops every launcher box and starts only the app boxes again, in
     const apps = await h.stopServices();
     expect(apps).toEqual(["app1", "app2", "app3"]);
     // Postgres stays up; every other service stops.
-    // The kernel first and alone (it drains while Caddy still answers), then the rest.
+    // The kernel first and alone (it drains while the launcher still runs), then the rest.
     const compose = ["docker", "compose", "-p", "test", "-f", "test.yaml"];
     expect(calls.filter((c) => c[3] === "-p" || c[1] === "compose").filter((c) => c.includes("stop"))).toEqual([[...compose, "stop", "kernel"], [...compose, "stop", "launcher"]]);
     // Every launcher box stops, sessions, jobs and runners included.
