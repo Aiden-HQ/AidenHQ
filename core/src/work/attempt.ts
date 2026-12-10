@@ -783,7 +783,7 @@ async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input
   const last = wrote.success && ownerWord(wrote.data) ? wrote.data : undefined;
   // A wait's answer leads unless the owner wrote since (a resumed item keeps its key, so an older answer can be on it).
   const newer = rows[0] && answered.rows[0] && new Date(rows[0].at) > new Date(answered.rows[0].at);
-  if (answer.success && ownerWord(answer.data) && !newer) return answer.data;
+  if (answer.success && ownerWord(answer.data)) return newer ? last : answer.data;
   return inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? last;
 }
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {

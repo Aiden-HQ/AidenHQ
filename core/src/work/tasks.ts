@@ -141,9 +141,9 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       );
     } else if (fx.kind === "extend_item") {
       await w.tx.query("update core.work_items set to_rev = $3, exec_gen = $4 where workspace_id = $1 and id = $2", [w.ws, fx.item.id, fx.item.toRev.toString(), fx.item.gen]);
-      // Its context is rendered again for the new range (its tools narrowed by the input added), and a box an earlier execution left
-      // running is stopped: it never acts for the new one.
-      await w.tx.query("delete from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, fx.item.id]);
+      // A range that grew is rendered again (its tools narrowed by the input added); the same range replays the same bytes. A box an
+      // earlier execution left running is stopped: it never acts for the new one.
+      if (fx.grew) await w.tx.query("delete from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, fx.item.id]);
       await w.tx.query("update core.sandboxes set stop_reason = 'superseded', updated_at = now() where workspace_id = $1 and work_item = $2 and kind = 'session' and state in ('launching', 'running')", [w.ws, fx.item.id]);
     } else if (fx.kind === "end_item") {
       await w.tx.query("update core.work_items set state = $3, ended_at = $4 where workspace_id = $1 and id = $2 and state = 'open'", [w.ws, fx.item, fx.as, w.now()]);

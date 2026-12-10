@@ -600,8 +600,9 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
   const load = () => tasksApi.task(card.id).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message));
-  useLayoutEffect(() => void load(), [card.id, card.activityAt]);
   const w = "lane" in card ? (card as WorkCard) : undefined;
+  // Work starting moves the card's lane, not its activity: the details (and so the run Stop names) reload then too.
+  useLayoutEffect(() => void load(), [card.id, card.activityAt, w?.lane]);
   // Stop names the run this card shows working, once its details are loaded: never whichever run is current by then.
   const runningId = issue?.attempts.find((a) => a.state === "running")?.id;
   const mine = card.assignee === "me";

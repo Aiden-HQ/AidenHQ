@@ -173,7 +173,7 @@ type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
   // A kept item runs again: its range grows to the owed revision and its execution generation moves on.
-  | { kind: "extend_item"; item: Item }
+  | { kind: "extend_item"; item: Item; grew: boolean }
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
   | { kind: "event"; event: string; body?: Record<string, unknown> };
 
@@ -194,8 +194,9 @@ function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { sta
     item = { id: `work:${p.agent}:${p.task}:${seq}`, fromRev: p.acked, toRev: p.revision, originKey: key, gen: 0 };
     effects.push({ kind: "open_item", item });
   } else {
+    const grew = p.revision > item.toRev;
     item = { ...item, toRev: p.revision, gen: item.gen + 1 };
-    effects.push({ kind: "extend_item", item });
+    effects.push({ kind: "extend_item", item, grew });
   }
   effects.push({ kind: "spawn", key, item: item.id, origKey: item.originKey });
   return { state: { ...p, seq, item, liveRun: key, failedRev: null }, effects };

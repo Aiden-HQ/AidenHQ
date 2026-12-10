@@ -27,7 +27,8 @@ cite them) for any change under `core/`.
 - **[R:core.pending-work]** Pending work is one row per agent and task. It records only independent new input (a
   comment, an event, an assignment, a child's need); owner replies, decisions, deliveries and timers are suspensions of
   the attempt that asked. An attempt acks exactly the snapshot it read, so input that arrives during a run is the next
-  work item. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
+  work item. A module's news whose subject (module, body, authority, tools) matches news still unclaimed on the row merges
+  into it; once a run claims it, later news is owed again. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
 - **[R:core.transitions]** Every lifecycle move is a row of the phase-1 transition table, applied under the task lock as
   a conditional update on run, fence, state and current assignee; a move that loses changes nothing else. Authority is
   rechecked at entry, before every local write and at finish, never frozen at admission. Enforced by:
