@@ -1,0 +1,11 @@
+{
+  "note": "The wire schema of the instance's operator routes. AidenHQ core tests the same file against its routes; the provisioner tests it against its client. Keep the two copies identical.",
+  "POST /v1/ops/pause": { "request": { "agent": "eng" }, "response": { "ok": true } },
+  "POST /v1/ops/resume": { "request": {}, "response": { "ok": true } },
+  "POST /v1/ops/revoke-all": {
+    "request": {},
+    "response": { "steps": { "slack": "ok", "google:ann@example.com": "pending", "github": "operator" } },
+    "responseNothingToRevoke": { "steps": {} }
+  },
+  "GET /v1/ops/agents": { "response": [{ "key": "chief-of-staff", "owner": "ann", "state": "running", "spend": 1.5, "error": { "code": "none", "count": 0 } }] }
+}

@@ -42,6 +42,8 @@ export type FullClient = UpdaterClient & {
   hold(reason: string): Promise<{ revision: number } | { refused: string }>;
   /** Clears the `operator` hold; the host restarts what the pause stopped. */
   resume(): Promise<{ resumed: true } | { refused: string }>;
+  /** The host's own `offboarded` mark (kept outside the database an upgrade might restore): no reopen or restart after it. */
+  offboard(): Promise<{ ok: true } | { refused: string }>;
 } & FleetHost;
 
 /** The live deploy for the agents' fleet read (`fleet_status`'s `deploy`), from the updater's own status: healthy only once an
@@ -124,6 +126,10 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     async resume() {
       const r = await must("POST", "/resume", { owner: "operator" });
       return r.status < 300 ? { resumed: true as const } : { refused: refusal(r, "this host's updater has no instance pause") };
+    },
+    async offboard() {
+      const r = await must("POST", "/offboard", {});
+      return r.status < 300 ? { ok: true as const } : { refused: refusal(r, "this host's updater has no offboarding mark") };
     },
     async services() {
       const r = await must("GET", "/services");
