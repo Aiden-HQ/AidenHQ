@@ -120,3 +120,17 @@ test("a long thread is cut with a continuation, and every reply appears once in 
   }
   expect(seen).toEqual(replies.map((r) => r["id"] as string));
 });
+
+test("a continuation whose next reply was deleted is refused, never resumed onto a shifted reply", async () => {
+  const replies = Array.from({ length: 20 }, (_, i) => replyOf(`r${String(i).padStart(2, "0")}`, "Reply text ".repeat(60), new Date(Date.UTC(2026, 11, 9, 10, 0, i)).toISOString()));
+  const { read } = setup({
+    pages: { start: { comments: [{ id: "c1", content: "A long discussion", createdTime: "2026-12-09T09:00:00Z", modifiedTime: replies.at(-1)?.["modifiedTime"] as string, replies }] } },
+  });
+  const first = await read({});
+  const token = first.next_page_token ?? "";
+  const anchor = token.slice(token.indexOf("|") + 1).split(":")[1] ?? "";
+  const at = replies.findIndex((r) => r["id"] === anchor);
+  expect(at).toBeGreaterThanOrEqual(0);
+  replies.splice(at, 1);
+  await expect(read({ page_token: token })).rejects.toThrow("the replies changed");
+});

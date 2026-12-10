@@ -330,17 +330,17 @@ const threadView = (c: GoogleComment, caps: Caps, replies: ReplyView[]): ThreadV
 
 const threadChars = (threads: ThreadView[]) => REPLY_ENVELOPE + JSON.stringify(threads, null, 2).length;
 
-/** A page token names its account (as collectFiles) and the thread it continues: comment id, next reply, and the comments page it was read from. */
-const commentsCursor = (owner: string, comment: string, reply: number, token: string | undefined) => `${owner}|${comment}:${reply}:${token ?? ""}`;
+/** A page token names its account (as collectFiles) and the thread it continues: comment id, the next unread reply's id, and the comments page it was read from. */
+const commentsCursor = (owner: string, comment: string, reply: string, token: string | undefined) => `${owner}|${comment}:${reply}:${token ?? ""}`;
 
-function parseCommentsCursor(raw: string | undefined, owner: string): { comment: string; reply: number; token: string | undefined } {
-  if (raw === undefined) return { comment: "", reply: 0, token: undefined };
+function parseCommentsCursor(raw: string | undefined, owner: string): { comment: string; reply: string; token: string | undefined } {
+  if (raw === undefined) return { comment: "", reply: "", token: undefined };
   const bar = raw.indexOf("|");
   const from = bar < 0 ? "" : raw.slice(0, bar);
   if (from !== owner) throw new Refused(`this page_token continues account ${from || "unknown"}'s comments: pass account "${from}" with it`);
-  const m = /^([^:]*):(\d+):(.*)$/s.exec(raw.slice(bar + 1));
+  const m = /^([^:]*):([^:]*):(.*)$/s.exec(raw.slice(bar + 1));
   if (!m) throw new Refused("page_token is not one this read gave: pass back a reply's next_page_token");
-  return { comment: m[1] ?? "", reply: Number(m[2]), token: (m[3] ?? "") || undefined };
+  return { comment: m[1] ?? "", reply: m[2] ?? "", token: (m[3] ?? "") || undefined };
 }
 
 /**
@@ -403,7 +403,7 @@ function fitThread(c: GoogleComment, all: GoogleReply[], from: number, at: { own
       }
       continue;
     }
-    return { row: threadView(c, caps, replies), next: commentsCursor(at.owner, c.id, i, at.pageToken) };
+    return { row: threadView(c, caps, replies), next: commentsCursor(at.owner, c.id, r.id, at.pageToken) };
   }
   return { row: threadView(c, caps, replies) };
 }
@@ -425,11 +425,12 @@ async function readComments(g: Google, a: z.infer<typeof DocsComments>, owner: s
   for (let i = start; i < comments.length; i++) {
     const c = comments[i]!;
     const all = await threadReplies(g, base, c);
-    const at = i === start ? from.reply : 0;
-    if (from.comment && i === start && from.reply > 0 && at >= all.length) throw new Refused("the replies changed since that page: start again without page_token");
+    // The cursor names the next unread reply, so a reply deleted or inserted since the page cannot shift the resume point.
+    const at = i === start && from.reply ? all.findIndex((r) => r.id === from.reply) : 0;
+    if (at < 0) throw new Refused("the replies changed since that page: start again without page_token");
     const built = fitThread(c, all, at, { owner, pageToken: from.token });
     if (threads.length && threadChars([...threads, built.row]) > COMMENTS_REPLY_CHARS) {
-      next = commentsCursor(owner, c.id, 0, from.token);
+      next = commentsCursor(owner, c.id, "", from.token);
       break;
     }
     threads.push(built.row);
@@ -438,7 +439,7 @@ async function readComments(g: Google, a: z.infer<typeof DocsComments>, owner: s
       break;
     }
   }
-  if (!next && page.nextPageToken) next = commentsCursor(owner, "", 0, page.nextPageToken);
+  if (!next && page.nextPageToken) next = commentsCursor(owner, "", "", page.nextPageToken);
   return { threads, truncated: !!next, ...(next ? { next_page_token: next } : {}) };
 }
 
