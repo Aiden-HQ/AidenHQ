@@ -770,6 +770,41 @@ test("a first-ever late document is not claimed for one occurrence of a recurrin
   expect(["needs_review", "unmatched"]).toContain(String(m?.status));
 }, 60_000);
 
+// A Meet transcript is one occurrence's immutable document, so unlike a running Gemini notes document it may claim
+// its own recurrence instance; a later instance that inherited the attachment is not the occurrence it names.
+const LGROUP = "L-Group Staff Meeting (bi-weekly)";
+const LGROUP_SERIES = "pm6cps9i4lppnqppdh3tc0573g";
+
+test("a first-ever late transcript claims the recurring-series occurrence its title names", async () => {
+  h = await fresh();
+  const feb10 = { ...EVENT, id: `${LGROUP_SERIES}_20250210T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [feb10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: feb10.id });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("later instances inheriting a transcript's attachment do not veto its occurrence", async () => {
+  h = await fresh();
+  const feb10 = { ...EVENT, id: `${LGROUP_SERIES}_20250210T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const feb24 = { ...EVENT, id: `${LGROUP_SERIES}_20250224T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-24T17:00:00Z", end: "2025-02-24T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const mar10 = { ...EVENT, id: `${LGROUP_SERIES}_20250310T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-03-10T17:00:00Z", end: "2025-03-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [feb10, feb24, mar10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: feb10.id });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a late transcript naming two same-date occurrences matches neither", async () => {
+  h = await fresh();
+  const first = { ...EVENT, id: "evt-lg-a", series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const second = { ...EVENT, id: "evt-lg-b", series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:30:00Z", end: "2025-02-10T18:30:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [first, second], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m?.event_id).toBeUndefined();
+  expect(m?.status).toBe("unmatched");
+}, 60_000);
+
 test("a note attached to a recurring event, saved the next day while a vacation block covers the edit, matches the event it is attached to", async () => {
   h = await fresh();
   const bd = { ...EVENT, id: "evt-bd_20261206", series_id: "evt-bd", title: "Global BD Priority", start: "2026-12-06T11:00:00Z", end: "2026-12-06T12:00:00Z", attachments: attachedTo("doc-recurring") };

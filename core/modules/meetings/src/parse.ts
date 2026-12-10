@@ -4,6 +4,19 @@ import { localParts, zonedToEpoch } from "./time.ts";
 
 type TitleHints = { title?: string | undefined; startMs?: number; date?: string };
 
+type MeetDocKind = "occurrence" | "series" | "unknown";
+
+/**
+ * The kind of Meet document a title names, from the suffix convention Google uses: a transcript belongs to one
+ * occurrence, while Gemini notes may be a running document reused across occurrences. Anything else stays unknown
+ * and follows the conservative matcher path.
+ */
+export function meetDocKind(title: string): MeetDocKind {
+  if (/(?:^|\s)-\s*Transcript\s*$/i.test(title)) return "occurrence";
+  if (/(?:^|\s)-\s*Notes by Gemini\s*$/i.test(title)) return "series";
+  return "unknown";
+}
+
 /**
  * Hints from Google Meet / Gemini document titles, e.g.
  *   "OMS <> Nimbus Integration (2026-10-04 14:00 GMT+02:00) - Transcript"

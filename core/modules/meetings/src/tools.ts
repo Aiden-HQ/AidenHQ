@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson, listDriveFiles, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
-import { parseMeetDocTitle } from "./parse.ts";
+import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
 import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
@@ -428,6 +428,12 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const edited = new Set(candidates.filter((c) => fits(events.get(c.event_id), editMs, false)).map((c) => c.event_id));
   const explicit = candidates.filter((c) => c.explicit_link);
   const sole = explicit.length === 1 ? explicit[0] : undefined;
+  // A Meet transcript is one occurrence's immutable document; Gemini notes may be a running document reused later.
+  const occurrence = meetDocKind(s.title) === "occurrence";
+  // The single explicitly attached occurrence whose parsed title date and time fit it. A recurring series inherits
+  // the attachment on every later instance, so a later instance is no per-occurrence evidence for a transcript.
+  const explicitTitled = explicit.filter((c) => titled.has(c.event_id));
+  const firstEverSole = sole ?? (occurrence && ev.dateHint !== undefined && explicitTitled.length === 1 ? explicitTitled[0] : undefined);
   // A document this occurrence's note was already published from is not proof of ownership for a
   // later edit: a reused file's stale attachment must not overwrite a note that is already out.
   const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
@@ -453,6 +459,9 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       return shared >= 2 && (shared === own.length || shared === target.length || titleSimilarity(own, target) >= 0.5);
     });
   };
+  // Only a later occurrence whose own date agrees with the title's can veto a transcript: later instances of a
+  // recurring series carry the inherited attachment but are not the occurrence the transcript names.
+  const laterNames = (c: ScoredCandidate) => namedLater(c) && (!occurrence || ev.dateHint === undefined || !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
   // The legacy in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
   // at least half its words, names the later occurrence a running document moved to.
   const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
@@ -471,10 +480,10 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // ever matched, its title fits the occurrence, no other file holds the occurrence, and no later offered occurrence
   // names the document.
   const firstEverLate = async (): Promise<ScoredCandidate | undefined> => {
-    if (!sole || everMatched || !titled.has(sole.event_id) || !named(sole)) return undefined;
-    const e = events.get(sole.event_id);
-    if (!e || e.series_id !== undefined || lagFits(e) || laterThan(sole.event_id, Date.parse(e.start), 0)) return undefined;
-    return (await otherSource(sole.event_id)) ? undefined : sole;
+    if (!firstEverSole || everMatched || !titled.has(firstEverSole.event_id) || !named(firstEverSole)) return undefined;
+    const e = events.get(firstEverSole.event_id);
+    if (!e || (e.series_id !== undefined && !occurrence) || lagFits(e) || laterThan(firstEverSole.event_id, Date.parse(e.start), 0, laterNames)) return undefined;
+    return (await otherSource(firstEverSole.event_id)) ? undefined : firstEverSole;
   };
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
   if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
@@ -495,7 +504,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       const e = events.get(c.event_id);
       // A first write saved well past the lag keeps its own attached, non-recurring occurrence: no revision of the
       // file was ever matched, no other file holds the occurrence, and no later offered occurrence names the document.
-      const firstWrite = c.event_id === sole?.event_id && e?.series_id === undefined && named(c) && !laterThan(c.event_id, e ? Date.parse(e.start) : 0, 0);
+      const firstWrite = c.event_id === firstEverSole?.event_id && (e?.series_id === undefined || occurrence) && named(c) && !laterThan(c.event_id, e ? Date.parse(e.start) : 0, 0, laterNames);
       if (!titled.has(c.event_id) || !(lagFits(e) || firstWrite)) continue;
       // Only a candidate that can survive needs its ownership checked.
       if (await otherSource(c.event_id)) continue;
