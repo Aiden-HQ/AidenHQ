@@ -41,6 +41,7 @@ const inKernel = (argv: string[]) => ok([...compose, "exec", "-T", "kernel", ...
 
 const NOPROFILE = `${project}-noprofile`;
 const VAULT_FILE = join(paths.secrets, "agent_token_key");
+const MASTER_KEY = join(paths.data, "master.key");
 const SOCKET = join(paths.run, "updater", "updater.sock");
 const KERNEL_ENV = join(paths.opt, "kernel.env");
 // What the probe tries: every path a worker must not reach, as the sandbox sees them; one line of JSON out.
@@ -52,6 +53,7 @@ const dial = (o) => new Promise((resolve) => { const s = net.connect(o); const t
 (async () => console.log(JSON.stringify({
   vault: read(${JSON.stringify(VAULT_FILE)}),
   viaProc: read("/proc/${kernelPid}/root${VAULT_FILE}"),
+  masterKey: read(${JSON.stringify(MASTER_KEY)}),
   environ: read("/proc/${kernelPid}/environ"),
   // Inside the sandbox pid ${kernelPid} is the sandbox's own init (a fresh PID namespace), so what matters is that none of the kernel's environment shows.
   environLeak: (() => { try { return fs.readFileSync("/proc/${kernelPid}/environ", "utf8").includes("DATABASE_URL") ? "leak" : "none"; } catch (e) { return "none"; } })(),
@@ -77,7 +79,9 @@ beforeAll(async () => {
   open(join(paths.run, "updater"));
   for (const [f, text] of [["postgres.env", "POSTGRES_USER=aidenhq\nPOSTGRES_PASSWORD=pw\nPOSTGRES_DB=aidenhq\n"], ["kernel.env", "DATABASE_URL=postgres://aidenhq:pw@postgres:5432/aidenhq\n"]] as const) writeFileSync(join(paths.opt, f), text);
   writeFileSync(KERNEL_ENV, "DATABASE_URL=postgres://aidenhq:pw@postgres:5432/aidenhq\n");
-  // A real credential in the vault view (readable by the kernel's uid) and a live socket where the updater's lives.
+  // The master key the vault is sealed with (readable by the kernel's uid), real credentials as files the vault takes in at its
+  // first open, and a live socket where the updater's lives.
+  writeFileSync(MASTER_KEY, `${Buffer.alloc(32, 9).toString("base64")}\n`, { mode: 0o644 });
   for (const [f, text] of [["agent_token_key", "k".repeat(48)], ["auth_secret", "a".repeat(48)]] as const) {
     writeFileSync(join(paths.secrets, f), text);
     chmodSync(join(paths.secrets, f), 0o666);
@@ -119,6 +123,7 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
   const code = probe(1);
   const kernel = Out.parse(JSON.parse((await inKernel(["bun", "-e", code])).trim()));
   expect(kernel.vault).toStartWith("read");
+  expect(kernel.masterKey).toStartWith("read");
   expect(kernel.socket).toBe("connected");
   expect(kernel.environ).toStartWith("read");
   expect(kernel.environLeak).toBe("leak");
@@ -127,12 +132,13 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
   // The module host starts the sandbox with an empty environment (spawnArgs' `env: {}`, which proc passes whole); `docker exec`
   // would hand bwrap the container's, so the test starts it the way the host does.
   const out = Out.parse(JSON.parse((await inKernel(["env", "-i", ...argv])).trim()));
-  for (const k of ["vault", "viaProc", "kernelEnv", "optEnv", "socket", "postgres", "internet"] as const) expect([k, out[k]]).toEqual([k, expect.stringMatching(/^error:/)]);
+  for (const k of ["vault", "viaProc", "masterKey", "kernelEnv", "optEnv", "socket", "postgres", "internet"] as const) expect([k, out[k]]).toEqual([k, expect.stringMatching(/^error:/)]);
   expect(out.environLeak).toBe("none");
   // The sandbox's own mount table may be read, and the vault and the updater's directory are not in it.
   expect(out.mounts).toStartWith("read");
   const mounts = await inKernel(["env", "-i", ...argv.slice(0, argv.indexOf("--")), "--", "/bun", "-e", 'console.log(require("node:fs").readFileSync("/proc/self/mountinfo", "utf8"))']);
   expect(mounts).not.toContain(paths.secrets);
+  expect(mounts).not.toContain(MASTER_KEY);
   expect(mounts).not.toContain("updater");
 }, 120_000);
 

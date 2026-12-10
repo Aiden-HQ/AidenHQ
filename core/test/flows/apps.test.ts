@@ -152,7 +152,7 @@ test("an app reads only the sources it declares, and only while it declares them
   const a = await appsWorld();
   h = a;
   const role = await a.host.apps.login("beta");
-  const pool = await loginPool(a.db.url, role, a.host.apps.password("beta"), 1);
+  const pool = await loginPool(a.db.url, role, await a.host.apps.password("beta"), 1);
   try {
     expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
     // The tables behind the views, and its own schema is where it writes.

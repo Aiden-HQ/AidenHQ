@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
+import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
@@ -260,20 +260,18 @@ async function baseInUse(gh: GitHub, owner: string, name: string, branch: string
 
 const NoteRow = z.looseObject({ body: z.string().nullish(), created_at: z.string(), user: z.looseObject({ login: z.string() }).nullish(), performed_via_github_app: z.looseObject({ id: z.number() }).nullish() });
 const NOTE_PAGES = 10;
-/** Whether this connection posted a note opening with `<!-- marker -->` on the PR between `since` and `by`: as its sign-in, or as the App when the read went as it. */
+/** Whether this connection posted a note opening with `<!-- marker -->` on the PR between `since` and `by`: as its App's bot or its sign-in, whichever identity this read went as. */
 async function remindedBetween(gh: GitHub, owner: string, name: string, n: number, r: { marker: string; since: string; by: string }): Promise<boolean> {
   const mark = `<!-- ${r.marker} -->`;
   const [from, to] = [Date.parse(r.since), Date.parse(r.by)];
-  let me: string | undefined;
+  const cache: { login?: string } = {};
   for (let page = 1; page <= NOTE_PAGES; page++) {
     const path = `/repos/${owner}/${name}/issues/${n}/comments`;
     const got = await gh.raw(path, { since: r.since, per_page: 100, page });
     if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
     const rows = z.array(NoteRow).parse(parse(got.body));
     for (const c of rows.filter((x) => (x.body ?? "").startsWith(mark) && Date.parse(x.created_at) >= from && Date.parse(x.created_at) <= to)) {
-      if (got.app !== undefined && String(c.performed_via_github_app?.id ?? "") === got.app) return true;
-      me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
-      if (c.user?.login.toLowerCase() === me) return true;
+      if (await writtenBy(gh, c, cache)) return true;
     }
     if (rows.length < 100) return false;
   }
@@ -454,6 +452,20 @@ export const codehostReads: Record<string, Read> = {
         page.push(b);
       }
       return { branches: page, ...(page.length < all.length ? { next: page.at(-1)?.branch } : {}) };
+    },
+  ),
+  pr_facts: read(
+    "A pull request by number, over a REST read the App can serve: its state, head commit, base branch, whether it merged and, for a merged PR, the first parent of its merge commit (the base it merged onto).",
+    z.object({ repo: repoArg, number }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ state: z.string(), merged: z.boolean().optional(), commits: z.number().optional(), merge_commit_sha: z.string().nullable().optional(), head: z.looseObject({ sha: z.string() }), base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      if (!SHA.test(pr.head.sha)) throw new Refused(`${owner}/${name}#${a.number}'s head commit can't be read`);
+      // As github_issue_read reads it: a fast-forward's only parent is a PR commit, so its base is not the merge parent.
+      const merge = pr.merged === true && pr.merge_commit_sha && (pr.merge_commit_sha !== pr.head.sha || pr.commits === 1) ? pr.merge_commit_sha : undefined;
+      const parents = merge ? z.looseObject({ parents: z.array(z.looseObject({ sha: z.string() })).optional() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${merge}`)).parents : undefined;
+      const parent = parents?.[0]?.sha;
+      return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
     },
   ),
   pr_state: read(

@@ -5,6 +5,7 @@ import { append } from "../../../src/events/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
+import { POST_CONFIRM_MS } from "../src/state.ts";
 import { deliverPr, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
@@ -755,10 +756,92 @@ test("a skipped opening retry after a failed opening review runs again at the ne
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${B}' and moment = 'open'`))[0]).toEqual({ n: 1 });
 });
 
+test("a post whose outcome never comes is refused after the bound, so heal reviews the current head", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // The opening review records; the host never reports what became of the post it handed to GitHub.
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [imp("f1")] });
+  expect(await rows(h, `select status, posted, why, post_position is not null as claimed from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending", why: null, claimed: true }]);
+  // The head moves on while the outcome is lost: the unposted review still holds B, which owes its own opening review.
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
+  // Past the bound the next tick settles the post as unconfirmed and queues the opening review at B.
+  await h.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+  const [again] = await startedSome(h);
+  expect((await rows(h, `select moment, head from ${T}.runs where id = '${again}'`))[0]).toEqual({ moment: "open", head: B });
+  // The unconfirmed post's findings never gate: the review of B is what the gate waits on now.
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
+test("a delivery confirmed after the unconfirmed bound still marks the review posted", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [] });
+  await h.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  // At the same head the unconfirmed post never runs again; the gate says so until GitHub's late word arrives.
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["not_posted"]);
+  await postOutcome(h, open!, "delivered");
+  await until("the late delivery to mark the review posted", async () => (await rows(h, `select 1 from ${T}.runs where id = '${open}' and posted = 'posted'`)).length > 0 || undefined);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "posted", why: null }]);
+  expect((await gate(h, A)).ok.verdict).toBe("pass");
+});
+
+test("a definite refusal after the unconfirmed bound replaces the marker and heal retries the head", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [] });
+  await h.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+  // The host's late word is a refusal: the post never landed, so the head may be reviewed again.
+  await postOutcome(h, open!, "failed", "GitHub refused the review");
+  await until("the definite refusal to replace the marker", async () => (await rows(h, `select 1 from ${T}.runs where id = '${open}' and why = 'GitHub refused the review'`)).length > 0 || undefined);
+  await tick(h);
+  const [again] = await startedSome(h);
+  expect((await rows(h, `select head from ${T}.runs where id = '${again}'`))[0]).toEqual({ head: A });
+});
+
+test("the confirmation bound is measured from the post claim, not the review's end", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [] });
+  // The review recorded long before its post was claimed (the worker restarted in between): the fresh claim is not expired.
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond'), post_claimed_at = now() where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  await tick(h);
+  expect(await rows(h, `select posted, why, post_claimed_at is not null as claimed from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", why: null, claimed: true }]);
+  // The claim past the bound is what expires it.
+  await h.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+});
+
 const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
   on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
   on_push: [], push_rounds: 0,
 } } }] };
+
+test("expiring one post still retries a different mandatory reviewer that failed", async () => {
+  h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A));
+  const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
+  const codex = (await runs()).find((r) => r.engine === "codex")!;
+  const native = (await runs()).find((r) => r.engine === "codex-native")!;
+  // One reviewer's post is lost past the bound; the other reviewer's review failed, past its backoff.
+  await finishCheck(h, codex.id, {}, { verdict: "fail" });
+  await finishCheck(h, native.id, { findings: [] });
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond'), post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${native.id}'`, [POST_CONFIRM_MS + 60_000]);
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - interval '6 minutes' where id = '${codex.id}'`);
+  await tick(h);
+  expect(await rows(h, `select engine, posted, why from ${T}.runs where id = '${native.id}'`)).toEqual([{ engine: "codex-native", posted: "refused", why: "GitHub did not confirm the post" }]);
+  // The uncertain post is never re-run at its head, but the failed reviewer is retried.
+  const [again] = await startedSome(h);
+  expect(await rows(h, `select engine, moment, head from ${T}.runs where id = '${again}'`)).toEqual([{ engine: "codex", moment: "open", head: A }]);
+  expect((await rows(h, `select count(*)::int as n from ${T}.runs where engine = 'codex-native' and kind = 'command'`))[0]).toEqual({ n: 0 });
+});
 
 test("a tick queues every opening reviewer a newer head superseded, and no second time on replay", async () => {
   h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);

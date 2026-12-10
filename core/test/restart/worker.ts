@@ -3,7 +3,7 @@ import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
 import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
-import { adapterClient, fileVault } from "../../src/modhost/index.ts";
+import { adapterClient } from "../../src/modhost/index.ts";
 import { cutoverPart } from "../../src/cutover/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
@@ -15,6 +15,7 @@ import { openStore } from "../../src/store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { inStep } from "./latch.ts";
 import { codePart } from "../../src/code/index.ts";
+import { fileVault } from "../file-vault.ts";
 
 // A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
 // task title; every step bumps a counter, then waits at its latch, so a kill lands inside a step.

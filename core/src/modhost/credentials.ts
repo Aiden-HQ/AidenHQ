@@ -170,9 +170,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     // A mismatch cannot prove only hosts moved: a borrower's address or tenant may have, so the grant is not reused.
     return "miss";
   };
-  const restamp = (connection: string, account: string, t: StoredToken): StoredToken => {
+  const restamp = async (connection: string, account: string, t: StoredToken): Promise<StoredToken> => {
     const restamped = stamp(connection, t);
-    d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
+    // Awaited: the restamped token is handed out only once its row is stored, so a refused write never leaves a grant in memory.
+    await d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
     return restamped;
   };
   const bindingMatches = (connection: string, saved: string): boolean => {
@@ -188,7 +189,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (!t) return undefined;
       const state = bindingState(connection, t);
       if (state === "miss") return undefined;
-      return state === "bound" ? t : restamp(connection, account, t);
+      return state === "bound" ? t : await restamp(connection, account, t);
     });
   // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
   const appChanged = (connection: string, t: StoredToken) => {
@@ -272,7 +273,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (!found) return undefined;
         const state = bindingState(connection, found);
         if (state === "miss") return undefined;
-        const t = state === "legacy" ? restamp(connection, account, found) : found;
+        const t = state === "legacy" ? await restamp(connection, account, found) : found;
         if (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now()) return t;
         // No refresh token: the access token serves until it runs out, then the owner connects again.
         if (!t.refresh_token) {
@@ -307,7 +308,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const { expires_at: _old, ...kept } = t;
         // The answer updates the pair, never the binding: the saved shape stays the one checked before the vendor call.
         const saved: StoredToken = { ...kept, ...next };
-        d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
+        await d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
         await syncAccounts(connection, tx, { account, expired: false });
         return saved;
       })
@@ -398,7 +399,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const replaced = c.accounts === "one" ? all.filter((r) => r.account !== account).map((r) => r.account) : [];
         for (const r of replaced) {
           await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r]);
-          d.vault.remove(tokenPath(connection, r));
+          await d.vault.remove(tokenPath(connection, r));
         }
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
@@ -412,7 +413,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);
         // The file last, so a refused row leaves no token behind.
-        d.vault.put(tokenPath(connection, account), JSON.stringify(stamp(connection, token)));
+        await d.vault.put(tokenPath(connection, account), JSON.stringify(stamp(connection, token)));
         return true;
       });
     },
@@ -473,7 +474,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await lock(tx, lockKey(d.ws, connection, account));
         const held = read(connection, account);
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
-        d.vault.remove(tokenPath(connection, account));
+        await d.vault.remove(tokenPath(connection, account));
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });

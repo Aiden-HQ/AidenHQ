@@ -285,7 +285,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 2-day window.
   const lookback = (rs.okAt ?? rs.base) - VISIBLE_MS;
   if (!first && lookback < t - KEEP_SENT_MS) loss ??= "no pass completed for over 2 days: creations older than that were not announced";
-  const deferredAt = rs.deferred === undefined ? undefined : Date.parse(rs.deferred);
+  // The scan returns oldest first: keep the earliest deferred time this pass finds, so a newer deferral never replaces an older one.
+  let deferredAt = rs.deferred === undefined ? undefined : Date.parse(rs.deferred);
   const floor = Math.max(rs.base - (rs.base % 1000), Math.min(lookback, deferredAt ?? lookback), t - KEEP_SENT_MS);
   const creations = async (what: string, path: string) => {
     const r = await scan(path, floor);
@@ -363,7 +364,10 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     // GitHub won't say which login the App is: a bot's comment is read again next pass, never sent misjudged.
     if (appBot === "unknown") {
       const at = str(dig(c, "created_at"));
-      if (deferredAt === undefined || Date.parse(at) < deferredAt) rs.deferred = at;
+      if (deferredAt === undefined || Date.parse(at) < deferredAt) {
+        deferredAt = Date.parse(at);
+        rs.deferred = at;
+      }
       held = true;
       reread(conversation);
       continue;
@@ -380,7 +384,10 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const appBot = await appBotOf(author);
     if (appBot === "unknown") {
       const at = str(dig(c, "created_at"));
-      if (deferredAt === undefined || Date.parse(at) < deferredAt) rs.deferred = at;
+      if (deferredAt === undefined || Date.parse(at) < deferredAt) {
+        deferredAt = Date.parse(at);
+        rs.deferred = at;
+      }
       held = true;
       reread(inline);
       continue;

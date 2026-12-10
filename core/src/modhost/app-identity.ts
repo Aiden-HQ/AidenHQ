@@ -19,7 +19,7 @@ const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 /** The one signer of agent identity tokens, over the vault's key, made on first use as the gate's identity keys make it. */
 export function agentSigner(vault: Vault, now: () => number = Date.now) {
   return (app: string, agent: string, scope: Scope): string => {
-    if (!vault.get(APPS_KEY)) vault.put(APPS_KEY, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+    if (!vault.get(APPS_KEY)) void vault.put(APPS_KEY, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
     const key = createPrivateKey(vault.get(APPS_KEY) ?? "");
     const x = z.object({ x: z.string() }).parse(createPublicKey(key).export({ format: "jwk" })).x;
     const kid = createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16);

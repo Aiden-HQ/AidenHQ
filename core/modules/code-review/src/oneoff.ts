@@ -14,24 +14,17 @@ const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, man
 
 /**
  * The PR as GitHub has it now: its head, base branch and state, and for a merged PR the base it merged onto (the merge commit's
- * first parent). `pr_state` is the by-number read that works on an app repository, where the App refuses github_issue_read's
- * issue read; a merged PR's merge parent comes from the pull request github_issue_read answers.
+ * first parent). `pr_facts` is the by-number read over REST, so the repository's App credential serves it where the App refuses
+ * github_issue_read's issue read; `pr_state` is GraphQL and so always the owner's sign-in.
  */
 async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ head: string; base_ref: string; open: boolean; merged: boolean; merge_parent: string | null }> {
-  const r = await ctx.tools.call("github", "pr_state", { repo, number });
+  const r = await ctx.tools.call("github", "pr_facts", { repo, number });
   const v = isMap(r) && r.kind === "ok" ? r.result : undefined;
   if (!isMap(v)) throw new Error(`that PR can't be read: ${JSON.stringify(r).slice(0, 200)}`);
   const head = text(v.head);
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("that PR's head commit can't be read");
-  const merged = v.state === "MERGED";
-  let merge_parent: string | null = null;
-  if (merged) {
-    const issue = await ctx.tools.call("github", "github_issue_read", { repo, number });
-    const pr = isMap(issue) && issue.kind === "ok" && isMap(issue.result) && isMap(issue.result.pull_request) ? issue.result.pull_request : undefined;
-    const parent = text(pr?.merge_parent);
-    merge_parent = /^[0-9a-f]{40}$/.test(parent) ? parent : null;
-  }
-  return { head, base_ref: text(v.base_ref), open: v.state === "OPEN", merged, merge_parent };
+  const parent = text(v.merge_parent);
+  return { head, base_ref: text(v.base_ref), open: v.state === "OPEN", merged: v.merged === true, merge_parent: /^[0-9a-f]{40}$/.test(parent) ? parent : null };
 }
 
 /** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose (legacy). */

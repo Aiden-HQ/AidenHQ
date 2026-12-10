@@ -354,15 +354,16 @@ test("a bot's comment stays in the window through a long identity outage", async
   const said = (id: number, when: number, who: string) => ({ id, user: { login: who }, author_association: "MEMBER", body: "aiden review", created_at: new Date(when).toISOString(), html_url: `https://github.com/o/r/pull/1#issuecomment-${id}`, issue_url: "https://api.github.com/repos/o/r/issues/1" });
   const bots = async () => events(await scope.pass()).filter((e) => e.kind === "issue_comment.created" && e.author === "acme-fleet[bot]");
   gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
-  comments = [said(60, T0 + 60_000, "acme-fleet[bot]")];
-  clock.now = T0 + 60_000;
+  // Two bot comments arrive before a pass: the older one must stay the pass's deferred floor, not be replaced by the newer.
+  comments = [said(60, T0 + 60_000, "acme-fleet[bot]"), said(61, T0 + 60_500, "acme-fleet[bot]")];
+  clock.now = T0 + 61_000;
   expect(await bots()).toEqual([]);
   // Two hours on, 100 newer comments fill page one while GitHub still won't name the App.
   clock.now = T0 + 3 * 3600_000;
-  comments = [said(60, T0 + 60_000, "acme-fleet[bot]"), ...Array.from({ length: 100 }, (_, i) => said(100 + i, T0 + 61_000 + i * 1_000, "dev"))].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  comments = [said(60, T0 + 60_000, "acme-fleet[bot]"), said(61, T0 + 60_500, "acme-fleet[bot]"), ...Array.from({ length: 100 }, (_, i) => said(100 + i, T0 + 61_000 + i * 1_000, "dev"))].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   expect(await bots()).toEqual([]);
-  // The App is readable again: the list is read back to the unjudged comment on page two, and it is sent.
+  // The App is readable again: the list is read back to the oldest unjudged comment on page two, and both are sent.
   login = async () => "Acme-Fleet[bot]";
   clock.now += 60_000;
-  expect((await bots()).map((e) => e.data)).toEqual([expect.objectContaining({ app_bot: true })]);
+  expect((await bots()).map((e) => e.data)).toEqual([expect.objectContaining({ app_bot: true }), expect.objectContaining({ app_bot: true })]);
 });

@@ -39,8 +39,6 @@
         "gnupg": "2.4.4-2ubuntu17.6",
         "jq": "1.7.1-3ubuntu0.24.04.3",
         "ufw": "0.36.2-6",
-        "fuse3": "3.14.0-5build1",
-        "gocryptfs": "2.4.0-1ubuntu0.24.04.3",
         "apparmor": "4.0.1really4.0.1-0ubuntu0.24.04.9",
         "apparmor-utils": "4.0.1really4.0.1-0ubuntu0.24.04.9",
         "nftables": "1.0.9-1ubuntu0.2",
