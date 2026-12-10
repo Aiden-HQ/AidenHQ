@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { OUTAGE_RUNS, stateOf } from "../src/health.ts";
-import { deliverPr, finishCheck, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { until } from "../../../test/until.ts";
+import { deliverPr, finishCheck, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A run of review checks that fail to run reaches the fleet's settler through `module.health` (fleet_status `degraded_modules`).
 
@@ -18,10 +19,10 @@ const opened = (number: number) => ({
   position: String(pos++), kind: "pull_request.opened",
   body: { resource: REPO, author: "dev", data: { number, head: String(number).padStart(40, "0"), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },
 });
+/** Opens PR `number` and returns its opening review once started (a failed PR's retry may start beside it, so it is picked by PR). */
 async function open(x: HostWorld, number: number): Promise<string> {
   await deliverPr(x, [opened(number)]);
-  const [run] = await newRuns(x);
-  return run!.markers[0]!.replace("review:", "");
+  return until(`PR ${number}'s review to start`, async () => (await x.db.owner.pool.query(`select id from "mod_code_review".runs where repo = $1 and number = $2 and kind = 'auto' and check_id is not null`, [REPO, number])).rows[0]?.id as string | undefined, 20_000);
 }
 const health = async (x: HostWorld) => (await x.core.store.pool.query("select detail from core.module_health where module = 'code-review'")).rows;
 

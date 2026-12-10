@@ -33,7 +33,8 @@ test("a burst of events across many PRs costs milliseconds each, and the work pa
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due`)).rows[0]?.n).toBe(PRS);
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows[0]?.n).toBe(0);
   await workPass(h);
-  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due`)).rows[0]?.n).toBe(0);
+  // Nothing is due now; each started review's PR is looked at again later (its probe), never at once.
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due where ready_at <= now()`)).rows[0]?.n).toBe(0);
   // Each PR's events are one: its opening review at its newest head, started as a check.
   const runs = (await h.db.owner.pool.query(`select number, head, moment, check_id is not null as started from ${T}.runs order by number`)).rows;
   expect(runs).toEqual(Array.from({ length: PRS }, (_, k) => ({ number: k + 1, head: head(k + 1, PUSHES), moment: "open", started: true })));
@@ -56,10 +57,20 @@ test("a retarget at the same head sets the status pending at once, and no review
   const statuses = (Array.isArray(moved.value) ? moved.value : []).filter((e) => typeof e === "object" && e !== null && "tool" in e && e.tool === "github_commit_status");
   expect(statuses).toEqual([expect.objectContaining({ args: expect.objectContaining({ sha: A, state: "pending" }) })]);
   expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where number = 7`)).rows[0]?.tier_head).toBeNull();
-  // A start that comes before the pass leaves the PR's reviews queued.
-  await h.db.owner.pool.query(`update ${T}.due set ready_at = now() + interval '1 hour'`);
+  // A start that comes before the pass has the PR (another pass holds its row) leaves the PR's reviews queued.
+  const held = await h.db.owner.pool.connect();
+  try {
+    await held.query("begin");
+    await held.query(`select 1 from ${T}.prs where number = 7 for update`);
+    await workPass(h);
+    expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-old-tier'`)).rows).toEqual([{ status: "queued", check_id: null }]);
+  } finally {
+    await held.query("rollback");
+    held.release();
+  }
+  // The pass that has it reads the new tier, which names no such review: it never starts.
   await workPass(h);
-  expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-old-tier'`)).rows).toEqual([{ status: "queued", check_id: null }]);
+  expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-old-tier'`)).rows).toEqual([{ status: "skipped", check_id: null }]);
 });
 
 test("a reopen and a push coalesced before the pass still get the push's round when the opening review is had", async () => {

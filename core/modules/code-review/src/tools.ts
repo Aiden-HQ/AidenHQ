@@ -6,10 +6,10 @@ import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
-import { verdict, waitsOn } from "./rubric.ts";
+import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
-import { eventRoom, startQueued } from "./runs.ts";
+import { askPass } from "./runs.ts";
 import { factsFor } from "./state.ts";
 
 
@@ -32,19 +32,12 @@ const by = (ctx: HostApi) => (ctx.call.ref ? `agent ${ctx.call.ref.agent}` : "ow
 /** The verdict for a PR head: what the merge rule and the review status read. */
 export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
-  // A run stranded before its check started (its worker stopped between the two) is started again here, as at every event.
-  await startQueued(ctx, undefined, eventRoom(Date.now()));
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
   const cfg = await config(ctx);
   const entry: Entry | undefined = entryOf(cfg, at.repo);
-  const facts = await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors));
-  // An opening review the head owes but nobody queued (a combo added since) is queued by announcing the head: the gate's advice, "it starts by itself", then holds.
-  if (ctx.call.bound && facts.watched && facts.seen === head && facts.tier) {
-    const missing = waitsOn(facts.tier.cfg, facts.rounds, facts.runs, head).missing;
-    if (missing.length) await announce(ctx, { ...at, head }, `owed:${missing.map(label).join(",")}`);
-  }
-  return verdict(facts);
+  // A pure read: every state change marks its PR for the work pass, so nothing here schedules.
+  return verdict(await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors)));
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
