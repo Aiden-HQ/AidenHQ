@@ -7,6 +7,7 @@ import { codePart, installApps } from "../../src/code/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { githubWorld } from "../github-world.ts";
+import { until } from "../until.ts";
 
 // The install's GitHub App made from the board (docs/design/github-identity.md): the github module's `app` setup flow sends the owner's
 // browser to GitHub with the App's manifest, GitHub sends it back with a one-time code, and the kernel saves the App's id and key where
@@ -101,8 +102,9 @@ test("Create makes the App through GitHub's manifest flow: the state is the owne
   expect(vault.get("github-app/key.pem")).toBe(KEY.trim());
   expect(await w.h.q("select value from core.settings where workspace_id = $1 and key = 'github_app_slug'", [w.h.ws])).toEqual([{ value: "aidenhq-acme" }]);
   // Setup opened again later (an organization still approving the install) resumes past Create: the App is there to install and test.
-  const flows = z.object({ flows: z.array(z.object({ id: z.string(), steps: z.array(z.object({ id: z.string(), saved: z.boolean().optional(), text: z.string().optional() })) })) }).parse(await (await get("/api/connections/setup/github")).json());
-  const app = flows.flows.find((f) => f.id === "app");
+  // The settings view the page reads catches up with the save on its own notification.
+  const Flows = z.object({ flows: z.array(z.object({ id: z.string(), steps: z.array(z.object({ id: z.string(), saved: z.boolean().optional(), text: z.string().optional() })) })) });
+  const app = await until("the setup page to see the App", async () => Flows.parse(await (await get("/api/connections/setup/github")).json()).flows.find((f) => f.id === "app" && f.steps[0]?.saved));
   expect(app?.steps[0]).toMatchObject({ id: "create_app", saved: true });
   expect(app?.steps[1]?.text).toContain("https://github.com/apps/aidenhq-acme/installations/new");
 
