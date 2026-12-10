@@ -391,12 +391,10 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   const opened = await deliverAll(h, event("pull_request.opened", A));
   const run = (await newRuns(h))[0]!.markers[0]!.replace("review:", "");
   // The work pass queues the head's review, then starts it: each step's status is pending and says what the head waits on.
-  const status = opened.filter((e) => e.kind === "call");
-  expect(status.map((e) => e.args.description)).toEqual([
-    "the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is queued",
-    "the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is running",
-  ]);
-  expect(status[1]).toMatchObject({ tool: "github_commit_status", args: { sha: A, context: "aidenhq/review", state: "pending" } });
+  // The start may be the live subscription's pass rather than this one: the stored statuses are read, whichever pass filed them.
+  expect(opened.filter((e) => e.kind === "call")[0]?.args.description).toBe("the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is queued");
+  const running = await until("the running status filed", async () => (await h!.db.owner.pool.query(`select e->'args' as args from ${T}.deliveries, jsonb_array_elements(effects) e where e->>'tool' = 'github_commit_status' and e->'args'->>'description' = $1`, ["the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is running"])).rows[0]?.args, 20_000);
+  expect(running).toMatchObject({ sha: A, context: "aidenhq/review", state: "pending" });
   // A state change announces the head, and the module's own subscriber turns it into the next status (through the event log).
   const last = async (state: string) => until(`status ${state}`, async () => (await h!.db.owner.pool.query("select args->>'state' as state, args->>'description' as description from core.writes where tool = 'github_commit_status' order by created_at desc")).rows.find((r) => r.state === state));
   const filed = (await finishCheck(h, run, { findings: [imp("f1")] })) as { kind: string; position: string; tool?: string; ref?: string; args: { commit_id: string; event: string; body: string; comments: { path: string; line: number; body: string }[] } }[];
