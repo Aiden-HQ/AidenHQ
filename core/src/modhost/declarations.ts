@@ -586,17 +586,34 @@ const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), modu
 
 /**
  * The tools (`<connection>.<tool>`) an agent may hold. A third-party module's agent keeps writes only on its own
- * module's connections (reads elsewhere, an owner-added connection included) and never the code-host powers.
+ * module's connections (reads elsewhere, an owner-added connection included) and never the code-host powers. `all`, when
+ * the check runs during a load, resolves a connection from the revision being loaded as `toolsOn` does: its tools are
+ * visible before their owner publishes, and the stored rows answer only for connections no loaded module declares.
  */
-export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]> {
+export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
   const { rows } = await tx.query("select m.tier, a.module from core.agents a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.id = $2", [ws, agent]);
   const r = z.object({ tier: z.string(), module: z.string() }).optional().parse(rows[0]);
   if (r?.tier !== "third-party") return tools;
+  const of = new Map<string, { access: string; module: string | null }>();
+  // The first module of the load that declares a connection owns it here, as it does in `toolsOn`.
+  const declared = new Set<string>();
+  for (const m of all?.values() ?? []) {
+    for (const [connection, decl] of Object.entries(m.manifest.connections ?? {})) {
+      if (declared.has(connection)) continue;
+      declared.add(connection);
+      for (const t of toolsOf(decl)) of.set(`${connection}.${t.tool}`, { access: t.access, module: m.name });
+    }
+  }
   const access = await tx.query(
-    "select t.connection || '.' || t.tool as name, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection || '.' || t.tool = any($2)",
+    "select t.connection, t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection || '.' || t.tool = any($2)",
     [ws, tools],
   );
-  const of = new Map(access.rows.map((x) => [String(x.name), { access: String(x.access), module: x.module === null ? null : String(x.module) }]));
+  for (const x of access.rows) {
+    const connection = String(x.connection);
+    // A connection a loaded module declares is the manifest's to describe, never the previous revision's rows.
+    if (declared.has(connection)) continue;
+    of.set(`${connection}.${String(x.tool)}`, { access: String(x.access), module: x.module === null ? null : String(x.module) });
+  }
   return tools.filter((t) => !NEVER_UNTRUSTED.has(t) && (of.get(t)?.access === "read" || of.get(t)?.module === r.module));
 }
 
@@ -637,7 +654,7 @@ async function restoreUnseen(tx: Tx, ws: WorkspaceId, agent: AgentId, connection
 }
 
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
-  const { tx, ws, admitted } = l;
+  const { tx, ws, admitted, all: loaded } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
   const toolCache = new Map<string, ToolRow[] | undefined>();
   const tools = async (c: string) => {
@@ -688,7 +705,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         }
       }
     }
-    const allowed = new Set(await ceilingOf(tx, ws, a.id, [...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))));
+    const allowed = new Set(await ceilingOf(tx, ws, a.id, [...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`)), loaded));
     for (const [c, ts] of held) {
       const list = [...ts].filter((t) => allowed.has(`${c}.${t}`)).sort();
       if (list.length) desired.set(`${a.id}\0${c}`, list);
@@ -730,7 +747,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   for (const a of rows) {
     if (admitted.get(a.module)?.tier !== "third-party") continue;
     const held = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2", [ws, a.id])).rows.map((r) => String(r.t));
-    const allowed = new Set(await ceilingOf(tx, ws, a.id, held));
+    const allowed = new Set(await ceilingOf(tx, ws, a.id, held, loaded));
     const above = held.filter((t) => !allowed.has(t));
     if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
   }
