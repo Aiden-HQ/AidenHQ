@@ -8,11 +8,13 @@ import { FakeGmail } from "./fake-gmail.ts";
 // Gmail's label crossings and repair, against a scripted mailbox: a thread crossing in or out of a label a consumer declared
 // is one event; the repair reads every page and the same label sets.
 const AT = new Date("2030-06-01T00:00:00Z");
+// These flows pin labels, routing and recorded traffic, not the first-connect window (gmail-day0.test.ts).
+const noDay0 = (s: ReturnType<typeof gmailSource>): ReturnType<typeof gmailSource> => ({ ...s, decl: { ...s.decl, historyDays: 0 } });
 const MAIL = "owner@example.com";
 
 async function mailbox(gm: FakeGmail, fn: (s: SourceWorld, d: { names: string[] }) => Promise<void>, o: Partial<Deps> = {}) {
   const d = { names: ["Aiden"] };
-  const s = await sourceWorld({ module: "google", connection: "google_workspace", attests: "google_workspace", impl: (now) => gmailSource({ now, labels: async () => d.names, ...o }), http: gm.http, at: AT, pin: true });
+  const s = await sourceWorld({ module: "google", connection: "google_workspace", attests: "google_workspace", impl: (now) => noDay0(gmailSource({ now, labels: async () => d.names, ...o })), http: gm.http, at: AT, pin: true });
   try {
     await fn(s, d);
   } finally {
