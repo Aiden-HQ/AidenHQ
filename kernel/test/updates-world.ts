@@ -102,9 +102,10 @@ settings:
 
 
 /** The kernel's side over a world: the check runs in-process at `now`; filing and records are fakes the test reads and sets. */
-export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY, failFile = 0, failStatus } = {}) {
+export function kernelSide(w, { lines = [], filed = [], closed = [], alerts = [], now = DAY, failFile = 0, failStatus } = {}) {
   w.records = {};
   let n = 0, due = false, later = 0;
+  const clock = typeof now === "function" ? now : () => now;
   // The kernel's file wrapper (main.ts) over the fake control plane: the task is filed first and keyed by its source, as
   // moduleTasks.file's idempotency key hands back the same one on a retry; on a failed apply the task is closed cancelled only
   // when filing refused, exactly as the kernel does, so this harness reads the production predicate in both places.
@@ -127,12 +128,13 @@ export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY, 
   };
   const u = createUpdates({
     db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t, kind) => lines.push({ text: t, kind }),
-    check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
+    check: async (asked) => void (await check({ ...w.d, now: clock }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
     file,
     record: (id) => w.records[id], close: async (task, body, status) => { closed.push({ task, body, status }); },
     // A pass checks only when an hour has gone by (or Update now): the test moves the clock on with checkNow().
-    now: () => (due ? (due = false, Date.now() + 10 * 3_600_000 * ++n) : Date.now() + later),
+    alert: (text) => alerts.push(text),
+    now: () => (due ? (due = false, clock().getTime() + 10 * 3_600_000 * ++n) : clock().getTime() + later),
   });
-  return Object.assign(u, { checkNow: () => { due = true; }, wait: (ms) => { later += ms; }, tasks, attempts });
+  return Object.assign(u, { checkNow: () => { due = true; }, wait: (ms) => { later += ms; }, tasks, attempts, alerts });
 }
