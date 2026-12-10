@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { closedIssues, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
+import { AUTHORITIES, closedIssues, DECISION_LABEL, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
-import { AUTHORITIES, DECISION_LABEL } from "./maintained.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";

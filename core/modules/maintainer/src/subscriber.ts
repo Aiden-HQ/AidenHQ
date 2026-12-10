@@ -5,7 +5,7 @@
 // its position, so a re-delivered batch returns the same effects. A task's text names the repo and number, never the issue's words.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { closedIssues, deliverBatch, deliverEach, z } from "@aidenhq/core-sdk";
-import { github } from "./github.ts";
+import { maintainedRepos } from "./github.ts";
 import { BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
 import { onCallOutcome, pass, sweepAll } from "./work.ts";
 
@@ -98,7 +98,7 @@ const due = (position: string): Effect => ({ position, kind: "emit", event: DUE,
 export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = Events.parse(input).events;
   if (!events.length) return [];
-  const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
+  const repos = await maintainedRepos(ctx);
   return deliverBatch(ctx, events, (effects) => Stored.parse(effects), async (e, { query: q }) => {
     const body = Body.safeParse(e.body);
     const r = body.success ? repos.find((x) => same(x.repo, body.data.resource ?? "")) : undefined;
@@ -117,7 +117,7 @@ const Settled = z.object({ position: z.string(), kind: z.literal("deploy.settled
  */
 export async function onCore(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string() }).loose()) }).parse(input).events;
-  const repos = events.some((e) => e.kind === "deploy.settled") ? Repos.parse(await github(ctx, "github_maintained_repos", {})).repos : [];
+  const repos = events.some((e) => e.kind === "deploy.settled") ? await maintainedRepos(ctx) : [];
   return deliverBatch(ctx, events, (effects) => Stored.parse(effects), async (raw, { query: q }) => {
     const settled = Settled.safeParse(raw);
     if (settled.success) {

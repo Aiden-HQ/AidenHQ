@@ -123,7 +123,7 @@ ticks:
 events:
   kinds: [maintainer.brief, maintainer.due]
 # Every repo's issue events reach the handler, which keeps the repos `maintainer_repos` lists (the runtime binds no setting
-# to a selector yet). The handlers do database work only; what needs GitHub is the work pass's (`maintainer.due`).
+# to a selector yet; the handler reads the github module's setting and parses it with the SDK's `parseRepos`). The handlers do database work only; what needs GitHub is the work pass's (`maintainer.due`).
 subscribes:
   github:
     handler: on_github

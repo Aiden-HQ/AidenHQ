@@ -3,7 +3,7 @@
 // bound to the event it runs on (with `of`, the event the work came from, so a stranger's issue keeps its authority). A read
 // that fails waits and is tried again later (doubling, never dropped); nothing it reads is the issue's words.
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { github } from "./github.ts";
+import { github, maintainedRepos } from "./github.ts";
 import { BUILD, DECISION, DUE, ENGINEER, issueTask, ONE_RUN, Repos, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
 
 // A pass starts new items for this long, then asks for the next pass (well inside the kernel's 30 s per call).
@@ -276,7 +276,7 @@ export async function onCallOutcome(q: Query, body: unknown): Promise<Effect[]> 
 
 /** The daily tick: each maintained repo is swept, one resolved-check task for the day, and old rows pruned. */
 export async function sweepAll(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
-  const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
+  const repos = await maintainedRepos(ctx);
   for (const r of repos) await q("insert into pending (position, kind, repo, number) values ($1, 'sweep_repo', $2, 0) on conflict do nothing", [position, r.repo]);
   await q(`delete from deliveries where at < now() - interval '${KEEP_DELIVERIES}'`);
   await q(`delete from triage_runs where at < now() - interval '${KEEP_TRIAGE_RUNS}'`);
@@ -288,7 +288,7 @@ export async function sweepAll(q: Query, ctx: HostApi, position: string): Promis
 /** One slice of the owed work, oldest first; a slice that runs out of time, or leaves work ready, asks for the next pass. */
 export async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
   if (!(await q("select 1 from pending where next_at <= now() limit 1")).rowCount) return [];
-  const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
+  const repos = await maintainedRepos(ctx);
   const start = Date.now();
   const out: Effect[] = [];
   for (;;) {

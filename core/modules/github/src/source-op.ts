@@ -1,7 +1,6 @@
-import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
+import { entriesOf, readOwn, z, type HostApi } from "@aidenhq/core-sdk";
 import { client as sourceClient, type Config } from "./api.ts";
 import type { GitHub } from "./client.ts";
-import { entriesOf } from "./maintained.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
 import { githubSource, watchedRepos } from "./source.ts";

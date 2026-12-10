@@ -850,6 +850,7 @@ prompts:
 # a problem the kernel's check found after an update (`upgrade.problem`) is filed as a product bug.
 subscribes:
   github:
+    # The feed's events (database only: the waits, and the merges queued for churn) and, as the work pass, `github.tick` (churn counts, re-runs).
     handler: on_wait
     filter:
       kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick]
@@ -911,6 +912,9 @@ settings:
     default: { repos: [] }
     repos: /repos
     repos_while: maintainer
+    # The Maintainer's event handlers read it themselves (a delivery makes no tool call).
+    read_by:
+      - maintainer
     writers:
       - owner
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.
