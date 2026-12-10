@@ -213,6 +213,8 @@ type ConnectionDeps = {
   secrets?: SecretSavePort;
   /** The owner's own connections (3a's module host); absent, adding one refuses `not_wired`. */
   added?: Added;
+  /** The code part's reading of the GitHub App (its vault and the github row), run before the door's tiles are read. */
+  appState?: (ws: WorkspaceId) => Promise<void>;
 };
 
 /** What happens after Allow, for the setup steps' `{callback_note}`: the tab returns by itself, or the person pastes its address back. */
@@ -313,6 +315,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     output: Connections,
     async handle(ctx) {
       const ds = decls(ctx.ws);
+      // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
+      await d.appState?.(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
       const counts = await toolCounts(ctx.ws);

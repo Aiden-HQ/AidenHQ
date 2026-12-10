@@ -24,6 +24,7 @@ import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, redirectOf, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
+import { appState } from "../code/index.ts";
 import { publishAppCode } from "./app-publish.ts";
 import { sharePort } from "./share-port.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
@@ -466,6 +467,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...connectionRoutes({
       store,
       settings,
+      ...(p.vault ? { appState: (ws: WorkspaceId) => appState(store, ws, p.vault) } : {}),
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
       connections: { decls: (ws) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],

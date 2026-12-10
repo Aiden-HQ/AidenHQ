@@ -119,21 +119,27 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   // An added connection that is signed in but lists no tools yet: its tools are the next step.
   const addTools = (t: ConnectionTile) => (added.has(t.name) && t.view.state === "connected" && d?.added.find((x) => x.name === t.name)?.def.tools.length === 0 ? <Button size="sm" onClick={(e) => (e.stopPropagation(), setOpen(t.name))}>Add its tools</Button> : undefined);
   const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? addTools(t) : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
-  const tileOf = (t: ConnectionTile, primary?: boolean) => (
-    <Tile
-      key={t.name}
-      name={t.title}
-      title={t.title}
-      onOpen={() => setOpen(t.name)}
-      tone={t.view.state === "problem" ? "failed" : t.view.state === "needs_reconnect" || t.view.state === "needs_setup" ? "needs" : undefined}
-      status={t.view.state === "connected" ? undefined : <StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot>}
-      foot={added.has(t.name) ? <Tag>Added by you</Tag> : undefined}
-      action={tileAction(t, primary)}
-      facts={factsOf(t)}
-    >
-      {tileLine(t)}
-    </Tile>
-  );
+  const tileOf = (t: ConnectionTile, primary?: boolean) => {
+    // A need a connected connection raised (the GitHub App, a repository outside the list) shows on the tile itself; its hint is
+    // the tile's action. One that stopped working keeps its own explanation and action: a line left from when it worked must not
+    // hide why the owner is needed now.
+    const need = t.view.state === "connected" ? (t.lines ?? []).find((l) => l.state !== "ok") : undefined;
+    return (
+      <Tile
+        key={t.name}
+        name={t.title}
+        title={t.title}
+        onOpen={() => setOpen(t.name)}
+        tone={t.view.state === "problem" ? "failed" : t.view.state === "needs_reconnect" || t.view.state === "needs_setup" ? "needs" : undefined}
+        status={t.view.state === "connected" ? undefined : <StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot>}
+        foot={added.has(t.name) ? <Tag>Added by you</Tag> : undefined}
+        action={tileAction(t, primary) ?? (need?.hint ? <a className="btn sm" href={need.hint}>{need.label}</a> : undefined)}
+        facts={factsOf(t)}
+      >
+        {need ? need.value : tileLine(t)}
+      </Tile>
+    );
+  };
   // An old link names a module (#/connect/<module>): its first tile opens.
   const sel = all.find((t) => t.name === open) ?? all.find((t) => t.module === open);
   // The page's one primary action is the thing that matters most: a model for Aiden, else a connection that stopped working; with neither,

@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, createVerify } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { LAUNCHER_HEADER, type CodeSessionSpec, type SessionSpec } from "../../launcher/protocol.ts";
@@ -12,7 +13,7 @@ import { resultText } from "../../src/tool-text/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { createChatGPT, createMemory, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
-import { boxAppSessions } from "../../src/code/index.ts";
+import { boxAppSessions, codePart } from "../../src/code/index.ts";
 import { AppGap, agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, launcherClient, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type AppGapKind, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
@@ -57,7 +58,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void> } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void>; scopeNeed?: boolean } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -146,6 +147,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     ...(o.clone ? { clone: o.clone } : {}),
     ...(o.instanceRepo ? { instanceRepo: () => o.instanceRepo } : {}),
     ...(o.appNeed ? { appNeed: o.appNeed } : {}),
+    ...(o.scopeNeed ? { scopeNeed: codePart.scopeNeed(db.store, ws) } : {}),
     tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
@@ -733,6 +735,55 @@ test("a box's gh without the App it needs says what the owner does, and the owne
   expect(await ask("acme/keyless")).toEqual({ status: 502, text: expect.stringContaining("the owner removes it and creates it again") });
   expect((await ask("acme/fine")).status).toBe(200);
   expect(needs).toEqual([["acme/app", "not_set_up"], ["acme/other", "not_installed"], ["acme/narrow", "lacks"], ["acme/keyless", "broken"], ["acme/fine", null]]);
+});
+
+test("a box's token ask for a repository outside the list is a line on the github connection, cleared by a later ask that works", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-scope-line-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  let scope = ["acme/app"];
+  const fake: CodeHost = {
+    reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
+    token: async (repo) => ({ token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
+    remote: (r) => r,
+    openPulls: async () => [],
+  };
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true });
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+    await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{\"kind\":\"http\"}', 'connected')", [w.ws]);
+  });
+  const lines = async () =>
+    z.array(z.object({ key: z.string().optional(), value: z.string(), hint: z.string().optional() })).nullable().parse((await w.db.store.pool.query("select lines from core.connections where workspace_id = $1 and name = 'github'", [w.ws])).rows[0]?.lines ?? null) ?? [];
+  const ask = async (repo: string) => {
+    const r = await w.post("/git-token", { repo }, w.headers());
+    return { status: r.status, text: await r.text() };
+  };
+  const refused = await ask("other/lib");
+  expect(refused.status).toBe(403);
+  expect(refused.text).toContain("other/lib is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
+  expect(await lines()).toEqual([{ key: "repos:other/lib", value: "other/lib is not one of the repositories agents work on: add it in the GitHub module's settings", hint: "#/agents/modules/github" }]);
+  // The instance repository can never be added to the list: its refusal raises no line naming that setting.
+  expect((await ask("acme/instance")).status).toBe(403);
+  expect(await lines()).toHaveLength(1);
+  // A caller the GitHub gate refuses gets the same refusal and records nothing: a third-party module's run and a
+  // recipe-scoped one may name any repository, and each name would otherwise flood the connection and the owner.
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [w.ws]);
+    await tx.query("update core.agents set module = 'strange' where workspace_id = $1 and id = $2", [w.ws, w.agent]);
+  });
+  expect((await ask("other/unlisted")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("update core.agents set module = null where workspace_id = $1 and id = $2", [w.ws, w.agent]);
+    await tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]);
+  });
+  expect((await ask("other/scoped")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  // The owner adds it to the list: the next ask works, and the line goes.
+  scope = ["acme/app", "other/lib"];
+  expect((await ask("other/lib")).status).toBe(200);
+  expect(await lines()).toEqual([]);
 });
 
 test("a repo that leaves the scope while its token is minting releases no credential", async () => {

@@ -759,6 +759,24 @@ describe("Connections door: facts and banners", () => {
     expect(el.textContent).toContain("Notion is connected. You can close this tab.");
   });
 
+  it("a need the connection raised shows on its tile, with its hint as the tile's action", async () => {
+    const app = { ...notion, lines: [{ label: "Set up the App", value: "Agents' computers need the GitHub App to check out code", state: "warn", hint: "#/connections/setup/github?flow=app" }] };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [app] }) });
+    const tileEl = [...el.querySelectorAll(".ui-tile")].find((t) => t.textContent?.includes("Notion"))!;
+    expect(tileEl.textContent).toContain("Agents' computers need the GitHub App to check out code");
+    expect(tileEl.querySelector('a[href="#/connections/setup/github?flow=app"]')?.textContent).toBe("Set up the App");
+  });
+
+  it("a connection that stopped working keeps its own explanation and action over a leftover warning line", async () => {
+    const stale = { ...github, lines: [{ label: "Add the repository", value: "acme/other is not one of the repositories agents work on: add it in the GitHub module's settings", state: "warn", hint: "#/agents/modules/github" }] };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [stale] }) });
+    const tileEl = [...el.querySelectorAll(".ui-tile")].find((t) => t.textContent?.includes("Github"))!;
+    expect(tileEl.textContent).toContain("The sign-in stopped working.");
+    expect(tileEl.textContent).not.toContain("is not one of the repositories agents work on");
+    expect([...tileEl.querySelectorAll("button")].map((b) => b.textContent)).toContain("Reconnect");
+    expect(tileEl.querySelector('a[href="#/agents/modules/github"]')).toBeNull();
+  });
+
   it("an owner-added connection that is signed in with no tools offers Add its tools", async () => {
     const def = { name: "notes", label: "Notes", kind: "mcp", url: "https://notes.example/mcp", auth: { mode: "oauth" }, tools: [], reviewAll: false, revision: 1 };
     const added = { ...tile("notes", { state: "connected", label: "Connected" }), module: "added", def };

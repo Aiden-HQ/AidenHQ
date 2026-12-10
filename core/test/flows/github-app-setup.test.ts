@@ -79,6 +79,23 @@ async function back(redirect: string, query: string, o: { cookie?: boolean } = {
   return get(to, o);
 }
 
+test("a signed-in github connection with no App says so on its tile, and saving the App's id and key clears it", async () => {
+  expect(vault.get("github-app/app_id")).toBeUndefined();
+  const tiles = async () =>
+    z
+      .object({ tiles: z.array(z.object({ name: z.string(), view: z.object({ state: z.string() }), lines: z.array(z.object({ key: z.string().optional(), label: z.string(), value: z.string(), state: z.string(), hint: z.string().optional() })).nullable() })) })
+      .parse(await (await get("/api/connections")).json()).tiles;
+  const before = (await tiles()).find((t) => t.name === "github");
+  expect(before?.view.state).toBe("connected");
+  expect(before?.lines).toEqual(expect.arrayContaining([{ key: "app", label: "Set up the App", value: "Agents' computers need the GitHub App to check out code", state: "warn", hint: "#/connections/setup/github?flow=app" }]));
+  // Saving both vault entries, as the setup's Create does, takes the line away.
+  await vault.put("github-app/app_id", "4242");
+  await vault.put("github-app/key.pem", KEY);
+  expect(((await tiles()).find((t) => t.name === "github")?.lines ?? []).filter((l) => l.key === "app")).toEqual([]);
+  await vault.remove("github-app/app_id");
+  await vault.remove("github-app/key.pem");
+});
+
 test("Create makes the App through GitHub's manifest flow: the state is the owner's, single use, and the id and key reach the vault", async () => {
   const c = await create();
   const state = c.action.searchParams.get("state") ?? "";
