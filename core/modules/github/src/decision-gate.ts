@@ -1,5 +1,6 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { Refused, type GitHub } from "./client.ts";
+import { RateLimitedRead } from "./rate.ts";
 
 // The one gate every needs-decision escalation passes (the label tool and the decision verdict), so the owner is asked only
 // for what is theirs: authority that is real (money, a credential, a security trade-off), or a change that reverses a decision
@@ -18,16 +19,28 @@ export const CITE_HELP = `user_visible only: ${CITE}`;
 type Event = { label: string; action: "labeled" | "unlabeled"; actor: string | null; app_id: number | null; trusted: boolean; created_at: string };
 type Target = { repo: string; owner: string; name: string };
 
-/** Whether `owner` is this install's own: its fleet org, the product repo's owner or the signed-in account. Nothing else is, whatever the install syncs or watches. */
-async function isOwn(gh: GitHub, ctx: HostApi, owner: string): Promise<boolean> {
+/**
+ * The signed-in account, when the connection has one: an installation that writes only through its App has no user to
+ * read, and every other owner it names makes the gate work without it. A rate limit is a failure to retry, not one to read
+ * as "no account".
+ */
+async function signedIn(gh: GitHub): Promise<string | undefined> {
+  try {
+    const me = z.object({ login: z.string() }).safeParse(await gh.get("/user"));
+    return me.success ? me.data.login : undefined;
+  } catch (err) {
+    if (err instanceof RateLimitedRead) throw err;
+    return undefined;
+  }
+}
+
+/** The orgs and accounts that are this install's own: its fleet org, the product repo's owner and the signed-in account. Nothing else is, whatever the install syncs or watches. */
+async function ownOwners(gh: GitHub, ctx: HostApi): Promise<Set<string>> {
   const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["github_fleet_org", "github_product_repo"] }));
   const fleet = z.string().safeParse(got.github_fleet_org?.value);
   const product = z.string().safeParse(got.github_product_repo?.value);
-  const named = [fleet.success ? fleet.data : "", product.success ? (product.data.split("/")[0] ?? "") : ""].filter(Boolean).map((x) => x.toLowerCase());
-  if (named.includes(owner)) return true;
-  // The signed-in account is read only when the settings don't settle it: an App-only install has none, and owns what its settings name.
-  const me = await gh.get<{ login?: string }>("/user").catch(() => ({}) as { login?: string });
-  return typeof me.login === "string" && me.login.toLowerCase() === owner;
+  const me = await signedIn(gh);
+  return new Set([fleet.success ? fleet.data : "", product.success ? (product.data.split("/")[0] ?? "") : "", me ?? ""].filter(Boolean).map((s) => s.toLowerCase()));
 }
 
 /** Where a citation points, in the shapes the tool accepts; undefined when it is none of them. */
@@ -72,7 +85,7 @@ async function answerLink(gh: GitHub, r: Target, number: number, e: Event): Prom
  * user_visible change that cites no recorded owner decision it reverses.
  */
 export async function decisionGate(gh: GitHub, ctx: HostApi, r: Target, number: number, a: { authority?: string | undefined; decision_ref?: string | undefined }, decisionEvents: Event[]): Promise<void> {
-  if (!(await isOwn(gh, ctx, r.owner.toLowerCase()))) {
+  if (!(await ownOwners(gh, ctx)).has(r.owner.toLowerCase())) {
     throw new Refused(`${r.repo} is not one of this install's own repos, so what its issue changes is its maintainers' call, never the owner's. Ask them on the issue itself: post github_issue_verdict ask, mentioning the CODEOWNERS of the paths it touches (or the repo's maintainers) with the decision, your recommended option and the options, and wait there with the issue's normal wait.`);
   }
   const answered = decisionEvents.filter((e) => e.action === "unlabeled" && e.trusted && e.app_id === null && !(e.actor ?? "").toLowerCase().endsWith("[bot]")).at(-1);

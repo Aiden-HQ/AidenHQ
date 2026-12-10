@@ -99,6 +99,15 @@ test("a needs-decision the App placed for an owner authority is one board task f
   expect(await work(h)).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9" })]);
 });
 
+test("a removal delivered after the App placed needs-decision again never closes the new ask", async () => {
+  h = await fresh();
+  await deliver(h, [ev("github.decision_asked", { number: 41, authority: "money", evidence: "The fix needs a paid plan." })]);
+  await deliver(h, [ev("issues.unlabeled", { number: 41, label: "needs-decision" })]);
+  // #41 still carries the label: this removal settles the placement before it, so the later ask stays open and its row stays.
+  expect(await work(h)).toEqual([]);
+  expect(await rows(h, "select number from mod_maintainer.decisions")).toEqual([{ number: 41 }]);
+});
+
 test("a needs-decision placed before the gate is re-judged once by the sweep when the fleet placed it, and never when the owner did", async () => {
   h = await fresh();
   await deliver(h, [ev("issues.labeled", { number: 25, label: "needs-decision" }), ev("issues.labeled", { number: 27, label: "needs-decision" })]);

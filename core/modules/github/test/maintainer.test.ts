@@ -159,13 +159,13 @@ test("agent-build and pull requests refuse a bot label without consulting the Ap
 
 // The verdict: one call, the repo's settings decide the writes, the code writes the citation line and the marker.
 const OLD = "2026-11-01T00:00:00Z";
-const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown[]; comments?: unknown[]; updated?: string; longTimeline?: boolean; pulls?: unknown[] }) => {
+const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown[]; comments?: unknown[]; updated?: string; longTimeline?: boolean; pulls?: unknown[]; user?: { status: number; body: unknown } }) => {
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/issues/7/timeline") return { status: 200, body: o.longTimeline ? Array.from({ length: 100 }, () => ({ event: "commented" })) : (o.timeline ?? []) };
     if (p === "/repos/acme/api/issues/7" && r.method === "GET") return { status: 200, body: { ...issue({ labels: o.labels ?? [] }), updated_at: o.updated ?? OLD, comments: (o.comments ?? []).length } };
     if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: o.comments ?? [] };
-    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p === "/user") return o.user ?? { status: 200, body: { login: "owner" } };
     if (p === "/repos/acme/api/pulls") return { status: 200, body: o.pulls ?? [] };
     if (/\/collaborators\/[^/]+\/permission$/.test(p)) return { status: 200, body: { role_name: "admin" } };
     return { status: 200, body: {} };
@@ -243,6 +243,15 @@ test("the label tool takes the same gate, and a repo outside the install's own o
     expect(out).toMatchObject({ kind: "refused", why: expect.stringContaining("CODEOWNERS") });
   }
   expect(writes(g)).toHaveLength(0);
+});
+
+test("the gate runs without a signed-in GitHub user: the fleet org still names the install's own repo", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  // An App that covers the repo has no user: `/user` answers the installation's 403, and the gate must not depend on it.
+  serveVerdict(g, { labels: [], user: { status: 403, body: { message: "Resource not accessible by integration" } } });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money", evidence: "The fix needs a paid plan." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/labels"]);
 });
 
 test("a question the owner already answered on the issue is not asked again: the refusal links the answer", async () => {
