@@ -17,7 +17,7 @@ const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), act
 const Decision = z.object({ trusted: z.boolean() });
 const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
 const IssueFixes = z.object({ state: z.string(), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), open_prs: z.array(z.number()).optional() });
-const PrFixes = z.object({ merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string() })) });
+const PrFixes = z.object({ merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string(), refs: z.boolean().default(false) })) });
 const Inventory = z.object({ issues: z.array(z.object({ number: z.number(), author: z.string(), member: z.boolean(), labels: z.array(z.string()), updated_at: z.string() })), next_page: z.number().optional() });
 const Item = z.object({ id: z.coerce.string(), position: z.string(), kind: z.string(), repo: z.string(), number: z.number(), data: z.record(z.string(), z.unknown()), tries: z.number() });
 type Item = z.infer<typeof Item>;
@@ -114,7 +114,8 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       for (const f of pr.fixes) {
         const fixRef = `${r.repo}#${f.number}`;
         if (!Found.parse(await ctx.host("tasks.find", { markers: [`maintainer-fix:${fixRef}`] })).tasks.length) continue;
-        if (pr.merged && pr.into_default && pr.merge_sha && f.state === "closed") {
+        // A bundle's `Refs` fix leaves its issue open on the decision by design.
+        if (pr.merged && pr.into_default && pr.merge_sha && (f.state === "closed" || f.refs)) {
           out.push({ position, kind: "close_keyed", key: `maintainer-fix:${fixRef}`, as: "done", body: `${r.repo}#${it.number} merged and closed ${fixRef}.` });
           out.push({ position, kind: "call", connection: "github", tool: "github_issue_verdict", args: { repo: r.repo, number: f.number, verdict: "merged", pr: `${r.repo}#${it.number}`, merge_sha: pr.merge_sha }, ref: `merged:${fixRef}` });
         } else out.push(...(await backToMaintainer(ctx, r, f.number, `its pull request ${r.repo}#${it.number} ${pr.merged ? "merged but left the issue open" : "closed unmerged"}`, position, of)));
@@ -160,11 +161,12 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
     if (changed && (fix || build || decision || untriaged)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_issue', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ author: i.author, member: i.member, fix, build, decision, untriaged })]);
     // Quiet issues: proposed once per revision of the issue; the verdict's own check (made again right before sending) decides.
     const held = has(r.fix_label) || i.labels.includes(BUILD) || i.labels.includes(DECISION) || r.protected_labels.some((p) => has(p));
-    // An issue whose fix is in flight is never swept (the verdict's own check also reads its open PRs).
-    if (held || (await openTask(ctx, [`maintainer-fix:${r.repo}#${i.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${i.number}`], ENGINEER))) continue;
+    if (held) continue;
     const age = Date.now() - Date.parse(i.updated_at);
-    if (r.no_reply_days !== null && age >= r.no_reply_days * DAY_MS && s?.no_reply !== i.updated_at) out.push(sweepCall(position, r, i.number, "no_reply", i.updated_at));
-    else if (r.inactive_issue_days !== null && age >= r.inactive_issue_days * DAY_MS && s?.quiet !== i.updated_at) out.push(sweepCall(position, r, i.number, "quiet", i.updated_at));
+    const verdict = r.no_reply_days !== null && age >= r.no_reply_days * DAY_MS && s?.no_reply !== i.updated_at ? "no_reply" : r.inactive_issue_days !== null && age >= r.inactive_issue_days * DAY_MS && s?.quiet !== i.updated_at ? "quiet" : undefined;
+    // An issue whose fix is in flight is never swept (the verdict's own check also reads its open PRs); only a candidate costs the lookup.
+    if (!verdict || (await openTask(ctx, [`maintainer-fix:${r.repo}#${i.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${i.number}`], ENGINEER))) continue;
+    out.push(sweepCall(position, r, i.number, verdict, i.updated_at));
   }
   return out;
 }

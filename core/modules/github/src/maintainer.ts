@@ -256,21 +256,22 @@ export const maintainerReads: Record<string, Read> = {
       const issue = await gh.get<IssueNow>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
       if (issue.pull_request) throw new Refused(`#${a.number} is a pull request`);
       const last = await lastComment(gh, r, issue);
-      const open = a.prs ? await fixingPrs(gh, r, a.number) : [];
+      const open = a.prs ? (await fixingPrs(gh, r, a.number)).prs : [];
       return { repo: r.repo, number: a.number, state: issue.state, labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ...(a.prs ? { open_prs: open } : {}) };
     },
   ),
   github_pr_fixes: read(
-    "A maintained repo's merged pull request as the Maintainer's code reads it: whether it merged into the default branch, its merge commit, and the issues its body says it closes (`Fixes`, not `Refs`) with each one's state now.",
+    "A maintained repo's closed pull request as the Maintainer's code reads it: whether it merged into the default branch, its merge commit, and the issues its body names as its fix (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
     z.object({ repo, number: issueNo }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const pr = z.looseObject({ merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional(), body: z.string().nullable().optional(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }) }) }).parse(await gh.get(`/repos/${r.owner}/${r.name}/pulls/${a.number}`));
       const fixes = [];
-      for (const n of closedIssues(String(pr.body ?? ""), r.repo).slice(0, 20)) {
+      const named = fixRefs(String(pr.body ?? ""), r.repo);
+      for (const n of [...new Set([...named.closes, ...named.refs])].slice(0, 20)) {
         try {
           const i = await gh.get<IssueNow>(`/repos/${r.owner}/${r.name}/issues/${n}`);
-          if (!i.pull_request) fixes.push({ number: n, state: i.state });
+          if (!i.pull_request) fixes.push({ number: n, state: i.state, refs: !named.closes.includes(n) });
         } catch (err) {
           if (!(err instanceof HttpError && err.status === 404)) throw err;
         }
@@ -454,15 +455,24 @@ async function lastComment(gh: GitHub, r: MaintainedRepo, issue: IssueNow): Prom
   return { ours, marker: MARKED.exec(String(c.body ?? ""))?.[1] ?? null, at: Date.parse(String(c.created_at ?? "")) };
 }
 
-/** The open pull requests from the repo itself (not forks) whose body says they close the issue. */
-async function fixingPrs(gh: GitHub, r: MaintainedRepo, number: number): Promise<number[]> {
+/** The issues a PR body names for its fix: `Fixes`/`Closes` lines (`closes`), and a bundle's `Refs <owner>/<repo>#<n>` (`refs`). */
+function fixRefs(body: string, repo: string): { closes: number[]; refs: number[] } {
+  const refs = [...body.matchAll(/\bRefs\s+([\w.-]+\/[\w.-]+)#(\d{1,10})\b/gi)].filter((m) => same(m[1] ?? "", repo)).map((m) => Number(m[2]));
+  return { closes: closedIssues(body, repo), refs: [...new Set(refs)] };
+}
+
+/** The open pull requests from the repo itself (not forks) whose body names the issue as its fix (closing it, or a bundle's `Refs`); `complete` is false when the repo has more open PRs than one scan reads. */
+async function fixingPrs(gh: GitHub, r: MaintainedRepo, number: number): Promise<{ prs: number[]; complete: boolean }> {
   const open: number[] = [];
   for (let page = 1; page <= PAGE_CAP; page++) {
     const batch = await gh.get<{ number: number; body?: string | null; head?: { repo?: { full_name?: string } | null } }[]>(`/repos/${r.owner}/${r.name}/pulls`, { state: "open", per_page: 100, page });
-    for (const p of batch) if (same(String(p.head?.repo?.full_name ?? ""), r.repo) && closedIssues(String(p.body ?? ""), r.repo).includes(number)) open.push(p.number);
-    if (batch.length < 100) break;
+    for (const p of batch) {
+      const f = fixRefs(String(p.body ?? ""), r.repo);
+      if (same(String(p.head?.repo?.full_name ?? ""), r.repo) && (f.closes.includes(number) || f.refs.includes(number))) open.push(p.number);
+    }
+    if (batch.length < 100) return { prs: open, complete: true };
   }
-  return open;
+  return { prs: open, complete: false };
 }
 
 /**
@@ -486,8 +496,9 @@ async function sweepStep(gh: GitHub, r: MaintainedRepo, issue: IssueNow, v: Issu
     throw err;
   }
   if (decided.length) return { refused: `#${issue.number} has carried ${DECISION_LABEL}` };
-  const prs = await fixingPrs(gh, r, issue.number);
-  if (prs.length) return { refused: `not yet: #${issue.number} has an open fixing pull request (${prs.map((n) => `${r.repo}#${n}`).join(", ")})` };
+  const fixing = await fixingPrs(gh, r, issue.number);
+  if (fixing.prs.length) return { refused: `not yet: #${issue.number} has an open fixing pull request (${fixing.prs.map((n) => `${r.repo}#${n}`).join(", ")})` };
+  if (!fixing.complete) return { refused: `not yet: ${r.repo} has more open pull requests than one read covers, so an open fix can't be ruled out` };
   const last = await lastComment(gh, r, issue);
   const quiet = (since: number, d: number) => now - since >= d * DAY_MS;
   const updated = Date.parse(issue.updated_at);
@@ -563,6 +574,9 @@ async function verdictPlan(gh: GitHub, r: MaintainedRepo, a: VerdictIn, issue: I
       if (action === "close") return [comment, close(v === "fixed" ? "completed" : "not_planned")];
       return [comment, ...(action === "label" ? add(VERDICT_LABELS[v]) : []), ...drop(r.fix_label)];
     }
+    case "merged":
+      // A bundle's bug part merged with its issue left open on the decision: it leaves the fix queue.
+      return [comment, ...(issue.state === "open" ? drop(r.fix_label) : [])];
     case "no_reply":
     case "quiet":
       return sweep?.step === "quiet_notice" ? [comment] : [comment, close("not_planned")];

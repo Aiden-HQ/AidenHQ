@@ -156,14 +156,14 @@ test("agent-build and pull requests refuse a bot label without consulting the Ap
 
 // The verdict: one call, the repo's settings decide the writes, the code writes the citation line and the marker.
 const OLD = "2026-11-01T00:00:00Z";
-const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown[]; comments?: unknown[]; updated?: string; longTimeline?: boolean }) => {
+const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown[]; comments?: unknown[]; updated?: string; longTimeline?: boolean; pulls?: unknown[] }) => {
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/issues/7/timeline") return { status: 200, body: o.longTimeline ? Array.from({ length: 100 }, () => ({ event: "commented" })) : (o.timeline ?? []) };
     if (p === "/repos/acme/api/issues/7" && r.method === "GET") return { status: 200, body: { ...issue({ labels: o.labels ?? [] }), updated_at: o.updated ?? OLD, comments: (o.comments ?? []).length } };
     if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: o.comments ?? [] };
     if (p === "/user") return { status: 200, body: { login: "owner" } };
-    if (p === "/repos/acme/api/pulls") return { status: 200, body: [] };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: o.pulls ?? [] };
     if (/\/collaborators\/[^/]+\/permission$/.test(p)) return { status: 200, body: { role_name: "admin" } };
     return { status: 200, body: {} };
   };
@@ -216,6 +216,9 @@ test("a no-reply close goes only where the Maintainer's own request is the last 
   // A request newer than the setting's days waits (said as not yet, so it is asked again later).
   serveVerdict(g, { comments: [{ ...ask, created_at: new Date().toISOString() }], updated: new Date().toISOString() });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not yet:") });
+  // An open PR from the repo that names the issue as its fix (closing it, or a bundle's Refs) holds the close.
+  serveVerdict(g, { comments: [ask], pulls: [{ number: 50, body: "Refs acme/api#7", head: { repo: { full_name: "acme/api" } } }] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("open fixing pull request") });
   expect(writes(g)).toEqual([]);
   serveVerdict(g, { comments: [ask] });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "ok" });
@@ -228,4 +231,13 @@ test("a timeline too long to read answers unreadable instead of failing the read
   await maintained();
   serveVerdict(g, { longTimeline: true });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [], unreadable: expect.stringContaining("longer than") } });
+});
+
+test("a merged bundle fix cites the merge and takes the fix label off the issue it leaves open", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: ["agent-fix", "needs-decision"], timeline: [labeled("agent-fix", "owner")] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "merged", pr: "acme/api#50", merge_sha: "b".repeat(40) })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+  expect(firstBody(g)).toMatch(/^Fixed by acme\/api#50 \(merge b{40}\)/);
 });
