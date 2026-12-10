@@ -3,7 +3,7 @@
 // tight reclaim all use it, under the updater lock an upgrade's pulls hold, so a rollback target one path keeps is never
 // removed by another and a freshly pulled image is never pruned mid-upgrade. The launcher's own pulls are not under that lock:
 // it publishes a marker while an image has no container yet, and each removal runs under the lock those markers are written
-// with (core/launcher/preparing.ts), so a deploy's image is never taken between its pull and its container.
+// with (core/launcher/preparing.ts), so a launch's image is never taken between its pull and its container.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";

@@ -491,7 +491,11 @@ export function controlServer(cfg: Config, runtime: string) {
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
     if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
+    let prepared: { done(): void } | undefined;
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
+      const hold = await beginPreparing(cfg.state);
+      if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the run again");
+      prepared = hold;
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
         if ((await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
@@ -602,6 +606,7 @@ export function controlServer(cfg: Config, runtime: string) {
       cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
       // The generation's containers exist now, so the sweep may take its images once it no longer needs them.
+      prepared?.done();
       if (app && "done" in app) app.done();
     }
     for (const b of kept) await rmBox(b.name);
