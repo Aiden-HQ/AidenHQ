@@ -467,6 +467,18 @@ const deploySummary = (app: string, out: unknown): string => {
   if (out.superseded === true) return `the deploy of ${app} was replaced by a newer one`;
   return `the deploy of ${app} did not run: ${String(out.detail ?? "it failed").slice(0, 300)}`;
 };
+/** The app's newest ask becomes `req`, and the ask it displaced is named by that same statement: `null` when there was none to
+ *  displace. A waited deploy that claimed (deleted) its own row first is no longer in conflict, so its running deploy is never
+ *  ended as superseded by a newer call; one this call did replace can no longer start. */
+export async function replaceAsk(db: Pick<HostApi["db"], "query">, app: string, req: string, grace: number | null, auto: string | null): Promise<string | null> {
+  const { rows } = await db.query(
+    "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now() returning old.req as replaced",
+    [app, req, grace, auto],
+  );
+  const replaced = rows[0]?.replaced;
+  return typeof replaced === "string" ? replaced : null;
+}
+
 /** Ends the wait a deploy's hand-off armed (an ask the kernel gave up on ends it too: pending.ts). */
 export async function endDeployWait(ctx: HostApi, app: string, req: string, out: unknown): Promise<void> {
   await ctx.host("waits.end", { key: deployWaitKey(app, req), outcome: typeof out === "string" ? out : deploySummary(app, out) }).catch((err: unknown) => console.error(`apps: ending the wait on the deploy of ${app} failed`, err));
@@ -513,12 +525,8 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
     autoAsk = asked;
     // The ask this one replaces ends with it: its waiting task is told it was superseded, whether or not its build watch survives a restart.
-    const replaced = (await ctx.db.query("select req from pending_deploys where app = $1", [name])).rows[0];
-    await ctx.db.query(
-      "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
-      [name, req, shorter ?? null, autoAsk],
-    );
-    if (replaced && typeof replaced.req === "string" && replaced.req !== req) await endDeployWait(ctx, name, replaced.req, superseded);
+    const replaced = await replaceAsk(ctx.db, name, req, shorter ?? null, autoAsk);
+    if (replaced !== null && replaced !== req) await endDeployWait(ctx, name, replaced, superseded);
   }
   let image = given;
   // A built image's compose settings (a digest-pinned image given as is has none).
