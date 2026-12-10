@@ -36,6 +36,7 @@ import {
   claimOnce,
   startsWork,
   tellRequester,
+  requestUnarmed,
   waitOn,
   type NewTask,
   UNARMED,
@@ -409,6 +410,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
             const closeAs = out.close ?? (oneRun ? "done" : undefined);
             if (closeAs && next.revision <= next.acked) await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
+            // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
+            await requestUnarmed(w, [i.task]);
             if (out.unfinished) await emit(w, "attempt.failed", { actor, task: i.task, body: { why: out.unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;

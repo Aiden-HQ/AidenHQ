@@ -6,7 +6,7 @@ import { connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
-import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
+import { close, comment, createTask, drainUnarmed, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
 import { until } from "../until.ts";
@@ -87,6 +87,18 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("needs you lists the owner's own task an agent left with nothing armed, with no page", async () => {
+  const x = await open();
+  const agent = await x.agent("idler");
+  x.bodies.set(agent, async () => ({}));
+  const task = await x.task(agent, { title: "Look into it" });
+  await x.settled(task);
+  await drainUnarmed(x.core.store, { engine: x.core.engine, now: () => new Date(), attests: () => false });
+  const home = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() })) }) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.needs.rows).toEqual([expect.objectContaining({ kind: "open", task: expect.objectContaining({ id: task }) })]);
+  expect((await x.events("notice.owner")).length).toBe(0);
 });
 
 test("the board names the web hosts of the connected accounts, for links that open in the vendor's app", async () => {

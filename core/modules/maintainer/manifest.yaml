@@ -103,14 +103,6 @@ agents:
         palette: 5
     effort: high
 routines:
-  maintainer-check-in:
-    title: Check in on open work
-    agent: maintainer
-    description: A scheduled check-in on your open work (how you work, "Check-ins").
-    concurrency: skip_if_active
-    only_if: open_work
-    schedules:
-      - { schedule: "43 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
   maintainer-improve:
     title: Improve Maintainer
     agent: maintainer
