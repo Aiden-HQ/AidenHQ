@@ -526,6 +526,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // Retention under the same gate and lock as every other launcher call.
   let sweeping: Promise<void> | undefined;
   let trimming: Promise<void> | undefined;
+  let reclaiming: Promise<void> | undefined;
+  let reclaimAgain = false;
   let draining: Promise<void> | undefined;
   let cappedAt = 0;
   // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting. True when more is due: a batch came
@@ -536,9 +538,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (wait) await lock.query(WAIT_LOCK);
       else if (!(await lock.query(LOCK)).rows[0]?.ok) return true;
       try {
-        const records = await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
-        const volumes = await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
-        return records || volumes;
+        // Volumes are reclaimed apart from this lock (below); only the records' batch holds it.
+        return await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
         // A pass that found the lock held while retention ran did nothing: this one takes what it skipped.
@@ -551,7 +552,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   async function retain() {
     if (!open || closed) return;
     const more = await retainBatch(false);
-    // What is still due is taken beside the scheduler's hour, a batch between passes: closed tasks make volumes faster than one batch an hour reclaims them.
+    // Records still due are taken beside the scheduler's hour, a batch between passes, so a backlog never waits a whole hour per batch.
     if (more) {
       draining ??= (async () => {
         do await loop.run();
@@ -560,9 +561,26 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         .catch((e: unknown) => console.error("sandbox: retention could not drain", e))
         .finally(() => (draining = undefined));
     }
+    // Volumes apart from the launcher lock, and every due volume at once: each removal is rechecked under its own volume's lock, which a
+    // launch on that volume takes too, so launches and stops never wait on the backlog and the backlog never outgrows the
+    // hour (about 600 volumes are created a day on a busy install). One reclaim at a time; one asked for while another runs runs
+    // after it (the running one read what was due before this ask).
+    if (reclaiming) reclaimAgain = true;
+    else {
+      reclaiming = (async () => {
+        do {
+          reclaimAgain = false;
+          await reclaimVolumes(store, d.launcher, d.now(), null, () => closed);
+        } while (reclaimAgain && !closed);
+      })()
+        .catch((e: unknown) => console.error("sandbox: volumes could not be reclaimed", e))
+        .finally(() => (reclaiming = undefined));
+    }
     // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
+    // After the reclaim above: a volume due to go is never trimmed first, and a trim holding its lock would make the reclaim pass it over.
     if (!trimming) {
-      trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
+      trimming = (reclaiming ?? Promise.resolve())
+        .then(() => trimClosedVolumes(store, d.launcher, d.image(), d.now()))
         .then(async () => {
           const at = d.now().getTime();
           // A cap a live session put off stays due: the next pass asks again, and only one that ran spends the hour.
@@ -595,6 +613,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       await (await listening).close();
       await loop.close();
       await sweeping;
+      await reclaiming;
       await draining;
     },
   };
@@ -629,7 +648,8 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
-export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<boolean> {
+// `stop` ends a long pass between volumes (the kernel is shutting down). True when a full batch made progress (more may be due).
+export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch: number | null = 500, stop: () => boolean = () => false): Promise<boolean> {
   type Ages = { idleDays: number; closedDays: number };
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
   // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
@@ -670,9 +690,12 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
   const batched = (await due(store.pool, days)).rows;
   let reclaimed = 0;
-  for (const r of batched) if (await reclaim(r, days)) reclaimed++;
+  for (const r of batched) {
+    if (stop()) return false;
+    if (await reclaim(r, days)) reclaimed++;
+  }
   // Only a batch that made progress asks for another: one Docker keeps whole would be chosen again at once.
-  const more = batched.length >= batch && reclaimed > 0;
+  const more = batch !== null && batched.length >= batch && reclaimed > 0;
 
   try {
     const left = async () => {
@@ -684,6 +707,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     const pressed = { idleDays: 0, closedDays: 0 };
     // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
     for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
+      if (stop()) return more;
       if (!(await reclaim(r, pressed))) continue;
       const d = await left();
       if (d.free >= d.reserve * 1.5) return more;
