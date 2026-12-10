@@ -807,10 +807,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
 
     // Every database writer down before a dump a rollback may restore: the services but Postgres, and the app boxes (they hold their
-    // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). Already stopped is fine: a replay
-    // does it again.
-    async quiesce() {
-      await stopServices({ apps: true });
+    // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). `all`: every launcher box too, as
+    // the manual restore does, before the database is dropped and restored under them. Already stopped is fine: a replay does it again.
+    async quiesce(o = {}) {
+      await stopServices({ apps: !o.all });
     },
 
     // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.

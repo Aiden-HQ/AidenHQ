@@ -127,6 +127,11 @@ test("an update's quiesce stops the services and only the app boxes; checks, bui
     expect(calls.filter((c) => c[1] === "stop")).toEqual([["docker", "stop", "app1", "app2"]]);
     expect(await h.resumeApps()).toEqual([]);
     expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"], ["docker", "start", "app2"]]);
+    // Before a rollback's restore every launcher box stops.
+    calls.length = 0;
+    await h.quiesce({ all: true });
+    expect(calls.filter((c) => c[1] === "stop")).toEqual([["docker", "stop", "app1", "app2", "check1", "build1", "session1"]]);
+    await h.resumeApps();
     // Nothing is left recorded: a later run has nothing to start.
     calls.length = 0;
     expect(await h.resumeApps()).toEqual([]);

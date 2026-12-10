@@ -103,7 +103,7 @@ function captured(host: InstallDeps["host"], detail: string[]): InstallDeps["hos
     stop: () => note(host.stop()),
     dump: (of) => note(host.dump(of)),
     restoreDump: () => note(host.restoreDump()),
-    quiesce: () => note(host.quiesce()),
+    quiesce: (o) => note(host.quiesce(o)),
     resumeApps: () => note(host.resumeApps()),
     dbReady: (timeoutMs) => note(host.dbReady(timeoutMs)),
     restoreEnded: () => note(host.restoreEnded()),

@@ -80,7 +80,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     open: async (r) => rec("open", r),
     ready: async () => rec("ready"),
     verifyRoute: async () => (rec("verifyRoute"), host.route),
-    quiesce: async () => rec("quiesce"),
+    quiesce: async (o) => rec(o?.all ? "quiesce all" : "quiesce"),
     resumeApps: async () => (rec("resumeApps"), host.appsFailed),
     // Not recorded unless it says no: every database step asks, and the order of the steps is what the tests read.
     dbReady: async () => (host.dbDown > 0 ? (host.dbDown--, rec("dbDown"), false) : true),

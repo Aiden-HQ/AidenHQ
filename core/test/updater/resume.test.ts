@@ -30,7 +30,8 @@ const SETTLE = [UP, "resumeApps", "verifyRoute", "tidySecrets", "prune"];
 const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
 const AT = (c: string) => UPGRADE.indexOf(c);
 const BACK = [`up ${PREVIOUS.release}`, "ready", "resumeApps"];
-const RESTORE = ["quiesce", "restoreEnded", "restoreDump"];
+// Before a restore every launcher box stops too, as the manual restore does: the database is dropped under them.
+const RESTORE = ["quiesce all", "restoreEnded", "restoreDump"];
 
 describe("runUpgrade", () => {
   test("a two-release schema upgrade (17 to 19) dumps, migrates once and reopens", async () => {

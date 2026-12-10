@@ -13,9 +13,10 @@ export interface Host {
   pull(images: string[]): Promise<void>;
   /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace). */
   stop(): Promise<void>;
-  /** Every database writer stops before a dump a rollback may restore: every service but Postgres and every launcher box, the
-   * running apps recorded first (`resumeApps` starts them again). Idempotent. */
-  quiesce(): Promise<void>;
+  /** Every database writer stops before a dump a rollback may restore: every service but Postgres and the app boxes, the running
+   * apps recorded first (`resumeApps` starts them again); `all` stops every launcher box too, before a restore drops the database
+   * under them. Idempotent. */
+  quiesce(o?: { all?: boolean }): Promise<void>;
   /** The apps `quiesce` stopped, started again; the ones that did not start, with Docker's reason. The record stays until all did. */
   resumeApps(): Promise<string[]>;
   /** Postgres accepts connections within the time (false when it does not). */
@@ -218,7 +219,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       // database is dropped and restored.
       case "rollback":
         if (s.dumped) {
-          await host.quiesce();
+          await host.quiesce({ all: true });
           await host.restoreEnded();
           await host.restoreDump();
         } else await host.stop();
