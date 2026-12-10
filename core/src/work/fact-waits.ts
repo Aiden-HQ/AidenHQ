@@ -27,8 +27,9 @@ export async function armFactWait(w: W, task: TaskId, o: { source: string; key: 
 
 /** The facts the source reported: ends every open wait on `key`, waking each task's agent once. Answers how many ended. */
 export async function endFactWaits(w: W, o: { source: string; key: string; outcome: string }): Promise<number> {
-  const open = await w.tx.query("select task_id from core.fact_waits where workspace_id = $1 and source = $2 and key = $3 and ended_at is null order by task_id", [w.ws, o.source, o.key]);
+  const open = await w.tx.query("select task_id, armed_at::text as armed from core.fact_waits where workspace_id = $1 and source = $2 and key = $3 and ended_at is null order by task_id", [w.ws, o.source, o.key]);
   const tasks = open.rows.map((r) => TaskId.parse(r.task_id));
+  const occurrence = new Map(open.rows.map((r) => [String(r.task_id), r.armed]));
   // Every task lock first, in id order: an enqueue takes the event head, which a close holds while it takes its task's lock.
   const state = new Map<string, { agent: string | null; status: string }>();
   for (const task of tasks) {
@@ -39,8 +40,8 @@ export async function endFactWaits(w: W, o: { source: string; key: string; outco
   for (const task of tasks) {
     // Ended under the lock, so a second end finds nothing open; one occurrence, one wake.
     const done = await w.tx.query(
-      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null returning label, armed_at, agent_id, tools",
-      [w.ws, task, o.source, o.key, o.outcome],
+      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null and armed_at::text = $6 returning label, armed_at, agent_id, tools",
+      [w.ws, task, o.source, o.key, o.outcome, occurrence.get(task)],
     );
     if (!done.rowCount) continue;
     ended++;

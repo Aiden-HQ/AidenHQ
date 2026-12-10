@@ -190,7 +190,7 @@ test("an inconclusive proof leaves the write unknown, sends nothing and keeps th
   v.proof.now = { state: "delivered", result: { id: "m9" } };
   expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("delivered");
   expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("delivered");
-  await w.core.writes.reconcileSends();
+  await w.core.writes.proveUnknowns();
   const settled = (await writes(task))[0];
   expect(settled.state).toBe("delivered");
   expect(settled.outcome).toEqual({ id: "m9" });
@@ -219,7 +219,7 @@ test("a confirm task an earlier kernel made is retired, linked by the write's id
   );
   await w.q("update core.writes set wait_task = $2 where id = $1", [row.id, confirm]);
   v.proof.now = { state: "delivered", result: null };
-  await w.core.writes.reconcileSends();
+  await w.core.writes.proveUnknowns();
   expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).toBe("cancelled");
   expect((await writes(task))[0].state).toBe("delivered");
   expect((await writes(task))[0].wait_task).toBeNull();

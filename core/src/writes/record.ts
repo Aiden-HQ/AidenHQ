@@ -1032,25 +1032,8 @@ export function createWrites(d: WriteDeps) {
   // The periodic pass: an unknown write nobody has tried to prove yet (the backlog from before proofs settled anything), and one a task
   // still waits on, again once a while after its last try.
   async function proveUnknowns(): Promise<void> {
-    const { rows } = await store.pool.query(
-      `select w.workspace_id, w.id from core.writes w
-       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import'
-         and (w.proved_at is null
-           or (w.proved_at < now() - make_interval(secs => $1) and exists (
-                select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
-                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))))
-       order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
-      [PROOF_RETRY_S],
-    );
-    for (const r of rows) {
-      try {
-        await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id));
-      } catch (err) {
-        console.error(`writes: proving ${String(r.id)} failed`, err);
-      }
-    }
-    // The confirm tasks an earlier kernel made for these writes (the agent's own, positively linked by the write's id both ways): the
-    // proof above settled what it could; the task only asked the owner to confirm, so it goes, with no notice.
+    // The confirm tasks an earlier kernel made for these writes (the agent's own, linked by the write's wait task, its parent and its
+    // title): the task only asked the owner to confirm, so it goes first, with no notice, and the write is proved without it.
     const legacy = await store.pool.query(
       `select w.workspace_id, w.id, w.wait_task from core.writes w join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.wait_task
        where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import' and w.wait_task is not null
@@ -1070,6 +1053,23 @@ export function createWrites(d: WriteDeps) {
         await proveUnknown(ws, id);
       } catch (err) {
         console.error(`writes: retiring the confirm task of ${String(r.id)} failed`, err);
+      }
+    }
+    const { rows } = await store.pool.query(
+      `select w.workspace_id, w.id from core.writes w
+       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import'
+         and (w.proved_at is null
+           or (w.proved_at < now() - make_interval(secs => $1) and exists (
+                select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
+                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))))
+       order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
+      [PROOF_RETRY_S],
+    );
+    for (const r of rows) {
+      try {
+        await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id));
+      } catch (err) {
+        console.error(`writes: proving ${String(r.id)} failed`, err);
       }
     }
   }
@@ -1116,7 +1116,6 @@ export function createWrites(d: WriteDeps) {
   // process may still be awaiting the vendor, so only a claim untouched for longer than any vendor call is abandoned.
   async function reconcileSends(): Promise<void> {
     await refuseAbandonedIntents();
-    await proveUnknowns();
     // A decision a self-task holds has no run to wake at its deadline: it expires here.
     const due = await store.pool.query(
       `select d.workspace_id, d.id from core.decisions d join core.writes x on x.workspace_id = d.workspace_id and x.id = d.write_id
@@ -1141,6 +1140,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
 }
 export type Writes = ReturnType<typeof createWrites>;

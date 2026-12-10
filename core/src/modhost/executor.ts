@@ -533,7 +533,7 @@ export function createExecutor(d: Deps): Executor {
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark
   // (a merge commit's trailer, say). Only its `delivered` or `failed` counts; no handler, an error or anything else is
   // unknown, and a changed row proves nothing.
-  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown"]) })]);
+  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown", "unsupported"]) })]);
   async function proven(effectKey: string, m: LoadedModule): ReturnType<NonNullable<Executor["status"]>> {
     const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
     const r = rows[0] ? await load(String(rows[0].id)) : undefined;
