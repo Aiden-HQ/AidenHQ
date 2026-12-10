@@ -109,6 +109,7 @@ test("an issues-only App labels an ordinary issue; a pull request's label still 
   g = await world({ app: app({ installed }) });
   answers(g, { installed });
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  await g.setting("github_fleet_org", "acme");
   const before = mutations(g).length;
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money", evidence: "The fix adds a paid vendor plan." })).toMatchObject({ kind: "ok" });
   const issueLabel = mutations(g).slice(before).at(-1);

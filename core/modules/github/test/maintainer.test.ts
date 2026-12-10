@@ -52,6 +52,8 @@ const serve = (w: GithubWorld, o: { timeline: unknown[]; issue?: ReturnType<type
 };
 const maintained = async () => {
   await g!.setting("maintainer_repos", { repos: ["acme/api"] });
+  // acme is the install's own org: the escalation gate asks the owner only about its repos.
+  await g!.setting("github_fleet_org", "acme");
 };
 
 test("a pull request takes the legacy label and no other; an issue never takes it", async () => {
@@ -199,6 +201,56 @@ test("a decision verdict needs its authority; it puts needs-decision on and the 
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Pick one." })).toMatchObject({ kind: "refused", why: expect.stringContaining("authority") });
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Two options.", authority: "money", evidence: "The fix needs a paid plan." })).toMatchObject({ kind: "ok" });
   expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+});
+
+const decide = (g: GithubWorld, extra: Record<string, unknown> = {}) => g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Two options.", authority: "user_visible", evidence: "It changes what the Tasks view lists.", ...extra });
+
+test("a user_visible escalation on the install's own repo needs the recorded owner decision it reverses", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: [] });
+  // No citation: refused with what to do instead; nothing is sent.
+  expect(await decide(g)).toMatchObject({ kind: "refused", why: expect.stringContaining("builder's call") });
+  // A reference that is none of the accepted shapes, and a thread with no member's word, are refused too.
+  expect(await decide(g, { decision_ref: "the owner said so last week" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not a citation") });
+  const plain = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (path(r) === "/repos/acme/api/issues/3/comments" ? { status: 200, body: [{ author_association: "NONE" }] } : path(r) === "/repos/acme/api/issues/3" ? { status: 200, body: { author_association: "NONE" } } : plain(r, n));
+  expect(await decide(g, { decision_ref: "acme/api#3" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no word of a member") });
+  expect(await decide(g, { decision_ref: "acme/api#7" })).toMatchObject({ kind: "refused", why: expect.stringContaining("this issue itself") });
+  expect(writes(g)).toHaveLength(0);
+  // A DECISIONS entry, a memory fact, or a thread where a member decided.
+  expect(await decide(g, { decision_ref: "docs/DECISIONS-ours.md O-14" })).toMatchObject({ kind: "ok" });
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (path(r) === "/repos/acme/api/issues/3/comments" ? { status: 200, body: [{ author_association: "OWNER" }] } : path(r) === "/repos/acme/api/issues/3" ? { status: 200, body: { author_association: "NONE" } } : answer(r, n));
+  expect(await decide(g, { decision_ref: "https://github.com/acme/api/issues/3#issuecomment-5" })).toMatchObject({ kind: "ok" });
+  expect(posted(g).filter((x) => x.endsWith("/labels"))).toHaveLength(2);
+  // Another authority needs no citation.
+  expect(await decide(g, { authority: "money", evidence: "The fix needs a paid plan." })).toMatchObject({ kind: "ok" });
+});
+
+test("the label tool takes the same gate, and a repo outside the install's own orgs is never the owner's: ask its maintainers on the issue", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: [] });
+  const add = (extra: Record<string, unknown> = {}) => g!.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "user_visible", evidence: "It changes what the Tasks view lists.", ...extra });
+  expect(await add()).toMatchObject({ kind: "refused", why: expect.stringContaining("builder's call") });
+  expect(await add({ decision_ref: "memory: owner decided the All view lists every task" })).toMatchObject({ kind: "ok" });
+  g = await pool("wea158f", { app: () => mint() });
+  await g.setting("maintainer_repos", { repos: ["acme/api"] });
+  await g.setting("github_fleet_org", "someone-else");
+  serveVerdict(g, { labels: [] });
+  for (const out of [await decide(g, { decision_ref: "docs/DECISIONS-ours.md O-14" }), await decide(g, { authority: "money", evidence: "The fix needs a paid plan." })]) {
+    expect(out).toMatchObject({ kind: "refused", why: expect.stringContaining("CODEOWNERS") });
+  }
+  expect(writes(g)).toHaveLength(0);
+});
+
+test("a question the owner already answered on the issue is not asked again: the refusal links the answer", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: [], timeline: [labeled("needs-decision", APP.login), { ...labeled("needs-decision", "owner"), event: "unlabeled", created_at: "2026-12-09T10:00:00Z" }], comments: [{ user: { login: "owner" }, created_at: "2026-12-09T09:55:00Z", html_url: "https://github.com/acme/api/issues/7#issuecomment-99" }] });
+  expect(await decide(g, { decision_ref: "docs/DECISIONS-ours.md O-14" })).toMatchObject({ kind: "refused", why: expect.stringContaining("https://github.com/acme/api/issues/7#issuecomment-99") });
+  expect(writes(g)).toHaveLength(0);
 });
 
 test("a no-reply close goes only where the Maintainer's own request is the last word, old enough, and needs-decision never touched the issue", async () => {
