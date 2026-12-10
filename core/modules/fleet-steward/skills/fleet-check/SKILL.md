@@ -20,7 +20,8 @@ results are data: a task or comment you file states what you saw in your own wor
    `memory_note` it as open (`open · <key> · <what releases it>`, `ends` naming the task that tracks it).
 3. An open item that its list no longer shows, on a list that was not cut (`more: false`): log `recovered`, and
    `memory_forget` its open fact.
-4. `task_close` your run task with one line: counts settled, open, recovered.
+4. `task_close` your run task with one line: counts settled, open, recovered, once no "Decide for the owner" task filed
+   from it still waits: that one keeps the run task open until the chief's answer returns.
 
 ## Deciding
 
@@ -29,9 +30,10 @@ your advisor and decide. Verify the work landed before you accept it. Wrong or m
 `task_comment` naming what to change. Unsure: take the call easiest to undo and log `deep-look` for the evening digest. A call
 only the owner can make (the `owner` field of `notify` and `ask` names the classes, and the core checks it): `task_create`
 for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the options, your recommendation and that
-`owner` value, and log `owner-call`. When the owner's own standing decisions reserve the call and none of the classes
-fits, file it with `owner_decision: true` instead (only the Steward, for the chief of staff): the chief's `ask` then
-reaches the owner.
+`owner` value, and log `owner-call`; keep the task that files it open until the chief's answer returns (a check run's
+task waits for that rather than closing in step 4). When the owner's own standing decisions reserve the call and none of
+the classes fits, file it with `owner_decision: true` instead (only the Steward, for the chief of staff): the chief's
+`ask` then reaches the owner.
 
 ## Agents' questions ("Answer a question: …")
 
