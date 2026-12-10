@@ -469,6 +469,26 @@ export const codehostReads: Record<string, Read> = {
       return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
     },
   ),
+  pr_changes: read(
+    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed), with its base branch's tip; `since_base` (an earlier tip) adds `base_changed`: the paths the base branch itself changed since then. `cut` when GitHub's 3,000-file list ran out.",
+    z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
+      const files: { path: string; status: string }[] = [];
+      let page = 1;
+      for (; page <= FILE_PAGES; page++) {
+        const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}/files`, { per_page: 100, page }));
+        files.push(...got.map((f) => ({ path: f.filename, status: f.status })));
+        if (got.length < 100) break;
+      }
+      const cut = page > FILE_PAGES;
+      if (a.since_base === undefined || a.since_base === base) return { base, files, cut, ...(a.since_base === undefined ? {} : { base_changed: [] }) };
+      const c = z.looseObject({ files: PrFile.default([]) }).parse(await gh.get(`/repos/${owner}/${name}/compare/${a.since_base}...${base}`, { per_page: 100 }));
+      return { base, files, cut, base_changed: c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]) };
+    },
+  ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),
@@ -757,6 +777,62 @@ export const codehostWrites: Record<string, Write> = {
       const d = decide(state, pr.headRefOid, "unchecked", await pathOf(gh, owner, name, state));
       if (d.do !== "wait" || !d.retarget) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: ${d.do === "merge" ? "it is on the default branch" : d.why}`);
       return { ...a, repo: `${owner}/${name}`, base: d.retarget };
+    },
+  ),
+  pr_request_review: write(
+    "Ask the people best placed to review a pull request for their review, at its head: GitHub's own suggested reviewers for it, then the people who approved the repository's recent merged pull requests; at most two, each with write access, never its author or its head commit's author, never a bot. Refused when the PR closed or moved, a review is already asked of anyone (code owners included), or nobody fits. Reversible, no text.",
+    z.object({ repo: repoArg, number, head: z.string().min(1).max(64) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const Login = z.object({ login: z.string() }).nullish();
+      const d = z.object({
+        repository: z.object({
+          pullRequest: z.object({
+            state: z.string(),
+            headRefOid: z.string(),
+            author: Login,
+            reviewRequests: z.object({ totalCount: z.number() }),
+            commits: z.object({ nodes: z.array(z.object({ commit: z.object({ author: z.object({ user: Login }).nullish() }) })) }),
+            suggestedReviewers: z.array(z.object({ reviewer: Login })).default([]),
+          }).nullable(),
+          pullRequests: z.object({ nodes: z.array(z.object({ reviews: z.object({ nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string().optional() }).nullish() })) }).nullish() })) }),
+        }).nullable(),
+      }).parse(await gh.graphql("review_candidates", { owner, name, number: a.number }));
+      const pr = d.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      if (pr.state !== "OPEN") throw new Refused(`${owner}/${name}#${a.number} is ${pr.state.toLowerCase()}: no review to ask`);
+      if (pr.headRefOid !== a.head) throw new Refused(`${owner}/${name}#${a.number} moved past \`${a.head.slice(0, 12)}\`: asked again at its new head`);
+      if (pr.reviewRequests.totalCount > 0) throw new Refused(`a review is already asked on ${owner}/${name}#${a.number}`);
+      const not = new Set([pr.author?.login, pr.commits.nodes[0]?.commit.author?.user?.login].filter((x): x is string => Boolean(x)).map((x) => x.toLowerCase()));
+      // Suggested first (GitHub ranks them by the PR's own files), then recent approvers, newest first; the first two with write access.
+      const recent = [...(d.repository?.pullRequests.nodes ?? [])].reverse().flatMap((p) => (p.reviews?.nodes ?? []).filter((r) => r.author?.__typename !== "Bot").map((r) => r.author?.login));
+      const seen = new Set<string>();
+      const candidates = [...pr.suggestedReviewers.map((s) => s.reviewer?.login), ...recent].filter((l): l is string => {
+        if (!l || l.endsWith("[bot]") || not.has(l.toLowerCase()) || seen.has(l.toLowerCase())) return false;
+        seen.add(l.toLowerCase());
+        return true;
+      });
+      const reviewers: string[] = [];
+      for (const login of candidates.slice(0, 8)) {
+        if (reviewers.length >= 2) break;
+        try {
+          const p = Permission.parse(await gh.get(`/repos/${owner}/${name}/collaborators/${encodeURIComponent(login)}/permission`));
+          if (p.permission === "admin" || p.permission === "write") reviewers.push(login);
+        } catch (err) {
+          if (!(err instanceof HttpError && err.status === 404)) throw err;
+        }
+      }
+      if (!reviewers.length) throw new Refused(`nobody fits on ${owner}/${name}: no suggested or recent reviewer with write access other than its author`);
+      return { requests: [request("POST", `/repos/${owner}/${name}/pulls/${a.number}/requested_reviewers`, { reviewers })] };
+    },
+    // Right before sending: still open at the head it was decided on, and still nobody asked (the endpoint is not head-bound).
+    async (a, { gh }, recheck) => {
+      if (!recheck) return a;
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ state: z.string(), head: z.looseObject({ sha: z.string() }), requested_reviewers: z.array(z.unknown()).default([]), requested_teams: z.array(z.unknown()).default([]) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      if (pr.state !== "open" || pr.head.sha !== a.head) throw new Refused(`${owner}/${name}#${a.number} closed or moved since the review was decided: nothing was sent`);
+      if (pr.requested_reviewers.length + pr.requested_teams.length > 0) throw new Refused(`a review was asked on ${owner}/${name}#${a.number} since: nothing was sent`);
+      return a;
     },
   ),
   pr_resolve_thread: write(

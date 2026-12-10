@@ -4,8 +4,10 @@ import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatal
 import { append } from "../events/index.ts";
 import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { MASK, maskSecrets, maskValues, secretValues } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
+import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
 import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
@@ -171,15 +173,27 @@ export type AgentRuns = {
   late(a: AttemptCtx, id: SandboxId): Promise<boolean>;
   /** How the run ended, read once; a box that went unobserved past both waits is lost. */
   collect(a: AttemptCtx, id: SandboxId): Promise<AgentRunEnd | Refusal>;
+  /** One page of a named run's session log, masked and bounded: a task in the caller's own workspace, and the harness only
+   *  when the caller holds every read grant the run's agent held. */
+  log(a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number): Promise<RunLogView | Refusal>;
   // How long past its deadline a box is waited on before it is asked to stop, and then before it is given up as lost.
   lateMs: number;
   stopWaitMs: number;
 };
 
+export type RunLogFile = "events" | "harness";
+export type RunLogPage = { name: string; size: number; text: string; from: number; more: boolean };
+export type RunLogView = { run: string; task: number; files: Partial<Record<RunLogFile, RunLogPage>>; withheld?: string };
+export type RunLogPort = (a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number) => Promise<RunLogView | Refusal>;
+
+// A page inside one fenced tool reply, and the bytes on either side of it read only to mask a credential split at its edge.
+const RUN_LOG_PAGE = 8_000;
+const RUN_LOG_EDGE = 4_096;
+
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -188,6 +202,99 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
   return {
     lateMs: LATE_MS,
     stopWaitMs: STOP_WAIT_MS,
+    async log(a, run, file, from = 0, max = RUN_LOG_PAGE) {
+      const { rows } = await store.pool.query(
+        `select t.number, x.agent_id as agent, s.id as sandbox, s.purged_done_at is not null as purged
+         from core.attempts x
+         join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+         join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
+         left join lateral (
+           select s.id, s.purged_done_at from core.sandboxes s
+           where s.workspace_id = x.workspace_id and s.launched_by = x.id and s.kind = 'session' and s.spec->>'mode' = 'agent'
+           order by s.gen desc limit 1
+         ) s on true
+         where x.id = $1 and x.workspace_id = $2`,
+        [run, a.ws],
+      );
+      if (!rows[0]) return refuse("unknown_run", `no run ${run}`);
+      const found = z.object({ number: z.coerce.number(), agent: z.string(), sandbox: z.string().nullable(), purged: z.boolean() }).parse(rows[0]);
+      if (!found.sandbox) return refuse("unknown_run", `run ${run} has no agent session`);
+      // The harness holds the run's tool output: another agent reads it only where it holds every read grant the run's own
+      // agent held. The run's events and progress are redacted as they are written, so they carry no connection's output.
+      const missing = await store.pool.query(
+        `select g.connection from core.grants g
+         join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+         left join core.connections c on c.workspace_id = g.workspace_id and c.name = g.connection
+         where g.workspace_id = $1 and g.agent_id = $2 and t.access = 'read' and t.drift is null
+           and not (g.connection = any($3)) and coalesce(c.status, '') <> 'disabled'
+           and not exists (
+             select 1 from core.grants cg
+             left join core.connections cc on cc.workspace_id = cg.workspace_id and cc.name = cg.connection
+             where cg.workspace_id = $1 and cg.agent_id = $4 and cg.connection = g.connection and cg.tool = g.tool
+               and coalesce(cc.status, '') <> 'disabled')
+         order by g.connection`,
+        [a.ws, found.agent, ["core", "code", "web"], a.agent],
+      );
+      const held = [...new Set(missing.rows.map((r) => z.object({ connection: z.string() }).parse(r).connection))];
+      const withheld = held.length ? `you have no grant on ${held.join(", ")}, which the run could read` : undefined;
+      const sandbox = found.sandbox;
+      const values = [...(d.secrets?.() ?? [])].flatMap(secretValues);
+      const mask = (text: string) => maskValues(maskSecrets(text), values);
+      const readPage = async (name: string): Promise<RunLogPage | undefined> => {
+        const start = Math.max(0, from - RUN_LOG_EDGE);
+        const got = await d.launcher.read(sandbox, name, start, RUN_LOG_EDGE + max + RUN_LOG_EDGE);
+        if (!got) return undefined;
+        const buf = Buffer.from(got.data);
+        let bodyStart = Math.min(from - start, buf.length);
+        // A page starts and ends on a UTF-8 character: a cut inside one moves to its edge, never decodes a replacement letter.
+        while (bodyStart > 0 && (buf[bodyStart] ?? 0) >= 0x80 && (buf[bodyStart] ?? 0) <= 0xbf) bodyStart--;
+        const before = buf.subarray(0, bodyStart).toString("utf8");
+        const maskedBefore = mask(before);
+        let bodyEnd = Math.min(buf.length, bodyStart + max);
+        for (let tries = 0; ; tries++) {
+          while (bodyEnd < buf.length && (buf[bodyEnd] ?? 0) >= 0x80 && (buf[bodyEnd] ?? 0) <= 0xbf) bodyEnd++;
+          const page = buf.subarray(bodyStart, bodyEnd).toString("utf8");
+          const after = buf.subarray(bodyEnd).toString("utf8");
+          // Mask the whole window first: a credential split at either page edge is replaced before anything is cut for the reply.
+          const masked = mask(before + page + after), pageMask = mask(before + page);
+          let at = 0;
+          while (at < masked.length && at < maskedBefore.length && masked[at] === maskedBefore[at]) at++;
+          if (at < maskedBefore.length) {
+            const end = masked.indexOf(MASK, at);
+            at = end < 0 ? at : end + MASK.length;
+          }
+          // A page ended inside a secret: the full window masks its head too, so leave room for the marker the page-only mask misses.
+          const edge = pageMask.length <= masked.length && pageMask.slice(at) !== masked.slice(at, pageMask.length);
+          let need = pageMask.length - at;
+          if (edge) {
+            let atPage = at;
+            while (atPage < pageMask.length && atPage < masked.length && pageMask[atPage] === masked[atPage]) atPage++;
+            need = atPage - at + MASK.length;
+          }
+          need = Math.max(0, need);
+          const text = masked.slice(at, at + Math.min(max, need));
+          // A mask can be longer than the value it hides; if it pushed the page past the cap, read less and move the cursor only
+          // over what the reply shows, so no raw text between pages is skipped.
+          if (need <= max || tries === 20 || bodyEnd - bodyStart <= 1) return { name, size: got.size, text, from: start + bodyEnd, more: start + bodyEnd < got.size };
+          const room = bodyEnd - bodyStart;
+          bodyEnd -= tries < 8 ? Math.max(1, Math.min(need - text.length, Math.floor(room / 2))) : Math.floor(room / 2);
+        }
+      };
+      const pick = async (which: RunLogFile) => (which === "harness" ? (withheld ? undefined : readPage("harness.log")) : ((await readPage("events.jsonl")) ?? readPage("progress.jsonl")));
+      const files: RunLogView["files"] = {};
+      if (file) {
+        const page = await pick(file);
+        if (page) files[file] = page;
+      } else {
+        const events = await pick("events");
+        if (events) files.events = events;
+        const harness = await pick("harness");
+        if (harness) files.harness = harness;
+      }
+      // A finished run's folder is purged an hour after it is removed: say so rather than reporting a log it never wrote.
+      if (!Object.keys(files).length && found.purged) return refuse("logs_expired", `run ${run}'s session folder was removed after it finished, so its logs are no longer kept`);
+      return { run, task: found.number, ...(withheld ? { withheld } : {}), files };
+    },
     // Legacy's `cloneNamed`: the repos named, filtered by scope (legacy: the dispatcher's clone grant), then the first five.
     async named(a) {
       const scope = d.named;

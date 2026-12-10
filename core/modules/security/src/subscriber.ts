@@ -29,7 +29,9 @@ const sourceMarker = (d: Record<string, unknown>, s: { name: string; version: st
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
 
-export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[]; once: true };
+// Its filing key is the finding group: filed once ever (a closed task included), whatever the group's later findings.
+export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[]; key: string; dedupe_closed: true };
+const groupKey = (markers: string[]): string | undefined => markers.find((m) => m.startsWith("finding-group:"));
 
 function taskFor(d: Record<string, unknown>, src: { name: string; version: string }): { title: string; body: string } {
   const where = `${text(d.package)} ${text(d.version)} in ${text(d.target)}`;
@@ -51,7 +53,12 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
 
 function asEffect(x: Record<string, unknown>): Effect[] {
   return x.kind === "create_task" && typeof x.position === "string" && typeof x.agent === "string" && typeof x.title === "string" && typeof x.body === "string" && Array.isArray(x.markers)
-    ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string"), once: true }]
+    ? (() => {
+        // A stored effect from before filing keys named its group among its markers.
+        const markers = x.markers.filter((m): m is string => typeof m === "string");
+        const key = typeof x.key === "string" ? x.key : groupKey(markers);
+        return key ? [{ position: String(x.position), kind: "create_task" as const, agent: String(x.agent), title: String(x.title), body: String(x.body), markers, key, dedupe_closed: true as const }] : [];
+      })()
     : [];
 }
 
@@ -80,7 +87,7 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         }
         const src = sourceOf(d);
         // A claim under the old per-vulnerability key cannot say whether the old code filed a task: it recorded one
-        // before the day cap too. The kernel's `once` decides, returning an existing task or filing this one.
+        // before the day cap too. The kernel's filing key decides, returning an existing task or filing this one.
         const legacy = createHash("sha256").update(`${text(d.package)}|${text(d.version)}|${text(d.vuln_id)}`).digest("hex").slice(0, 16);
         const legacyClaim = !!(await query("select 1 from task_groups where grp = $1", [legacy])).rowCount;
         const group = groupOf(d, src);
@@ -97,7 +104,7 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
           }
         }
         const t = taskFor(d, src);
-        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], once: true }];
+        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], key: `finding-group:${group}`, dedupe_closed: true }];
       });
       out.push(...mine);
     }
