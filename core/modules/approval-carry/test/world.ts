@@ -68,7 +68,7 @@ export type ApprovalCarryWorld = HostWorld & {
   /** Delivers a feed event to the subscriber and returns the effects it owes. */
   github(kind: string, data: Record<string, unknown>, extra?: { author?: string; position?: string }): Promise<Effect[]>;
   /** Delivers a kernel or module event. */
-  deliver(handler: "on_core" | "on_own", kind: string, body: Record<string, unknown>, position?: string): Promise<Effect[]>;
+  deliver(handler: "on_core" | "on_own" | "on_due", kind: string, body: Record<string, unknown>, position?: string): Promise<Effect[]>;
   /** The call effects the subscriber returned so far (the module's writes). */
   posts(): Effect[];
   /** The judge checks started so far, as the check's own spec. */
@@ -78,7 +78,7 @@ export type ApprovalCarryWorld = HostWorld & {
   /** Puts the world back to how it booted (no PR facts, ratings, effects or saved settings): one world serves a file of journeys. */
   reset(): Promise<void>;
   /** Ends the newest judge check still running with a result, as the kernel's reconciler does, and delivers `check.finished`. */
-  finishJudge(result: Record<string, unknown>, o?: { verdict?: "pass" | "fail"; forged?: boolean; unbound?: boolean }): Promise<Effect[]>;
+  finishJudge(result: Record<string, unknown>, o?: { verdict?: "pass" | "fail"; forged?: boolean; unbound?: boolean; missed?: boolean }): Promise<Effect[]>;
 };
 
 export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
@@ -104,10 +104,10 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   // events (a settings.changed, the module's own reevaluate request) raced it and, on a loaded runner, acted first, so the test's
   // delivery found nothing left to do: the module's subscriptions are parked (a resync keeps a row's state).
   // The kernel re-syncs the module's rows in the background (the start-up retry of the stand-in github's undeclared source), a
-  // transaction that locks them one by one in `subscribes:` order. One statement over all three took the locks in heap order and
+  // transaction that locks them one by one in `subscribes:` order. One statement over all of them took the locks in heap order and
   // deadlocked with it ("deadlock detected" on core.subscriptions, on main's CI): the park takes them in the same order.
   const handlers = Object.values(h.host.registry.modules.get("approval-carry")?.manifest.subscribes ?? {}).map((s) => s.handler);
-  if (handlers.length !== 3) throw new Error(`approval-carry has ${handlers.length} subscriptions, not its three`);
+  if (handlers.length !== 4) throw new Error(`approval-carry has ${handlers.length} subscriptions, not its four`);
   await h.core.store.tx(async (tx) => {
     for (const handler of handlers) {
       const parked = await tx.query("update core.subscriptions set state = 'behind' where owner_kind = 'module' and module = 'approval-carry' and handler = $1", [handler]);
@@ -170,6 +170,8 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
         verdict: o.verdict ?? "pass", ran: true, summary: o.verdict === "fail" ? "the judge failed" : "the judge answered", at: new Date().toISOString(), result: resultHash(body),
       });
       await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: body, log: "" }), JSON.stringify(receipt)]);
+      // `missed`: the check ended but its `check.finished` never reached the module.
+      if (o.missed) return [];
       return invoke("subscriber:approval-carry.on_core", [{ position: String(pos++), source: "core", kind: "check.finished", actor: { kind: "system" }, body: { sandbox: r.check_id, verdict: receipt.verdict } }]);
     },
   } satisfies Omit<ApprovalCarryWorld, keyof HostWorld>);

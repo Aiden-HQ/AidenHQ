@@ -475,19 +475,40 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
 }, 60_000);
 
-test("an agent acts only on the apps it owns, an app only on itself", async () => {
+test("an agent reads every app, acts only on the apps it owns, and an app only on itself", async () => {
   const a = await runWorld();
   const dashBot = { module: "dash", agent: "dash-bot" };
   // No health path: proven by staying up through its grace (shortened here).
   expect(await a.write("app_deploy", { name: "pad", grace_sec: 1 })).toMatchObject({ ok: true, app: "pad" });
+  // A failed build's incident carries its output, which may be the app's own configuration: only a caller that may act on the app reads it.
+  const buildLog = "npm ci failed: DASH_SALT=private-value";
+  await mod(a, "insert into <m>.incidents (app, kind, detail) values ('pad', 'build_failed', $1)", [buildLog]);
   const starts = a.fake.starts.length;
-  // dash-bot holds app_restart and app_status, but pad is pad-bot's.
+  // dash-bot holds every read and operational grant here, but pad is pad-bot's: reads work, operations are refused.
   expect(await a.write("app_restart", { name: "pad" }, dashBot)).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
-  await expect(a.read("app_status", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
+  expect(await a.read("app_status", { name: "pad" }, dashBot)).toMatchObject({ name: "pad", status: { gen: 1 }, deploys: [{ gen: 1, kind: "deploy" }] });
   expect(await a.read("app_status", { name: "dash" }, dashBot)).toMatchObject({ name: "dash" });
-  // Each caller lists the apps it may act on.
-  // The rest are counted with the reason, never dropped silently.
-  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }, { not_listed: 1, why: expect.stringContaining("can't read") }]);
+  expect(await a.write("app_deploy", { name: "pad", image: digest(1) }, dashBot)).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
+  await expect(a.read("app_logs", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
+  // A granted reader lists every app, with owner and operational details only on the app it may act on.
+  const listed = await a.read("app_list", {}, dashBot);
+  if (!Array.isArray(listed)) throw new Error("no list");
+  expect(listed.map((r: { name?: string }) => r.name)).toEqual(["dash", "pad"]);
+  expect(listed.some((r: { not_listed?: number }) => r.not_listed !== undefined)).toBe(false);
+  expect(listed.find((r: { name?: string }) => r.name === "dash")).toMatchObject({ owner: "dash-bot", calls: { apps: ["app_list"] } });
+  const pad = listed.find((r: { name?: string }) => r.name === "pad");
+  expect(pad).toMatchObject({ module: "dash", description: expect.any(String), status: { gen: 1 }, last: { gen: 1, kind: "deploy" } });
+  expect(pad).not.toHaveProperty("owner");
+  expect(pad).not.toHaveProperty("calls");
+  expect(pad).not.toHaveProperty("actions");
+  const padIncident = pad?.incident;
+  expect(padIncident).toMatchObject({ kind: "build_failed", at: expect.any(String) });
+  expect(padIncident?.detail).toContain("build failed");
+  expect(padIncident?.detail).not.toContain("DASH_SALT");
+  // A caller that may act on pad (here the apps platform's own agent) still reads the incident's raw detail.
+  const all = await a.read("app_list", {});
+  if (!Array.isArray(all)) throw new Error("no list");
+  expect(all.find((r: { name?: string }) => r.name === "pad")).toMatchObject({ incident: { kind: "build_failed", detail: buildLog } });
   // A write filed for an app (an app's own call) acts on that app alone.
   const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
   expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });
@@ -496,7 +517,7 @@ test("an agent acts only on the apps it owns, an app only on itself", async () =
 
 test("an install with no deploy port answers a deploy without starting anything", async () => {
   const a = await runWorld({ launcher: false });
-  expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.status") });
+  expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.actionable") });
   expect(a.fake.starts).toEqual([]);
 }, 60_000);
 
@@ -517,8 +538,9 @@ test("the owner's own page lists, reads and deploys every app, never as an agent
   expect(await a.host.readOwner({ connection: "apps", tool: "app_status", args: { name: "pad" } })).toMatchObject({ kind: "ok", result: { name: "pad", status: null } });
   expect(await a.host.readOwner({ connection: "apps", tool: "app_logs", args: { name: "dash" } })).toMatchObject({ kind: "ok", result: { log: "dash log" } });
   expect(await press("app_restart", { name: "dash" }, "press-2")).toMatchObject({ kind: "ok", result: { ok: true, gen: 2 } });
-  // An agent still acts only on what it owns: the owner's reach is not an agent's.
-  await expect(a.read("app_status", { name: "pad" }, { module: "dash", agent: "dash-bot" })).rejects.toThrow("only app pad's owner (pad-bot)");
+  // An agent reads every app, but still acts only on what it owns: the owner's reach is not an agent's.
+  expect(await a.read("app_status", { name: "pad" }, { module: "dash", agent: "dash-bot" })).toMatchObject({ name: "pad", status: null });
+  expect(await a.write("app_restart", { name: "pad" }, { module: "dash", agent: "dash-bot" })).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
 }, 60_000);
 
 // The periodic health tick (apps-platform `health`): an outage of a running app opens one incident, a healthy look closes it, and a

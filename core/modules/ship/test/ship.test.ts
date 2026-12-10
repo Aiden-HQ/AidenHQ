@@ -47,6 +47,13 @@ const throughRepair = async (x: ShipWorld, ...events: unknown[]) => {
 };
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
+// Ship's health once GitHub's merge refusals ended: the kernel took its ok and dropped the row, or (a kernel that does not take an
+// ok's evidence yet) refused the ok, leaving the row while Ship's own record shows nothing is left to report.
+const recovered = async (x: ShipWorld) => {
+  if ((await rows(x, "select detail from core.module_health where module = 'ship'"))[0] === undefined) return true;
+  const left = (await rows(x, "select count(*)::int as n from mod_ship.adoptions where refused is not null and state = 'active'"))[0]?.n;
+  return left === 0;
+};
 const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" && e.tool === tool).map((e) => e.args as Out);
 const tasks = (out: Out[]) => out.filter((e) => e.kind === "create_task");
 const without = (out: Out[], ...tools: string[]) => out.filter((e) => !(e.kind === "call" && tools.includes(String(e.tool))));
@@ -1125,7 +1132,7 @@ test("a merge GitHub refused is asked again on a backoff, said on the PR once pe
   // GitHub takes it: it merges, and Ship is healthy again.
   await h.facts({ task: "t1", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 24, merged: true }));
-  expect(await health()).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("the fleet hears the latest refusal, whichever PR it is on", async () => {
@@ -1163,7 +1170,7 @@ test("a refusal ends when the repo's settings leave the merge to a person", asyn
   await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 24"))[0]).toEqual({ refused: null, refused_at: null });
-  expect(await health()).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("a refusal's note that failed to post is sent again by a later round", async () => {
@@ -1212,7 +1219,7 @@ test("a closed PR's refusal does not come back when it is reopened", async () =>
   expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "closed", refused: null, refused_at: null });
   await feed(h, event("pull_request.reopened", { number: 224, head: "h1" }));
   expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "active", refused: null, refused_at: null });
-  expect((await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {

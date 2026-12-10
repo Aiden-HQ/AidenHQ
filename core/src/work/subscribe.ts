@@ -310,10 +310,24 @@ async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string, 
   return { position: parked > floor ? parked : floor, id: z.string().nullable().parse(row.sub_id ?? null) };
 }
 
-// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4).
+// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4). A module
+// subscription that declared `on_behind: resync` (it converges from level events) moves past the gap itself, in the same
+// transaction, the window_expired disposition kept as the record.
 async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint) {
   await tx.query("update core.subscriptions set state = 'behind' where workspace_id = $1 and id = $2", [ws, sub]);
   await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "retention removed events this subscription had not read", position: from, detail: { from: from.toString(), to: through.toString() } });
+  const own = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and owner_kind = 'module' and on_behind = 'resync'", [ws, sub]);
+  if (own.rowCount) await toFloor(tx, ws, sub, from, "the subscription resynced itself past the removed events (on_behind: resync)");
+}
+
+/** A behind subscription moved to the retention watermark and active again; its window_expired disposition resolved. */
+async function toFloor(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, why: string): Promise<bigint> {
+  const head = await tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [ws]);
+  const through = z.coerce.bigint().parse(head.rows[0]?.p);
+  await tx.query("update core.subscriptions set position = greatest(position, $3), state = 'active', tries = 0 where workspace_id = $1 and id = $2", [ws, sub, through.toString()]);
+  await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null", [ws, `subscription:${sub}`]);
+  await subscriptionDisposition(tx, ws, sub, { outcome: "resynced", why, detail: { from: from.toString(), to: through.toString() } });
+  return through;
 }
 
 // A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
@@ -1056,14 +1070,7 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
   const { rows } = await w.tx.query(`select s.id, s.owner_kind, s.agent_id, s.task_id, s.routine, s.schedule_id, s.position, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at from core.subscriptions s where s.workspace_id = $1 and s.id = $2 and s.state = 'behind' for update of s`, [w.ws, sub]);
   if (!rows[0]) return refuse("not_behind", "the subscription is not behind");
   const s = SubRow.parse(rows[0]);
-  const head = await w.tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [w.ws]);
-  const through = z.coerce.bigint().parse(head.rows[0]?.p);
-  await w.tx.query("update core.subscriptions set position = greatest(position, $3), state = 'active', tries = 0 where workspace_id = $1 and id = $2", [w.ws, sub, through.toString()]);
-  await w.tx.query(
-    "update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null",
-    [w.ws, `subscription:${sub}`],
-  );
-  await subscriptionDisposition(w.tx, w.ws, sub, { outcome: "resynced", why: "the owner resynced the subscription past the removed events", detail: { from: s.position.toString(), to: through.toString() } });
+  const through = await toFloor(w.tx, w.ws, sub, s.position, "the owner resynced the subscription past the removed events");
   // A routine that may not run gets no notice (it starts with news when it resumes); one that batches gets it at its slot.
   const task = s.owner_kind === "agent" && s.agent_id && !s.held ? (s.routine ? await routineTask(w, { ...s, agent_id: s.agent_id }) : (s.task_id ?? undefined)) : undefined;
   if (s.agent_id && task) {
@@ -1076,18 +1083,21 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
 // A module's `subscribes:` entries become its subscription rows at enable, starting at the head so a new subscriber
 // starts with news (an entry with `history` starts at the oldest retained event, for state a module learns only from events,
 // such as the live deploy); handlers it no longer declares are removed.
-export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector; history?: boolean }[]): Promise<void> {
+export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector; history?: boolean; onBehind?: "resync" }[]): Promise<void> {
   const names = entries.map((e) => e.handler);
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
   for (const e of entries) {
     // A subscription made again after a refusal is the refused one: its id, and where it stood.
     const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module, e.history === true);
     await tx.query(
-      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position)
-       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
-       on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter`,
-      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null],
+      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position, on_behind)
+       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0), $7)
+       on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter, on_behind = excluded.on_behind`,
+      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null, e.onBehind ?? "stop"],
     );
+    // One already stopped behind a gap that now declares `on_behind: resync` moves past it here (polling reads only active rows).
+    const stuck = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and handler = $3 and state = 'behind' and on_behind = 'resync' for update", [ws, module, e.handler]);
+    for (const r of stuck.rows) await toFloor(tx, ws, z.string().parse(r.id), z.coerce.bigint().parse(r.position), "the subscription resynced itself past the removed events (on_behind: resync)");
   }
 }
 

@@ -82,7 +82,7 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
   if (owner && isMap(input)) input = { ...input, builder: "claude" };
   const u = parse(BuildUpdate, input, "app_build_update");
   const teammate = u.kind === "teammate";
-  const apps = z.array(z.object({ name: z.string(), owner: z.string() }).loose()).parse(await ctx.host("apps.list", {}));
+  const apps = z.array(z.object({ name: z.string(), owner: z.string().optional() }).loose()).parse(await ctx.host("apps.list", {}));
   const owned = !teammate && apps.some((a) => a.name === u.name && a.owner === me.key);
   const allowed = owner || (teammate ? TEAMMATE_WRITERS.includes(me.key) : APP_WRITERS.includes(me.key));
   if (!owned && !allowed) throw new Refused(teammate ? `${me.key} can't change ${u.name}'s build record: the Agent Architect writes a teammate's` : `${me.key} can't change ${u.name}'s build record: the app builder, the UI designer and the app's owner write it`);

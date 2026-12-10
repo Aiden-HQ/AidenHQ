@@ -2,37 +2,15 @@
 # ghcr.io/aiden-hq/aidenhq-postgres; until that workflow change lands, core/release-pins.json names the upstream pgvector image
 # this derives from. PostgreSQL 18.7 and pgvector 1.0.0 stay as upstream ships them, and the existing data volume needs no upgrade.
 # The base is the digest core/release-pins.json images.postgres names, so a built image tracks the server it replaces.
-# DSA-6693-1 (CVE-2026-84243): glibc 2.41-12+deb13u6 in trixie-security is the fix; the base carries +deb13u5, so naming the
-# four packages upgrades them and the floor fails the build below it rather than ship a stale mirror's copy.
-# DSA-6613-1 (CVE-2026-85091, CVE-2026-27171): zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 in trixie is the fix; the base may
-# carry the pre-fix build, so the same install upgrades it and the second floor fails below the fix.
-# DSA-6682-1 (openssl, nine highs) and DSA-6650-1 (krb5, 19 CVEs) are fixed in 3.5.10-1~deb13u1 and 1.21.3-5+deb13u2. The base
-# carries krb5 +deb13u2 and openssl 3.5.9-1~deb13u1, so naming openssl upgrades it from trixie-security; both floors fail a build
-# below the fix rather than ship a stale mirror's copy.
+# The distro's security upgrade runs at build time (no per-package pins or floors): the base's glibc, zlib and openssl follow
+# trixie-security. It may also take a newer PostgreSQL 18 or pgvector build of the same major from the base's own repository.
 # The base's own /usr/local/bin/gosu is prebuilt 1.20 cut with go1.24.6, whose stdlib carries GO-2026-4337/-6604/-6612 (critical),
 # so it is replaced by gosu 1.20 built from source with Go 1.26.11. Both downloads are verified by sha256 per architecture (amd64
 # and arm64). The build stays in the final stage (a golang stage would add that image to image-scan's registry scan); toolchain,
 # sources and downloader are deleted in the same layer. PostgreSQL, entrypoint, locale and uid are unchanged.
 FROM pgvector/pgvector:1.0.0-pg18-trixie@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      libc6 libc-bin libc-l10n locales zlib1g \
-      libssl3t64 openssl openssl-provider-legacy \
-      libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 \
- && for p in libc6 libc-bin libc-l10n locales; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u6 \
-        || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u6" >&2; exit 1; }; \
-    done \
- && { v="$(dpkg-query -W -f='${Version}' zlib1g)" && dpkg --compare-versions "${v:-0}" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
-        || { echo "zlib1g: is ${v:-not installed}, need >= 1:1.3.dfsg+really1.3.1-1+deb13u1" >&2; exit 1; }; } \
- && for p in libssl3t64 openssl openssl-provider-legacy; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 3.5.10-1~deb13u1 \
-        || { echo "openssl: $p is ${v:-not installed}, need >= 3.5.10-1~deb13u1" >&2; exit 1; }; \
-    done \
- && for p in libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.21.3-5+deb13u2 \
-        || { echo "krb5: $p is ${v:-not installed}, need >= 1.21.3-5+deb13u2" >&2; exit 1; }; \
-    done \
- && rm -rf /var/lib/apt/lists/*
+ARG SECURITY_REFRESH=unset
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 RUN set -eux; \
     savedAptMark="$(apt-mark showmanual)"; \
     apt-get update; \
