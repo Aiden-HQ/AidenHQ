@@ -514,7 +514,7 @@ exact email match only).
 
 ## Security module
 
-Security Watch, the Red Teamer and the scanner: [modules/security](../modules/security/README.md#how-it-runs). The host inventory timer is `aidenhq-security-sbom.timer` (`ops/security-sbom.sh`).
+Security Watch, the Red Teamer and the scanner: [core/modules/security](../core/modules/security). The host inventory is part of the scan round, not a timer: the launcher scans `/` read-only into `/aidenhq-images/host.json` (`core/launcher/api.ts`, `stageHost`), `core/image/bin/aidenhq-sbom` adds it to the batch the `scan` check reads (`core/modules/security/recipe/scan.ts`), and `core/modules/security/src/rounds.ts` starts a round about daily. `ops/security-sbom.sh` and its units are legacy: only the old `security-scanner` service installed them, and a core install does not run that service.
 
 ## Vault
 
