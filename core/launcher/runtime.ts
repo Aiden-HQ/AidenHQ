@@ -122,13 +122,13 @@ export interface AppBuilder {
 }
 
 /** CI runners on a hosted runtime: the release's runner image, its start file given to it alone. */
-export interface HostedRunners {
+interface HostedRunners {
   start(id: string, gen: number, spec: RunnerSpec, image: string): Promise<void>;
   busy(name: string): Promise<boolean>;
 }
 
 /** The `build` kind on a hosted runtime: the run's context (`in/`) built by a build service; the result's tag is the pushed image. */
-export interface HostedBuilds {
+interface HostedBuilds {
   start(id: string, gen: number, o: { context: string; tag: string; base?: string; timeoutMs: number }): Promise<void>;
 }
 

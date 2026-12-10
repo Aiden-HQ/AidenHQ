@@ -51,7 +51,7 @@ spec:
         # Each folder's owner set explicitly (no fsGroup): root with only CHOWN and FOWNER.
         - name: folders
           image: {{ .Values.release.image }}
-          command: [sh, -c, "mkdir -p /data/dumps /data/launcher /data/kernel /data/volumes /data/modules && chown 10001:10001 /data/kernel && chmod 0700 /data/dumps"]
+          command: [sh, -c, "mkdir -p /data/dumps /data/launcher /data/kernel /data/volumes /data/modules /data/apps && chown 10001:10001 /data/kernel && chmod 0700 /data/dumps"]
           resources:
             {{- toYaml .Values.host.resources | nindent 12 }}
           securityContext:
@@ -90,6 +90,11 @@ spec:
             - { name: AIDENHQ_MASTER_KEY_FILE, value: /run/aidenhq/master/key }
             - { name: AIDENHQ_SECRETS, value: /run/aidenhq/files }
             - { name: AIDENHQ_KEYS_DIR, value: /run/aidenhq/keys }
+            # App hostnames: one route each, to the gate, on the platform's Gateway.
+            - { name: AIDENHQ_GATEWAY_PARENTS, value: {{ .Values.gateway.parentRefs | toJson | quote }} }
+            {{- with .Values.builds.brokerUrl }}
+            - { name: AIDENHQ_BUILDS_BROKER, value: {{ . | quote }} }
+            {{- end }}
             - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_USER } } }
             - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_PASSWORD } } }
             - { name: POSTGRES_DB, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_DB } } }
@@ -110,6 +115,7 @@ spec:
             - { name: keys, mountPath: /run/aidenhq/keys }
             - { name: master, mountPath: /run/aidenhq/master, readOnly: true }
             - { name: inputs, mountPath: /run/aidenhq/inputs, readOnly: true }
+            - { name: builds-token, mountPath: /var/run/secrets/aidenhq-builds, readOnly: true }
       volumes:
         - { name: data, persistentVolumeClaim: { claimName: data } }
         # The vault files a release's pods mount, projected here in memory and copied into each pod's own Secret: never on the claim.
@@ -119,6 +125,11 @@ spec:
         - { name: keys, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
         - { name: master, secret: { secretName: aidenhq-master-key, defaultMode: 0400 } }
         - { name: inputs, secret: { secretName: {{ .Values.secrets.inputs }}, defaultMode: 0400, items: [{ key: ops_key, path: ops_key }] } }
+        # The build broker admits this ServiceAccount's token for its own audience alone (the kernel's is refused).
+        - name: builds-token
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, audience: aidenhq-builds, expirationSeconds: 3600 }
 ---
 # `host:8300` the private updater API (the kernel's updater client, the provisioner's /release); 8201 the launcher's control
 # listener (the kernel); 8200 the box listener (boxes).

@@ -1,0 +1,215 @@
+// Apps on Kubernetes: a generation is a Deployment and a Service of its own, the gate's three doors in policy mode across a
+// generation change (visitors reach the new generation's Service, the app door and the canary's door answer by NetworkPolicy, not
+// address), one stable route per hostname, hostnames refused outside the instance or over 63 characters a label, and a pause or a
+// node move starting again exactly the apps that ran.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import http, { request, type IncomingHttpHeaders, type Server } from "node:http";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import net, { type AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { generateKeyPairSync } from "node:crypto";
+import { hostProblem, kubeApps, kubeRuntime, syncRoutes } from "../../src/kube/index.ts";
+import { launchInputs } from "../../launcher/kinds.ts";
+import type { AppSpec } from "../../launcher/protocol.ts";
+import { createAppDoor, createGate, parsePool, SESSION_COOKIE, target, type Table } from "../../modules/apps-platform/gate/src/gate.ts";
+import { createTestDoor } from "../../modules/apps-platform/gate/src/test-door.ts";
+import { signer } from "../../modules/apps-platform/gate/src/identity.ts";
+import { kernelClient } from "../../modules/apps-platform/gate/src/kernel.ts";
+import { fakeApi } from "./fake-api.ts";
+import { world } from "./world.ts";
+
+const root = mkdtempSync(join(tmpdir(), "kube-apps-"));
+const placement = { class: "aiden-sandbox", runtimeClass: "gvisor", tolerations: [], node: "node-a" };
+const DOMAIN = "example.aidenhq.example.com";
+const IMAGE = `europe-docker.pkg.dev/p/builds/example/notes@sha256:${"a".repeat(64)}`;
+const spec: AppSpec = { image: IMAGE, port: 8080, health: "/health", limits: { memoryMb: 512, cpus: 1, pids: 256 }, stateful: true, env: { MODE: "x" }, secrets: { AIDENHQ_APP_TOKEN: "app-token" } };
+const inputs = (gen: number) => launchInputs("app-notes", gen, { kind: "app", ...spec }, { state: join(root, "launcher"), runtime: "runsc", network: "aidenhq-core-boxes", boxUrl: "http://host:8200", user: "0:0", now: Date.now() });
+
+// Each generation's Service answers as itself: the test's own connections stand in for cluster DNS.
+const services = new Map<string, number>();
+const apps: Server[] = [];
+let kernel: ReturnType<typeof Bun.serve>;
+let table: Table;
+const SECRET = "gate-secret";
+const original = http.globalAgent;
+const listen = (s: Server) => new Promise<number>((r) => s.listen(0, "127.0.0.1", () => r((s.address() as AddressInfo).port)));
+async function appServer(name: string) {
+  const s = http.createServer((_req, res) => res.writeHead(200, { "content-type": "text/plain" }).end(`from ${name}`));
+  apps.push(s);
+  services.set(name, await listen(s));
+}
+
+beforeAll(() => {
+  // An Agent whose connections the test routes by Service name (cluster DNS here); as: the global agent's own type
+  http.globalAgent = new (class extends http.Agent {
+    override createConnection(o: http.ClientRequestArgs, cb?: (err: Error | null, stream: Duplex) => void) {
+      const port = services.get(o.host ?? "");
+      const sock = net.createConnection({ host: "127.0.0.1", port: port ?? Number(o.port) }, () => cb?.(null, sock));
+      return sock;
+    }
+  })() as never;
+  kernel = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const u = new URL(req.url);
+      if (req.headers.get("x-aidenhq-gate") !== SECRET) return new Response("not found", { status: 404 });
+      if (u.pathname === "/v1/gate/routes") return Response.json(table);
+      if (u.pathname === "/v1/gate/who") return Response.json({ email: "o@x.test", name: "Owner", role: "admin", app: "notes" });
+      if (u.pathname.startsWith("/apps/v1/")) return Response.json({ called: u.pathname, auth: req.headers.get("authorization") });
+      return new Response("not found", { status: 404 });
+    },
+  });
+});
+afterAll(async () => {
+  http.globalAgent = original;
+  for (const s of apps) s.close();
+  await kernel.stop(true);
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Res = { status: number; headers: IncomingHttpHeaders; body: string };
+const hit = (port: number, o: { host: string; path?: string; method?: string; headers?: Record<string, string> }) =>
+  new Promise<Res>((resolve, reject) => {
+    const r = request({ host: "127.0.0.1", port, method: o.method ?? "GET", path: o.path ?? "/", headers: { host: o.host, ...o.headers }, agent: original }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    r.on("error", reject);
+    r.end();
+  });
+
+describe("apps on Kubernetes", () => {
+  test("all three gate doors across an app generation change; one stable route per hostname", async () => {
+    const k = fakeApi();
+    k.deploymentPods = true;
+    const rt = kubeRuntime(k, { placement, registry: "europe-docker.pkg.dev/p/aidenhq", dataRoot: root, probe: async () => true });
+    const a = rt.apps!;
+    await a.start("app-notes", 1, spec, inputs(1));
+    await appServer("app--app-notes-g1");
+
+    // The generation's own objects: its pod on the host's node under gVisor, its secrets a Secret (never the claim), its /data a
+    // folder of the app's own on the claim, the image as the build service pushed it.
+    const d = k.must("deployments", "app--app-notes-g1");
+    const pod = d.spec.template.spec;
+    expect(d.spec.template.metadata.labels).toMatchObject({ "aidenhq.ai/role": "app", "aidenhq.ai/app": "app-notes", "aidenhq.ai/part": "app", "aidenhq.ai/owner": "host" });
+    expect(pod.runtimeClassName).toBe("gvisor");
+    expect(pod.automountServiceAccountToken).toBe(false);
+    expect(pod.containers[0].image).toBe(IMAGE);
+    expect(pod.containers[0].volumeMounts).toEqual([{ name: "data", mountPath: "/data", subPath: "apps/app-notes/aidenhq-app-notes-data", readOnly: false }, { name: "secrets", mountPath: "/run/secrets", readOnly: true }]);
+    expect(pod.volumes).toContainEqual({ name: "secrets", secret: { secretName: "app--app-notes-g1-secrets", defaultMode: 0o444 } });
+    expect(k.must("secrets", "app--app-notes-g1-secrets").stringData).toEqual({ AIDENHQ_APP_TOKEN: "app-token" });
+    expect(existsSync(join(root, "apps/app-notes/aidenhq-app-notes-data"))).toBe(true);
+    expect(k.must("services", "app--app-notes-g1").spec.selector).toEqual({ "aidenhq.ai/name": "app--app-notes-g1" });
+
+    const [box] = await rt.list("app-notes");
+    expect(box).toMatchObject({ kind: "app", gen: 1, state: "running", service: null });
+    const s1 = await a.status(box!);
+    expect(s1).toMatchObject({ gen: 1, state: "running", healthy: true, address: "app--app-notes-g1:8080" });
+
+    // The gate in policy mode: the kernel's table names the generation's Service.
+    const pool = parsePool("policy");
+    const key = signer(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+    let clock = 0;
+    const kc = () => kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => (clock += 600_000) });
+    const host = `notes.${DOMAIN}`;
+    table = { login: "password", signin: `https://${DOMAIN}`, hosts: { [host]: { app: "notes", origin: `https://${host}` } }, apps: { notes: { address: s1.address } } };
+    const visitor = createGate({ kernel: kc(), signer: () => key, pool, secret: () => SECRET, log: () => undefined });
+    const appDoor = createAppDoor({ kernel: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, pool });
+    const testDoor = createTestDoor({ kernel: kc(), signer: () => key, pool, log: () => undefined });
+    const [vp, ap, tp] = await Promise.all([listen(visitor), listen(appDoor), listen(testDoor)]);
+    const cookie = { cookie: `${SESSION_COOKIE}=${"s".repeat(43)}` };
+    try {
+      expect(await hit(vp, { host, path: "/", headers: cookie })).toMatchObject({ status: 200, body: "from app--app-notes-g1" });
+      // The app door (:3131) and the canary's door (:3132) admit their callers by NetworkPolicy: any peer that reaches them is served.
+      expect(await hit(ap, { host: "gate:3131", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).toMatchObject({ status: 200 });
+      expect((await hit(tp, { host: "notes.canary.localhost:3132" })).status).toBe(401);
+
+      const routes = await syncRoutes(k, { appDomain: DOMAIN, parents: [{ name: "aidenhq", namespace: "gateway-system" }], hosts: [host] });
+      expect(routes.routed).toEqual([host]);
+      const route = k.must("httproutes", "app-host-notes");
+      expect(route.spec).toEqual({ parentRefs: [{ name: "aidenhq", namespace: "gateway-system" }], hostnames: [host], rules: [{ backendRefs: [{ name: "gate", port: 3130 }] }] });
+
+      // Generation 2: generation 1 stops and is kept (zero replicas) for a restore; the new one answers at its own Service.
+      await a.start("app-notes", 2, spec, inputs(2));
+      await appServer("app--app-notes-g2");
+      expect(k.must("deployments", "app--app-notes-g1").spec.replicas).toBe(0);
+      expect(k.must("deployments", "app--app-notes-g1").metadata.annotations["aidenhq.ai/want"]).toBe("down");
+      expect(k.objects.has("pods/app--app-notes-g1-0")).toBe(false);
+      const b2 = (await rt.list("app-notes")).sort((x, y) => y.gen - x.gen)[0]!;
+      const s2 = await a.status(b2);
+      expect(s2.address).toBe("app--app-notes-g2:8080");
+      table = { ...table, apps: { notes: { address: s2.address } } };
+      expect(await hit(vp, { host, path: "/", headers: cookie })).toMatchObject({ status: 200, body: "from app--app-notes-g2" });
+      expect(await hit(ap, { host: "gate:3131", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).toMatchObject({ status: 200 });
+      expect((await hit(tp, { host: "notes.canary.localhost:3132" })).status).toBe(401);
+      // The gate never reaches a name outside the apps' own (the kernel, Postgres, the host).
+      for (const at of ["kernel:3000", "postgres:5432", "host:8300", "10.232.0.9:8080"]) expect(target(at, pool)).toBeUndefined();
+      table = { ...table, apps: { notes: { address: "kernel:3000" } } };
+      expect((await hit(vp, { host, path: "/", headers: cookie })).status).toBe(503);
+
+      // The route did not move: nothing was written to it.
+      const before = k.writes.filter((w) => w.includes("httproutes")).length;
+      await syncRoutes(k, { appDomain: DOMAIN, parents: [{ name: "aidenhq", namespace: "gateway-system" }], hosts: [host] });
+      expect(k.writes.filter((w) => w.includes("httproutes")).length).toBe(before);
+      expect(k.must("httproutes", "app-host-notes").metadata.resourceVersion).toBe(route.metadata.resourceVersion);
+
+      // A restore brings generation 1 back and removes 2.
+      await a.restore("app-notes", 1, 2);
+      expect(k.objects.has("deployments/app--app-notes-g2")).toBe(false);
+      expect(k.must("deployments", "app--app-notes-g1").spec.replicas).toBe(1);
+      // The app's host gone from the gate: its route goes.
+      await syncRoutes(k, { appDomain: DOMAIN, parents: [], hosts: [] });
+      expect(k.objects.has("httproutes/app-host-notes")).toBe(false);
+    } finally {
+      for (const s of [visitor, appDoor, testDoor]) s.close();
+    }
+  });
+
+  test("a hostname with a label over 63 characters, or outside the instance, is refused with its reason; previews stay off", async () => {
+    const k = fakeApi();
+    const long = `${"x".repeat(64)}.${DOMAIN}`;
+    const alerts: string[] = [];
+    const r = await syncRoutes(k, { appDomain: DOMAIN, parents: [], hosts: [long, "notes.other.example.com", `deep.notes.${DOMAIN}`, `*.notes.${DOMAIN}`, `ok.${DOMAIN}`], alert: async (_id, text) => void alerts.push(text) });
+    expect(r.routed).toEqual([`ok.${DOMAIN}`]);
+    expect(r.refused.map((x) => x.host).sort()).toEqual([`*.notes.${DOMAIN}`, `deep.notes.${DOMAIN}`, long, "notes.other.example.com"].sort());
+    expect(hostProblem(long, DOMAIN)).toContain("over the 63");
+    expect(hostProblem("notes.other.example.com", DOMAIN)).toContain("outside this instance");
+    expect(alerts).toHaveLength(4);
+    expect([...k.objects.keys()].filter((x) => x.startsWith("httproutes/"))).toEqual(["httproutes/app-host-ok"]);
+  });
+
+  test("a multi-service app is refused by name; a held instance starts no app", async () => {
+    const k = fakeApi();
+    let held = false;
+    const a = kubeApps(k, { placement, registry: "", dataRoot: root, held: async () => held });
+    await expect(a.start("app-notes", 1, { ...spec, service: "web", services: [{ name: "db", image: IMAGE, env: {} }] } as AppSpec, inputs(1))).rejects.toThrow("multi-service");
+    held = true;
+    await expect(a.start("app-notes", 1, spec, inputs(1))).rejects.toThrow("held");
+    expect(k.writes).toEqual([]);
+  });
+
+  test("a pause stops every app; the start after it (or a node move) brings back only the generations that ran, on the new node", async () => {
+    const w = world();
+    try {
+      const a = kubeApps(w.k, { placement, registry: "", dataRoot: root, waitMs: 1000, pollMs: 5 });
+      await a.start("app-notes", 1, spec, inputs(1));
+      await a.start("app-notes", 2, spec, inputs(2));
+      await w.host.quiesce({ all: true });
+      expect(w.k.must("deployments", "app--app-notes-g2").spec.replicas).toBe(0);
+      const moved = w.restart({ node: "node-b" });
+      expect(await moved.host.resumeApps()).toEqual([]);
+      const g2 = w.k.must("deployments", "app--app-notes-g2");
+      expect(g2.spec.replicas).toBe(1);
+      expect(g2.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values).toEqual(["node-b"]);
+      // The kept generation stays stopped.
+      expect(w.k.must("deployments", "app--app-notes-g1").spec.replicas).toBe(0);
+      moved.stop();
+    } finally {
+      w.stop();
+    }
+  });
+});

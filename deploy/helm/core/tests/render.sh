@@ -26,6 +26,15 @@ grep -A3 'backendRefs' "$out" | grep -q 'name: kernel, port: 3000' || fail "the 
 for p in 3130 3131 3132 9464 8300; do grep -q "port: $p" "$out" || fail "no policy names port $p"; done
 grep -B3 'port: 9464' "$out" | grep -q 'kubernetes.io/metadata.name: monitoring' || fail "9464 is open beyond monitoring"
 grep -B3 'port: 8300 }]' "$out" | grep -q 'kubernetes.io/metadata.name: aiden-system' || fail "the host's /release is not open to aiden-system"
+# The gate's 3132 from a canary's browser alone; that browser reaches nothing but it.
+grep -B2 'port: 3132 }]' "$out" | grep -q 'aidenhq.ai/role: canary' || fail "3132 is open beyond the canary's browser"
+awk '/name: aidenhq-canary$/,/^---/' "$out" | grep -q 'ipBlock' && fail "the canary's browser reaches the internet"
+# Apps: reached by the gate, the host and rendering jobs; they reach the gate's app door and Postgres.
+awk '/name: aidenhq-apps$/,/^---/' "$out" | grep -q 'aidenhq.ai/app-net' || fail "no policy admits a rendering job to an app"
+awk '/name: aidenhq-postgres$/,/^---/' "$out" | grep -q 'aidenhq.ai/role: app' || fail "apps do not reach Postgres"
+# The host shows the build broker its own token, for the broker's audience alone, and routes apps on the platform's Gateway.
+grep -q 'audience: aidenhq-builds' "$out" || fail "the host has no build token"
+grep -q 'name: AIDENHQ_GATEWAY_PARENTS' "$out" || fail "the host does not know the Gateway for app routes"
 # paused: true sets the operator hold at the host's start.
 grep -A1 'name: AIDENHQ_PAUSED' "$out" | grep -q '"true"' || grep -q 'AIDENHQ_PAUSED, value: "true"' "$out" || fail "paused does not reach the host"
 # The quota's limits have defaults for every container that names none.

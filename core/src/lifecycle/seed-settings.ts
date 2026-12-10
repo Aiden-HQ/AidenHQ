@@ -1,7 +1,7 @@
 // `aidenhq settings seed`: a hosted install's first settings, given by its platform (the chart's values), saved once with the
 // install's authority. Each is saved on its own against revision 0, so a setting anyone has saved since (the owner's later edit)
 // is kept, never overwritten. The official modules' declarations come from the image's own manifests (a module's setting such as
-// `primer_callback` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
+// `primer_platform_domain` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
 import { loadConfig } from "../config/index.ts";
 import { bundledManifests, modulesDir } from "../cutover/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";

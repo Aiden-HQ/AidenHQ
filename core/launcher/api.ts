@@ -607,7 +607,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     const cacheHeld = spec.kind === "session" && !spec.ownCache ? await holdCacheLaunch() : undefined;
     const made: string[] = [];
     try {
-      const base = { ...ctx(), ...(envFile ? { envFile } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) };
+      const base = { ...ctx(), ...(envFile ? { envFile } : {}), ...(spec.kind === "build" && spec.base && !rt.builds ? { baseDigest: baseDigest(id) } : {}) };
       const run = async (i: LaunchInputs) => {
         made.push(i.name);
         await rt.start(i).catch((e: unknown) => {

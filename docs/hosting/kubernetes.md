@@ -13,14 +13,19 @@ One install per person: one namespace (`aidenhq-<handle>`), one release, one `da
 | Role, ServiceAccount `host` | chart | the only Kubernetes token in the namespace; this namespace only |
 | NetworkPolicies, board HTTPRoute, quota | chart | `networkPolicies.enabled: false` when the platform brings its own; `networkPolicies.moduleNetworks` lists the modules whose services reach each other (`aidenhq.ai/net`) |
 | Postgres, kernel, gate, module services | host | rendered from the same plan compose writes (`core/src/updater/plan.ts`), labelled `aidenhq.ai/owner=host` |
-| box pods (session, check, job, claude) | host's launcher (`core/src/kube/launcher.ts`: the launcher's own control and box servers) | `core/src/kube/runtime.ts`; `build`, `app`, `runner` and the launcher's image scans are not on this host yet; no box starts while the instance is held |
+| box pods (session, check, job, claude, runner) | host's launcher (`core/src/kube/launcher.ts`: the launcher's own control and box servers) | `core/src/kube/runtime.ts`; a runner pod runs the release's `ci-runner` image, its start file in a Secret of its own; the launcher's image scans are not on this host yet; no box starts while the instance is held |
+| apps | host's launcher | `core/src/kube/apps.ts`: each generation one Deployment and one Service `app--<run>-g<gen>` (the gate's table names it); a start stops the serving generation and keeps it at zero replicas for a restore; secrets are the generation's own Secret; `/data` and compose volumes are folders under `apps/<run>/` on `data`, removed with the app. One-service apps only: an app with compose services beside its main one is refused. Image VOLUMEs and compose pulls by tag are not carried |
+| app routes | host | `core/src/kube/routes.ts`: one HTTPRoute per hostname the gate serves (each exposed app's door, shared hosts, My apps, the module door), to `gate:3130`, on `gateway.parentRefs`; a name not exactly one label under `<handle>.<domain>`, or with a label over 63 characters, is refused with an alert; PR previews are off |
+| builds | the platform's build broker (`builds.brokerUrl`) | `core/src/kube/builds.ts`: app images (`/app-builds`) and the `build` kind's repo images (its `FROM base` names the release's computer image) are uploaded and built by the broker with the host's projected token (audience `aidenhq-builds`); `ready` names the pushed `repo@sha256:…`; a lost answer is asked again |
 
 Every tenant pod runs on the ComputeClass in `placement.computeClass` with `placement.runtimeClass` (gVisor), with
 required node affinity to the host's node (the host is the anchor; boxes mount subPaths of the same RWO disk). No pod
 but the host mounts a token; no pod has an `fsGroup` (the host's init container sets each folder's owner).
 
 Labels the platform's policies select on: `app.kubernetes.io/component` (`host`, `kernel`, `gate`, `postgres`,
-`oneshot`, or a module service's name) and `aidenhq.ai/role=job` on every box pod.
+`oneshot`, or a module service's name) and `aidenhq.ai/role` on the host's other pods: `job` (boxes), `app` (apps),
+`canary` (a page canary's browser) and `runner` (CI runners). The gate runs with `GATE_POOL=policy`: the chart's policies are
+how its doors tell callers apart (3131 admits pods labelled `aidenhq.ai/app`, 3132 `aidenhq.ai/role=canary`).
 
 ## Ports
 
@@ -28,7 +33,8 @@ Labels the platform's policies select on: `app.kubernetes.io/component` (`host`,
 | --- | --- | --- |
 | `kernel` | 3000 | the platform Gateway (the board), the host, the gate |
 | `kernel` | 9464 | the monitoring namespace (`/metrics`, bearer `metrics_key`) |
-| `gate` | 3130 / 3131 / 3132 | the Gateway (visitors) / apps / a canary's job |
+| `gate` | 3130 / 3131 / 3132 | the Gateway (visitors) / apps / a canary's browser |
+| an app | its port | the gate, the host (the kernel's requests, health), a job rendering an app; an app reaches the gate's 3131, Postgres and the internet |
 | `host` | 8300 | the kernel (updater API, bearer: the host's updater key), the platform namespace (`GET /release`, `/hold`, `/resume`, `/offboard`, bearer: the instance's `ops_key`) |
 | `host` | 8201, 8200 | the kernel (launcher control), boxes (box listener) |
 
@@ -47,7 +53,7 @@ manifest's exact bytes), `release.sha256` (its hash: the host refuses anything e
 key is a vault name imported once: `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
 names); `settings` (core settings saved once with install authority, e.g. `exposure: gateway`, `login: oidc`, `oidc_*`,
 `owner_email`, and official modules' own such as `slack_events: http` and `primer_platform_domain` (Primer's callback then returns to the board's own https host); an owner's later edit
-is kept); `paused`; `gateway`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container
+is kept); `paused`; `gateway` (its `parentRefs` take the board's and every app's route); `builds.brokerUrl`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container
 the quota's limits when it names none.
 
 ## First boot and upgrades
@@ -86,5 +92,5 @@ the host start on a new node: its start applies the recorded release again with 
 
 `deploy/helm/core/tests/render.sh` (CI job `helm-core`) renders the chart with Polygon's values through `kubeconform
 -strict` and asserts no `fsGroup`, kept claims, the token only in the host, the board route to `kernel:3000`, the
-policies for 3130/3131/3132/9464/8300, `paused` reaching the host, gVisor and the sandbox class. The host and runtime are
+policies for 3130/3131/3132/9464/8300 (the canary browser reaching only 3132, apps their own edges), the build token and app routes' Gateway, `paused` reaching the host, gVisor and the sandbox class. The host and runtime are
 tested against an in-memory Kubernetes API (`core/test/kube/`). A real-cluster run is the milestone, not CI.

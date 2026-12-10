@@ -76,7 +76,7 @@ function roleOf(network: string): Record<string, string> {
 }
 
 /** The data-claim mounts of a launch: its binds as subPaths (a server's resolver file and `skip` left out) and its named volumes. */
-export function dataMounts(i: LaunchInputs, skip: (target: string) => boolean = () => false): Record<string, unknown>[] {
+function dataMounts(i: LaunchInputs, skip: (target: string) => boolean = () => false): Record<string, unknown>[] {
   return [
     // Pod DNS is the kubelet's: a server's resolver file is not mounted.
     ...i.binds.filter((b) => b.target !== "/etc/resolv.conf" && !skip(b.target)).map((b) => ({ name: "data", mountPath: b.target, subPath: subPathOf(b.source), readOnly: b.readOnly })),

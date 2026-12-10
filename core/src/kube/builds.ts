@@ -16,7 +16,7 @@ import { dnsLabel } from "./names.ts";
 import { boxImage } from "./pods.ts";
 
 /** Where the chart projects the host's build token (audience aidenhq-builds); the kubelet rotates it, so it is read per call. */
-export const BUILD_TOKEN_FILE = "/var/run/secrets/aidenhq-builds/token";
+const BUILD_TOKEN_FILE = "/var/run/secrets/aidenhq-builds/token";
 const BROKER_DOWN_MS = 5 * 60_000;
 const BUILD_MS = 35 * 60_000;
 const IMAGE = /^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/;
@@ -44,7 +44,9 @@ export function broker(o: { url: string; token?: () => string; fetch?: typeof fe
   async function api(path: string, init: RequestInit = {}): Promise<unknown> {
     for (const since = Date.now(); ; await Bun.sleep(o.pollMs ?? 5000)) {
       try {
-        const r = await f(`${base}${path}`, { ...init, signal: AbortSignal.timeout(60_000), headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${token()}` } });
+        const headers = new Headers(init.headers);
+        headers.set("authorization", `Bearer ${token()}`);
+        const r = await f(`${base}${path}`, { ...init, signal: AbortSignal.timeout(60_000), headers });
         if (r.ok) return await r.json();
         const msg = `the build broker answered ${r.status}: ${(await r.text()).slice(0, 300)}`;
         if (r.status < 500) throw new BrokerRefused(msg);
