@@ -14,7 +14,13 @@ const BUILD = "agent-build";
 const REJECT = ["invalid", "duplicate"];
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] } | { position: string; kind: "comment_marked"; markers: string[]; body: string };
+export type Effect =
+  | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
+  | { position: string; kind: "comment_marked"; markers: string[]; body: string }
+  | { position: string; kind: "notify"; notice: { kind: "decision"; text: string; dedupe_key: string } };
+
+// What each typed authority means to the owner; the github module's label tool accepts only these.
+const AUTHORITY: Record<string, string> = { money: "it spends money", credential: "it needs a credential only you can create", security_tradeoff: "it is a security trade-off", user_visible: "it changes what users see" };
 
 const Repo = z.object({ repo: z.string(), fixes: z.boolean(), triage: z.string(), features: z.boolean(), fix_label: z.string(), triage_cap_per_author_day: z.number() });
 const Repos = z.object({ repos: z.array(Repo) });
@@ -74,8 +80,17 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
   if (kind === "issues.labeled") {
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array(select distinct unnest(reject_labels || $3::text[])) where repo = $1 and number = $2", [rk, number, [label.toLowerCase()]]);
     else await fileFix(label);
+  } else if (kind === "github.decision_asked") {
+    // The App placed needs-decision for a typed authority: one owner ask per issue until the label comes off.
+    const reason = z.object({ authority: z.string(), evidence: z.string() }).safeParse(data);
+    if (reason.success && (await firstFiling(q, `maintainer-ask:${ref}`))) {
+      out.push({ position, kind: "notify", notice: { kind: "decision", text: `${ref} waits on you because ${AUTHORITY[reason.data.authority] ?? reason.data.authority}: ${reason.data.evidence} The options and my recommendation are in its comment; answer there, or label it agent-build to build it as written.`.slice(0, 4_000), dedupe_key: `maintainer-ask:${ref}` } });
+    }
   } else if (kind === "issues.unlabeled") {
-    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    if (label === DECISION) {
+      await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+      await q("delete from filed where marker = $1", [`maintainer-ask:${ref}`.toLowerCase()]);
+    }
     // The owner relabels to approve edited text: taking the build label off lets the next label file a fresh task.
     if (label === BUILD) await q("delete from filed where marker = $1", [`maintainer-build:${ref}`.toLowerCase()]);
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
@@ -85,6 +100,7 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
     for (const l of [r.fix_label, BUILD, DECISION]) await fileFix(l);
   } else if (kind === "issues.closed") {
     await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    await q("delete from filed where marker = $1", [`maintainer-ask:${ref}`.toLowerCase()]);
     if (data.state_reason === "not_planned" || data.state_reason === "duplicate") await settle(q, rk, number, "closed_reject");
   } else if (kind === "issues.opened") {
     const labels = [...(body.labels ?? []), ...(Array.isArray(data.labels) ? data.labels.map(String) : [])];
@@ -115,7 +131,7 @@ export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> 
   const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
   return ctx.db.tx(async ({ query: q }) => {
     const out: Effect[] = [];
-    const Stored = z.array(z.union([z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }), z.object({ position: z.string(), kind: z.literal("comment_marked"), markers: z.array(z.string()), body: z.string() })]));
+    const Stored = z.array(z.union([z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }), z.object({ position: z.string(), kind: z.literal("comment_marked"), markers: z.array(z.string()), body: z.string() }), z.object({ position: z.string(), kind: z.literal("notify"), notice: z.object({ kind: z.literal("decision"), text: z.string(), dedupe_key: z.string() }) })]));
     for (const e of events) {
       const mine = await deliverOnce(q, e.position, (effects) => Stored.parse(effects), async () => {
         const body = Body.safeParse(e.body);

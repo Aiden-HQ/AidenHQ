@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
-import { ACTIONS, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, type MaintainedRepo } from "./maintained.ts";
+import { ACTIONS, AUTHORITIES, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, type MaintainedRepo } from "./maintained.ts";
 import { signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
@@ -313,7 +313,14 @@ export function noteProblem(note: string, state: "open" | "closed"): string | un
   return undefined;
 }
 
-const LabelArgs = z.object({ repo, number: issueNo, action: z.enum(["add", "remove"]), label: z.string().min(1).max(100).optional() });
+const LabelArgs = z.object({
+  repo,
+  number: issueNo,
+  action: z.enum(["add", "remove"]),
+  label: z.string().min(1).max(100).optional(),
+  authority: z.enum(AUTHORITIES).optional().describe("Only for adding needs-decision: what the owner alone must decide (money, credential, security_tradeoff or user_visible)"),
+  evidence: z.string().trim().min(10).max(400).optional().describe("Only for adding needs-decision: one sentence saying why that authority is at stake"),
+});
 const StateArgs = z.object({ repo, number: issueNo, state: z.enum(["open", "closed"]), reason: z.enum(["completed", "not_planned"]).optional(), note: z.string().min(1).max(60_000).optional() });
 
 /** The one label a pull request may carry or lose here: the one the repo's `legacy-tree` check reads (.github/ci/legacy-tree.ts). */
@@ -329,13 +336,20 @@ function labelFor(r: MaintainedRepo, label: string | undefined): string {
   return which;
 }
 
+/** Adding needs-decision takes a typed owner authority and its evidence; anything else is an engineering call the fleet makes with the fix label. */
+function decisionNeedsAuthority(r: MaintainedRepo, which: string, a: z.infer<typeof LabelArgs>): void {
+  if (which !== DECISION_LABEL || a.action !== "add" || (a.authority && a.evidence)) return;
+  throw new Refused(`${DECISION_LABEL} is only for what the owner alone decides: pass authority (${AUTHORITIES.join(", ")}) and one sentence of evidence. Any other choice is the fleet's: add ${r.fix_label} and brief the engineer with your recommended option.`);
+}
+
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
-    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
+    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`; the owner is then asked once. Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
     LabelArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const which = labelFor(r, a.label);
+      decisionNeedsAuthority(r, which, a);
       // A pull request's labels are no trust signal (the label watcher reads issues only), so only the issue path checks the fix label's author.
       const found = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
       const pr = Boolean(found.pull_request);
@@ -354,7 +368,12 @@ export const maintainerWrites: Record<string, Write> = {
       return { requests: [request("DELETE", `${base}/labels/${encodeURIComponent(which)}`, undefined, permissions)] };
     },
     // The label as the repo spells it, so the reviewer sees exactly what changes.
-    async (a, { ctx }) => ({ ...a, label: labelFor(await target(ctx, a.repo), a.label) }),
+    async (a, { ctx }) => {
+      const r = await target(ctx, a.repo);
+      const label = labelFor(r, a.label);
+      decisionNeedsAuthority(r, label, a);
+      return { ...a, label };
+    },
   ),
   github_issue_state: write(
     "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. An issue already in the requested state is refused (a closed issue keeps its reason: reopening it to change the reason would file its work again); comment on it with github_issue_comment instead. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted, and on a pull request (github_issue_comment answers pull requests).",

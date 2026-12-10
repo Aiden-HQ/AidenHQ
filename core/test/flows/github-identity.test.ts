@@ -110,7 +110,7 @@ test("an issues-only App labels an ordinary issue; a pull request's label still 
   answers(g, { installed });
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
   const before = mutations(g).length;
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision" })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money", evidence: "The fix adds a paid vendor plan." })).toMatchObject({ kind: "ok" });
   const issueLabel = mutations(g).slice(before).at(-1);
   expect([path(issueLabel!), issueLabel?.headers.authorization]).toEqual(["/repos/acme/api/issues/7/labels", APP]);
   // The installation token asks for issues alone: the ordinary issue's route is narrowed.
