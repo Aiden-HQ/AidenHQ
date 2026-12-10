@@ -10,8 +10,10 @@ import { Refused, pageRows, parse, who } from "./util.ts";
 const ROWS = 200;
 const BYTES = 200_000;
 // What a source_new page reads from the warehouse, and the part of it the answer keeps: the model keeps 16,000 characters of a
-// tool result (core's TOOL_RESULT_MAX), cut from the end, so a page is bounded here, before its cursor is computed, and the
-// cursor names the last row actually returned. A row is cut to SOURCE_ROW_CHARS, which always fits the page.
+// tool result (core's TOOL_RESULT_MAX), cut from the end, so the delivered page is bounded here, before its cursor is
+// computed, and the cursor names the last row actually delivered. A row is cut to SOURCE_ROW_CHARS, which always fits the
+// page. SOURCE_BYTES is the internal fetch guard: it keeps a large result out of the worker, and PAGE_CHARS is the page the
+// caller reads.
 const SOURCE_BYTES = 40_000;
 const SOURCE_ROW_CHARS = 3_000;
 const PAGE_CHARS = 12_000;
@@ -198,7 +200,12 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
     if (kept > 0 && size > PAGE_CHARS) break;
   }
   const got = { rows: parsed.rows.slice(0, kept), cut: parsed.cut };
+  // Which size guard ended the page: the delivered-page budget (`page_chars`), or the internal fetch guard (`byte_cap`).
+  // `limit` ending it is not a size guard. A trimmed page is the common case: PAGE_CHARS is below SOURCE_BYTES, so the page
+  // budget ends it first; the fetch guard only ends a page whose rows are bytes-heavy (non-ASCII) enough to pass SOURCE_BYTES
+  // before PAGE_CHARS.
   const trimmed = kept < parsed.rows.length;
+  const capped = trimmed || got.cut;
   const last = got.rows.length ? raw[got.rows.length - 1]?.n : undefined;
   const seq = last != null ? String(last) : cursor !== null ? String(cursor) : null;
   if (seq !== null) {
@@ -213,9 +220,13 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
     rows: got.rows,
     // Ack this once the rows are handled; the next call with the same filter starts after it.
     cursor: seq !== null && key ? `${seq}.${key}` : seq,
-    capped: got.cut,
-    byte_cap: SOURCE_BYTES,
-    more: got.cut || trimmed || raw.length === limit,
+    capped,
+    ...(got.cut && !trimmed ? { byte_cap: SOURCE_BYTES } : {}),
+    page_chars: PAGE_CHARS,
+    row_chars: SOURCE_ROW_CHARS,
+    // A row cut to row_chars is delivered as {_truncated_row}; say so rather than let it read as a whole row.
+    rows_truncated: got.rows.some((r) => "_truncated_row" in r),
+    more: capped || raw.length === limit,
   };
 }
 

@@ -345,7 +345,7 @@ async function setup() {
     let state: Record<string, unknown> = {};
     const outcomes: string[] = [];
     for (;;) {
-      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("D1"), { lock: false }));
+      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("D1"), { lock: false, state: true }));
       const c = s?.live;
       if (!c || c.kind !== "time") throw new Error("no live cursor");
       const r = await fetchScope(env, "D1", { since: ISO(Date.parse(c.high) - 2 * 3_600_000), ...(c.page ? { page: c.page } : {}) }, s?.moduleState ?? state);

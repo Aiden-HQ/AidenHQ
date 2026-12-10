@@ -4,6 +4,7 @@ import type { SourceKey } from "../../src/kinds/index.ts";
 import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { until } from "../until.ts";
 
 const HOUR = 3_600_000;
 const T = new Date("2026-12-01T12:00:00Z");
@@ -101,6 +102,21 @@ test("a history update to a baseline row is visible but not news", () =>
     expect(after.baseline).toBe(true);
   }));
 
+// A replay repairs a live row whose update the live feed missed: its own newer edit lands in place, with no news.
+test("a history replay repairs a live row with a newer edit", () =>
+  run({ history: true }, async (s) => {
+    const row = (text: string, edited: string) => ({ at: edited, table: "message", row: { channel_id: "c1", ts: "1", text, sent_at: at(1000), edited_at: edited, deleted: false } });
+    await s.commit([row("first", at(1000))]);
+    const [before] = await s.q("select text, baseline, seq, ingested_at from src_test.message where ts = '1'");
+    expect(before).toMatchObject({ text: "first", baseline: false });
+    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-HOUR), to: at(5000) })]);
+    await s.commit([row("repaired", at(2000))], { walk: "history" });
+    const [after] = await s.q("select text, baseline, seq, ingested_at from src_test.message where ts = '1'");
+    expect(after).toEqual({ text: "repaired", baseline: false, seq: before.seq, ingested_at: before.ingested_at });
+    // The repair is history: the original live item's one event stands and the replay adds none.
+    expect(await s.events()).toHaveLength(1);
+  }));
+
 // A history replay is older than anything the live feed wrote, so it never overwrites a live row.
 test("a history replay leaves a newer live row alone", () =>
   run({}, async (s) => {
@@ -173,6 +189,28 @@ test("warehouse seq follows commit order", () =>
     } finally {
       a.release();
       b.release();
+    }
+  }));
+
+test("a page with nothing to write never waits on the event head; one that can write does", () =>
+  run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
+    const holder = await s.w.db.store.pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from events.heads where workspace_id = $1 for update", [s.w.ws]);
+      // An empty live poll (with its module state) and an empty push commit while another append holds the head.
+      expect(await s.commit([], { page: { next: { kind: "time", high: at(5000) }, done: true, state: { set: { etag: "e" } } } })).toEqual({ rows: 0, events: 0 });
+      expect(await s.commit([], { guard: { kind: "webhook" } })).toEqual({ rows: 0, events: 0 });
+      // A page that reports an uncovered range appends its resync event, so it queues behind the holder.
+      const lostPage = s.commit([], { page: { done: true, lost: { from: at(-HOUR), to: at(0) } } });
+      await until("the page waits on the event head", async () =>
+        (await s.q("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%events.heads%'")).length === 1);
+      await holder.query("commit");
+      expect(await lostPage).toEqual({ rows: 0, events: 0 });
+      expect((await s.q("select kind from events.log where kind like 'source.%'")).map((r) => r.kind)).toEqual(["source.resync_needed"]);
+      expect((await s.q("select module_state from core.source_scopes"))[0].module_state).toEqual({ etag: "e" });
+    } finally {
+      holder.release();
     }
   }));
 
