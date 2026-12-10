@@ -648,6 +648,7 @@ export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.i
 export const ROUTINES_RETIRED: Record<string, string> = {
   "routing-review": "dropped deliberately in the core rebuild",
   "fork-switchback": "the new core runs no forks: it runs the official code",
+  "maintainer-triage": "the Maintainer's daily sweep runs in code (its daily tick)",
 };
 const PcRoutine = z.object({ id: z.string(), status: z.string(), triggers: z.array(z.object({ cron: z.string().nullable(), last_fired: z.coerce.date().nullable() })) });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.

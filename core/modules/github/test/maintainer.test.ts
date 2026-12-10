@@ -163,6 +163,7 @@ const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown
     if (p === "/repos/acme/api/issues/7" && r.method === "GET") return { status: 200, body: { ...issue({ labels: o.labels ?? [] }), updated_at: o.updated ?? OLD, comments: (o.comments ?? []).length } };
     if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: o.comments ?? [] };
     if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: [] };
     if (/\/collaborators\/[^/]+\/permission$/.test(p)) return { status: 200, body: { role_name: "admin" } };
     return { status: 200, body: {} };
   };
