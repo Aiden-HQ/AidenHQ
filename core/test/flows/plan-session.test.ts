@@ -208,11 +208,11 @@ test("a plan session whose task is marked untrusted before its box starts never 
   const row = await launch("eng");
   const [r] = await x.q("select task_id from core.sandboxes where id = $1", [row.id]);
   await x.tx((t) => markUntrusted(t.tx, x.ws, r.task_id, "a later session's fork head"));
-  // One reconciler pass that starts after the mark committed (and waits out a pass already running): the launcher stub never starts
-  // a box, so this pass is what ends it, either on the mark's stop or on the untrusted check before the login's handover. No polling,
-  // so a slow machine can neither pass nor fail this on timing, and nothing outlives the test's world.
+  // The launcher stub never starts a box, so the reconciler ends it: on the mark's stop or on the untrusted check before the login's
+  // handover. Its task collects it right after, so an ended row is `exited` or already `collected`. A pass can find the lock held by
+  // startup retention and do nothing, so this waits for the state, bounded below the test's own timeout.
   await x.core.sandbox?.pass();
-  expect(["exited", "collected"]).toContain((await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state);
+  await until("the session to end", async () => (await x.q("select 1 from core.sandboxes where id = $1 and state in ('exited', 'collected')", [row.id]))[0], 10_000);
   // The reconciler runs beside the mark, so the box ends one of two ways, both without the login: the mark stops it at once, or
   // the reconciler reads the mark at the box's start and ends it as untrusted (as it does for a relaunch).
   const ended = (await x.q("select result, stop_reason from core.sandboxes where id = $1", [row.id]))[0];
