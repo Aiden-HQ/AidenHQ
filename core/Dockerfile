@@ -24,7 +24,13 @@ FROM base
 # git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module. poppler-utils' pdftotext gives `task_file_read` a PDF's text.
 # Packages take the distro's security upgrade at build time (no per-package pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
 ARG SECURITY_REFRESH=unset
-RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends bubblewrap git poppler-utils \
+# Curl's trixie rows are no-DSA (trixie-security never ships its fixes, e.g. CVE-2026-92391 and -86414): git's libcurl and curl's
+# runtime libraries come from trixie-backports, which carries them, for this install only. A source, never a version: each build takes
+# backports' current build, as the security upgrade takes trixie-security's.
+RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
+ && apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends bubblewrap git poppler-utils \
+ && apt-get install -y --no-install-recommends -t trixie-backports libcurl3t64-gnutls libcurl4-gnutls libnghttp3-9 libngtcp2-16 libngtcp2-crypto-gnutls8 \
+ && rm -f /etc/apt/sources.list.d/trixie-backports.list \
  && rm -rf /var/lib/apt/lists/* \
  && bwrap --version && git --version && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext
 WORKDIR /opt/aidenhq/core
