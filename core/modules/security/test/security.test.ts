@@ -496,9 +496,9 @@ test("the security source declares valid tables and mirrors findings by sequence
   expect(await op(h, "source:security.start", { account: "default", scope: "findings", since: "now" })).toEqual({ kind: "token", token: "0" });
 });
 
-test("the findings view keeps its tsv column, so an app's view over it survives the release", () => {
-  expect(DECL.views.find((v) => v.name === "findings")?.select).toContain("seq, tsv,");
-  expect(DECL.tables.find((t) => t.name === "finding")?.search).toEqual(["package", "vuln_id", "title", "description"]);
+test("the findings view keeps its tsv column, now always null, so an app's view over it survives the release", () => {
+  expect(DECL.views.find((v) => v.name === "findings")?.select).toContain("seq, null::tsvector as tsv,");
+  expect(DECL.tables.find((t) => t.name === "finding")?.search).toBeUndefined();
 });
 
 test("a finding resolved over 90 days ago is purged from the store and, once, from the mirror; a recent or out-of-scope one stays", async () => {

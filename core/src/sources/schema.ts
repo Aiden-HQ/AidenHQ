@@ -212,6 +212,13 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
       }
       if (v.comment !== undefined) await run(`COMMENT ON VIEW ${ident(schema)}.${ident(v.name)} IS ${lit(v.comment)}`);
     }
+    // A table whose declaration no longer searches loses its tsv column and index, now that no view of this load reads it.
+    for (const t of decl.tables) {
+      if (!t.search?.length && before.tsv.has(t.name)) {
+        await run(`DROP INDEX IF EXISTS ${ident(schema)}.${ident(`${t.name}_tsv`)}`);
+        await run(`ALTER TABLE ${ident(schema)}.${ident(t.name)} DROP COLUMN IF EXISTS tsv`);
+      }
+    }
     // Nothing a module supplied may run later with another role's rights: no trigger, rule or function in the schema.
     const code = await run(
       `select (select count(*) from pg_trigger t join pg_class r on r.oid = t.tgrelid where r.relnamespace = $1::regnamespace and not t.tgisinternal)
@@ -264,13 +271,14 @@ function refuseChanges(schema: string, t: Table, e: Existing) {
   if (!key) return;
   const want = ["workspace_id", ...t.key];
   if (key.join(",") !== want.join(",")) throw new Error(`source table ${schema}.${t.name}: key (${key.join(", ")}) cannot change to (${want.join(", ")})`);
-  // The search column is generated once: a changed search list is refused, never silently ignored.
+  // The search column is generated once: a changed search list is refused, never silently ignored. Dropping the whole
+  // list is the one allowed change (the loader drops the column and its index after the views are replaced).
   const expr = e.tsv.get(t.name);
   const search = t.search ?? [];
   // The columns the stored expression reads, in order (Postgres quotes an identifier only where it must).
   const stored = expr === undefined ? [] : [...expr.matchAll(/coalesce\(("?)([a-z_][a-z0-9_]*)\1,/gi)].map((m) => m[2]);
   const covered = stored.join(",") === search.join(",");
-  if ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered)) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
+  if (search.length > 0 && (expr === undefined || !covered)) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
   for (const [col, type] of Object.entries(t.cols)) {
     const had = e.cols.get(`${t.name}.${col}`);
     if (had !== undefined && had !== STORED[type]) throw new Error(`source table ${schema}.${t.name} column ${col}: type ${had} cannot change to ${type}`);
@@ -362,11 +370,14 @@ export function sourceReader(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vaul
 }
 
 const AGENT_ROWS = 1_001;
+// A bulk export asks past the delivered-page cap (one page's 1,001 plus a row to prove more remain).
+const AGENT_ROWS_MAX = 20_001;
 
 /**
  * The read agents' SQL runs as (`warehouse_query`, `source_new`: the apps platform's warehouse tools): a login of its own and
  * a member of `agents_open`, so it reads exactly the views granted to agents (and `src_meta.ingest_run`) and nothing else.
- * One read-only statement under the call's deadline, at most 1,001 rows. The connection is destroyed afterwards, never
+ * One read-only statement under the call's deadline, at most 1,001 rows unless the caller names a bounded `rows` (a bulk
+ * export, never a model-facing page). The connection is destroyed afterwards, never
  * pooled: session state a statement left behind (an advisory lock a rollback keeps) reaches no later query. `searchPath`
  * names schemas a module granted agents_open (its own tables); an identifier that is not plain is refused.
  */
@@ -392,7 +403,9 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
     return { role, password };
   };
   return {
-    async query(sql: string, values: unknown[], o: { timeoutMs: number; searchPath?: string[] }): Promise<Record<string, unknown>[]> {
+    async query(sql: string, values: unknown[], o: { timeoutMs: number; searchPath?: string[]; rows?: number }): Promise<Record<string, unknown>[]> {
+      const limit = o.rows ?? AGENT_ROWS;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > AGENT_ROWS_MAX) throw new Error(`a read asks for 1 to ${AGENT_ROWS_MAX} rows`);
       login ??= provision();
       const { role, password } = await login.catch((err: unknown) => {
         login = undefined;
@@ -411,7 +424,7 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
         await c.query("begin transaction read only");
         await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(o.timeoutMs))}`);
         if (path.length) await c.query(`set local search_path = ${path.map(ident).join(", ")}`);
-        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${AGENT_ROWS}`, values, queryMode: "extended" };
+        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${limit}`, values, queryMode: "extended" };
         const r = await c.query(q);
         return r.rows;
       } finally {

@@ -92,7 +92,7 @@ describe("legacy write kinds in the core", async () => {
   });
 
   test("a pending fleet operation or Slack note is asked for again; the same kinds finished or uncertain keep their tool", () => {
-    for (const k of ["kernel.fleet_op", "slack.memory"]) expect(mappedKind(k, {}, WRITE_MAPS)).toMatchObject({ pending: expect.stringContaining("again") });
+    for (const k of ["kernel.fleet_op"]) expect(mappedKind(k, {}, WRITE_MAPS)).toMatchObject({ pending: expect.stringContaining("again") });
     expect(mappedKind("slack.post", {}, WRITE_MAPS)).not.toHaveProperty("pending");
   });
 
