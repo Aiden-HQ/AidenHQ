@@ -212,7 +212,7 @@ upstream images by digest), `.github/workflows/release-core.yml` (dispatch it at
 metrics key and its event allowlist; chart from the product repo at the release manifest's `kernel` commit,
 `deploy/helm/core`; values: `release`, `registry.prefix`, hosts, placement), `kargo/projects/devtools/aidenhq.yaml`
 (Warehouse follows distro `core/stable.json`; honours required stops; promotes manifest + verified AR digests + chart
-commit together; a stage is healthy on the host's `/healthz` plus an external smoke), ApplicationSet, policies (board
+commit together; a stage is healthy on the host's `/release` plus an external smoke), ApplicationSet, policies (board
 route to `kernel:3000`, app routes from the host to `gate:3130`, `/slack/events` to `kernel:3000`; admission allows the
 host ServiceAccount to create Deployments, Services and the tenant's own HTTPRoutes).
 - [ ] The five review items: provisioner cap 400 vCPU / 1,600 GB; default-deny isolating both directions; no
@@ -221,7 +221,7 @@ host ServiceAccount to create Deployments, Services and the tenant's own HTTPRou
 
 ### Task 10: Provisioner, instances, Okta
 
-**Files:** provisioner `src/handle.ts` (hosts, reserved handles, label lengths), master key create-if-absent, `/healthz`
+**Files:** provisioner `src/handle.ts` (hosts, reserved handles, label lengths), master key create-if-absent, `/release`
 wait for ready + the per-instance certificate; relay: verify core's signed `state` (full https origin, `relay_key`),
 active canonical board, forward to `/auth/oidc/callback`, no query strings in logs; the shared ops wire schema; offboard
 order revoke-all → pause → gateway key → Slack app → secrets; node-move rescue (scale host-owned Deployments to 0, wait for
