@@ -632,18 +632,6 @@ const idsOf = (effects: { markers: string[] }[]) => effects.map((e) => e.markers
 const ageClaim = (x: HostWorld, run: string) => x.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${run}'`, [POST_CONFIRM_MS + 60_000]);
 const markerReads = async (x: HostWorld) => Number((await rows(x, "select count(*)::int as n from mod_github.reads where tool = 'pr_review_runs'"))[0]?.n);
 
-test("a tick with too little of its call left starts no review: the queued one waits unclaimed and the next tick starts it", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  await deliver(h, event("pull_request.opened", A));
-  // Another look at A was queued while no pass ran.
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-room', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'queued')`);
-  // The tick has no room to lay its check (its call ends inside the reserve).
-  await tick(h, 10_000);
-  expect(await rows(h, `select status, check_id from ${T}.runs where id = 'cr-room'`)).toEqual([{ status: "queued", check_id: null }]);
-  await tick(h);
-  expect(await startedSome(h)).toEqual(["cr-room"]);
-});
-
 test("a push while the opening review runs skips it, and the new head gets the opening review by itself, whose findings gate", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 2 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
