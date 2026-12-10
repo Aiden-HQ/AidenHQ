@@ -1,7 +1,11 @@
 // The owner's button presses from Slack, as the Slack source logs them on the attesting `slack` connection:
 //   slack.action   a press on one of the owner's buttons (`owner_tap:<n>`, value `{ l, t, w? }`): its label is the owner's
 //                  reply on task `t`, bound to the exact wait `w` when the buttons asked a question;
-//   reply.outcome  the kernel's word on that reply, which this module shows on the pressed message.
+//   reply.outcome  the kernel's word on that reply, which this module shows on the pressed message;
+//   slack.pair     a pairing code the webhook held, redeemed once its event committed;
+//   slack.due      the module's own: what the two events above owe in I/O (a redraw, a pairing), done in the work pass.
+// slack.action and slack.pair are vendor events (database only): they record, and emit `slack.due` for the Slack and kernel
+// calls. reply.outcome and slack.due are the module's own work and may call out.
 // Only the attested owner counts. Each press is keyed by its message (`<channel>:<message ts>`): the first label wins and
 // any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
 // rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
@@ -10,7 +14,7 @@ import { noteRefused } from "./pair.ts";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
-export type Effect = { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string };
+export type Effect = { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string } | { kind: "emit"; position: string; event: "slack.due"; body: { redraw: string; key: string } | { pair: string } };
 
 const LIVE_BOT = "slack_live_bot_token";
 const TAP = "owner_tap:";
@@ -75,17 +79,16 @@ async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
     return (await t.query("select position, label, outcome, message from taps where key = $1", [key])).rows[0];
   });
   if (!won) return [];
-  // Settled already: this press (a later one, or the first one replayed) only redraws the recorded result.
-  if (won.outcome !== null) {
-    await redraw(q, ctx, trigger, won);
-    return [];
-  }
+  // Settled already: this press (a later one, or the first one replayed) only redraws the recorded result, in the work pass.
+  if (won.outcome !== null) return trigger ? [{ kind: "emit", position: e.position, event: "slack.due", body: { redraw: trigger, key } }] : [];
   if (won.position !== e.position) return [];
   return [{ kind: "reply", position: e.position, task: tap.t, ...(tap.w ? { wait: tap.w, exact: true as const } : {}), body: tap.l }];
 }
 
+const ownWork = (e: Delivered) => e.source === "slack" && isMap(e.actor) && e.actor.kind === "system" && isMap(e.body);
+
 async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
-  if (e.source !== "slack" || !isMap(e.actor) || e.actor.kind !== "system" || !isMap(e.body)) return;
+  if (!ownWork(e) || !isMap(e.body)) return;
   const outcome = e.body.outcome === "applied" ? "applied" : "refused";
   const { rows } = await q("update taps set outcome = coalesce(outcome, $2) where position = $1 returning trigger, label, outcome, message", [str(e.body.position), outcome]);
   const t = rows[0];
@@ -102,11 +105,16 @@ async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<b
   return c?.is_im === true && c.user === user;
 }
 
+// The due pass's redraw of a press already settled: the recorded result.
+async function redrawDue(q: Query, ctx: HostApi, trigger: string, key: string): Promise<void> {
+  const { rows } = await q("select label, outcome, message from taps where key = $1 and outcome is not null", [key]);
+  if (rows[0]) await redraw(q, ctx, trigger, rows[0]);
+}
+
 // A pairing code held by the webhook, redeemed once its event committed: the kernel has then accepted the account, so a
 // code is never spent for a sign-in that is gone. The DM it came in, when it is the bot's, becomes the owner's command
 // DM. The held code goes only once the pairing settled, so a failed step is retried by the subscriber.
-async function onPair(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
-  const key = str(dataOf(e).key);
+async function onPair(q: Query, ctx: HostApi, key: string): Promise<void> {
   const { rows } = await q("select code, owner, channel from pending_pairs where key = $1", [key]);
   const held = rows[0];
   if (!held) return;
@@ -133,7 +141,13 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   for (const e of events) {
     if (e.kind === "slack.action") out.push(...(await onTap(ctx.db.query, ctx, e)));
     else if (e.kind === "reply.outcome") await onOutcome(ctx.db.query, ctx, e);
-    else if (e.kind === "slack.pair") await onPair(ctx.db.query, ctx, e);
+    else if (e.kind === "slack.pair") {
+      const key = str(dataOf(e).key);
+      if (key) out.push({ kind: "emit", position: e.position, event: "slack.due", body: { pair: key } });
+    } else if (e.kind === "slack.due" && ownWork(e) && isMap(e.body)) {
+      if (typeof e.body.pair === "string") await onPair(ctx.db.query, ctx, e.body.pair);
+      if (typeof e.body.redraw === "string" && typeof e.body.key === "string") await redrawDue(ctx.db.query, ctx, e.body.redraw, e.body.key);
+    }
   }
   return out;
 }

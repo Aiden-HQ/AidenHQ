@@ -476,7 +476,8 @@ connections:
 subscribes:
   slack:
     handler: owner_input
-    filter: { kind: [slack.action, reply.outcome, slack.pair] }
+    # slack.action and slack.pair are vendor events (database only); reply.outcome and `slack.due` (what they owe in I/O) are the work pass.
+    filter: { kind: [slack.action, reply.outcome, slack.pair, slack.due] }
 # The Web API, and a press's own response_url (the edit of the pressed message).
 # Socket Mode's wss address is a one-label subdomain of slack.com (wss-primary, wss-backup).
 http:
