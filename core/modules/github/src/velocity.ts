@@ -57,8 +57,11 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   let gap = mode === "history" && dig(state, "details_gap") === true;
   // Whether a search page of this history walk had a node GitHub could not answer: the pull requests are then not all read.
   let missing = mode === "history" && dig(state, "prs_gap") === true;
-  // Whether a run's jobs could not be read in this walk: its bookkeeping row is missing, so the baseline is incomplete.
-  let jobsGap = dig(state, "jobs_gap") === true;
+  // Whether a run's jobs could not be read in this walk: its bookkeeping row is missing, so the baseline is incomplete. Each
+  // walk keeps its own, because the host reads live before a pending history walk and a live walk ending must not wipe the
+  // history walk's gap.
+  const gapKey = mode === "history" ? "jobs_gap" : "live_jobs_gap";
+  let jobsGap = dig(state, gapKey) === true;
   // Whether the baseline's pull request and commit phases landed any rows: what prs_read and commits_read say ("rows" or "empty").
   const rows = { p: mode === "history" && dig(state, "rows_p") === true, c: mode === "history" && dig(state, "rows_c") === true };
   // A history walk writes what it finished; only the live walk says how far it has read, so a history window at an older end
@@ -72,10 +75,10 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     const pause = gh.pause();
     const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
     if (cover && Object.keys(cover).length) items.push({ at: isoZ(now), table: "coverage_repo", row: { repo, ...cover } });
-    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(missing ? { prs_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...(jobsGap ? { jobs_gap: true } : {}), ...o.set };
+    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(missing ? { prs_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...(jobsGap ? { [gapKey]: true } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
-    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "prs_gap", "rows_p", "rows_c", "jobs_gap"] : ["top", "jobs_gap"]) : [];
+    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "prs_gap", "rows_p", "rows_c", gapKey] : ["top", gapKey]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
     return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { yieldMs: pause }) } };
   };

@@ -239,6 +239,21 @@ test("a jobs gap keeps a history walk from claiming its baseline", async () => {
   expect(s.state()["jobs_gap"]).toBeUndefined();
 });
 
+test("a live walk ending leaves the history walk's jobs gap, so its baseline stays incomplete", async () => {
+  const s = setup();
+  // A history walk recorded a run whose jobs it could not read and has not finished; the host reads live first next.
+  s.seed({ phase: "j", hist: YEAR, jobs_gap: true });
+  const live = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
+  expect(live.at(-1)?.done).toBe(true);
+  expect(s.state()["jobs_gap"]).toBe(true);
+  expect(s.state()["live_jobs_gap"]).toBeUndefined();
+  // The history walk resumes and still does not claim its baseline.
+  const history = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  const cover = history.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {}));
+  expect(cover.some((r) => r["baselined"] === true)).toBe(false);
+  expect(s.state()["jobs_gap"]).toBeUndefined();
+});
+
 test("a run list over its 1000-result cap is split by date, newest half first, and every run is read once", async () => {
   const s = setup();
   const runs = ["2026-08-05", "2026-09-20", "2026-11-25"].map((d, i) => run(i + 1, { created: `${d}T00:00:00Z` }));
