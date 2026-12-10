@@ -253,7 +253,7 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
     [ws],
   );
   for (const r of poison.rows.map((x) => z.object({ module: z.string(), handler: z.string(), count: z.number(), why: z.string() }).parse(x))) {
-    of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (replay them on the Board once fixed); the newest: ${r.why}`);
+    of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (replay them once fixed: the Board's Replay, or the settler's fleet_operate replay_events); the newest: ${r.why}`);
   }
   const head = await routed(tx, ws);
   const old = await tx.query(

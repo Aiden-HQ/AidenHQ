@@ -82,8 +82,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   (a handler failed three times on an event and its subscription moved past it; a module's poison already has the kernel's
   delivery incident for that module, below `feed_lag`, so work it there), `refused` (an effect the kernel refused),
   `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope). Each is a product bug in the reader or source named: one
-  incident, key `<subject>:<outcome>`, the `why` as data. A fixed bug's poisoned events go again through the Board's Replay
-  on that subscription (they then leave this list); a gap through its Resync.
+  incident, key `<subject>:<outcome>`, the `why` as data. Once the fix is live (the release running, `deploy`), a module subscription's
+  poisoned events go again with `fleet_operate` (`op: replay_events`, `subscription` the `subject`); they then leave this list. A gap needs the Board's Resync.
 - `routine_lag` (a routine subscription stopped `behind` a retention gap): the routine is not reading. One incident, key
   `<routine>:lag`; it needs the Board's Resync, which the owner does: tell the chief of staff once, naming the routine.
 - `incomplete_sources` (a scope whose last two finished passes both fetched fewer records than the source reported: `fetched` of `total`;

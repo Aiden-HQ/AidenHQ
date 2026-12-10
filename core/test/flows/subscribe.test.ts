@@ -7,7 +7,7 @@ import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
-import type { Executor } from "../../src/writes/index.ts";
+import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -18,7 +18,7 @@ setDefaultTimeout(30_000);
 const CONN = "attesting";
 
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
-async function setup() {
+async function setup(o: { review?: ReviewHook } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
   // `sendMs`: how long the vendor takes to answer each write.
   const vendor = { sendMs: 0 };
@@ -29,6 +29,7 @@ async function setup() {
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
+    ...(o.review ? { review: o.review } : {}),
     sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
     consumer: {
       subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
@@ -60,8 +61,8 @@ async function setup() {
   return { w, sent, vendor, handled, asked, ref, post, postAll, position, sub, subRow, head, ownSub, emitOwn };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>) {
-  const s = await setup();
+async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook } = {}) {
+  const s = await setup(o);
   try {
     await fn(s);
   } finally {
@@ -773,6 +774,41 @@ test("replay re-delivers one poisoned event once", () =>
     expect((await inputsOf(s, task)).map((i) => String(i.key).replace(/:r[0-9a-f-]{36}:/, ":r:"))).toEqual([`sub:${sub}:${at}:r:0`]);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
   }));
+
+test("the settler's fleet_operate replay_events delivers a module subscription's set-aside events through the Board's replay", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let broken = true;
+    s.ref.handle = async () => {
+      if (broken) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "p1" });
+    await s.post({ id: "p2" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(2);
+    const steward = await s.w.agent("steward", true);
+    const other = await s.w.agent("other");
+    for (const a of [steward, other]) await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'fleet_operate') on conflict do nothing", [s.w.ws, a]);
+    const call = async (agent: typeof steward, args: unknown) => {
+      const results: ToolResult[] = [];
+      s.w.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("op", { connection: "core", tool: "fleet_operate", args })), {}));
+      const t = await s.w.task(agent, { title: "replay" });
+      await until("the result", async () => results.length > 0);
+      await s.w.settled(t);
+      return results[0]!;
+    };
+    expect(await call(other, { op: "replay_events", subscription: sub, reason: "fixed" })).toMatchObject({ kind: "refused", code: "not_the_settler" });
+    expect(await call(steward, { op: "replay_events", subscription: "subscription:00000000-0000-4000-8000-000000000000", reason: "fixed" })).toMatchObject({ kind: "refused", code: "unknown_subscription" });
+    broken = false;
+    const before = s.handled.length;
+    expect(await call(steward, { op: "replay_events", subscription: `subscription:${sub}`, reason: "the fix is live" })).toMatchObject({ kind: "ok" });
+    expect(s.handled.length - before).toBe(2);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
+    expect((await s.w.q("select body from events.log where kind = 'fleet.operated'")).map((r) => r.body)).toEqual([expect.objectContaining({ op: "replay_events", delivered: 2 })]);
+    // Nothing left set aside: the settler hears it and nothing is filed.
+    expect(await call(steward, { op: "replay_events", subscription: sub, reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
+  }, { review: async () => ({ decision: "approve" as const, reason: "checked" }) }));
 
 test("expired replay window shows resync", () =>
   run(async (s) => {
