@@ -378,13 +378,13 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // (an agent's task stays open between wake-ups and nothing wakes it): it ends in code, and the PR is asked afresh. A run that
   // never reported its end counts as idle after `STALE_RUN`. The threads it was asked are no answer: they stay open for the next fix.
   if (f.state === "open") {
-    const idle = await q(`update fixes set ended = true, working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and at < now() - interval '${IDLE_GRACE}' and (not working or at < now() - interval '${STALE_RUN}') returning marker`, [repo, n]);
+    const idle = await q(`update fixes set ended = true, working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and at < now() - interval '${IDLE_GRACE}' and (not working or at < now() - interval '${STALE_RUN}') returning marker`, [repo, n]);
     if (idle.rowCount) out.push({ position: e.position, kind: "close_marked", markers: idle.rows.map((x) => String(x.marker)).slice(0, 20), body: `Ship ended this task: it was idle and ${url(e.repo, n)} needs its fix asked afresh at the PR's head.` });
   }
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
   // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import (not `filed`), and a
   // task with no run at work counts only in its grace.
-  const busy = (await q(`select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is null or working or at > now() - interval '${IDLE_GRACE}')`, [repo, n])).rowCount > 0;
+  const busy = (await q(`select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is null or not ran or working or at > now() - interval '${IDLE_GRACE}')`, [repo, n])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
@@ -597,7 +597,7 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   }
   if (e.data.kind === "attempt.started") return onStarted(q, e.data.position, id);
   // A run ended: the task is idle until it is woken again (its `at` starts the grace the task's own end may come in).
-  if (e.data.kind === "attempt.done" || e.data.kind === "attempt.failed" || e.data.kind === "attempt.stopped") {
+  if (e.data.kind === "attempt.done" || e.data.kind === "attempt.failed" || e.data.kind === "attempt.stopped" || e.data.kind === "attempt.refused") {
     await q("update fixes set working = false, at = now() where task = $1 and not ended", [id]);
     return [];
   }
@@ -617,7 +617,7 @@ async function rounds(q: Query, ctx: HostApi, position: string, rows: Record<str
  *  ends before it works. A PR Ship already closed needs no read; the others wait for the work pass's read (`startedRead`). */
 async function onStarted(q: Query, position: string, task: string): Promise<Effect[]> {
   const { rows } = await q("select f.marker, f.repo, f.number, f.ended, a.state from fixes f left join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1", [task]);
-  await q("update fixes set working = true, at = now() where task = $1 and not ended", [task]);
+  await q("update fixes set working = true, ran = true, at = now() where task = $1 and not ended", [task]);
   const out: Effect[] = [];
   for (const r of rows) {
     const repo = String(r.repo);

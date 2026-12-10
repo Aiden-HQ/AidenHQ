@@ -229,13 +229,14 @@ test("a fix task left open and idle at an older head no longer holds the PR: it 
   await feed(w, "check_run.completed", { head: HEAD, prs: [10] });
   const old = await until("the first fix", async () => (await w.h.q("select t.id, t.status from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#10:%'"))[0], 60_000);
   expect(old.status).not.toBe("done");
-  await until("its run ended", async () => ((await w.h.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [old.id])).length && !(await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where number = 10 and working")).rows.length ? true : undefined), 90_000);
+  // Ship saw a run start and end on it.
+  await until("its run seen", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where number = 10 and ran and not working")).rows.length ? true : undefined), 90_000);
   // Its run is over and nothing wakes the open task (the test box retries a failed run; each round starts from "idle for 30 minutes");
   // the branch moved on and is red again.
   cur = "b".repeat(40);
   await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
   const fresh = await until("the fix at the new head", async () => {
-    await w.h.db.owner.pool.query("update mod_ship.fixes set working = false, at = now() - interval '30 minutes' where number = 10 and head = $1", [HEAD]);
+    await w.h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '30 minutes' where number = 10 and head = $1 and not working", [HEAD]);
     await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where head = $1", [cur]);
     await feed(w, "check_run.completed", { head: cur, prs: [10] });
     await new Promise((r) => setTimeout(r, 3000));
