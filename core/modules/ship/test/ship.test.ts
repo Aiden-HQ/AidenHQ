@@ -2197,6 +2197,11 @@ test("a run that starts after the kernel's word keeps the fix; under the kill sw
   await dueNow(h, 134);
   expect((await tick(h)).filter((e) => e.kind === "close_marked")).toEqual([]);
   expect(await rows(h, "select ended, unarmed_item from mod_ship.fixes where number = 134")).toEqual([{ ended: false, unarmed_item: null }]);
+  // The retried run ends with nothing armed: core reports the same item again for that execution, and the fix ends on it.
+  await taskEvent(h, "attempt.done", "t134");
+  await taskEventWith(h, "task.unarmed", "t134", { module: "ship", agent: "a1", number: 5, item: "i1" });
+  await dueNow(h, 134);
+  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_item: "i1" })]));
 });
 
 // A run parked at its task's own spend cap (`Task spend cap reached`) is the kernel's to resume once there is room: ending it and

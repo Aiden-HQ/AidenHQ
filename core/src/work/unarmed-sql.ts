@@ -1,7 +1,8 @@
 
 // The one predicate for work left open with nothing armed (see unarmed.ts); its own file so the subscriber can recheck it under a lock.
 
-/** The one report key of an item (its unresolved episode): a parked failure, a refusal, a run that ended idle and a reopen each claim it once. */
+/** The report key of an item (its unresolved episode). A requester keeps it once per item; a filing module's claim is released when
+ *  the item runs again, so each execution gets its own unarmed report. */
 export const episodeKey = (item: string) => `failed:${item}`;
 
 const OPEN = "('open', 'waiting_owner')";
@@ -21,10 +22,10 @@ const PARKED = `li.state = 'open' and exists (select 1 from core.pending pk wher
  * `parked`: instead of a finished item, the newest item is one that parked (a failure or refusal its run left owed, nothing run since):
  * the same task with nothing armed, reported when it parks (the subscriber's `unarmed_item` guard accepts either). Selects the task, its number, its agent and the newest item (the episode).
  */
-export const unarmedSql = (ws: string, task: string | null, claimed: boolean, parked = false): string => `select t.id as task, t.number, t.assignee_agent_id as agent, li.id as item
+export const unarmedSql = (ws: string, task: string | null, claimed: boolean, parked = false): string => `select t.id as task, t.number, t.assignee_agent_id as agent, li.id as item, li.exec_gen as gen
   from core.tasks t
   join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id and a.enabled
-  join lateral (select i.id, i.state from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
+  join lateral (select i.id, i.state, i.exec_gen from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
                 order by i.ended_at desc nulls first, i.id desc limit 1) li on ${parked ? PARKED : "li.state = 'done'"}
   where t.workspace_id = ${ws} and ${task === null ? "true" : `t.id = ${task}`} and t.status = 'open' and t.chat_agent is null and t.merged_into is null
     and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
