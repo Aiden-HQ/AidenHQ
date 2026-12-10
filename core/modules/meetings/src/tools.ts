@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson, listDriveFiles, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
-import { renderNote } from "./note.ts";
+import { actionLines, noteActionLines, renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
 import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
@@ -580,6 +580,16 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
   // The extraction carries what the note leaves out (each action's quote): a change to it is a change too.
   // A note the owner edited by hand keeps its text and hash: only the extraction (and so the actions) moves on.
   const kept = m.note_edited === true && m.note !== undefined;
+  if (kept) {
+    const accounted = new Set([...actionLines(x), ...(x.keep_as_prose ?? [])].map((line) => line.trim()));
+    const missing = noteActionLines(m.note ?? "").filter((line) => !accounted.has(line));
+    if (missing.length) {
+      refuse(
+        `the note's Actions section lists lines the extraction does not: ${missing.join("; ")}. ` +
+          "Add each to the extraction's actions (each action gets exactly one task) or list it in keep_as_prose if it is prose.",
+      );
+    }
+  }
   const same = (kept || hash === m.note_hash) && m.published_at && canonicalJson(x) === canonicalJson(m.extraction ?? null) && title === m.title;
   if (same) return kept ? "kept_user_edits" : "unchanged";
   await lockRevs(q);

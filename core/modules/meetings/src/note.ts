@@ -8,8 +8,22 @@ type NoteSource = { label: string; link?: string | null };
 
 const bullets = (items: string[], empty = "- None recorded"): string => (items.length ? items.map((i) => `- ${inline(i)}`).join("\n") : empty);
 
-function actionLines(x: Extraction): string[] {
+export function actionLines(x: Extraction): string[] {
   return x.actions.map((a) => `- [ ] ${a.owner ? inline(a.owner) : "Unassigned"} — ${inline(a.action)}${a.deadline ? ` (due: ${inline(a.deadline)})` : ""}`);
+}
+
+/** The action bullets of a stored note's `## Actions` section, trimmed; the section ends at the next `## ` heading. */
+export function noteActionLines(note: string): string[] {
+  const lines = note.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === "## Actions");
+  if (start < 0) return [];
+  const out: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim().startsWith("## ")) break;
+    const bullet = line.trim();
+    if (bullet.startsWith("- ") && bullet !== "- None recorded") out.push(bullet);
+  }
+  return out;
 }
 
 export function renderNote(m: NoteMeeting, x: Extraction, sources: NoteSource[]): string {
