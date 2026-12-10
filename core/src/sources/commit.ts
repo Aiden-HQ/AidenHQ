@@ -310,7 +310,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
           // `occurred_at` and `recovered` are the kernel's: when it happened at the vendor, and whether an owed range brought it.
-          body: { ...e, ns, connection: key.connection, account: key.account, occurred_at: item.at, ...(recovered ? { recovered: true } : {}) },
+          body: { ...e, ns, connection: key.connection, account: key.account, occurred_at: item.at, ...(recovered ? { recovered: true, ...(Date.parse(item.at) < liveSince.getTime() ? { day0: true } : {}) } : {}) },
           // The log's time is the kernel's clock, the one retention prunes by: the database's own would age a source's events
           // out from under a clock that was moved (a test's frozen year), the moment retention next ran.
           at: ctx.now,

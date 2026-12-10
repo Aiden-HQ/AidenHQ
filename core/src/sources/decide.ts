@@ -256,9 +256,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
   switch (e.kind) {
     case "started": {
       if (!mine || s.state !== "starting") return { refused: "the scope is not starting under this run" };
-      // A scope back from a disconnect keeps its activation and reads its gap as owed; only a first start walks the silent
-      // history window.
-      const history = s.historyDays > 0 && s.liveSince === null ? e.history : null;
+      // A scope back from a disconnect keeps its activation and reads its gap as owed. A first start walks the silent history
+      // window, unless the scope starts owed (Day 0, or a scope the vendor created during a gap): its walk reads that range.
+      const history = s.historyDays > 0 && s.liveSince === null && s.owedFrom === null ? e.history : null;
       // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
       return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
     }

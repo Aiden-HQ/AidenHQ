@@ -96,11 +96,12 @@ async function run(o: Opts, fn: (s: S, v: FakeVendor) => Promise<void>) {
   }
 }
 
-test("first connect takes the live cursor before history", () =>
+test("first connect takes the live cursor, then reads its history window back announcing it as Day 0", () =>
   run({ historyDays: 7 }, async (s, v) => {
     const t0 = s.now().getTime();
     for (let d = 1; d <= 5; d++) v.add("c1", `old${d}`, t0 - d * DAY);
-    // An item that arrives while the history walk runs is news, once.
+    v.add("c1", "too-old", t0 - 9 * DAY);
+    // An item that arrives while the Day 0 walk runs is news, once.
     const arrive = (_: unknown, mode: "live" | "history") => {
       if (mode === "history") v.add("c1", "fresh", s.now().getTime());
       else v.script.unshift(arrive);
@@ -108,16 +109,20 @@ test("first connect takes the live cursor before history", () =>
     };
     v.script.push(arrive);
     await s.connect();
-    await until("the history walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    await s.settled();
     const starts = v.log.filter((l) => l.startsWith("start:"));
-    expect(starts[0]).toBe("start:c1:now");
-    const firstHistory = v.log.findIndex((l) => l.includes(":history:"));
-    expect(v.log.findIndex((l) => l.startsWith("start:c1:2"))).toBeLessThan(firstHistory);
+    // Only a cursor from now: the window before activation is a recovery walk, not a silent baseline.
+    expect(starts).toEqual(["start:c1:now"]);
+    // The window is the account's activation less its history days.
+    const activation = (await s.w.q("select live_since from core.source_accounts where source = 'test' and account = 'acct'"))[0].live_since;
+    const floor = new Date(new Date(activation).getTime() - 7 * DAY).toISOString();
+    expect(v.log.find((l) => l.includes(":history:"))).toContain(`"since":"${floor}"`);
     await s.nextPass();
-    expect(await s.events()).toEqual(["acct/message:c1/fresh"]);
-    expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(5);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/fresh", ...[1, 2, 3, 4, 5].map((d) => `acct/message:c1/old${d}`)].sort());
+    const bodies = await s.w.q("select body->>'id' as id, body->>'day0' as day0, body->>'recovered' as recovered from events.log where source = 'test' order by position");
+    expect(bodies.filter((r) => r.id.includes("old")).every((r) => r.day0 === "true" && r.recovered === "true")).toBe(true);
+    expect(bodies.find((r) => r.id.includes("fresh"))?.day0).toBeNull();
   }), 30_000);
-
 test("dead time cursor re-reads with overlap", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();

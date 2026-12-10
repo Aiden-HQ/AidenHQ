@@ -484,7 +484,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
       const live = await leased(ctx, () => startCursor(deps, src, key, "now", liveMs, liveSince), liveMs);
       if ("windowExpired" in live) return fail("the vendor refused a cursor from now");
       const historyMs = deadline();
-      const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), historyMs, liveSince), historyMs) : null;
+      const history = s.historyDays > 0 && s.liveSince === null && s.owedFrom === null ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), historyMs, liveSince), historyMs) : null;
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
       const r = await passTx(deps, async (tx) => {
@@ -815,7 +815,7 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
 // one declared again, S8 for one no longer declared. With bulk ingest off only scopes an enabled feature requires are
 // kept; a scope dropped by that rule stops with its rows kept. A disconnect reconciles with no scopes. Reconcile never
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
-export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean } = {}): Promise<void | Refusal> {
+export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
@@ -826,13 +826,19 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
     const ok = await deps.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, source, account]);
     if (!ok.rowCount) return refuse("not_live", "the account is not live or was disconnected");
   }
+  // The epoch the listing is taken under: a connect or another listing that commits first moves it, and this listing's
+  // omissions are then stale (a scope it does not name may be one the newer listing declared).
+  const epoch0 = Number((await deps.store.pool.query("select epoch from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, source, account])).rows[0]?.epoch ?? 0);
   const declared = o.disconnect ? [] : z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
   return deps.store.tx(async (tx) => {
     // Rechecked under the account lock, so a listing that was in flight never undoes a disconnect. `no key update`, since a
     // pass's scope write key-share locks the account (foreign key) while it holds the scope: `for update` deadlocked with it.
-    const acct = await tx.query("select disconnected_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, source, account]);
+    const acct = await tx.query("select disconnected_at, live_since, epoch from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, source, account]);
     if (!acct.rowCount) return refuse("unknown_account", `no account ${account} for source ${source}`);
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
+    const fresh = o.disconnect || Number(acct.rows[0]?.epoch ?? 0) === epoch0;
+    const activation = acct.rows[0]?.live_since instanceof Date ? acct.rows[0].live_since : null;
+    await tx.query("update core.source_accounts set epoch = epoch + 1 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account]);
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
     if (o.disconnect) await tx.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
@@ -847,9 +853,15 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
     for (const d of kept.toSorted((x, y) => (x.scope < y.scope ? -1 : x.scope > y.scope ? 1 : 0))) {
       const key = keyOf(src, account, d.scope);
       const s = await loadScope(tx, ws, key, { lock: true });
-      await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays: d.historyDays ?? src.decl.historyDays, everyMs: d.everyMs ?? src.decl.everyMs }, { decl: src.decl, now });
+      const historyDays = d.historyDays ?? src.decl.historyDays;
+      // Day 0: a first connect owes its history window, read back announcing. A scope new on a live account owes from when the
+      // vendor created it, if that was after activation (a DM opened during a gap); one merely kept starts at now.
+      const created = d.created ? new Date(d.created) : null;
+      const owed = o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
+      await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
-    for (const scope of rows.map((r) => String(r.scope)).filter((sc) => !keptNames.has(sc))) {
+    // A stale listing applies what it declares and retires nothing.
+    for (const scope of rows.map((r) => String(r.scope)).filter((sc) => fresh && !keptNames.has(sc))) {
       const key = keyOf(src, account, scope);
       const s = await loadScope(tx, ws, key, { lock: true });
       // Dropped by the bulk rule: stop and keep the rows. No longer declared at all: retire as the source asked.
@@ -875,7 +887,7 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
     }
     // A scope the bulk rule retired with its rows kept still owes its purge once it is no longer declared at all.
     const owed = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state = 'retired' and retire = 'purge'", [ws, source, account]);
-    for (const scope of owed.rows.map((r) => String(r.scope)).filter((sc) => !declaredNames.has(sc))) {
+    for (const scope of owed.rows.map((r) => String(r.scope)).filter((sc) => fresh && !declaredNames.has(sc))) {
       await applyEffects(tx, ws, keyOf(src, account, scope), [{ kind: "purge" }], { decl: src.decl, now });
     }
     return undefined;
@@ -985,14 +997,17 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
   // Only the workspace that holds the source's schema may connect its accounts.
   const held = await deps.store.pool.query("select 1 from core.source_schemas where workspace_id = $1 and source = $2 and applied_at is not null", [ws, source]);
   if (!held.rowCount) return refuse("unknown_source", `source ${source} has no schema in this workspace`);
-  await deps.store.pool.query(
+  // Activation is the first connect's: a reconnect keeps it (its gap is owed, not forgotten) and moves the listing epoch, so a
+  // listing taken before it never retires what the reconnect declares.
+  const { rows } = await deps.store.pool.query(
     `insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, $3, $4)
-     on conflict (workspace_id, source, account) do update set live_since = excluded.live_since, disconnected_at = null`,
+     on conflict (workspace_id, source, account) do update set disconnected_at = null, epoch = core.source_accounts.epoch + 1
+     returning (xmax = 0) as first`,
     [ws, source, account, deps.now()],
   );
   // A reconnect is the owner clearing an authorization refusal: the account's scopes stop waiting and poll again now.
   await resumeAuthorized(deps, ws, source, account);
-  return reconcileScopes(deps, ws, source, account);
+  return reconcileScopes(deps, ws, source, account, { first: rows[0]?.first === true });
 }
 
 // An owner's connect, reconnect or explicit reset clears a scope's authorization and failure backoff: it runs at its normal cadence

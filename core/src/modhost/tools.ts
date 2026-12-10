@@ -74,9 +74,6 @@ const Declared = z.record(z.string(), z.record(z.string(), z.object({ descriptio
 // What a read that gave no answer says, in the vendor's or the kernel's words.
 const said = (r: ToolResult): string | undefined => (r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : undefined);
 
-// The connection holds no usable credential for the account, so the owner must connect again (a lapsed sign-in, an account never
-// connected, an adapter signed out): a source's read turns this into the authorization state, not a failure to retry.
-const NEEDS_SIGN_IN = new Set(["not_connected", "unknown_account"]);
 
 const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
 
@@ -324,7 +321,7 @@ export function createToolHost(d: Deps): ToolHost {
   const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
-    if ("kind" in p) return p.kind === "refused" && NEEDS_SIGN_IN.has(p.code) ? { kind: "failed", error: p.why, unauthorized: true } : p;
+    if ("kind" in p) return p;
     const o = owner(c.connection);
     if (!o) return refuse("unavailable", `no loaded module serves ${c.connection}`);
     if (over(b)) return cancelled();

@@ -673,7 +673,11 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const local = localComputeRead(d.registry, call, a);
       if (local === undefined) return { kind: "refused", code: "unavailable", why: `no loaded module serves ${a.connection}` };
       if (!ownSourceRead(d.registry, call, a) && !local) refuse(`a source reads only the connection its invocation is bound to (and a local tool its calls list): ${a.connection} ${a.tool} is not one`);
-      return d.callTool(call, a);
+      // No usable credential for the account (never connected, a lapsed sign-in, an adapter signed out): only the owner's
+      // reconnect fixes it, so the source's read waits on authorization instead of retrying. An agent's read keeps the refusal.
+      const r = await d.callTool(call, a);
+      const refused = z.object({ kind: z.literal("refused"), code: z.enum(["not_connected", "unknown_account"]), why: z.string() }).safeParse(r);
+      return refused.success ? { kind: "failed", error: refused.data.why, unauthorized: true } : r;
     }
     const listed = call.module.manifest.calls && Object.hasOwn(call.module.manifest.calls, a.connection) && a.connection !== "as" ? call.module.manifest.calls[a.connection] : undefined;
     if (!Array.isArray(listed) || !listed.includes(a.tool)) refuse(`${a.connection} ${a.tool} is not in module ${call.module.name}'s calls`);
