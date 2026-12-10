@@ -11,7 +11,6 @@ const Event = z.object({ id: z.string().min(1) });
 const KV_DROPPED: Record<string, string> = {
   "bindtok:": "one-time channel-binding links, short-lived",
   "bind:": "channel binding is gone (owner decision, 12-10)",
-  "mem:": "channel notes went with channel binding (owner decision, 12-10)",
   "inst:": "the legacy app-install records; agents' Slack apps are set up again through the new connections",
   "app:": "the legacy app-install records; agents' Slack apps are set up again through the new connections",
   "summon_pending:": "in-flight summons of the old process; the new router files summons from the event log",
@@ -60,6 +59,12 @@ export default legacyImport("slack", async (run) => {
     if (key.startsWith("replay:")) {
       // An event not attested yet: owed like the outbox, under the same key, so one event is owed once.
       owe(key, Event.parse(z.object({ e: Event }).parse(JSON.parse(String(v))).e).id, "kv.replay");
+      continue;
+    }
+    if (key.startsWith("mem:")) {
+      // The note is the owner's text: it goes in the report, whole, so dropping binding loses nothing the owner wrote.
+      const note = z.object({ note: z.string() }).safeParse(JSON.parse(String(v)));
+      if (note.success && note.data.note) dropped.push({ table: `kv.mem:${key.slice("mem:".length)}`, why: `channel binding is gone (owner decision, 12-10); the note was: ${note.data.note}` });
       continue;
     }
     const prefix = Object.keys(KV_DROPPED).find((p) => key.startsWith(p));

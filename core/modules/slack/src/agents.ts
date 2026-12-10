@@ -1,5 +1,5 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
-import { deliveryStored, publish, setApps, unpublished } from "./health.ts";
+import { deliveryStored, outstanding, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
@@ -168,7 +168,7 @@ export class AppsHealth {
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
     const said = stuck.join(",");
     // `ok` is said once; a degraded row is said again on every pass, since any listener ending clears the module-wide row.
-    if (stuck.length || said !== this.told || unpublished()) await this.say(ctx, stuck, said);
+    if (stuck.length || said !== this.told || unpublished() || outstanding()) await this.say(ctx, stuck, said);
   }
 }
 

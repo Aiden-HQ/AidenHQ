@@ -17,6 +17,8 @@ const detail = (): string | undefined => {
 // Whether the row the fleet sees may differ from the state here (a publish failed): the next change or pass says it again.
 let dirty = false;
 export const unpublished = (): boolean => dirty;
+/** Whether a delivery failure is outstanding: said again each pass, since any listener ending clears the module-wide row. */
+export const outstanding = (): boolean => deliveries.size > 0;
 
 // Publications are serialized and each says the state as it is when it is sent, so an older write can never land after a newer one.
 let queue: Promise<unknown> = Promise.resolve();

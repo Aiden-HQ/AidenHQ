@@ -248,7 +248,8 @@ export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_chang
  */
 export function messageAt(ev: Ev): number {
   if (ev.connection === "slack") {
-    const ts = slackTs(ev.id);
+    // An edit is news at its revision's time; the original ts stays the conversation's identity (`slackTs`).
+    const ts = /:edit:(\d{1,12}\.\d{1,8})/.exec(ev.id)?.[1] ?? slackTs(ev.id);
     if (/^\d{10}(\.\d{1,8})?$/.test(ts)) return Math.round(Number(ts) * 1000);
   }
   const sent = typeof ev.data?.sent_at === "string" ? Date.parse(ev.data.sent_at) : NaN;

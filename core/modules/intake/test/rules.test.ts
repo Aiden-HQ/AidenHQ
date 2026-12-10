@@ -69,7 +69,8 @@ test("signals: a removed label closes, the task emoji pins, a held item is left 
   const dm: Ev = { connection: "slack", resource: "D1", id: "T1:D1:1700000000.000100", kind: "message", author: "U1" };
   const edited: Ev = { ...dm, id: "T1:D1:1700000000.000100:edit:1700000500.000000" };
   expect(conv(edited, { sources: SOURCES })).toBe(conv(dm, { sources: SOURCES }));
-  expect(messageAt(edited)).toBe(1700000000000);
+  expect(messageAt(dm)).toBe(1700000000000);
+  expect(messageAt(edited)).toBe(1700000500000);
   const held: Ev = { connection: "slack", resource: "C1", id: "C1:2.2", kind: "message", author: "U1", held: true };
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });

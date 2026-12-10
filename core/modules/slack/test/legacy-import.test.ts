@@ -50,7 +50,8 @@ test("the legacy slack-live store: bindings and notes are dropped with their rea
     const why = v.dropped.map((d) => `${d.table}: ${d.why}`).sort();
     expect(why).toEqual([
       "kv.bind: 2 rows: channel binding is gone (owner decision, 12-10)",
-      "kv.mem: 2 rows: channel notes went with channel binding (owner decision, 12-10)",
+      "kv.mem:C0BOUND01: channel binding is gone (owner decision, 12-10); the note was: launch on Friday",
+      "kv.mem:C0GONE001: channel binding is gone (owner decision, 12-10); the note was: old",
       "kv.other: 1 rows: event-seen and socket marks of the old process",
       "outbox: 1 rows: given up by legacy itself (dead) or not for the kernel's log",
       "pair_codes: 1 rows: short-lived pairing codes; the Board mints new ones",
