@@ -30,3 +30,19 @@ test("Google's sign-in returns by the named sign-in host on an https IP board, a
   expect(route("https://203.0.113.7")).toMatchObject({ via: "callback", origin: "https://0-signin.203-0-113-7.sslip.io" });
   expect(route("https://aiden.example.com")).toMatchObject({ via: "callback", origin: "https://aiden.example.com" });
 });
+
+// Full Drive access is only for comments on arbitrary shared Docs: it is offered at Connect, never asked by default.
+test("Connect offers the optional full-Drive group unticked, and the default grant never asks it", () => {
+  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const manifest = parsed.manifest;
+  const transport = manifest.connections?.google_workspace?.transport;
+  const scopes = transport?.kind === "http" && typeof transport.auth === "object" && "oauth" in transport.auth ? transport.auth.oauth.scopes : undefined;
+  const broad = "https://www.googleapis.com/auth/drive";
+  expect(scopes?.always).not.toContain(broad);
+  const signin = declsOf([{ name: "google", manifest }], new URL("https://aiden.example.com")).find((d) => d.name === "google_workspace")?.signin;
+  const group = signin?.groups?.find((g) => g.id === "drive");
+  expect(group).toMatchObject({ scopes: [broad], on: false });
+  expect(group?.label).toBeTruthy();
+  expect(group?.label).not.toBe("drive");
+});
