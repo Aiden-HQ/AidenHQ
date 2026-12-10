@@ -254,11 +254,11 @@ export const writes: Record<string, Write> = {
     },
   ),
   github_pr_line_comment: write(
-    "Post one line comment, signed by you, on a line a pull request changes (`path`, `line`; `end_line` makes a range), pinned to the commit you reviewed (`commit_id`). It stands on its own: a line GitHub can't place on the diff refuses this comment alone. Owner data is taken out before it is sent.",
+    "Post one line comment, signed by you, on a line a pull request changes (`path`, `line`; `end_line` makes a range), pinned to the commit you reviewed (`commit_id`); with no `line`, a comment on the whole file (a changed file's line the diff doesn't show). It stands on its own: a line GitHub can't place on the diff refuses this comment alone. Owner data is taken out before it is sent.",
     z.object({
       ...ref,
       path: z.string().min(1).max(500),
-      line: z.number().int().min(1),
+      line: z.number().int().min(1).optional(),
       end_line: z.number().int().min(1).optional(),
       body: z.string().min(1).max(8000),
       commit_id: z.string().regex(/^[0-9a-f]{40}$/).describe("The head commit the comment is on (head_sha from github_issue_read)"),
@@ -266,8 +266,12 @@ export const writes: Record<string, Write> = {
     async (a) => {
       const r = parseRef(a);
       outside(a.body, "line comment");
+      if (a.line === undefined) {
+        if (a.end_line !== undefined) throw new Refused("end_line needs line: a file comment has no range");
+        return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, subject_type: "file", body: a.body })] };
+      }
       const range = a.end_line && a.end_line > a.line;
-      return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, line: range ? a.end_line : a.line, side: "RIGHT", ...(range ? { start_line: a.line, start_side: "RIGHT" } : {}), body: a.body })] };
+      return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, subject_type: "line", line: range ? a.end_line : a.line, side: "RIGHT", ...(range ? { start_line: a.line, start_side: "RIGHT" } : {}), body: a.body })] };
     },
     async (a) => ({ ...a, body: cleaned(a.body) }),
   ),

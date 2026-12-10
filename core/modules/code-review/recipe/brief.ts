@@ -103,7 +103,7 @@ export function downgrade<T extends { severity: Severity; why?: unknown | undefi
   return { findings: findings.map((f) => (f.severity === "important" && !scenarioOf(f) ? (n++, { ...f, severity: "nit" as const }) : f)), n };
 }
 
-export type Placed = Cleaned & { id: string; anchor: string; alt: string; option?: string | undefined; lens?: string | undefined };
+export type Placed = Cleaned & { id: string; anchor: string; alt: string; option?: string | undefined; lens?: string | undefined; place?: "line" | "file" | undefined };
 
 /** An engine's answer as JSON: bare or fenced, after at most a line or two of prose (a restate opening "Here is the restated set." lost a whole run). */
 export function answer(message: unknown) {
