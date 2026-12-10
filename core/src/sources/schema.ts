@@ -54,8 +54,10 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
     if (t.announce && d.namespace === "event") throw new Error(`${where}: announce derives events with no namespace, and this source keys events by their own (namespace: event): emit the events on the item instead`);
     declared("deleted", t.deleted ? [t.deleted] : []);
     declared("edited", t.edited ? [t.edited] : []);
+    declared("seen", t.seen ? [t.seen] : []);
     if (t.deleted && t.cols[t.deleted] !== "boolean") throw new Error(`${where} column ${t.deleted}: deleted must be a boolean column`);
     if (t.edited && t.cols[t.edited] !== "timestamptz") throw new Error(`${where} column ${t.edited}: edited must be a timestamptz column`);
+    if (t.seen && (t.cols[t.seen] !== "timestamptz" || t.key.includes(t.seen))) throw new Error(`${where} column ${t.seen}: seen must be a timestamptz column outside the key`);
   }
   for (const v of d.views) {
     if (names.has(v.name) || RESERVED_TABLES.has(v.name)) throw new Error(`source ${d.name} view ${v.name}: the name is already a table`);

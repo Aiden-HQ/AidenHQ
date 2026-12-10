@@ -169,7 +169,7 @@ test("microsoft: Sent Items are listed and classified by sent time, and carry th
       // On the mailbox's behalf: `from` is the mailbox, `sender` the delegate who sent it.
       ["/me/messages/OBO", { ...msgOf("OBO", "2030-06-01T11:00:00Z", "2030-06-01T11:00:01Z"), sender: { emailAddress: { address: "delegate@example.com" } } }],
       // Sent inside the window, received after it (the delivery lagged): in by sent time.
-      ["/me/messages/IN", msgOf("IN", "2030-06-01T23:59:00Z", "2030-06-02T00:01:00Z")],
+      ["/me/messages/IN", { ...msgOf("IN", "2030-06-01T23:59:00Z", "2030-06-02T00:01:00Z"), toRecipients: [{ emailAddress: { address: "Bob@Corp.test" } }], ccRecipients: [{ emailAddress: { address: "carol@corp.test" } }], bccRecipients: [{ emailAddress: { address: "bob@corp.test" } }, { emailAddress: { address: "Dan@Corp.test" } }] }],
       // Sent before the window, received inside it: out by sent time.
       ["/me/messages/OUT", msgOf("OUT", "2030-05-31T23:59:00Z", "2030-06-01T00:01:00Z")],
     ],
@@ -179,7 +179,8 @@ test("microsoft: Sent Items are listed and classified by sent time, and carry th
       expect(page.done).toBe(true);
       expect(page.items.map((i) => i.events?.[0]?.id).sort()).toEqual([`msg:${hash(MAIL, "DEL")}`, `msg:${hash(MAIL, "IN")}`, `msg:${hash(MAIL, "OBO")}`].sort());
       const byId = (id: string) => page.items.find((i) => i.events?.[0]?.id === `msg:${hash(MAIL, id)}`);
-      expect(byId("IN")?.events?.[0]).toMatchObject({ from_owner: true });
+      expect(byId("IN")?.events?.[0]).toMatchObject({ from_owner: true, parties: ["bob@corp.test", "carol@corp.test", "dan@corp.test"] });
+      expect(byId("OBO")?.events?.[0]).not.toHaveProperty("parties");
       expect(byId("DEL")?.events?.[0]?.from_owner).toBeUndefined();
       expect(byId("OBO")?.events?.[0]?.from_owner).toBeUndefined();
       expect(byId("IN")?.at).toBe("2030-06-01T23:59:00.000Z");

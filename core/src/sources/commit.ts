@@ -283,7 +283,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       if (item.requiredBy !== undefined && !ctx.writes(item.table ?? "", item.requiredBy)) return { up, appended };
       if (table && item.row && ctx.writes(table.name, item.requiredBy)) {
         const { baseline } = classify(item, "new", liveSince, { silent, owed });
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true }));
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true, present: item.present === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
@@ -388,7 +388,7 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 // differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
 // write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
 // text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; history: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; history: boolean; tombstone: boolean; present: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -405,7 +405,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   const vals = cols.map((k) => toParam(t, k, row[k]));
   const typed = cols.map((k, i) => `$${i + 2}::${t.cols[k]} AS ${ident(k)}`).join(", ");
   const on = ["workspace_id", ...t.key].map((k) => `o.${ident(k)} = n.${ident(k)}`).join(" AND ");
-  const nonKey = cols.filter((k) => !t.key.includes(k));
+  // The sight stamp is no change: it moves on its own (below), never the row's `seq`.
+  const nonKey = cols.filter((k) => !t.key.includes(k) && k !== t.seen);
   const extra = [t.deleted, t.edited, "baseline"].filter((c): c is string => c !== undefined).map((c) => `o.${ident(c)} AS ${ident(`x_${c}`)}`);
   const diff = nonKey.map((k) => `(o.${ident(k)} IS DISTINCT FROM n.${ident(k)}) AS ${ident(`d_${k}`)}, o.${ident(k)} AS ${ident(`o_${k}`)}`);
   const cur = (await tx.query(`WITH n AS (SELECT $1::uuid AS workspace_id, ${typed}) SELECT true AS found${[...diff, ...extra].map((d) => `, ${d}`).join("")} FROM n JOIN ${s}.${name} o ON ${on} FOR UPDATE OF o`, [ws, ...vals])).rows[0];
@@ -416,14 +417,21 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   }
   const deleting = o.tombstone || (t.deleted !== undefined && row[t.deleted] === true);
   const [had, got] = t.edited ? [cur[`x_${t.edited}`], row[t.edited]] : [undefined, undefined];
-  // A deleted row comes back only with an edit at least as new as the one it was deleted at (a restored file). A message
-  // tombstone has no such edit, so a late delivery or an older read never revives deleted text, from any path.
-  if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
+  if (t.seen && !o.tombstone && row[t.seen] != null) {
+    const where = t.key.map((k, i) => `${ident(k)} = $${i + 3}::${t.cols[k]}`).join(" AND ");
+    await tx.query(`UPDATE ${s}.${name} SET ${ident(t.seen)} = $2::timestamptz WHERE workspace_id = $1 AND ${where}`, [ws, row[t.seen], ...t.key.map((k) => toParam(t, k, row[k]))]);
+  }
+  const newer = had instanceof Date && typeof got === "string" && new Date(got) >= had;
+  // A deleted row comes back only with an edit at least as new as the one it was deleted at (a restored file), or when the
+  // module has just read the object available (`present`) and holds no newer edit than the row's. A message tombstone has no
+  // such edit or reading, so a late delivery or an older read never revives deleted text, from any path.
+  const older = had instanceof Date && typeof got === "string" && new Date(got) < had;
+  if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(newer || (o.present && !older))) return { up: "same", row };
   // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
   if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
   // A history walk's snapshot replaces a row the live feed wrote only when its own edit is at least as new (a replay
   // repairing an update the live feed missed); otherwise it is older and never replaces it. A delete still lands.
-  if (o.history && o.baseline && !deleting && cur.x_baseline === false && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
+  if (o.history && o.baseline && !deleting && cur.x_baseline === false && !newer) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();
