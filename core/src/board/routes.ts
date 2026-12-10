@@ -98,7 +98,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   };
 
   const taskRoutes: AnyRoute[] = [
-    route({ method: "GET", path: "/api/board", auth: "session", input: NoInput, output: Board, handle: (ctx) => reading(ctx, (tx, i) => boardRead(tx, i)) }),
+    route({ method: "GET", path: "/api/board", auth: "session", input: NoInput, output: Board, handle: (ctx) => reading(ctx, (tx, i) => boardRead(tx, { ...i, reg: registry(ctx.ws) })) }),
     route({
       method: "GET",
       path: "/api/tasks/:id",
@@ -797,7 +797,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const today = await ports?.today?.today(ctx.ws, i.user);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
-          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today: today?.today, todayRead: today?.read, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today: today?.today, todayRead: today?.read, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)), reg: registry(ctx.ws) });
         });
       },
     }),

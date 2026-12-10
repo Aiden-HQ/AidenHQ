@@ -19,6 +19,8 @@ function teammateOf(decl: unknown): (TeammateCard & { first?: number }) | null {
   const kit = FaceKit.safeParse(t.data.face);
   return { job: t.data.job, sample: t.data.sample, face: kit.success ? { kit: kit.data } : null, staff: t.data.staff, ...(t.data.first !== undefined ? { first: t.data.first } : {}) };
 }
+/** The `job` of an agent's teammate block, or undefined (hidden staff, or no registry). */
+export const jobOf = (reg: Registry | undefined, module: string | null, key: string): string | undefined => teammateOf(declOf(reg, module, key)?.teammate)?.job;
 const declOf = (reg: Registry | undefined, module: string | null, key: string) => (module ? reg?.modules.get(module)?.manifest.agents?.[key] : undefined);
 const AGENT_FIELDS = ["enabled", "max_parallel", "models"] as const;
 const AgentRevs = revsOf(AGENT_FIELDS);
@@ -75,14 +77,18 @@ const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.
 
 const TeamState = Roster.pick({ key: true, name: true, enabled: true, running: true, parked: true, queued: true, failing: true });
 
-/** The agents the Home team strip shows (not paused), with their state: nothing else of the roster is read. */
-export async function teamStrip(tx: Tx, ws: WorkspaceId): Promise<{ agent: { key: string; name: string }; state: RosterAgent["state"] }[]> {
-  const { rows } = await tx.query(`select g.key, g.name, g.enabled, live.running, live.parked, ${QUEUED} as queued, ${FAILING} as failing from core.agents g ${LIVE} where g.workspace_id = $1 and g.enabled and not g.internal order by g.name`, [ws]);
-  return rows.map((x) => {
-    const r = TeamState.parse(x);
-    return { agent: { key: r.key, name: r.name }, state: stateOf(r) };
+/** The teammates the Home team strip shows (enabled, not internal, with a `teammate:` block in their module's manifest), with
+ * their job, face and state. Hidden staff (an agent with no block) and everything without a module registry are left out. */
+export async function teamStrip(tx: Tx, ws: WorkspaceId, reg: Registry | undefined): Promise<HomeTeam[]> {
+  if (!reg) return [];
+  const { rows } = await tx.query(`select g.key, g.name, g.enabled, g.module, live.running, live.parked, ${QUEUED} as queued, ${FAILING} as failing from core.agents g ${LIVE} where g.workspace_id = $1 and g.enabled and not g.internal order by g.name`, [ws]);
+  return rows.flatMap((x) => {
+    const r = TeamState.extend({ module: z.string().nullable() }).parse(x);
+    const t = card(teammateOf(declOf(reg, r.module, r.key)?.teammate));
+    return t ? [{ agent: { key: r.key, name: r.name }, job: t.job, face: t.face, state: stateOf(r) }] : [];
   });
 }
+type HomeTeam = { agent: { key: string; name: string }; job: string; face: TeammateCard["face"]; state: RosterAgent["state"] };
 
 function stateOf(r: Pick<z.infer<typeof Roster>, "enabled" | "running" | "failing" | "parked" | "queued">): RosterAgent["state"] {
   if (!r.enabled) return "paused";

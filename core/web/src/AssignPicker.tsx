@@ -56,7 +56,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
     for (const c of board.work) if (c.assignee && c.lane === "working") active.set(c.assignee, (active.get(c.assignee) ?? 0) + 1);
     const q = query.trim().toLowerCase();
     const opt = (a: Assignee): Opt => ({ key: a.key, who: a, active: active.get(a.key) ?? 0, current: a.key === card.assignee });
-    const found = (a: Assignee) => !q || a.name.toLowerCase().includes(q) || (a.role ?? "").toLowerCase().includes(q);
+    const found = (a: Assignee) => !q || a.name.toLowerCase().includes(q) || (a.job ?? "").toLowerCase().includes(q) || (a.role ?? "").toLowerCase().includes(q);
     const hint = q ? undefined : suggestFor(card.title, agents.filter((a) => a.key !== card.assignee));
     return {
       suggested: hint ? [opt(hint)] : [],
@@ -82,7 +82,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
     return (
       <button key={o.key} type="button" role="menuitem" className="ap-opt" disabled={o.current} data-hi={on || undefined} onMouseMove={() => !o.current && setHi(pickable.indexOf(o))} onClick={() => pick(o)}>
         <Person who={o.who} size={22} />
-        <span className="ap-line"><b>{shortName(o.who)}</b>{o.who.kind === "me" ? <small>Back on your list</small> : o.who.role && <small>{o.who.role}</small>}</span>
+        <span className="ap-line"><b>{shortName(o.who)}</b>{o.who.kind === "me" ? <small>Back on your list</small> : (o.who.job ?? o.who.role) && <small>{o.who.job ?? o.who.role}</small>}</span>
         {o.current ? <span className="ap-tick" aria-label="Current assignee"><Icon name="check" size={14} /></span> : o.active > 0 ? <span className="ap-meta">{o.active} active</span> : <span />}
       </button>
     );

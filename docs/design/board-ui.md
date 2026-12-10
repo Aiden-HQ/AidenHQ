@@ -176,7 +176,7 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 
 `Home.tsx`, one read (`GET /api/home`), top to bottom: the greeting, **Get started** while anything is left, **Your day** (New
 and Upcoming tiles), then two rows of two equal halves: **Needs you | You're waiting on**, then **Today | Since you last
-looked** (stacked on a phone in that order), then Your team. A block with no data is left out, never shown empty.
+looked** (stacked on a phone in that order), then Your team: only teammates (an agent with a `teammate:` block), each tile its name with its job beneath and its state in words (`teamStrip`); hidden staff never appear. A block with no data is left out, never shown empty.
 
 - **One row component** (`DigestRow`, `ui/DigestList.tsx`) draws every list: one line, ~40px; the whole row is the click
   target and opens a right-hand drawer (`ui/RowDrawer.tsx`) with every action; hover buttons lie over the row's right end
@@ -206,7 +206,7 @@ looked** (stacked on a phone in that order), then Your team. A block with no dat
 ## Agents
 
 A teammate is an agent with a `teammate:` block (its module's); the rest are hidden staff behind one. The owner meets
-teammates as "Name · Role" everywhere (`TeammateChip`).
+teammates as "Name · Role" everywhere (`TeammateChip`: Home's team, Teammates, Hire, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under All agents and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
 
 - **Teammates** (`#/agents`) lists them with face and state. A **teammate's page** (`#/agents/t/<key>`) has its chat beside
   what it does, recent work and how it is set up. Pause pauses only the teammate.

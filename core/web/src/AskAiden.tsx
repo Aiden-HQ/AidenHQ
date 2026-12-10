@@ -4,7 +4,7 @@
 // state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useEvents } from "./events";
-import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
+import { AgentChat, Conversation, jobOf, NewChat, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { SignInRequired } from "./kernel";
@@ -112,7 +112,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
     return true;
   };
 
-  const job = agent.key === FRONT ? "Chief of staff · knows your whole team" : "Teammate";
+  const job = agent.key === FRONT ? "Chief of staff · knows your whole team" : jobOf(mates, agent.key) ?? "Teammate";
   const historyBtn = (
     <Button variant="quiet" aria-label={history ? "Back to the chat" : "Chats"} aria-pressed={history} title={history ? "Back to the chat" : "Chats"} onClick={() => setHistory(!history)}>
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>

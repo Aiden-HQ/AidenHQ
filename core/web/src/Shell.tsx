@@ -9,7 +9,7 @@ import { prefetchView, QUERIES } from "./queries";
 import { CATEGORIES } from "./settings-layout";
 import { openAsk, useAskOpen } from "./AskAiden";
 import type { C, Of } from "./kernel";
-import { takesChat, type RosterAgent } from "./kernel-agents";
+import { isTeammate, takesChat, type RosterAgent } from "./kernel-agents";
 import type { ModuleRow } from "./kernel-modules";
 import { appsApi } from "./modules/apps-platform/apps-api";
 import { Face, Kbd } from "./ui";
@@ -330,8 +330,8 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
       ...(Object.entries(ITEMS) as [NavView, Item][]).map(([v, i]) => ({ id: `v-${v}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(i.href) })),
       ...byOrder(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
-      ...roster.filter(takesChat).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: a.name, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
-      ...roster.filter((a) => !takesChat(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
+      ...roster.filter(isTeammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
+      ...roster.filter((a) => !isTeammate(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
       ...earlier.map((c) => ({ id: `chat-${c.id}`, kind: "Chat", label: c.title, hint: c.agent.name, icon: "chat" as const, run: nav(`#/agents/t/${c.agent.key}/c/${c.id}`) })),
       ...apps.map((a) => ({ id: `app-${a.name}`, kind: "App", label: a.title || a.name, icon: "apps" as const, run: nav(`#/agents/m/apps/${a.name}`) })),
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
