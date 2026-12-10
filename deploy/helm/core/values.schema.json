@@ -33,7 +33,7 @@
     "secrets": {
       "type": "object",
       "required": ["inputs"],
-      "properties": { "inputs": { "type": "string", "minLength": 1 } }
+      "properties": { "inputs": { "type": "string", "minLength": 1, "description": "The Secret of named inputs, each key a vault name imported once. A Secret key cannot hold `/`: a `__` in a key becomes `/` (`secrets__slack__slack_client_id` is the vault's `secrets/slack/slack_client_id`, where the Slack module reads it)." } }
     },
     "settings": { "type": "object" },
     "installId": { "type": "string" },
