@@ -1118,7 +1118,8 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   expect(opened.filter((e) => e.kind === "call")[0]?.args.description).toBe("the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is queued");
   const running = (await h.db.owner.pool.query(`select e->'args' as args from ${T}.deliveries, jsonb_array_elements(effects) e where e->>'tool' = 'github_commit_status' and e->'args'->>'description' = $1`, ["the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is running"])).rows[0]?.args;
   expect(running).toMatchObject({ sha: A, context: "aidenhq/review", state: "pending" });
-  const filed = (await finishCheck(h, run, { findings: [imp("f1")] })) as { kind: string; position: string; tool?: string; ref?: string; args: { commit_id: string; event: string; body: string; comments: { path: string; line: number; body: string }[] } }[];
+  const ended = String(pos++);
+  const filed = (await finishCheck(h, run, { findings: [imp("f1")] }, { position: ended })) as { kind: string; position: string; tool?: string; ref?: string; args: { commit_id: string; event: string; body: string; comments: { path: string; line: number; body: string }[] } }[];
   // The verified review is posted by one call effect rendered from its stored findings, its ref naming the send: no task is filed for anyone.
   expect(filed.filter((e) => e.kind === "create_task")).toEqual([]);
   const post = filed.find((e) => e.tool === "github_pr_review")!;
@@ -1128,7 +1129,7 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["posting"]);
   // The check's end delivered again (a replay, or a later event) owes no second post: the run is settled once.
   const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id;
-  for (const position of [post.position, "999999999"]) {
+  for (const position of [ended, "999999999"]) {
     await op(h, "subscriber:code-review.on_check_finished", { events: [{ position, kind: "check.finished", body: { sandbox: check, verdict: "pass" } }] });
     expect((await workPass(h)).filter((e) => (e as { tool?: string }).tool === "github_pr_review")).toEqual([]);
   }

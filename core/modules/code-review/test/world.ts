@@ -6,6 +6,7 @@ import { z } from "zod";
 import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { drainModule, holdModule, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { append } from "../../../src/events/index.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
@@ -247,6 +248,15 @@ export async function postOutcome(h: HostWorld, run: string, outcome: "delivered
   // The post's ref names its send (`run@tries`): the outcome answers the newest one.
   const tries = Number((await h.db.owner.pool.query(`select post_tries from "mod_code_review".runs where id = $1`, [run])).rows[0]?.post_tries ?? 0);
   return callOutcome(h, { ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) });
+}
+
+/** The same word on the post, logged as the kernel does and delivered by it (`drain`): the module's subscription to it, the pass
+ *  it asks for and the calls that pass files (the head's status) all take the kernel's path. */
+export async function postOutcomeLogged(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown", why?: string): Promise<void> {
+  const tries = Number((await h.db.owner.pool.query(`select post_tries from "mod_code_review".runs where id = $1`, [run])).rows[0]?.post_tries ?? 0);
+  const body = { position: "0", ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
+  await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:${outcomePosition++}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
+  await drain(h);
 }
 
 /** Sets what the github stand-in's `pr_review_runs` answers: the markers on the PR (or a failing read). */

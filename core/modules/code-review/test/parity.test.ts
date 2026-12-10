@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { deliverPr, drain, finishCheck, newRuns, postOutcome, settle, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, settle, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -103,10 +103,11 @@ test("a refused post holds the head with not_posted and a failing status", async
   h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
-  const filed = await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
+  // GitHub's refusal reaches the module the kernel's way, and the status the pass then files is written by the kernel.
+  await postOutcomeLogged(h, runOf(t), "refused", "GitHub refused the review");
   expect(await rows(h, `select posted, why from ${T}.runs`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
-  expect(statuses([...filed, ...(await settle(h))]).at(-1)).toBe("failure");
+  expect(await rows(h, "select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).toEqual([{ state: "failure" }]);
 });
 
 // Findings gate once posted, never before.
