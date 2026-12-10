@@ -268,29 +268,25 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
     },
     async start(_account: string, _scope: string, since: Date | "now"): Promise<StartResult> {
       const p = await g.get(Profile, `${GMAIL}/profile`);
-      return since === "now" ? { kind: "token", token: p.historyId } : { kind: "token", token: p.historyId, repair: { since: since.toISOString() } };
+      // A cursor from now; what lies before it is read by the kernel's recovery walk (a history read of the owed window).
+      void since;
+      return { kind: "token", token: p.historyId };
     },
     async fetch(_account: string, _scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<Page> {
       return answer(async () => {
         const { email, learned } = await emailOf(g, GMAIL, state);
         if (mode === "history") {
-          // The owner's resync of an uncovered range: the mail in it, listed; the kernel writes it silently.
+          // A recovery walk's (or a replay's) window: the mail in it, every page, routed as the live walk routes it.
           if (!("until" in from)) throw new Error("a history read names a window");
-          // An owner's resync reads its whole window: only a live repair stops at the page cap.
-          const r = await listing(email, from.since, from.page, await labelsOf(), undefined, from.until, Number.POSITIVE_INFINITY);
-          return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(learned ? { state: { set: { email } } } : {}) };
+          const { reach, patch } = await reachOf(state);
+          const r = await listing(email, from.since, from.page, await labelsOf(), reach, from.until, Number.POSITIVE_INFINITY);
+          const set = { ...patch, ...(learned ? { email } : {}) };
+          return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(Object.keys(set).length ? { state: { set } } : {}) };
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
         const patch: Record<string, Json> = learned ? { email } : {};
         let labels: Map<string, Label> | undefined;
         const known = async () => (labels ??= await labelsOf());
-        if ("repair" in from) {
-          const { reach, patch: reachPatch } = await reachOf(state);
-          Object.assign(patch, reachPatch);
-          const r = await listing(email, from.repair.since, from.repair.page, await known(), reach);
-          const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
-          return { items: r.items, next, done: r.next === undefined, ...(r.lost ? { lost: r.lost } : {}), ...(Object.keys(patch).length ? { state: { set: patch } } : {}) };
-        }
         const first = state.seeded !== true;
         const items: Item[] = first ? await seed(email, await known()) : [];
         if (first) patch.seeded = true;
@@ -390,7 +386,9 @@ function docsFns(g: Google, { now }: Deps) {
     },
     async start(_account: string, _scope: string, since: Date | "now"): Promise<StartResult> {
       const t = await g.get(StartToken, `${DRIVE}/changes/startPageToken`, { supportsAllDrives: true });
-      return since === "now" ? { kind: "token", token: t.startPageToken } : { kind: "token", token: t.startPageToken, repair: { since: since.toISOString() } };
+      // A cursor from now; what lies before it is read by the kernel's recovery walk.
+      void since;
+      return { kind: "token", token: t.startPageToken };
     },
     async fetch(_account: string, _scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<Page> {
       return answer(async () => {
@@ -402,15 +400,6 @@ function docsFns(g: Google, { now }: Deps) {
         if (!("token" in from)) throw new Error("the Drive source reads token cursors only");
         const { email, learned } = await accountOf(state);
         const patch: Record<string, Json> = learned ? { email } : {};
-        if ("repair" in from) {
-          // The Changes token was refused: the last 30 days of files are re-listed as rows with no events (the feed's
-          // events for the gap cannot be recovered), and the first page says so.
-          const page = from.repair.page;
-          // The window is fixed by the repair's start, so every page of one listing carries the same query.
-          const r = await modifiedSince(iso(Date.parse(from.repair.since) - 30 * DAY_MS), page);
-          const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
-          return { items: r.items, next, done: r.next === undefined, ...(page === undefined ? { lost: { from: from.repair.since, to: iso(now().getTime()) } } : {}), ...(learned ? { state: { set: patch } } : {}) };
-        }
         const r = await g.get(Changes, `${DRIVE}/changes`, {
           pageToken: from.page ?? from.token, pageSize: 100, includeRemoved: true, supportsAllDrives: true, includeItemsFromAllDrives: true, fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))`,
         });

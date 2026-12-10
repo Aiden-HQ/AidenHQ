@@ -984,7 +984,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
     resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
-    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from?: string) => replay(d, ws, source, account, scope, from),
+    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
     due: () => dueSources(d),
     spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).

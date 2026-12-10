@@ -190,13 +190,10 @@ function microsoftFns(http: Http, { now }: Deps) {
     },
     async start(_account: string, scope: string, since: Date | "now", at?: Date): Promise<StartResult> {
       if (scope === "drive") {
-        // `latest` is the feed's position now: a first connect posts no history. A repair lists the whole drive and keeps
-        // what changed since; the delta link it ends on is the new position.
-        if (since === "now") {
-          const r = await get(Latest, FROM_LATEST);
-          return { kind: "token", token: r["@odata.deltaLink"] };
-        }
-        return { kind: "token", token: DRIVE, repair: { since: since.toISOString() } };
+        // `latest` is the feed's position now: a first connect posts no history, and a gap is read back by the kernel's
+        // recovery walk (a history read of the owed window).
+        const r = await get(Latest, FROM_LATEST);
+        return { kind: "token", token: r["@odata.deltaLink"] };
       }
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
       const delta = mailSince(folderOf(scope), (since === "now" ? (at ?? now()) : since).toISOString());
@@ -229,14 +226,13 @@ function microsoftFns(http: Http, { now }: Deps) {
           return { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch };
         }
         if (!("token" in from)) throw new Error("the Microsoft source reads token cursors in a live walk");
-        const repair = "repair" in from ? from.repair : undefined;
-        const url = repair?.page ?? ("page" in from ? from.page : undefined) ?? from.token;
+        const url = from.page ?? from.token;
         const items: Item[] = [];
         let nextLink: string | undefined;
         let link: string | undefined;
         if (scope === "drive") {
           const r = await get(DriveDelta, url);
-          items.push(...files(email, r.value, repair ? Date.parse(repair.since) : 0));
+          items.push(...files(email, r.value, 0));
           nextLink = r["@odata.nextLink"];
           link = r["@odata.deltaLink"];
         } else {
@@ -250,7 +246,7 @@ function microsoftFns(http: Http, { now }: Deps) {
           link = r["@odata.deltaLink"];
         }
         if (nextLink) {
-          const next = repair ? { kind: "token" as const, token: from.token, repair: { since: repair.since, page: nextLink } } : { kind: "token" as const, token: from.token, page: nextLink };
+          const next = { kind: "token" as const, token: from.token, page: nextLink };
           return { items, next, done: false, ...patch };
         }
         if (!link) throw new Error("Graph's delta answer had neither a next nor a delta link");
