@@ -8,9 +8,11 @@ import { IncidentRaise, IncidentResolve, openIncidents, raiseIncident, resolveIn
 // producer always the calling module (one module never resolves another's). `module.health` raises and resolves the module's
 // own `health` incident beside its `core.module_health` row (fleet_status `degraded_modules`): degraded opens it for the fleet's
 // settler, ok needs the success the module observed and closes it.
+// `ok` with `evidence` (the success the module observed) resolves its incident; a bare `ok` only clears the row (fleet_status), since
+// it proves nothing recovered: the incident stays for its agent.
 const Health = z.union([
   z.strictObject({ state: z.literal("degraded"), detail: z.string().min(1).max(300).optional() }),
-  z.strictObject({ state: z.literal("ok"), evidence: z.string().trim().min(1).max(300) }),
+  z.strictObject({ state: z.literal("ok"), evidence: z.string().trim().min(1).max(300).optional() }),
 ]);
 
 export function bindIncidents(host: ModuleHost, d: { store: Store; ws: WorkspaceId; run: IncidentPort }): void {
@@ -33,15 +35,15 @@ export function bindIncidents(host: ModuleHost, d: { store: Store; ws: Workspace
     z.strictObject({ state: z.enum(["ok", "degraded"]), detail: z.string().optional(), evidence: z.string().optional() }),
     async (call, args) => {
       const parsed = Health.safeParse(args);
-      if (!parsed.success) throw new HostRefused("module.health is { state: degraded, detail } or { state: ok, evidence }: ok names the success the module observed");
+      if (!parsed.success) throw new HostRefused("module.health is { state: degraded, detail } or { state: ok, evidence }: evidence names the success the module observed");
       const a = parsed.data;
       const module = call.module.name;
       await d.run(d.ws, async (w) => {
         if (a.state === "ok") {
           await w.tx.query("delete from core.module_health where workspace_id = $1 and module = $2", [w.ws, module]);
           // The open episode, whatever cleared the row meanwhile (a source listener's lease ending clears it without any recovery).
-          const open = (await openIncidents(w, module)).find((i) => i.cause === "health");
-          if (open) await resolveIncident(w, module, { cause: "health", episode: open.episode, evidence: a.evidence });
+          const open = a.evidence ? (await openIncidents(w, module)).find((i) => i.cause === "health") : undefined;
+          if (open && a.evidence) await resolveIncident(w, module, { cause: "health", episode: open.episode, evidence: a.evidence });
           return;
         }
         const detail = a.detail ?? "its work keeps failing";

@@ -97,8 +97,9 @@ export function createHealth(d: HealthDeps) {
             : Promise.resolve(null);
           usedBy = (await Promise.race([measuring, Bun.sleep(USAGE_MS).then(() => null)])) ?? null;
         } else usedBy = null;
-        const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
-        if (low && !told.has(id)) await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        // One incident while the data disk stays low (its episode when first seen low), resolved when free space is back above the reserve.
+        if (low) await raise("disk:data", String(t), `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        else await recovered("disk:data", `${mb(disk.free)} free, above the ${mb(disk.reserve)} the next update needs.`);
       }
       if (d.cache && t - cacheAt >= CACHE_MS) {
         cacheAt = t;

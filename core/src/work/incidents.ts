@@ -129,16 +129,18 @@ export async function raiseIncident(w: W, producer: string, r: IncidentRaise): P
 
 /**
  * Closes the cause's open task on recovery its producer observed (`evidence`), only while `episode` is still the newest raised
- * on it: a recovery seen for an older episode never closes a newer recurrence.
+ * on it: a recovery seen for an older episode never closes a newer recurrence. `blocked`: not now (a delivery the owner must
+ * settle first); the producer offers the same recovery again.
  */
-export async function resolveIncident(w: W, producer: string, r: IncidentResolve): Promise<"closed" | "stale" | "none"> {
+export async function resolveIncident(w: W, producer: string, r: IncidentResolve): Promise<"closed" | "stale" | "none" | "blocked"> {
   await lock(w, producer, r.cause);
   const open = await openTask(w, producer, r.cause);
   if (!open) return "none";
   if (open.record.episode !== r.episode) return "stale";
-  // A send whose delivery is unknown is the owner's to resolve first (as close_marked leaves it).
+  // A send whose delivery is unknown is the owner's to resolve first (as close_marked leaves it): the producer keeps its recovery
+  // and offers it again.
   const waiting = await w.tx.query("select waiting_on->>'kind' as kind from core.tasks where workspace_id = $1 and id = $2", [w.ws, open.id]);
-  if (waiting.rows[0]?.kind === "delivery") return "stale";
+  if (waiting.rows[0]?.kind === "delivery") return "blocked";
   const key = `${receipt(producer, r.cause, r.episode)}|resolved`;
   await notice(w, open.id, { body: clip(`Recovered: ${r.evidence}`, 1_000), by: { kind: "system" }, effectKey: key, item: "incident" });
   await close(w, open.id, "done", { kind: "system" }, { key: `${key}|close`, item: "incident" });

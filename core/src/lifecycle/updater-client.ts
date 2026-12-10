@@ -141,7 +141,7 @@ type UpdateLoopDeps = {
   review: UpdateReviewer;
   owner: OwnerNotice;
   /** An updater incident (a stopped service, a full disk, a model a release broke) raised for the fleet, or resolved on the recovery the updater saw. */
-  incidents: { raise(a: { cause: string; episode: string; text: string; severity?: "critical" }): Promise<void>; resolve(a: { cause: string; episode: string; evidence: string }): Promise<void> };
+  incidents: { raise(a: { cause: string; episode: string; text: string; severity?: "critical" }): Promise<void>; resolve(a: { cause: string; episode: string; evidence: string }): Promise<boolean> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
@@ -180,8 +180,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       // responsible that closes on the recovery the updater reports; it reaches the owner only when critical. Anything else (a
       // firewall that stopped the agents' computers, a host prerequisite) and news (`info`) are the owner's.
       if (a.cause && a.episode) {
-        if (a.kind === "resolved") await d.incidents.resolve({ cause: a.cause, episode: a.episode, evidence: a.text });
-        else await d.incidents.raise({ cause: a.cause, episode: a.episode, text: a.text, ...(a.severity ? { severity: a.severity } : {}) });
+        // A recovery that cannot close its task yet stays listed and comes again next poll.
+        if (a.kind === "resolved") {
+          if (!(await d.incidents.resolve({ cause: a.cause, episode: a.episode, evidence: a.text }))) continue;
+        } else await d.incidents.raise({ cause: a.cause, episode: a.episode, text: a.text, ...(a.severity ? { severity: a.severity } : {}) });
       } else if (a.kind !== "resolved") await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }

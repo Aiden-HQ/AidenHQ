@@ -67,6 +67,20 @@ test("an alert that went away while Prometheus cannot vouch for it stays open; o
   expect((await tasks(h, "alert:g1")).map((t) => t.status)).toEqual(["done", "open"]);
 });
 
+test("an alert Alertmanager lost while Prometheus still fires it stays open", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [amAlert("r1", "warning")];
+  await poll(h);
+  // Alertmanager restarted and holds nothing yet; Prometheus still fires the rule with the same labels.
+  h.fakes.alerts = [];
+  h.fakes.firing = [{ alertname: "Alertr1", severity: "warning", job: "node" }];
+  await poll(h);
+  expect(await tasks(h, "alert:r1")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  h.fakes.firing = [];
+  await poll(h);
+  expect(await tasks(h, "alert:r1")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+});
+
 test("an alert still held silenced, or a list Alertmanager answered with a malformed entry, closes nothing", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [amAlert("q1", "warning"), amAlert("q2", "warning")];

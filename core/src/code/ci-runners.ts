@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
+import { openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import { reportNeed, type ModuleHost } from "../modhost/index.ts";
 import { mintRunnerToken, RunnerPlan, startRunners, type LauncherClient } from "../sandbox/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -57,6 +57,11 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
       if ("kind" in r) throw new Error(r.why);
     },
     alert: (org, since, text) => d.incidents(d.ws, (w) => raiseIncident(w, RUNNERS, { cause: `ci-runners:${org.toLowerCase()}`, episode: String(since), title: `CI runners for ${org} are down`, body: text })).then(() => undefined),
+    outages: async () =>
+      (await d.incidents(d.ws, (w) => openIncidents(w, RUNNERS))).flatMap((i) => {
+        const org = i.cause.startsWith("ci-runners:") ? i.cause.slice("ci-runners:".length) : "";
+        return org && /^\d+$/.test(i.episode) ? [{ org, since: Number(i.episode) }] : [];
+      }),
     recovered: (org, since) => d.incidents(d.ws, (w) => resolveIncident(w, RUNNERS, { cause: `ci-runners:${org.toLowerCase()}`, episode: String(since), evidence: `${org}'s runners registered and stayed up.` })).then(() => undefined),
     async raisedOrgs() {
       const { rows } = await d.store.pool.query("select lines from core.connections where workspace_id = $1 and name = 'github'", [d.ws]);

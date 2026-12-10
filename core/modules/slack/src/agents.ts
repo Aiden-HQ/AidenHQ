@@ -141,35 +141,42 @@ export class AppsHealth {
   clear(): void {
     this.since.clear();
     this.told = undefined;
+    this.reported = [];
   }
+
+  // The apps last told stuck: ok needs each of them seen connected again.
+  private reported: string[] = [];
 
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
       await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
       this.told = said;
+      this.reported = stuck;
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
     }
   }
 
   async report(ctx: HostApi, now = Date.now()): Promise<void> {
-    let rows: { agent?: unknown }[];
+    let rows: { agent?: unknown; state?: unknown }[];
     try {
       // Any app that was proven (it has a row) and is not connected: a socket that never opens or closes before `hello` leaves no
       // problem row, and an outage without one is still an outage.
-      rows = (await ctx.db.query("select agent from mod_slack.agent_apps where state = 'disconnected'")).rows;
+      rows = (await ctx.db.query("select agent, state from mod_slack.agent_apps")).rows;
     } catch (err) {
       return console.error(`slack: the agent apps' health could not be read: ${errText(err)}`);
     }
-    const lost = new Set(rows.map((r) => String(r.agent)));
+    const lost = new Set(rows.filter((r) => r.state === "disconnected").map((r) => String(r.agent)));
+    const present = new Set(rows.map((r) => String(r.agent)));
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
     const said = stuck.join(",");
     // `ok` is said once, and only when no worked app is disconnected (an app still inside its ten minutes is no evidence either way);
     // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
+    // An app told stuck that is gone from the table was removed, not reconnected: that is no recovery to report.
     if (stuck.length) await this.say(ctx, stuck, said);
-    else if (!lost.size && said !== this.told) await this.say(ctx, stuck, said);
+    else if (!lost.size && said !== this.told && this.reported.every((a) => present.has(a))) await this.say(ctx, stuck, said);
   }
 }
 

@@ -467,9 +467,13 @@ test("a module reports itself degraded and recovered, and fleet_status carries i
   // It is also the module's own incident: one task while it stays degraded, whoever is there to take it.
   const tasks = () => h.q("select t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'incident:probe|health'");
   expect(await tasks()).toEqual([{ status: "open" }]);
-  // `ok` with no evidence of what recovered is refused, and changes nothing.
-  expect(JSON.stringify(await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }])))).toContain("evidence");
-  expect(await degraded()).toHaveLength(1);
+  // A bare `ok` clears the row but proves nothing recovered: the incident stays for its agent.
+  await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }]));
+  expect(await degraded()).toEqual([]);
+  expect(await tasks()).toEqual([{ status: "open" }]);
+  // Degraded again is the same outage's task; the success the module observed closes it.
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing again" } }]));
+  expect(await tasks()).toEqual([{ status: "open" }]);
   await results(probe(h, [{ fn: "module.health", args: { state: "ok", evidence: "acme/api#7 passed" } }]));
   expect(await degraded()).toEqual([]);
   expect(await tasks()).toEqual([{ status: "done" }]);

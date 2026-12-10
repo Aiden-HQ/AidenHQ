@@ -38,7 +38,7 @@ function fakeLauncher() {
   };
 }
 
-function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: { org: string; since?: number }[] } = {}) {
+function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: { org: string; since?: number }[]; outages?: { org: string; since: number }[] } = {}) {
   const l = fakeLauncher();
   let clock = 1_000_000;
   const needs: { org: string; need: unknown; since?: number }[] = [];
@@ -56,6 +56,7 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
       alert: async (org, since, text) => void alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }),
       recovered: async (org, since) => void recovered.push(`ci-runners-${org.toLowerCase()}-${since}`),
+      outages: async () => o.outages ?? [],
       raisedOrgs: async () => o.raised ?? [],
       whenOpen: async () => undefined,
       now: () => clock,
@@ -260,4 +261,14 @@ test("mintRunnerToken asks GitHub as the owner, and neither credential leaves in
   } finally {
     server.close();
   }
+});
+
+test("an outage an earlier kernel raised (no owner line carries it) closes once every slot stays up after a restart", async () => {
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), outages: [{ org: "aidenhq-alpha", since: 900_000 }] });
+  await w.r.pass();
+  expect(w.recovered).toEqual([]);
+  w.advance(11_000);
+  await w.r.pass();
+  expect(w.recovered).toEqual(["ci-runners-aidenhq-alpha-900000"]);
+  await w.r.close();
 });

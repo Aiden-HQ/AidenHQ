@@ -77,7 +77,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
     owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
     incidents: {
       raise: async (a) => void told.push(`raise:${a.cause}:${a.episode}|${a.text}${a.severity ? `|${a.severity}` : ""}`),
-      resolve: async (a) => void told.push(`resolve:${a.cause}:${a.episode}|${a.evidence}`),
+      resolve: async (a) => (told.push(`resolve:${a.cause}:${a.episode}|${a.evidence}`), true),
     },
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
@@ -217,7 +217,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     client: p.client,
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
-    incidents: { raise: async () => {}, resolve: async () => {} },
+    incidents: { raise: async () => {}, resolve: async () => true },
     deployed: async () => {},
     refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
     autoUpdate: () => auto,

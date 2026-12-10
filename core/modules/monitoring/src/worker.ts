@@ -96,7 +96,9 @@ async function settle(ctx: HostApi, all: Alert[], complete: boolean): Promise<vo
   for (const a of all) {
     if (a.status !== "firing" || isOpen.has(cause(a))) continue;
     const t = taskFor(a);
-    await raise(ctx, { cause: cause(a), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname } });
+    // Its labels are kept with it: what Prometheus must no longer fire before it closes.
+    const facts = Object.fromEntries(Object.entries({ ...a.labels, alertname: a.alertname }).slice(0, 20).map(([k, v]) => [k.slice(0, 100), v.slice(0, 500)]));
+    await raise(ctx, { cause: cause(a), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts });
   }
   const why = await unvouched(ctx, now).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
   const pipeline = open.find((o) => o.cause === PIPELINE);
@@ -107,8 +109,12 @@ async function settle(ctx: HostApi, all: Alert[], complete: boolean): Promise<vo
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
   if (!complete) return;
   const listed = new Set(all.map(cause));
+  // What Prometheus itself fires or holds pending now: Alertmanager may have lost an alert (a restart) that is still firing.
+  const rules = await prometheus(ctx, "/api/v1/alerts");
+  const firing = (isMap(rules) && Array.isArray(rules.alerts) ? rules.alerts.filter(isMap) : []).map((x) => (isMap(x.labels) ? x.labels : {}));
+  const stillFires = (facts: Record<string, string>) => firing.some((l) => Object.entries(facts).every(([k, v]) => l[k] === v));
   for (const o of open) {
-    if (!o.cause.startsWith("alert:") || listed.has(o.cause)) continue;
+    if (!o.cause.startsWith("alert:") || listed.has(o.cause) || stillFires(o.facts)) continue;
     await resolve(ctx, { cause: o.cause, episode: o.episode, evidence: `Alertmanager no longer holds ${o.facts.alertname ?? "the alert"} and Prometheus, scraping and evaluating every rule, no longer fires it` });
   }
 }

@@ -33,6 +33,8 @@ export type RunnerDeps = {
    * outage (`since`), so a repeat is a no-op; `recovered` resolves it once the org's runners stayed up. */
   alert(org: string, since: number, text: string): Promise<void>;
   recovered(org: string, since: number): Promise<void>;
+  /** The orgs whose runner incident is open, and its outage start: read once at the first pass. */
+  outages(): Promise<{ org: string; since: number }[]>;
   /** The orgs whose line is up now and the outage start each carries (an earlier kernel's included), read once at the first pass so a stale line is cleared and an ongoing outage keeps its alert id. */
   raisedOrgs(): Promise<{ org: string; since?: number }[]>;
   whenOpen(): Promise<void>;
@@ -152,12 +154,15 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   // When this kernel last started each slot's runner: one gone again within QUICK_MS never took a job (GitHub refused its registration).
   const started = new Map<string, number>();
   let seeded = false;
+  const outages = new Map<string, number>();
   async function tick() {
     if (!seeded) {
       for (const l of await d.raisedOrgs()) {
         raised.set(l.org.toLowerCase(), "");
         if (l.since !== undefined) startedAt.set(l.org.toLowerCase(), l.since);
       }
+      // The outages an earlier kernel raised as incidents (no owner line carries an ordinary one), so their recovery still closes them.
+      for (const o of await d.outages()) if (!startedAt.has(o.org.toLowerCase())) outages.set(o.org.toLowerCase(), o.since);
       seeded = true;
     }
     let plan: RunnerPlan | undefined;
@@ -174,10 +179,15 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     const byId = new Map(want.map((w) => [w.id, w]));
     const live = (await d.launcher.runs()).filter((v) => v.id.startsWith(RUNNER_PREFIX));
     const running = new Map<string, RunView>();
+    // The slots running the plan's own config: an old-config runner kept for its job is no evidence the plan's runner registers.
+    const current = new Set<string>();
     for (const v of live) {
       const w = byId.get(v.id);
       // A runner no longer asked for, or started under an older plan, goes while idle; one running a job keeps it.
-      if (v.state === "running" && w && v.config === w.spec.config) running.set(v.id, v);
+      if (v.state === "running" && w && v.config === w.spec.config) {
+        running.set(v.id, v);
+        current.add(v.id);
+      }
       else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (console.error(`runners: removing ${v.id} failed`, e instanceof Error ? e.message : e), true)))) running.set(v.id, v);
     }
     const now = d.now();
@@ -216,13 +226,14 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     // for is running its current config past the quick window: one runner up says nothing about a sibling that is missing.
     for (const org of new Set(want.map((w) => w.org))) {
       const key = org.toLowerCase();
-      const since = alerts.get(key)?.since ?? startedAt.get(key);
+      const since = alerts.get(key)?.since ?? startedAt.get(key) ?? outages.get(key);
       const slots = want.filter((w) => w.org === org);
-      if (since === undefined || !slots.every((w) => running.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
+      if (since === undefined || !slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
       try {
         await d.recovered(org, since);
         alerts.delete(key);
         startedAt.delete(key);
+        outages.delete(key);
       } catch (e) {
         console.error("runners: resolving the alert failed", e instanceof Error ? e.message : e);
       }

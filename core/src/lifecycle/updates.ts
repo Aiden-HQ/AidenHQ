@@ -52,8 +52,9 @@ function hostIncidents(run: IncidentPort, ws: WorkspaceId) {
       const title = clip(a.text.split(/(?<=\.)\s/)[0] ?? a.text, 200);
       await run(ws, (w) => raiseIncident(w, UPDATER, { cause: a.cause, episode: a.episode, title, body: a.text, ...(a.severity ? { severity: a.severity } : {}) }));
     },
-    async resolve(a: { cause: string; episode: string; evidence: string }) {
-      await run(ws, (w) => resolveIncident(w, UPDATER, { cause: a.cause, episode: a.episode, evidence: clip(a.evidence, 500) }));
+    async resolve(a: { cause: string; episode: string; evidence: string }): Promise<boolean> {
+      // `blocked` (a delivery the owner settles first): the recovery stays unacknowledged and is offered again on the next poll.
+      return (await run(ws, (w) => resolveIncident(w, UPDATER, { cause: a.cause, episode: a.episode, evidence: clip(a.evidence, 500) }))) !== "blocked";
     },
   };
 }
