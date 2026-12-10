@@ -9,8 +9,8 @@ import { asks } from "./ApprovalCard";
 export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
 /** The id of the row's element on the page. */
 export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
-/** Where the row goes: a card to its own page in Home's drawer, every other kind to its task. */
-export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.id}` : `#/t/${r.task.id}`);
+/** Where the row goes: a card to its own page in Home's drawer (which reads the write), every other kind to its task. */
+export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : `#/t/${r.task.id}`);
 /** The row's Later reference: a card is put off by its decision, every other kind by its task. */
 export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : `task:${r.task.id}`);
 

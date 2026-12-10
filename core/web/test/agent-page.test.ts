@@ -79,7 +79,8 @@ describe("agent page", () => {
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
     expect(el.textContent).toContain("Needs you");
     expect(el.textContent).toContain("Approve post message on slack?");
-    expect(el.querySelector<HTMLAnchorElement>("a[href='#/approvals/d-1']")).not.toBeNull();
+    // #/approvals/ reads the card's write, not its decision id.
+    expect(el.querySelector<HTMLAnchorElement>("a[href='#/approvals/w-1']")).not.toBeNull();
     // The chat task is not also listed as a task of its own.
     expect(el.querySelector("a[href='#/t/t-chat']")).toBeNull();
   });
