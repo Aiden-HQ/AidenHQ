@@ -18,7 +18,7 @@ import { Turn } from "../models/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
 import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
-import { compareLink, createUpdateLoop, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
+import { compareLink, createUpdateLoop, httpCall, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
 
 export const UPDATER_SOCKET = "/run/aidenhq/updater/updater.sock";
 const VERDICT_TOKENS = 2_000;
@@ -26,6 +26,12 @@ const VERDICT_TOKENS = 2_000;
 /** The client for the updater socket, or undefined where there is none (a development run outside the release topology). */
 export function socketClient(path: string): FullClient | undefined {
   return existsSync(dirname(path)) ? updaterClient(socketCall(path)) : undefined;
+}
+
+/** The updater over HTTP with a bearer key where it runs in another pod (`AIDENHQ_UPDATER_URL`, `AIDENHQ_UPDATER_KEY_FILE`), else its socket. */
+export function updaterFor(env: Record<string, string | undefined>): FullClient | undefined {
+  if (env.AIDENHQ_UPDATER_URL && env.AIDENHQ_UPDATER_KEY_FILE) return updaterClient(httpCall(env.AIDENHQ_UPDATER_URL, env.AIDENHQ_UPDATER_KEY_FILE));
+  return socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
 }
 
 /**
@@ -129,6 +135,7 @@ function loopDeps(d: Deps) {
     }),
     refusals: updateRefusals(d.store, d.ws),
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
+    platform: () => d.view.get(d.ws, "exposure") === "gateway",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),
     now: d.now ?? (() => new Date()),
   };

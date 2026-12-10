@@ -18,7 +18,7 @@ import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir,
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
-import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
+import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
 import { upgradeVector } from "./vector.ts";
@@ -185,7 +185,7 @@ export async function runKernel(env: Env): Promise<void> {
   let bound!: () => void;
   const warm = new Promise<void>((r) => (bound = r));
   const gate = { isOpen: () => lifecycle.isOpen(), whenOpen: () => Promise.all([lifecycle.whenOpen(), warm]).then(() => undefined) };
-  const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
+  const updater = updaterFor(env);
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
