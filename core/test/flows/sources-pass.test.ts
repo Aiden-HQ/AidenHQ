@@ -205,6 +205,55 @@ test("a crash mid-walk resumes the recovery walk at its page, never from now", (
     expect(v.log.filter((l) => l.includes(":history:")).at(-1)).toContain('"page":"2"');
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
   }), 30_000);
+test("debt that comes while a walk waits out its retry waits with it, and the walk's end claims it", () =>
+  run({ cursor: "token", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    s.w.clock.offsetMs += 30 * MIN;
+    await s.nextPass();
+    const T = new Date((await s.scope()).covered_to).getTime();
+    v.add("c1", "r1", T + MIN);
+    s.w.clock.offsetMs += 30 * MIN;
+    // The dead cursor owes the gap; every history fetch of its walk fails, so the walk waits out its own retry.
+    const refuse = (_: unknown, mode: "live" | "history") => {
+      v.script.unshift(refuse);
+      return mode === "history" ? ("throw" as const) : undefined;
+    };
+    v.script.push(() => ({ cursorInvalid: true }), refuse);
+    await until("the walk waits out its retry", async () => (await s.scope()).resync?.retryAt !== undefined || (await s.nextPass(), false));
+    const retryAt = Date.parse((await s.scope()).resync.retryAt);
+    // New debt meanwhile (an agent's replay) is owed beside the walk, not due before it.
+    const from = new Date(T - HOUR).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    await s.nextPass();
+    const held = await s.scope();
+    expect(held.owed_from).not.toBeNull();
+    expect(new Date(held.next_at).getTime()).toBeGreaterThan(s.now().getTime());
+    expect(new Date(held.next_at).getTime()).toBeLessThanOrEqual(Math.max(retryAt, s.now().getTime() + 60_000));
+    // The vendor recovers: the walk ends, its end claims the new debt, and everything owed is read once.
+    v.script.length = 0;
+    s.w.clock.offsetMs += 2 * HOUR;
+    await s.settled();
+    expect((await s.scope()).owed_from).toBeNull();
+    expect((await s.scope()).resync).toBeNull();
+    expect(await s.events()).toEqual(["acct/message:c1/r1"]);
+  }), 30_000);
+test("a scope the vendor created after activation owes from its creation, announced as news, never Day 0", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const activation = new Date((await s.scope()).live_since).getTime();
+    s.w.clock.offsetMs += 2 * HOUR;
+    // A channel created an hour after activation, with a message in it before the kernel learns of it.
+    const created = activation + HOUR;
+    v.add("c2", "early", created + MIN);
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect(new Date((await s.scope("c2")).owed_from).getTime()).toBe(created);
+    await until("c2's walk read its debt", async () => ((await s.scope("c2")).state === "live" && (await s.scope("c2")).owed_from === null && (await s.scope("c2")).resync === null) || (await s.nextPass(), false));
+    const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
+    expect(early).toEqual({ recovered: "true", day0: null });
+  }), 30_000);
 test("only the unlistable range is exposed", () =>
   run({}, async (s, v) => {
     await s.connect();

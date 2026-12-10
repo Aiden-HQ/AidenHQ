@@ -201,6 +201,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   const head = page.items.length > 0 || (guard.kind === "pass" && emitsEvents({ kind: "committed", walk: guard.walk, done: page.done, lost: page.lost })) ? await lockHead(tx, ws) : undefined;
   let owed: ReturnType<typeof owedOf>;
   let liveSince: Date;
+  // The account's activation: what lies before it is Day 0 (a scope that started later still dates Day 0 from its account).
+  let activation: Date;
   let scope: ScopeState | undefined;
   if (guard.kind === "pass") {
     scope = await loadScope(tx, ws, key, { lock: true });
@@ -210,8 +212,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     liveSince = scope.liveSince;
     // Read without a lock (reconcile locks the account before its scopes): a page fetched before a disconnect or a
     // switch-off lands nothing.
-    const acct = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
+    const acct = await tx.query("select live_since from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
     if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
+    activation = z.date().parse(acct.rows[0]?.live_since);
   } else {
     const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
     const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
@@ -220,6 +223,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
+    activation = acct.data.live_since;
   }
   // A recovery walk announces what it owes (C1); a silent re-baseline is silent only up to its own end: a vendor that lists
   // past the window still yields news.
@@ -315,7 +319,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
           // `occurred_at` and `recovered` are the kernel's: when it happened at the vendor, and whether an owed range brought it.
-          body: { ...e, ns, connection: key.connection, account: key.account, occurred_at: item.at, ...(recovered ? { recovered: true, ...(Date.parse(item.at) < liveSince.getTime() ? { day0: true } : {}) } : {}) },
+          body: { ...e, ns, connection: key.connection, account: key.account, occurred_at: item.at, ...(recovered ? { recovered: true, ...(Date.parse(item.at) < activation.getTime() ? { day0: true } : {}) } : {}) },
           // The log's time is the kernel's clock, the one retention prunes by: the database's own would age a source's events
           // out from under a clock that was moved (a test's frozen year), the moment retention next ran.
           at: ctx.now,

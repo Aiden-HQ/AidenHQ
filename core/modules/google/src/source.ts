@@ -372,15 +372,12 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           for (const id of kept) synced.add(id);
           patch.synced = [...synced];
         }
-        // A recovery walk's label snapshots keep their own progress: it interleaves with the live walk, whose pages carry another.
-        const slot = mode === "history" ? "snapWalk" : "snap";
+        const slot = "snap";
         const held = state[slot];
         const snapState = SnapState.parse(typeof held === "object" && held !== null ? held : {});
         // A scope the old seed pass covered already announced the threads it holds: its first label walk only fills the sets.
         const silent = state.seeded === true;
-        // A history read names no token: its label crossings carry the mailbox's history id as of now.
-        const rev = "token" in from ? from.token : (await g.get(Profile, `${GMAIL}/profile`)).historyId;
-        async function walk(w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
+        async function walk(rev: string, w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
           const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev, w.id)));
           if (r.next) {
             patch[slot] = { seen: r.seen, done };
@@ -399,28 +396,15 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           return { items: r.items };
         }
         if (mode === "history") {
-          // A recovery (or replay) of an owed window: the mail in it, every page, routed as the live walk routes it, then each
-          // watched label's set again, so a crossing during the gap is found.
+          // A recovery (or replay) of an owed window: the mail in it, every page, routed as the live walk routes it. Its end
+          // leaves every watched label unsynced, so the live walk reads each label's set again before its next History read
+          // (in its own order, so no live change is overwritten) and a crossing during the gap is found.
           if (!("until" in from)) throw new Error("a history read names a window");
           const { reach, patch: reachPatch } = await reachOf(state);
           Object.assign(patch, reachPatch);
-          const ref = snapRef(from.page);
-          let items: Item[] = [];
-          let next: string | undefined;
-          if (ref) {
-            const w = watched.find((x) => x.id === ref.label);
-            if (w) {
-              const r = await walk(w, ref.token, ref.token ? snapState.seen : [], snapState.done, watched.filter((x) => !snapState.done.includes(x.id)));
-              items = r.items;
-              next = r.next;
-            }
-          } else {
-            const r = await listing(email, from.since, listToken(from.page), await known(), reach, from.until);
-            items = r.items;
-            next = r.next ? `m|${r.next}` : watched[0] ? `snap|${watched[0].id}|` : undefined;
-            if (!r.next && watched[0]) patch[slot] = { seen: [], done: [] };
-          }
-          return out({ items, done: next === undefined, ...(next === undefined ? {} : { next: { kind: "token", token: "history", page: next } }) });
+          const r = await listing(email, from.since, listToken(from.page), await known(), reach, from.until);
+          if (!r.next && synced.size) patch.synced = [];
+          return out({ items: r.items, done: !r.next, ...(r.next ? { next: { kind: "token", token: "history", page: `m|${r.next}` } } : {}) });
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
         const { reach, patch: reachPatch } = await reachOf(state);
@@ -428,7 +412,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const ref = snapRef(from.page);
         const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
         if (first) {
-          const r = await walk(first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !synced.has(w.id)));
+          const r = await walk(from.token, first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !synced.has(w.id)));
           // The label walk is not the poll: the walk goes on into History from the same token, so a poll never ends having read none.
           return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: false });
         }

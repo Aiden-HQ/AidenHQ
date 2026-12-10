@@ -12,7 +12,7 @@ export type Deps = { now: () => Date };
 export type Ctx = Pick<HostApi, "http">;
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
-const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
+const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,sender,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
 // Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
 const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
 const SEND_HEADER = "X-AidenHQ-Token";
@@ -54,7 +54,7 @@ const DriveItem = z.looseObject({
 });
 type DriveItem = z.infer<typeof DriveItem>;
 const Message = z.looseObject({
-  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(),
+  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), sender: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(),
   isDraft: z.boolean().optional(), inferenceClassification: str, internetMessageHeaders: z.array(z.looseObject({ name: str, value: str })).optional(), uniqueBody: z.looseObject({ content: str }).optional(), webLink: str,
 });
 const Links = { "@odata.nextLink": str, "@odata.deltaLink": str };
@@ -133,6 +133,8 @@ function microsoftFns(http: Http, { now }: Deps) {
     const owner = folder === "sentitems";
     if (owner && h(SEND_HEADER)) return undefined;
     const from = String(m.from?.emailAddress?.address ?? "").toLowerCase();
+    // Who actually sent it: a delegate sending on the mailbox's behalf is `sender`, while `from` still names the mailbox.
+    const sender = String(m.sender?.emailAddress?.address ?? from).toLowerCase();
     const to = addresses(m.toRecipients);
     const cc = addresses(m.ccRecipients);
     const auto = owner ? undefined : automated(h, from);
@@ -141,8 +143,8 @@ function microsoftFns(http: Http, { now }: Deps) {
     const e: SourceEvent = {
       resource: email, id: `msg:${hash(email, m.id)}`, kind: "message", bot: false,
       // The kernel attests this flag as the owner's own words: only a Sent Items message the mailbox itself sent (a delegate's
-      // send shows in the folder too).
-      ...(owner && from === email ? { from_owner: true } : {}),
+      // send shows in the folder too, from the mailbox but with the delegate as its sender).
+      ...(owner && from === email && sender === email ? { from_owner: true } : {}),
       ...(from ? { author: from } : {}),
       ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
       // A clipped text says so: the reader opens the whole message with outlook_read_thread.

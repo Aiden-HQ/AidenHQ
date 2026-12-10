@@ -163,9 +163,11 @@ const msgOf = (id: string, sent: string, received: string) => ({ id, sentDateTim
 test("microsoft: Sent Items are listed and classified by sent time, and carry the owner flag at the top level", () =>
   history(
     [
-      ["/mailFolders/sentitems/messages?", { value: [{ id: "IN" }, { id: "OUT" }, { id: "DEL" }] }],
+      ["/mailFolders/sentitems/messages?", { value: [{ id: "IN" }, { id: "OUT" }, { id: "DEL" }, { id: "OBO" }] }],
       // A delegate's send shows in the folder but is not the owner's own words.
       ["/me/messages/DEL", { ...msgOf("DEL", "2030-06-01T10:00:00Z", "2030-06-01T10:00:01Z"), from: { emailAddress: { address: "boss@example.com" } } }],
+      // On the mailbox's behalf: `from` is the mailbox, `sender` the delegate who sent it.
+      ["/me/messages/OBO", { ...msgOf("OBO", "2030-06-01T11:00:00Z", "2030-06-01T11:00:01Z"), sender: { emailAddress: { address: "delegate@example.com" } } }],
       // Sent inside the window, received after it (the delivery lagged): in by sent time.
       ["/me/messages/IN", msgOf("IN", "2030-06-01T23:59:00Z", "2030-06-02T00:01:00Z")],
       // Sent before the window, received inside it: out by sent time.
@@ -175,10 +177,11 @@ test("microsoft: Sent Items are listed and classified by sent time, and carry th
     (urls, page) => {
       expect(urls.some((u) => u.includes("sentDateTime ge 2030-06-01T00:00:00.000Z and sentDateTime lt 2030-06-02T00:00:00.000Z"))).toBe(true);
       expect(page.done).toBe(true);
-      expect(page.items.map((i) => i.events?.[0]?.id).sort()).toEqual([`msg:${hash(MAIL, "DEL")}`, `msg:${hash(MAIL, "IN")}`].sort());
+      expect(page.items.map((i) => i.events?.[0]?.id).sort()).toEqual([`msg:${hash(MAIL, "DEL")}`, `msg:${hash(MAIL, "IN")}`, `msg:${hash(MAIL, "OBO")}`].sort());
       const byId = (id: string) => page.items.find((i) => i.events?.[0]?.id === `msg:${hash(MAIL, id)}`);
       expect(byId("IN")?.events?.[0]).toMatchObject({ from_owner: true });
       expect(byId("DEL")?.events?.[0]?.from_owner).toBeUndefined();
+      expect(byId("OBO")?.events?.[0]?.from_owner).toBeUndefined();
       expect(byId("IN")?.at).toBe("2030-06-01T23:59:00.000Z");
     },
   ), 30_000);

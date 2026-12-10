@@ -411,8 +411,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "ended": {
       if (!mine) return { refused: "superseded" };
       const cadence = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
-      // Owed work is due now (a walk to claim), and a walk waiting out its own retry is due when that ends.
-      const owed = s.owedFrom !== null && s.state !== "needs_authorization" ? now : null;
+      // Owed work with no walk in flight is due now (a walk to claim); a walk waiting out its own retry is due when that ends,
+      // and debt that came meanwhile waits for it (the walk's end claims it).
+      const owed = s.owedFrom !== null && s.resync === null && s.state !== "needs_authorization" ? now : null;
       const walk = s.resync?.retryAt !== undefined ? new Date(s.resync.retryAt) : null;
       const next = minDate(cadence, owed, walk);
       // A vendor that asked for a pause on a good page, or a rate limit this scope met, is not called again before it.

@@ -81,25 +81,36 @@ function source(rest: string, input: unknown, ctx: HostApi): unknown {
 
 async function fetch(input: unknown, ctx: HostApi): Promise<unknown> {
   const from = isMap(input) && isMap(input.from) ? input.from : {};
-  // The store holds no time index a range read could use: a history walk names the range it could not serve.
+  // A history walk reads the meetings whose current revision moved inside its window (an earlier revision a later one
+  // replaced was read live as that later one), by offset in revision-time order.
   if (isMap(input) && input.mode === "history") {
     if (typeof from.since !== "string" || typeof from.until !== "string") throw new Error("a history read names a window");
-    return { page: { items: [], done: true, lost: [{ from: from.since, to: from.until }] } };
+    const offset = typeof from.page === "string" && /^\d+$/.test(from.page) ? Number(from.page) : 0;
+    const { rows } = await ctx.db.query(
+      `select * from meetings where published_at is not null and changed_at >= $1 and changed_at < $2 order by changed_at, rev limit ${PAGE} offset $3`,
+      [from.since, from.until, offset],
+    );
+    const { items, done } = pageOf(rows);
+    return { page: { items, done, ...(done ? {} : { next: { kind: "token", token: "history", page: String(offset + items.length) } }) } };
   }
   const token = typeof from.token === "string" && /^\d+$/.test(from.token) ? from.token : "0";
   const { rows } = await ctx.db.query(`select * from meetings where published_at is not null and rev > $1 order by rev limit ${PAGE}`, [token]);
+  const { items, done } = pageOf(rows);
+  const last = items.length ? String(rows[items.length - 1]?.rev) : undefined;
+  return { page: { items, next: { kind: "token", token: last ?? token }, done } };
+}
+
+// The rows' items up to the page's size; a page cut by its size is not the last.
+function pageOf(rows: Record<string, unknown>[]): { items: unknown[]; done: boolean } {
   const items: unknown[] = [];
   let size = 0;
-  let last: string | undefined;
   for (const r of rows) {
     const item = itemOf(r);
     size += JSON.stringify(item).length;
     if (items.length && size > PAGE_CHARS) break;
     items.push(item);
-    last = String(r.rev);
   }
-  // A page cut by its size is not the last.
-  return { page: { items, next: { kind: "token", token: last ?? token }, done: rows.length < PAGE && items.length === rows.length } };
+  return { items, done: rows.length < PAGE && items.length === rows.length };
 }
 
 function itemOf(r: Record<string, unknown>): unknown {

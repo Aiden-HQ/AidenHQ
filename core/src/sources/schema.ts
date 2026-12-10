@@ -50,6 +50,8 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
     declared("scope", t.scope ? [t.scope] : []);
     declared("url", t.url ? [t.url] : []);
     declared("announce.resource", t.announce ? [t.announce.resource] : []);
+    // A derived event has only its row, which names no namespace: an event-keyed source announces through its own events.
+    if (t.announce && d.namespace === "event") throw new Error(`${where}: announce derives events with no namespace, and this source keys events by their own (namespace: event): emit the events on the item instead`);
     declared("deleted", t.deleted ? [t.deleted] : []);
     declared("edited", t.edited ? [t.edited] : []);
     if (t.deleted && t.cols[t.deleted] !== "boolean") throw new Error(`${where} column ${t.deleted}: deleted must be a boolean column`);
