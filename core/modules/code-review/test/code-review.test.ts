@@ -936,6 +936,8 @@ const specOf = async (x: HostWorld, run: string) => {
 
 test("a deepsec run's set-up files are filed once as a setup PR, only the allowed paths, and a refusal waits", async () => {
   h = await fresh({ code_review: WATCHED });
+  // GitHub refuses the setup PR: its word, whenever it lands, never says delivered, so no later run races it.
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{refuse_setup}', 'true')");
   const run = await deepsecRun(h);
   // deepsec runs with the catalog option's spend cap and, with no setup PR open, no files of its own.
   const spec = (await specOf(h, run)).spec;

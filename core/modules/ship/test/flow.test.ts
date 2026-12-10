@@ -201,7 +201,9 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   const w = await shipWorld(() => "FAILURE", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ id: 50, user: { login: "zed" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: "still on it" }] } });
   for (const n of [12, 13]) await feed(w, "pull_request.opened", { number: n, head: HEAD });
   await until("both PRs watched", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.watched")).rows.length === 2 ? true : undefined), 60_000);
-  await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
+  // Eight days and an hour: a handler's `now()` is its transaction's start, which a pass already running when this update lands
+  // reads a few seconds earlier, and the nudge counts whole days.
+  await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days 1 hour'");
   await tickNow(w);
   const nudge = await until("the nudge", async () => sent(w, /\/issues\/12\/comments$/)[0], 60_000);
   expect(String(json(nudge).body)).toMatch(/^<!-- aidenhq-ship-quiet -->\nThis pull request has been quiet for 8 days/);

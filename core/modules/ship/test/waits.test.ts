@@ -55,3 +55,58 @@ test("a machine's wait past its bound is said on the PR and in ship_status, owne
   expect("ok" in paused ? (paused.value as { holds: { state: string }[] }).holds.filter((x) => x.state === "late") : paused).toEqual([]);
   await h.setting("ship_paused", false);
 });
+
+test("a machine's wait past its bound raises one incident, a replay raises nothing, observed progress resolves it, a restart reconciles; a person's wait never does", async () => {
+  const h: ShipWorld = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  // The setting's own background pass makes every adoption due and rounds it: wait it out, so only this test's passes round.
+  const behind = async () => (await h.db.owner.pool.query("select 1 from core.subscriptions s where s.module = 'ship' and s.position < (select coalesce(max(l.position), 0) from events.log l where l.kind in ('settings.changed', 'ship.due')) limit 1")).rows.length > 0;
+  for (let i = 0; await behind(); i++) {
+    if (i >= 800) throw new Error("Ship's subscriptions did not catch up with the setting's change within 20 s");
+    await Bun.sleep(25);
+  }
+  const mins = (code: WaitCode) => (WAITS[code].bound === null ? 30 * 24 * 60 : (WAITS[code].bound ?? 0) / 60_000 + 1);
+  const all = codes.map((code, i) => ({ code, number: 700 + i }));
+  for (const r of all) {
+    await h.db.owner.pool.query(
+      "insert into mod_ship.adoptions (repo, number, state, via, head, wait_code, wait_why, wait_since, next_at) values ($1, $2, 'active', 'label', 'h1', $3, $4, now() - $5 * interval '1 minute', now() + interval '1 day')",
+      [REPO, r.number, r.code, `waiting (${r.code})`, mins(r.code)],
+    );
+  }
+  const tick = (position: string) => handled(h, "subscriber:ship.on_ship", { events: [{ position, source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] });
+  const machine = all.filter((r) => WAITS[r.code].bound !== null);
+  const cause = (r: { code: string; number: number } | undefined) => `pr:${REPO}/${r?.number}:${r?.code}`;
+  const move = (r: { number: number } | undefined, set: string) => h.db.owner.pool.query(`update mod_ship.adoptions set ${set} where number = $1`, [r?.number]);
+  // The incident tasks of these PRs (the kernel's lifecycle: one task per cause, closed only by a resolve with evidence).
+  const tasks = async () => {
+    const rows = await h.q("select substr(m.marker, length('incident:ship|') + 1) as cause, t.status, t.title from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker like 'incident:ship|pr:acme/api/7%' order by m.marker");
+    return rows;
+  };
+  const open = async () => (await tasks()).filter((t) => t.status === "open").map((t) => String(t.cause)).sort();
+  // Late machine waits raise once each, the owner in the words; a person's wait never does.
+  await tick("9201");
+  expect(await open()).toEqual(machine.map(cause).sort());
+  expect(await tasks()).toContainEqual(expect.objectContaining({ title: expect.stringContaining("past its bound") }));
+  // A replay (the next tick, a restart of the worker) raises nothing more and resolves nothing.
+  await tick("9202");
+  expect(await tasks()).toHaveLength(machine.length);
+  expect(await open()).toEqual(machine.map(cause).sort());
+  // The kernel's open set outlives the worker: the next pass reads it, re-raises nothing and resolves the PR that closed.
+  await move(machine[0], "state = 'closed'");
+  await tick("9204");
+  expect(await open()).toEqual(machine.slice(1).map(cause).sort());
+  // Progress of the other kinds: the wait cleared, the head moved past it.
+  await move(machine[1], "wait_code = null, wait_why = null, wait_since = null");
+  await move(machine[2], "head = 'h2', wait_since = now()");
+  await tick("9205");
+  expect(await open()).toEqual(machine.slice(3).map(cause).sort());
+  expect((await tasks()).filter((t) => t.status === "done").map((t) => String(t.cause)).sort()).toEqual(machine.slice(0, 3).map(cause).sort());
+  // The same wait under another word of its owner keeps its start: still the same stuck PR, one incident, nothing resolved.
+  const target = machine.slice(3).find((r) => WAITS[r.code].owner === "github" && r.code !== "checks_unread");
+  if (target) {
+    const before = await open();
+    await move(target, "wait_code = 'checks_unread'");
+    await tick("9206");
+    expect(await open()).toEqual(before);
+  }
+});

@@ -1,6 +1,6 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { instanceAppId, runApps } from "./agents.ts";
-import { deliveryStored } from "./health.ts";
+import { deliveryRetired } from "./health.ts";
 import { connectLoop, errText, IDLE_MS, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { bot, envFor, HOLD_SECONDS, ownerOf } from "./live.ts";
 import { isObj, objs, str } from "./map.ts";
@@ -115,7 +115,7 @@ export async function listen(at: { account: string; position: string | null }, c
       if (!held) {
         // Sockets no longer wanted (HTTP delivery, no bot): the instance link can deliver nothing, so no failure of it is outstanding.
         // Merely not holding the claim says nothing: another account's listen runs the link.
-        if ((await wanted(ctx).catch(() => "unknown")) === undefined) await deliveryStored(ctx, "instance").catch(() => undefined);
+        if ((await wanted(ctx).catch(() => "unknown")) === undefined) await deliveryRetired(ctx, "instance").catch(() => undefined);
         await sleep(IDLE_MS);
         continue;
       }

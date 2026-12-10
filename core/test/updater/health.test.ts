@@ -63,20 +63,21 @@ test("free disk below the reserve prunes first, and alerts only if still low", a
   expect(await still.alerts()).toEqual(["disk"]);
 });
 
-test("a low disk alerts once per filesystem episode, not every hour, and again only after it recovered", async () => {
-  // Low for 2.5 hours, room again, then low again: two episodes.
+test("a low disk is one incident per filesystem episode, not every hour, resolved when room is back, raised again only after that", async () => {
+  // Low for 2.5 hours, room again, then low again: two episodes, the first resolved.
   const disk = { free: 5e9 };
   const w = setup({ freeNow: () => disk.free });
   for (let i = 0; i < 10; i++) await w.at(15);
-  const ids = async () => (await w.store.alerts()).map((a) => a.id);
-  expect(await ids()).toHaveLength(1);
-  expect((await ids())[0]?.startsWith("disk:data:")).toBe(true);
+  const entries = async () => (await w.store.alerts()).map((a) => ({ kind: a.kind ?? "alert", cause: a.cause, episode: a.episode }));
+  expect(await entries()).toEqual([{ kind: "alert", cause: "disk:data", episode: expect.any(String) }]);
+  const first = (await entries())[0]?.episode;
   disk.free = 50e9;
   await w.at(15);
-  expect(await ids()).toHaveLength(1);
+  expect(await entries()).toEqual([{ kind: "alert", cause: "disk:data", episode: first }, { kind: "resolved", cause: "disk:data", episode: first }]);
   disk.free = 5e9;
   await w.at(15);
-  expect(await ids()).toHaveLength(2);
+  expect((await entries()).at(-1)).toMatchObject({ kind: "alert", cause: "disk:data" });
+  expect((await entries()).at(-1)?.episode).not.toBe(first);
 });
 
 test("/live failing for 5 minutes alerts once, and an answer in between starts over", async () => {
@@ -108,20 +109,32 @@ test("the dead-man ping resolves the name first: an internal address is refused,
   expect(got).toEqual(["https://ping.example.test/x manual"]);
 });
 
-test("a service stopped for 5 minutes alerts once per episode, a core one apart from a module's", async () => {
-  let list = [{ name: "caddy", running: false, core: true }, { name: "prometheus", running: true, core: false }, { name: "kernel", running: false, core: true }];
-  const w = setup({ services: () => list });
+test("a service stopped for 5 minutes is one incident per outage, resolved only when the listing shows it running, also across an updater restart", async () => {
+  let list: { name: string; running: boolean; core: boolean }[] | undefined = [{ name: "caddy", running: false, core: true }, { name: "prometheus", running: true, core: false }, { name: "kernel", running: false, core: true }];
+  const w = setup({ services: () => {
+    if (!list) throw new Error("docker did not answer");
+    return list;
+  } });
   await w.health.tick();
   await w.at(4);
-  expect(await w.alerts()).toEqual([]);
+  expect(await w.store.alerts()).toEqual([]);
   await w.at(1);
   await w.at(1);
-  expect(await w.alerts()).toEqual(["service"]);
-  expect((await w.store.alerts()).map((a) => a.id.split(":").slice(0, 3).join(":"))).toEqual(["service:core:caddy"]);
-  list = [{ name: "caddy", running: true, core: true }, { name: "prometheus", running: false, core: false }];
+  const raised = await w.store.alerts();
+  // A core service is critical; the kernel's own outage is `/live`'s.
+  expect(raised).toEqual([expect.objectContaining({ id: "service:caddy:1000000", cause: "service:caddy", episode: "1000000", severity: "critical" })]);
+  // A listing that fails is no recovery, nor a service the release no longer lists.
+  list = undefined;
   await w.at(1);
-  await w.at(6);
-  expect((await w.store.alerts()).map((a) => a.id.split(":").slice(0, 3).join(":"))).toEqual(["service:core:caddy", "service:module:prometheus"]);
+  list = [{ name: "prometheus", running: false, core: false }];
+  await w.at(1);
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([]);
+  // A new updater (restarted) still knows the open outage from the spool, and resolves it on sight of the service running.
+  const restarted = createHealth({ store: w.store, now: () => 2_000_000, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, services: async () => [{ name: "caddy", running: true, core: true }] });
+  await restarted.tick();
+  expect((await w.store.alerts()).at(-1)).toMatchObject({ id: "service:caddy:1000000:resolved", kind: "resolved", cause: "service:caddy", episode: "1000000" });
+  await restarted.tick();
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toHaveLength(1);
 });
 
 test("a disk alert names where the disk goes, by product area, largest first; an area that cannot be read counts as other", async () => {
@@ -255,4 +268,21 @@ test("a reserve prune that fails still reads the disk again and raises the low-d
   const health = createHealth({ store: w.store, now: () => 1_000_000, disk: async () => ({ free: 5e9, reserve: 15e9, total: 100e9 }), prune: async () => { throw new Error("removing image sha256:x: storage driver failed"); }, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined });
   await health.tick();
   expect(await w.alerts()).toEqual(["disk"]);
+});
+
+test("a stopped service spooled before causes existed: running ends that outage, still stopped is raised as a new one", async () => {
+  let list = [{ name: "prometheus", running: false, core: false }, { name: "grafana", running: true, core: false }];
+  const w = setup({ services: () => list });
+  await w.store.alert("service:module:prometheus:123", "The prometheus service has been stopped for over 5 minutes.");
+  await w.store.alert("service:module:grafana:124", "The grafana service has been stopped for over 5 minutes.");
+  await w.store.ack(["service:module:prometheus:123", "service:module:grafana:124"]);
+  await w.health.tick();
+  // grafana runs: the old outage resolves under its spooled episode.
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([expect.objectContaining({ cause: "service:grafana", episode: "124" })]);
+  await w.at(6);
+  // prometheus is still stopped: its own outage now, not the spooled one.
+  expect((await w.store.alerts()).filter((a) => a.cause === "service:prometheus")).toEqual([expect.objectContaining({ id: "service:prometheus:1000000", episode: "1000000" })]);
+  list = [{ name: "prometheus", running: true, core: false }, { name: "grafana", running: true, core: false }];
+  await w.at(1);
+  expect((await w.store.alerts()).at(-1)).toMatchObject({ kind: "resolved", cause: "service:prometheus", episode: "1000000" });
 });
