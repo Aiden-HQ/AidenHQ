@@ -180,16 +180,17 @@ test("the old vault goes only after the release runs again on the database vault
   w.log.length = 0;
   expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
-  // A run cut short after the unmount has its dump (marked): it starts the services again without making another.
-  const resumed = world({ unmounted: true });
-  writeFileSync(join(resumed.paths.opt, "secrets-moved.dumped"), "");
-  expect(await resumed.host.tidySecrets(async () => void resumed.log.push("backup"))).toContain("removed");
-  expect(resumed.log).not.toContain("backup");
-  expect(resumed.log).toContain("compose up -d --remove-orphans vault.enc=true");
-  expect(resumed.log).not.toContain("systemctl enable --now aidenhq-core-vault.service");
+  // An empty marker from an older updater does not name what it dumped: the vault left behind is opened and taken in again before
+  // it goes, since the parser that wrote the marker may not have recognized it (a view spelled with a trailing slash).
+  const oldMarker = world({ unmounted: true });
+  writeFileSync(join(oldMarker.paths.opt, "secrets-moved.dumped"), "");
+  expect(await oldMarker.host.tidySecrets(async () => void oldMarker.log.push("backup"))).toContain("removed");
+  expect(oldMarker.log).toContain("systemctl enable --now aidenhq-core-vault.service");
+  expect(oldMarker.log).toContain("backup");
+  expect(oldMarker.log.indexOf("systemctl enable --now aidenhq-core-vault.service")).toBeLessThan(oldMarker.log.indexOf("backup"));
   // Its Docker requirement is removed even though the view was already unmounted at the start.
-  expect(resumed.gone().dropIn).toBe(true);
-  expect(existsSync(join(resumed.paths.opt, "secrets-moved.dumped"))).toBe(false);
+  expect(oldMarker.gone().dropIn).toBe(true);
+  expect(existsSync(join(oldMarker.paths.opt, "secrets-moved.dumped"))).toBe(false);
   // A vault unmounted before this cutover opened it, with no marker: it is mounted and taken in before the dump, so nothing it
   // alone holds is deleted unseen.
   const bare = world({ unmounted: true });
@@ -352,6 +353,25 @@ test("with two vaults, the cipher mounted at the view is chosen and the other is
   expect(existsSync(w.files.unit)).toBe(true);
   expect(existsSync(join(left, "gocryptfs.conf"))).toBe(true);
   expect(existsSync(join(w.paths.opt, "secrets-moved.dumped"))).toBe(true);
+});
+
+test("a two-vault cutover cut short after the unmount resumes on the vault its marker holds", async () => {
+  const w = world({ legacy: true, legacyVault: true, unmounted: true });
+  const legacyCipher = join(w.home, ".local/share/aidenhq/vault.enc");
+  const coreCipher = join(w.paths.data, "vault.enc");
+  // The first run backed up the legacy vault and was interrupted after its unmount, before its unit and folder went.
+  writeFileSync(join(w.paths.opt, "secrets-moved.dumped"), `${JSON.stringify({ ciphers: [legacyCipher] })}\n`);
+  const line = await w.host.tidySecrets(async () => void w.log.push("backup"));
+  // Both ciphertext folders were still there on restart: the dump's vault goes, the other stays whole.
+  expect(line).toMatch(/removed 1 vault unit \(aidenhq-vault\.service from .*vault\.enc\)/);
+  expect(line).toMatch(/left aidenhq-core-vault\.service/);
+  expect(existsSync(legacyCipher)).toBe(false);
+  expect(existsSync(join(coreCipher, "gocryptfs.conf"))).toBe(true);
+  expect(existsSync(w.files.legacyUnit)).toBe(false);
+  expect(existsSync(w.files.unit)).toBe(true);
+  // The services the interrupted run stopped come back up, and the marker's dump is not made again.
+  expect(w.log).toContain("compose up -d --remove-orphans vault.enc=true");
+  expect(w.log).not.toContain("backup");
 });
 
 test("a view mounted from a cipher no unit names is refused with its holder", async () => {

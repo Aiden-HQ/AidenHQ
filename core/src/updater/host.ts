@@ -840,17 +840,42 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const headless = units.find((u) => !u.cipher);
       if (headless) throw new Error(`${headless.name} (${headless.file}) serves ${paths.secrets} but names no cipher before it: ExecStart=${headless.raw}`);
       const candidates = units;
+      const backedUp = join(paths.opt, "secrets-moved.dumped");
+      // A marker in the current format names the ciphertext folders whose secrets the fresh dump holds: a run resumed after the
+      // unmount skips the dump only for those, so it can never delete a vault its dump does not cover. An older marker (empty, or
+      // not this JSON) records only that a dump was made, not what it covers: the parser that wrote it may not have recognized
+      // every vault (a view spelled with a trailing slash), so it is trusted as neither coverage nor a finished dump.
+      const markerText = existsSync(backedUp) ? readFileSync(backedUp, "utf8").trim() : undefined;
+      const named = (() => {
+        if (!markerText) return null;
+        try {
+          const listed = z.object({ ciphers: z.array(z.string()) }).safeParse(JSON.parse(markerText));
+          return listed.success ? new Set(listed.data.ciphers.map(inodePath)) : null;
+        } catch {
+          return null;
+        }
+      })();
+      const marker = named ? markerText : undefined;
+      const covered = new Set<string>(named ?? []);
       let ciphers = [...new Set(units.map((u) => u.cipher).filter((c): c is string => c !== null).filter((c) => existsSync(join(c, "gocryptfs.conf"))))];
       // One view can only be one vault. With two ciphertext folders, the one findmnt says is mounted at the view is the one to
-      // take in and remove; the other unit and folder stay for their own view. Without that evidence, leave both alone.
+      // take in and remove; the other unit and folder stay for their own view. A run cut short after the selected vault was
+      // unmounted leaves both folders with no mount to pick one: its marker names the vault the dump holds, so resume on that one.
       const servingMounted = source ? units.filter((u) => u.cipher === source) : [];
       if (ciphers.length > 1) {
-        if (!source || !servingMounted.length) {
-          const why = exact ? `${exact.source} (${exact.fstype}) names none of their ciphertext folders` : "the mounted cipher could not be determined";
+        const resumed = ciphers.filter((c) => covered.has(c));
+        if (source && servingMounted.length) {
+          units = servingMounted;
+          ciphers = ciphers.filter((c) => c === source);
+        } else if (!source && resumed.length === 1) {
+          units = units.filter((u) => u.cipher === resumed[0]);
+          ciphers = resumed;
+        } else {
+          const why = !source && resumed.length > 1
+            ? `its dump marker names them all (${resumed.join(", ")})`
+            : exact ? `${exact.source} (${exact.fstype}) names none of their ciphertext folders` : "the mounted cipher could not be determined";
           throw new Error(`more than one vault serves ${paths.secrets}: ${ciphers.join(", ")}; ${why}; reconcile them before the cutover`);
         }
-        units = servingMounted;
-        ciphers = ciphers.filter((c) => c === source);
       } else if (source && !servingMounted.length) {
         throw new Error(`the old vault at ${paths.secrets} is ${await holder(exact)}; no unit here serves that cipher (${units.map((u) => `${u.name} names ${u.cipher}`).join(", ")}); reconcile it before the cutover`);
       }
@@ -881,22 +906,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           await start();
         }
       };
-      const backedUp = join(paths.opt, "secrets-moved.dumped");
-      // A marker names the ciphertext folders whose secrets the fresh dump holds: a run resumed after the unmount skips the dump
-      // only for those, so it can never delete a vault its dump does not cover. An older, empty marker trusted what the host had.
-      const marker = existsSync(backedUp) ? readFileSync(backedUp, "utf8").trim() : undefined;
-      const covered = (() => {
-        if (marker === undefined) return new Set<string>();
-        if (marker) {
-          try {
-            const listed = z.object({ ciphers: z.array(z.string()) }).safeParse(JSON.parse(marker));
-            if (listed.success) return new Set(listed.data.ciphers.map(inodePath));
-          } catch {
-            // an older marker, trusted below as the host it was written on
-          }
-        }
-        return new Set(units.map((u) => u.cipher).filter((c): c is string => c !== null));
-      })();
       // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
       // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.
       let wasMounted = mountedBefore;
