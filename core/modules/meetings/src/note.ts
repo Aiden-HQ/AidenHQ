@@ -12,7 +12,7 @@ export function actionLines(x: Extraction): string[] {
   return x.actions.map((a) => `- [ ] ${a.owner ? inline(a.owner) : "Unassigned"} — ${inline(a.action)}${a.deadline ? ` (due: ${inline(a.deadline)})` : ""}`);
 }
 
-/** The action bullets of a stored note's `## Actions` section, trimmed; the section ends at the next `## ` heading. */
+/** The bullet lines of a stored note's `## Actions` section, trimmed; the section ends at the next `## ` heading. */
 export function noteActionLines(note: string): string[] {
   const lines = note.split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === "## Actions");
@@ -21,7 +21,7 @@ export function noteActionLines(note: string): string[] {
   for (const line of lines.slice(start + 1)) {
     if (line.trim().startsWith("## ")) break;
     const bullet = line.trim();
-    if (bullet.startsWith("- ") && bullet !== "- None recorded") out.push(bullet);
+    if (/^[-*+] /.test(bullet) && bullet !== "- None recorded") out.push(bullet);
   }
   return out;
 }

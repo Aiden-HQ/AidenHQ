@@ -458,6 +458,21 @@ test("a publish over a hand-edited note keeps a deliberate prose line in keep_as
   expect((row?.extraction as { keep_as_prose?: string[] }).keep_as_prose).toEqual([prose]);
 }, 60_000);
 
+test("a publish over a hand-edited note names an action added with another Markdown bullet", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const added = "* [ ] Mudit — Self-review the deck";
+  await handEdit(h, [...HAND_ACTIONS, added]);
+  const [refused] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  expect(String(refused?.refused)).toContain(added);
+  expect(await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'")).toEqual([{ n: 1 }]);
+}, 60_000);
+
 // The event a notes file is attached to keeps it when a later candidate has no title evidence, while a file whose earlier
 // revision was published, or whose all-stopword title names a later meeting, never overwrites the earlier note.
 const attachedTo = (file: string) => [{ title: "Notes by Gemini", file_id: file, url: `https://docs.example.test/${file}` }];
