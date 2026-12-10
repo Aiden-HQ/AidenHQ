@@ -2,7 +2,7 @@
 // tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
-import { deliverBatch, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, isMap, readTool, repoNumberArgs, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, label, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { need, retryAfterMs } from "./coverage.ts";
@@ -342,9 +342,9 @@ async function ask(tx: Tx, cfg: TierCfg, at: { repo: string; number: number; hea
  * reviews (never a one-off, which doesn't gate). The owner's page is the asker; the head's status follows through the usual announcement.
  */
 export async function reviewFork(input: unknown, ctx: HostApi): Promise<{ queued: number }> {
-  const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
-  const number = isMap(input) ? input.number : undefined;
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || typeof number !== "number" || !Number.isInteger(number) || number < 1) throw new Error("repo is owner/name and number is the pull request's");
+  const at = repoNumberArgs(isMap(input) ? input : {});
+  const repo = at.repo.toLowerCase();
+  const number = at.number;
   const entry = entryOf(await loadConfig(ctx), repo);
   if (!entry) throw new Error(`${repo} isn't watched`);
   const out = await ctx.db.tx(async (tx) => {

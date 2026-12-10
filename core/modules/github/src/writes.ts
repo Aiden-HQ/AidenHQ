@@ -1,4 +1,4 @@
-import { z } from "@aidenhq/core-sdk";
+import { RepoInput, z } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
@@ -102,7 +102,7 @@ type Run = { id: number; name: string; html_url: string; status: string; conclus
 const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out"].includes(r.conclusion ?? "");
 
 const issueInput = z.object({
-  repo: z.string().max(200).optional().describe("owner/repo; optional when `project` is given"),
+  repo: RepoInput.optional().describe("owner/repo, or its GitHub address; optional when `project` is given"),
   title: z.string().min(1).max(256),
   body: z.string().min(1).max(60_000),
   labels: z.array(z.string().min(1).max(100)).max(10).optional(),
@@ -271,7 +271,7 @@ export const writes: Record<string, Write> = {
         return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, subject_type: "file", body: a.body })] };
       }
       const range = a.end_line && a.end_line > a.line;
-      return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, subject_type: "line", line: range ? a.end_line : a.line, side: "RIGHT", ...(range ? { start_line: a.line, start_side: "RIGHT" } : {}), body: a.body })] };
+      return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, line: range ? a.end_line : a.line, side: "RIGHT", ...(range ? { start_line: a.line, start_side: "RIGHT" } : {}), body: a.body })] };
     },
     async (a) => ({ ...a, body: cleaned(a.body) }),
   ),

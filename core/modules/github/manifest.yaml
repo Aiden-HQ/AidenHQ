@@ -94,6 +94,7 @@ connections:
         - github_pr_files
         - pr_state
         - pr_changes
+        - pr_head_moved
         - pr_facts
         - pr_review_runs
         - repo_permission
@@ -557,11 +558,11 @@ connections:
             - { arg: commit_id, at: /commit_id }
             - { arg: path, at: /path }
           only: { body: [commit_id, path, subject_type, line, side, start_line, start_side, body] }
+          # GitHub refuses subject_type beside line: a line comment sends none, a file comment sends file.
           allowed:
-            /subject_type: [line, file]
-          fixed:
-            /side: RIGHT
-          fixed_when: { at: /subject_type, in: [line] }
+            /subject_type: [file]
+            /side: [RIGHT]
+            /start_side: [RIGHT]
       github_pr_thread_reply:
         signs: body
         verify:

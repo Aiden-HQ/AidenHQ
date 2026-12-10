@@ -1,4 +1,4 @@
-import { noInstanceDetails, readTool, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, readTool, withoutInstanceDetails, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, type GitHub } from "./client.ts";
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
@@ -10,7 +10,7 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 // it under its own `calls` makes it with no agent and no review. The note and the assignment are reversible.
 
 const SHA = /^[0-9a-f]{40}$/;
-const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
 const head = z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it");
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;

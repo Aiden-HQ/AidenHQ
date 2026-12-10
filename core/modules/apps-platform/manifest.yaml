@@ -121,14 +121,6 @@ agents:
       staff: [engineer?, ui-designer?, ui-reviewer?]
       face: { hair: curly, accessory: earrings, body: none, skin: 6, hair_color: 6, palette: 6 }
 routines:
-  app-maintainer-check-in:
-    title: Check in on open work
-    agent: app-maintainer
-    description: A scheduled check-in on your open work (how you work, "Check-ins").
-    concurrency: skip_if_active
-    only_if: open_work
-    schedules:
-      - { schedule: "16 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
   app-incident:
     title: App incident
     agent: app-maintainer

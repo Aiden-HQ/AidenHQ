@@ -189,6 +189,27 @@ test("a branch gets two self-reviews: after them a run records the head without 
   }
 });
 
+test("a ship round that merged the base in gets one self-review: the next run records the head without a model", async () => {
+  // The PR's head (v1 over base) on ship-pr-1, recorded by `aidenhq ship checkout`; the base branch moves on; the fix merges it in.
+  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
+  const pr = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "checkout", "-q", "-b", "next", base); writeFileSync(join(repo, "b.txt"), "b\n"); sh(repo, "add", "."); sh(repo, "commit", "-qm", "main moved");
+  const tip = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "update-ref", "refs/remotes/origin/main", tip);
+  sh(repo, "checkout", "-q", "-b", "ship-pr-1", pr); sh(repo, "update-ref", "refs/ship/base/pr-1", pr);
+  sh(repo, "merge", "-q", "--no-edit", tip);
+  const head = sh(repo, "rev-parse", "HEAD");
+  const memo = join(repo, ".git", `self-review-${createHash("sha256").update("ship-pr-1").digest("hex")}.json`);
+  writeFileSync(memo, JSON.stringify({ base: tip, head: pr, open: 1, runs: 1, ship: pr })); // one review done at this merge base
+  const r = await new Promise<{ status: number | null; out: string }>((ok) => {
+    const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", "ship-pr-1"], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_SANDBOX_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d)); c.on("close", (status) => ok({ status, out }));
+  });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /not reviewed: this branch had its 1 review;/);
+  assert.equal(JSON.parse(readFileSync(memo, "utf8")).head, head);
+});
+
 test("self-review is incomplete, not clean, when redaction changes an important finding's path", { timeout: 240_000 }, async (t) => {
   const name = `${"sk"}-${"abcdefghijklmnopqrstuv"}.json`; // credential-shaped, built so the file holds no such literal
   const { repo, base } = repoWith({ [name]: (v) => `v${v}\n` });

@@ -252,20 +252,32 @@ test("a run the machinery lost resumes the same item on a fresh execution, and i
 
 test("a provider failure resumes when its outcome says so (transient, ambiguous) and parks with one report otherwise (model_unavailable)", async () => {
   w = await world({ attempts: 1 });
-  const f = await family({ kids: 2 });
-  const [resumes, parks] = f.kids;
-  if (!resumes || !parks) throw new Error("no kids");
   const gens: number[] = [];
   const provider = (kind: Parameters<typeof disposition>[0]) => ({ unfinished: { why: `the model provider: ${kind}`, cause: "provider" as const, disposition: disposition(kind) } });
   let n = 0;
-  w.bodies.set(f.child, async (ctx) => {
-    if (ctx.task === resumes) {
-      gens.push(ctx.gen);
-      return ctx.gen === 0 ? provider("transient") : { reply: "done after the blip" };
-    }
-    n++;
-    return provider("model_unavailable");
-  });
+  // The kids' runs hold until their ids are known, so which one resumes never depends on timing.
+  const known = latch();
+  let resumes: TaskId | undefined;
+  let f: Awaited<ReturnType<typeof family>>;
+  try {
+    f = await family({
+      kids: 2,
+      childBody: async (ctx) => {
+        await known.promise;
+        if (ctx.task === resumes) {
+          gens.push(ctx.gen);
+          return ctx.gen === 0 ? provider("transient") : { reply: "done after the blip" };
+        }
+        n++;
+        return provider("model_unavailable");
+      },
+    });
+    resumes = f.kids[0];
+  } finally {
+    known.resolve();
+  }
+  const parks = f.kids[1];
+  if (!resumes || !parks) throw new Error("no kids");
   await w.settled(resumes);
   await w.settled(parks);
   // The transient one is told to nobody and runs again by itself after its backoff.
@@ -311,7 +323,7 @@ test("a Stop stays stopped: its run's input is acked, newer input runs once, and
   expect(read).toEqual([["assigned"], ["comment"]]);
   expect(await w.attempts(kid)).toHaveLength(2);
   expect(await status(kid)).toBe("open");
-  expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind.startsWith("child."))).toEqual([]);
+  expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind.startsWith("child.") && i.body.kind !== "child.unarmed")).toEqual([]);
 });
 
 test("a module's same news merges while no run has claimed it; once claimed, new news runs again, and a replayed key stays a no-op", async () => {

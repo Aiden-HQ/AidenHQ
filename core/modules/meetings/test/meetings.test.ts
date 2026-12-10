@@ -941,3 +941,9 @@ test("a Drive document the log announced is an owed file until it is registered 
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-08T06:50:00Z")] }, 20_000);
   expect(await store(h, "select next_at < now() as due from mod_meetings.files")).toEqual([{ due: true }]);
 }, 90_000);
+
+test("the worklist migration only adds: what the last release's worker reads is still there, and files starts from skipped_files", async () => {
+  h = await fresh("expand-only");
+  expect((await store(h, "select to_regclass('mod_meetings.skipped_files') is not null as a, to_regclass('mod_meetings.actions_filed') is not null as b, to_regclass('mod_meetings.files') is not null as c"))[0]).toEqual({ a: true, b: true, c: true });
+  expect((await store(h, "select count(*)::int as n from information_schema.columns where table_schema = 'mod_meetings' and ((table_name = 'sources' and column_name = 'attempts') or (table_name = 'skipped_files' and column_name = 'skipped_at'))"))[0]).toEqual({ n: 2 });
+}, 60_000);

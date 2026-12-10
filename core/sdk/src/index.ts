@@ -14,4 +14,5 @@ export { z } from "zod";
 export * from "./searchable.ts";
 export * from "./legacy.ts";
 export * from "./util.ts";
+export * from "./repo-ref.ts";
 export { listDriveFiles, type DriveFile } from "./drive.ts";

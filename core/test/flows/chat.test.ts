@@ -175,13 +175,17 @@ test("stalled filed work is reported after 30 minutes, and chat messages never c
   w.replyAs(b, { events: answer("NO_REPLY") });
   await say(w, chat, "research the market");
   await w.settled(chat, 2);
+  // The child ended with nothing armed: its requester (this chat's agent) is told once, and answers it silently.
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  await until("the requester is told", async () => (await w?.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.unarmed'", [chat]))?.length === 1);
+  await w.settled(chat, 3);
   const child = await childOf(w, chat, "long research");
   const check = await childOf(w, chat, `check task #${Number((await w.q("select number from core.tasks where id = $1", [child]))[0]?.number)}`);
   for (const [i, minutes] of [1, 10].entries()) {
     w.clock.offsetMs = minutes * 60_000;
     w.replyAs(agent, { events: answer(`answer ${i}`) });
     await say(w, chat, `message ${i}`);
-    await w.settled(chat, 3 + i);
+    await w.settled(chat, 4 + i);
     await w.core.pass();
   }
   expect((await w.attempts(check)).length).toBe(0);
@@ -192,9 +196,10 @@ test("stalled filed work is reported after 30 minutes, and chat messages never c
   const notes = (await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("still open"));
   expect(notes.length).toBe(1);
   expect((await w.attempts(check)).length).toBe(1);
-  // The check's close reaches the chat once as `child.done` (P5: every real close tells its requester).
-  await w.settled(chat, 5);
-  expect((await w.attempts(chat)).length).toBe(5);
+  // The check's close reaches the chat once as `child.done` (P5: every real close tells its requester): the sixth run, after the
+  // unarmed report, two messages and the check.
+  await w.settled(chat, 6);
+  expect((await w.attempts(chat)).length).toBe(6);
 }, 20_000);
 
 test("a finished child's check posts nothing", async () => {

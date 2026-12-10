@@ -470,7 +470,7 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "NO_REPLY"), { ...s, calls: 4, failing: 4, close: "done", closeNote: "Closed." })).toEqual({ reply: "Closed.", close: "done" });
 });
 
-test("an Engineer's run brings the repos its task names in scope with the push policy, and goes back when it only wrote a message", async () => {
+test("an Engineer's run brings the repos its task names in scope with the push policy", async () => {
   const l = await codexWorld({
     local: ["demo", "two", "inst"],
     sandbox: {
@@ -492,20 +492,13 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   expect(first.spec.notes).toHaveLength(1);
   expect(first.spec.notes[0]).toStartWith("Before you build: Security fix PRs are off for local/demo (");
 
-  // A run that only wrote its plan goes back on the same thread; its words are not posted.
-  await ends(l, first, { exit: "done", final: "I'll patch it next.", harnessSession: "t", steps: 0 });
-  const second = await box(l, task, 2);
-  expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
-  expect(second.spec.repos).toEqual(first.spec.repos);
-  await ends(l, second, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
+  await ends(l, first, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
   await l.settled(task);
-  const said = (await l.comments(task)).map((c) => c.body);
-  expect(said).toContain("Patched and published.");
-  expect(said).not.toContain("I'll patch it next.");
+  expect((await l.comments(task)).map((c) => c.body)).toContain("Patched and published.");
   // Once the task holds code from outside the repository, its runs bring no named repo and no note.
   await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
   await l.tx((x) => comment(x, task, { body: "carry on", by: l.owner }));
-  const third = await box(l, task, 3);
+  const third = await box(l, task, 2);
   expect([third.spec.repos, third.spec.notes]).toEqual([[], []]);
 
   // An agent that doesn't publish code is given no repos, whatever its task names.

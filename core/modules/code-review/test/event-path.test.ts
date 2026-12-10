@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { until } from "../../../test/until.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { bootReviewWorld, resetReviewWorld, workPass, type ReviewWorld } from "./world.ts";
 
@@ -70,6 +71,8 @@ test("a retarget at the same head sets the status pending at once, and no review
   }
   // The pass that has it reads the new tier, which names no such review: it never starts.
   await workPass(h);
+  // A live pass may hold the PR when this one looks (it skips what is locked): wait for the state, whichever pass settles it.
+  await until("the old-tier review to be skipped", async () => ((await h.db.owner.pool.query(`select 1 from ${T}.runs where id = 'cr-old-tier' and status = 'skipped'`)).rowCount === 1 ? true : undefined), 20_000);
   expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-old-tier'`)).rows).toEqual([{ status: "skipped", check_id: null }]);
 });
 

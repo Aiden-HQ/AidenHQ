@@ -40,7 +40,7 @@ worker: { entry: src/main.ts }`,
     migration: "create table answers (k text primary key, v jsonb not null);",
     main: `const answer = async (ctx, k) => { const r = (await ctx.db.query("select v from answers where k = $1", [k])).rows[0]; if (!r) throw new Error("the stand-in has no answer for " + k); return r.v; };
 export default { tools: { github: { github_issue_read: () => ({}) }, github_checker: {
-  checker_pr: (a, ctx) => answer(ctx, "pr:" + a.number),
+  checker_pr: async (a, ctx) => { const v = await answer(ctx, "pr:" + a.number); if (v === "app_required") throw new Error("app_required: the checker App is not installed on " + a.repo + ", or is not set up"); return v; },
   checker_reviews: async (a, ctx) => ({ reviews: await answer(ctx, "reviews:" + a.number) }),
   checker_commits: async (a, ctx) => ({ commits: await answer(ctx, "commits:" + a.number).catch(() => []) }),
   checker_threads: async (a, ctx) => ({ comments: await answer(ctx, "threads:" + a.number).catch(() => []) }),

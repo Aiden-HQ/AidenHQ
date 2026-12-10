@@ -16,8 +16,8 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 function sharedCopies(root = repo) {
   const files = {
   // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
-  // copies of code review's Responses reader and provider words sit beside judge.ts.
-  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`]])),
+  // and Ship's repair's copies of code review's Responses reader and provider words sit beside their recipes.
+  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`, `core/modules/ship/recipe/${f}`]])),
   // The app CI template (the workflow and the supply-chain checks every app repo starts from) in the new core: the module carries
   // its own copy. CI's policy job runs the checks from modules/ci/template at the base commit, so that copy stays the canonical.
   ...Object.fromEntries(
