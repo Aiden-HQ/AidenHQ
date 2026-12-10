@@ -16,6 +16,13 @@ export const CODE = "code";
  * updater's schema read both name it. */
 export const BASELINE_MIGRATION = "0000_baseline.sql";
 
+/** The app boxes an update is holding down: the names the updater stopped, and when it wrote them. The kernel's health tick
+ *  reads it so a stopped app is not judged as an outage; one older than its bound is ignored. */
+export const HeldApps = z.object({ at: z.number().finite(), apps: z.array(z.string()) });
+export type HeldApps = z.infer<typeof HeldApps>;
+export const HELD_APPS_MAX_AGE_MS = 2 * 60 * 60_000;
+export const HELD_APPS_FILE = "held-apps.json";
+
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
 export const AgentId = z.uuid().brand<"AgentId">();
 export const TaskId = z.uuid().brand<"TaskId">();
