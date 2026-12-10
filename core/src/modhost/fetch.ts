@@ -362,12 +362,13 @@ const listed = new Kept<{ listing: Listing } | { problem: string }>();
 const pinKey = (f: FetchOpts, m: Marketplace) => `${f.cacheDir}\0${m.name}\0${m.at.url}\0${m.at.path}\0${m.at.sha}`;
 
 /** A marketplace's index at its pin: only its marketplace.json is read, so one bad module never hides the others. */
-async function entriesOf(f: FetchOpts, m: Marketplace, deadline?: number): Promise<Entries> {
+// The read itself runs on its own bounds, never on a caller's remaining time: a failure from a clipped deadline would be kept for a minute.
+async function entriesOf(f: FetchOpts, m: Marketplace): Promise<Entries> {
   const got = await indexes.get(
     pinKey(f, m),
     async () => {
       try {
-        return { entries: await readEntries(f, m, deadline) };
+        return { entries: await readEntries(f, m) };
       } catch (e) {
         return { problem: errText(e) };
       }
@@ -410,7 +411,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
   for (const m of marketplaces) {
     let entries: Entries;
     try {
-      entries = await entriesOf(f, m, deadline);
+      entries = await entriesOf(f, m);
     } catch (e) {
       problems.push(`marketplace ${m.name}: its listing can't be read (${errText(e).slice(0, 200)})`);
       continue;
@@ -427,7 +428,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
         async () => {
           try {
             const w = sourceOf(e.source, `marketplace ${m.name}: ${e.name}`, m.at);
-            const dir = await cachedTree(w, f, deadline);
+            const dir = await cachedTree(w, f);
             const bad = named(dir, e.name);
             if (bad) throw new Error(bad);
             const man = manifestOf(dir) ?? {};

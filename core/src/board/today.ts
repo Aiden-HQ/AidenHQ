@@ -47,7 +47,7 @@ const dayOf = (at: Date, zone: string) => new Intl.DateTimeFormat("en-CA", { tim
  * calls `tick` itself. A change of what the card shows (its events, its error, its day ending) appends one `board.today` event,
  * which the Board turns into a `home` refresh.
  */
-export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.now): TodayPort & { tick(): Promise<void>; start(): void; stop(): void } {
+export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.now, readMs: number = READ_MS): TodayPort & { tick(): Promise<void>; start(): void; stop(): void } {
   const slots = new Map<WorkspaceId, Slot>();
   let seq = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -108,27 +108,35 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
     });
     slot.pending = mine;
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((res) => void (timeout = setTimeout(res, READ_MS, "late")));
+    const late = new Promise<"late">((res) => void (timeout = setTimeout(res, readMs, "late")));
+    const settle = async (got: Awaited<typeof call> | { kind: "failed"; error: string }, done: Date): Promise<void> => {
+      // What was read for another source than the one now is dropped, and read again at the next pass.
+      if (slots.get(ws) !== slot || (await declared(ws))?.print !== decl.print) return void delete slot.attemptAt;
+      if (got.kind === "ok") {
+        const day = Answer.safeParse(got.result);
+        if (!day.success) slot.error = "the calendar's answer was not the day's events";
+        // The tool chose its day when it began: an answer that crossed midnight in its own zone is for the day that ended, and is read again.
+        else if (dayOf(at, day.data.timezone) !== dayOf(done, day.data.timezone)) return void delete slot.attemptAt;
+        else {
+          slot.day = day.data;
+          slot.zone = day.data.timezone;
+          slot.readAt = done;
+          delete slot.error;
+        }
+      } else slot.error = (got.kind === "failed" ? got.error : got.kind === "refused" ? got.why : "the calendar's read has no known outcome").slice(0, 300);
+      await publish(ws, slot, done);
+    };
     const got = await Promise.race([call, late]).catch((e: unknown) => ({ kind: "failed" as const, error: errText(e) }));
     clearTimeout(timeout);
     mine.catch(() => {});
-    const done = new Date(now());
-    // What was read for another source than the one now is dropped, and read again at the next pass.
-    if ((await declared(ws))?.print !== decl.print) return void delete slot.attemptAt;
-    if (got === "late") slot.error = `the calendar did not answer within ${READ_MS / 1000} s`;
-    else if (got.kind === "ok") {
-      const day = Answer.safeParse(got.result);
-      if (!day.success) slot.error = "the calendar's answer was not the day's events";
-      // The tool chose its day when it began: an answer that crossed midnight in its own zone is for the day that ended, and is read again.
-      else if (dayOf(at, day.data.timezone) !== dayOf(done, day.data.timezone)) return void delete slot.attemptAt;
-      else {
-        slot.day = day.data;
-        slot.zone = day.data.timezone;
-        slot.readAt = done;
-        delete slot.error;
-      }
-    } else slot.error = (got.kind === "failed" ? got.error : got.kind === "refused" ? got.why : "the calendar's read has no known outcome").slice(0, 300);
-    await publish(ws, slot, done);
+    if (got === "late") {
+      slot.error = `the calendar did not answer within ${Math.round(readMs / 1000)} s`;
+      await publish(ws, slot, new Date(now()));
+      // The answer that comes after the board gave up is still the calendar's: it replaces the error.
+      void call.then((r) => settle(r, new Date(now())), () => {}).catch((e: unknown) => console.error("board: a late calendar answer failed", errText(e)));
+      return;
+    }
+    await settle(got, new Date(now()));
   }
 
   async function tick(): Promise<void> {

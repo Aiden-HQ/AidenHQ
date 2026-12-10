@@ -109,3 +109,21 @@ test("Today is read by the board's own pass, kept with its age, and a request ne
   await port.tick();
   expect((await port.today(x.ws, user))?.read.at).toBe(new Date(at).toISOString());
 }, 120_000);
+
+test("a calendar that answers after the board gave up replaces the error with its answer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-today-"));
+  cpSync(new URL("../../modules/board", import.meta.url).pathname, join(dir, "board"), { recursive: true });
+  mkdirSync(join(dir, "agenda", "src"), { recursive: true });
+  writeFileSync(join(dir, "agenda", "manifest.yaml"), MANIFEST);
+  writeFileSync(join(dir, "agenda", "src", "main.ts"), WORKER.replace("calls++;", "await new Promise((r) => setTimeout(r, 600)); calls++;"));
+  const x = (h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 }));
+  if (!x.host.registry.modules.has("agenda")) throw new Error("agenda did not load");
+  const port = todayPort(x.db.owner, x.host, () => Date.parse("2026-12-06T05:00:00Z"), 100);
+  const user = x.ownerId as UserId;
+  await port.tick();
+  expect((await port.today(x.ws, user))?.read.error).toContain("did not answer");
+  for (let i = 0; i < 100 && (await port.today(x.ws, user))?.read.error !== null; i++) await Bun.sleep(100);
+  const got = await port.today(x.ws, user);
+  expect(got?.read.error).toBeNull();
+  expect(got?.today?.events).toHaveLength(2);
+}, 60_000);
