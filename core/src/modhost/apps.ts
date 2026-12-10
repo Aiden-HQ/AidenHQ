@@ -113,9 +113,9 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext($1))", [schema]);
+        const pw = await password(app);
         await lockCatalog(tx);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
-        const pw = await password(app);
         await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(pw)}`);
         await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${pg.escapeLiteral(role)}); end $$`);
         await tx.query(`revoke create on schema public from ${ident(role)}`);
@@ -207,6 +207,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        await lockCatalog(tx);
         if (!(await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) return;
         await tx.query(`drop owned by ${ident(role)} cascade`);
         await tx.query(`drop role ${ident(role)}`);
