@@ -391,11 +391,23 @@ export function createWrites(d: WriteDeps) {
          and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
       [ws, op.item, op.call, n, op.epoch],
     );
+    // A write from before this table has no raw-call digest; its prepared request is the only identity it kept. Use it only
+    // when no exact call match exists, and never choose between several: one ambiguous reissue is parked, not sent twice.
+    const old = prior.rows[0]
+      ? undefined
+      : await tx.query(
+          `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+           where o.workspace_id = $1 and o.item = $2 and o.legacy and o.prepared = $3 and o.ordinal = $4
+             and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at`,
+          [ws, op.item, r.digest, n],
+        );
+    if ((old?.rowCount ?? 0) > 1) return refuse("ambiguous", "more than one pre-upgrade write matches this call; nothing was sent");
+    const match = prior.rows[0] ?? old?.rows[0];
     // The same call now preparing differently (another default account) is not the write made earlier: nothing is reused, nothing sent.
-    if (prior.rows[0] && prior.rows[0].digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
+    if (match && match.digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
     // A send an earlier generation began may still be running: neither sent again nor settled from here; the caller asks again later.
-    if (prior.rows[0]?.state === "sending") return refuse("in_flight", "this write is being sent right now");
-    const out: { kind: "write"; id: WriteId } | Refusal = prior.rows[0] ? { kind: "write", id: WriteId.parse(prior.rows[0].write_id) } : await record(tx, ws, owner, key, r, rules);
+    if (match?.state === "sending") return refuse("in_flight", "this write is being sent right now");
+    const out: { kind: "write"; id: WriteId } | Refusal = match ? { kind: "write", id: WriteId.parse(match.write_id) } : await record(tx, ws, owner, key, r, rules);
     if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id) values ($1, $2, $3, $4, $5, $6, $7, $8)", [ws, op.item, op.epoch, op.call, n, key, r.digest, out.id]);
     return out;
   }
