@@ -4,9 +4,9 @@ import { z } from "zod";
 
 // A conflict repair's merge, made in the kernel's git cache (legacy github `repairPr`): git's own merge of a PR's head with
 // its base, with the files a repair check kept laid over it. The check box ran the repo's generators, which are the PR's own
-// code, so what it kept is untrusted: its files are taken only on generated paths (`globs`) and on lockfiles git couldn't
-// merge, as regular files or symlinks, never under `.github/` unless they are the base's own, and every conflict must end on
-// such a path. The answer is the tree that merge commit holds and how it differs from the base's tree, which the code host
+// code, and a model resolved its text conflicts, so what it kept is untrusted: its files are taken only on generated paths
+// (`globs`) and on paths git couldn't merge, as regular files or symlinks, never under `.github/` unless they are the base's
+// own, and every conflict must end on such a path. The PR's CI and code review judge the head it makes. The answer is the tree that merge commit holds and how it differs from the base's tree, which the code host
 // writes onto the PR's branch.
 
 // The lockfiles a package manager rewrites: taken only where git couldn't merge them, even when a glob names them.
@@ -37,11 +37,12 @@ export type RepairAsk = { head: string; base: string; entries: KeptEntry[]; glob
 // `changes`: every path where the merge's tree differs from the base's (removals first), as GitHub's tree API takes them over
 // the base's tree; `upload`: each blob of the result neither the head's nor the base's tree holds (what the check made, and what
 // git's own merge of a file made), with its bytes, since GitHub may not have it; `forCi`: conflicted generated paths whose base
-// side stands for the repo's CI to regenerate.
+// side stands for the repo's CI to regenerate; `resolved`: the conflicted paths the check resolved that are neither generated
+// nor lockfiles (its model's resolutions, named in the merge commit's message).
 export type RepairMerge =
   | { kind: "noop"; why: string }
   | { kind: "refused"; why: string }
-  | { kind: "ok"; tree: string; baseTree: string; changes: { path: string; mode: string; sha: string | null }[]; upload: { sha: string; content: string }[]; forCi: number };
+  | { kind: "ok"; tree: string; baseTree: string; changes: { path: string; mode: string; sha: string | null }[]; upload: { sha: string; content: string }[]; forCi: number; resolved: string[] };
 
 /** One git run in the repo's cache: argv, extra environment (an index of its own) and stdin; its exit code and output. */
 type GitRun = (args: string[], o?: { env?: Record<string, string>; input?: Buffer }) => Promise<{ code: number; out: Buffer; err: string }>;
@@ -65,8 +66,9 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
   // A head that merges the base cleanly needs no repair: GitHub's conflict state was stale (as right after a push).
   if (merged.code === 0) return { kind: "noop", why: `the head merges ${a.base.slice(0, 12)} with no conflict: nothing to repair` };
   const generated = generatedPath(a.globs);
-  // A generated path (the plan's globs), or a lockfile only where git couldn't merge it (its package manager rewrote it).
-  const allowed = (p: string) => (REPAIR_LOCKS.includes(name(p)) ? conflicted.includes(p) : generated(p));
+  // A path git couldn't merge (the repair resolved or regenerated it), or a generated path (the plan's globs) other than a
+  // lockfile, which is taken only where it conflicted (its package manager rewrote it).
+  const allowed = (p: string) => conflicted.includes(p) || (!REPAIR_LOCKS.includes(name(p)) && generated(p));
   const refuse = (why: string): RepairMerge => ({ kind: "refused", why: `the repair ${why}: nothing was changed` });
   const d = mkdtempSync(join(tmp, "r-"));
   try {
@@ -107,7 +109,10 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
         if (allowed(e.path)) taken.add(e.path);
         continue;
       }
-      if (!allowed(e.path)) return refuse(`changed \`${e.path}\`, which is neither a generated path nor a conflicted lockfile`);
+      if (!allowed(e.path)) return refuse(`changed \`${e.path}\`, which is neither a generated path nor one git couldn't merge`);
+      // A resolved source path keeps what it is in git's merge: the check's box sees a symlink as a plain file, so a mode change
+      // there would turn a link into a file.
+      if (!generated(e.path) && mode !== undefined && e.sha !== null && e.mode !== mode) return refuse(`kept \`${e.path}\` as mode ${e.mode} where the merge has ${mode}`);
       // A symlink only where git's merge already has one: a new link could point outside the repo.
       if (e.mode === "120000" && mode !== "120000") return refuse(`kept \`${e.path}\` as a symlink where the merge has none`);
       if (e.path.startsWith(".github/") && !baseOwn) return refuse(`changed \`${e.path}\` under .github/`);
@@ -146,7 +151,8 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       if (blob.code !== 0) throw new Error(`git cat-file failed: ${blob.err.trim().slice(0, 300)}`);
       upload.push({ sha: c.sha, content: blob.out.toString("base64") });
     }
-    return { kind: "ok", tree: final, baseTree, changes, upload, forCi };
+    const resolved = conflicted.filter((p) => taken.has(p) && !generated(p) && !REPAIR_LOCKS.includes(name(p)));
+    return { kind: "ok", tree: final, baseTree, changes, upload, forCi, resolved };
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

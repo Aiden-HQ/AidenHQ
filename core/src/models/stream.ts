@@ -6,14 +6,24 @@ import type { Call, Item, Tokens, Turn } from "./types.ts";
 export class StreamFailure extends Error {
   readonly data: string;
   readonly produced: boolean;
-  constructor(data: string, produced: boolean) {
+  /** Any event that was not a failure came first: the vendor accepted the call. */
+  readonly started: boolean;
+  constructor(data: string, produced: boolean, started = false) {
     super("the model's stream reported a failure");
     this.data = data;
     this.produced = produced;
+    this.started = started;
   }
 }
 /** The stream ended before `response.completed` or `response.incomplete`. */
-export class StreamCut extends Error {}
+export class StreamCut extends Error {
+  /** Output came before the cut, or the stream had named its generation: the vendor may have run (and billed) the call. */
+  readonly ran: boolean;
+  constructor(message: string, ran: boolean) {
+    super(message);
+    this.ran = ran;
+  }
+}
 
 const ItemSchema = z.record(z.string(), z.unknown());
 const Usage = z.looseObject({
@@ -110,10 +120,10 @@ export function envelopeId(data: string): string | undefined {
   }
 }
 
-/** Reads one Responses SSE stream to its end; `onBytes` sees every chunk (the idle cut), `onText` every text delta. */
+/** Reads one Responses SSE stream to its end; `onEvent` sees every parsed event (a keep-alive comment is none) and `onOutput` the first output, which are what the deadlines follow; `onText` sees every text delta. */
 export async function readStream(
   body: ReadableStream<Uint8Array>,
-  o: { model: string; onBytes(): void; onText?: (d: string) => void; generation: (id: string) => Promise<void> },
+  o: { model: string; onEvent(): void; onOutput(): void; onText?: (d: string) => void; generation: (id: string) => Promise<void> },
 ): Promise<StreamResult> {
   let text = "";
   let model = o.model;
@@ -125,6 +135,8 @@ export async function readStream(
   let reported = false;
   let stamped = false;
   let produced = false;
+  let started = false;
+  let tokened = false;
 
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -137,7 +149,14 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
-    if (e.delta !== undefined || e.item !== undefined) produced = true;
+    const failed = e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type);
+    if (!failed) started = true;
+    if (!produced && (e.delta !== undefined || e.item !== undefined)) produced = true;
+    // The first-output deadline ends at a delta or a finished item, not at an announced one.
+    if (!tokened && (e.delta !== undefined || (e.item !== undefined && e.type !== "response.output_item.added"))) {
+      tokened = true;
+      o.onOutput();
+    }
     if (e.type === "response.output_text.delta" && typeof e.delta === "string") {
       text += e.delta;
       o.onText?.(e.delta);
@@ -147,7 +166,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data, produced);
+    if (failed) throw new StreamFailure(data, produced, started);
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;
@@ -171,10 +190,10 @@ export async function readStream(
   try {
     for (;;) {
       const r = await reader.read();
-      if (!r.done) o.onBytes();
       // At the end, a last event the stream left unterminated still counts.
       parser.feed(r.done ? `${dec.decode()}\n\n` : dec.decode(r.value, { stream: true }));
       for (const data of events.splice(0)) {
+        o.onEvent();
         // A generation id first seen in an event is stamped before that event is handled, even a failure.
         const id = stamped ? undefined : envelopeId(data);
         if (id) {
@@ -189,7 +208,7 @@ export async function readStream(
     // The stream is over either way; a failed cancel only frees it.
     await reader.cancel().catch(() => undefined);
   }
-  if (!done) throw new StreamCut("the model's stream ended before the response completed");
+  if (!done) throw new StreamCut("the model's stream ended before the response completed", produced || stamped || started);
 
   if (!text) {
     for (const i of output) {

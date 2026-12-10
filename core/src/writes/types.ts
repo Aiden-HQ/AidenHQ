@@ -19,7 +19,8 @@ export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; co
 // `detachDelivery` (owner chat): a delivery that lands `unknown`, or a send the gate escalates, is held by a self-task
 // and the call returns at once, so the calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.
-export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean }) | { resume: WriteId }) => Promise<ToolResult>;
+// `epoch`: the box generation a call came from; a write made again in a later epoch of the same work item is the same operation.
+export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean; epoch?: string }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
 export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId } | { kind: "delivery"; wait: string; write: WriteId };

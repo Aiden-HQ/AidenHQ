@@ -165,9 +165,9 @@ code review's service and recipe, and the computer image.
   | Tier | `on_open` | `on_push` | `push_rounds` |
   |---|---|---|---|
   | `skip` | none | none | 0 |
-  | `trivial` | codex, deepseek flash, medium | none | 0 |
-  | `standard` | codex, deepseek flash, medium | codex-native, Terra, low | 1 |
-  | `sensitive` | codex-native Terra medium | codex-native, Terra, low | 2 |
+  | `trivial` | codex-native, Luna, medium | none | 0 |
+  | `standard` | codex-native, Terra, medium | claude-code, Haiku, low | 1 |
+  | `sensitive` | codex-native, Terra, medium | claude-code, Haiku, low | 2 |
 
 - **Classification.** The service classifies a head when any input changed since the last classification (head, base branch,
   author kind, the repo's class and rules), then triggers, so a head's first review already uses its tier. The tier is the

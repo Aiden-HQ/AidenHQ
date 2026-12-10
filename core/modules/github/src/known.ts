@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { parseRef } from "./client.ts";
 import { configOf } from "./source-op.ts";
 
@@ -30,8 +30,8 @@ export function repoOf(input: unknown): string | undefined {
   } catch {
     // Not an issue or pull request reference: a repository read, or a search.
   }
-  const named = a.repo?.trim().replace(/^https?:\/\/(?:www\.)?github\.com\//, "").replace(/\/$/, "");
-  if (named && SLUG.test(named)) return named;
+  const named = repoName(a.repo);
+  if (named) return named;
   return a.query?.match(/(?:^|\s)repo:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/)?.[1];
 }
 

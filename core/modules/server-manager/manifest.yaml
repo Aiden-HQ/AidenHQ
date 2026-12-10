@@ -155,12 +155,3 @@ pages:
         keys_from: servers_machines[].key
         fields:
           - { name: private_key, label: Private key, kind: key, maxLength: 4096 }
-routines:
-  server-manager-check-in:
-    title: Check in on open work
-    agent: server-manager
-    description: A scheduled check-in on your open work (how you work, "Check-ins").
-    concurrency: skip_if_active
-    only_if: open_work
-    schedules:
-      - { schedule: "52 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }

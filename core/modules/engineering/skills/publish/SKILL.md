@@ -13,7 +13,7 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
 
    - Exit 0, clean: publish.
    - Exit 1, important findings: judge each against the code. Fix the real ones within the task's scope, rerun the
-     affected tests, commit and run it again. A branch gets two reviews; the run after that records the head without one
+     affected tests, commit and run it again. A branch gets two reviews (a Ship fix that merged the base in: one); the run after that records the head without one
      and says so: publish then, listing each open finding in the PR body with your judgment and `file:line`. When every
      finding is wrong, commit nothing and publish the reviewed head with those judgments.
    - Exit 2, incomplete: when it names a setup step (clone, switch, commit), do it and run again. When the review

@@ -61,7 +61,7 @@ const ToolRow = z.object({
   fenced: z.boolean(),
 });
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
-const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable() });
+const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable(), proof: z.boolean() });
 const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
 const Named = z.object({ id: z.string(), name: z.string() });
@@ -110,7 +110,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const own = TaskRow.parse(
     (
       await tx.query(
-        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of from core.tasks t
+        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of, coalesce(t.executor ? 'proof', false) as proof from core.tasks t
          left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id where t.workspace_id = $1 and t.id = $2`,
         [ref.ws, ref.task],
       )
@@ -139,7 +139,8 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
   const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
-  const tools = [...granted.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
+  // A release proof (loop/proof.ts) is offered exactly its scope: its verdict is the kernel's, so it gets no outcome tool.
+  const tools = [...granted.filter(inScope), ...local.filter((l) => (l.outcome && !own.proof) || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);

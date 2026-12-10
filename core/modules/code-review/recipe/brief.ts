@@ -105,9 +105,49 @@ export function downgrade<T extends { severity: Severity; why?: unknown | undefi
 
 export type Placed = Cleaned & { id: string; anchor: string; alt: string; option?: string | undefined; lens?: string | undefined; place?: "line" | "file" | undefined };
 
-/** An engine's answer as JSON: bare or fenced, after at most a line or two of prose (a restate opening "Here is the restated set." lost a whole run). */
-export function answer(message: unknown) {
-  const object = (t: string) => { try { const j = JSON.parse(t.trim().replace(/^```(?:json)?\s*\n([\s\S]*)\n```$/, "$1")); return j && typeof j === "object" && !Array.isArray(j) ? j : undefined; } catch { return undefined; } };
+/** An object that opens like JSON (a quoted key, as in {"findings": ...}): an answer attempt, where a bare {foo} or { x } is prose. */
+const jsonStart = (t: string) => /^\{\s*"/.test(t);
+
+/** The balanced `{...}` or `[...]` starting at `from` (strings and escapes aware), or undefined when it never closes. */
+function balanced(text: string, from: number) {
+  const open = text[from], close = open === "{" ? "}" : "]";
+  let depth = 0, str = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (str) { if (c === "\\") i++; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === open) depth++;
+    else if (c === close && --depth === 0) return text.slice(from, i + 1);
+  }
+  return undefined;
+}
+
+/** An engine's answer as the JSON object asked for: the whole message, or the last top-level object of the asked shape in it, after any prose and before any trailing text (in a fence or not). `ok` is the answer's shape: an object without it (an example, a nested object) never stands in for the answer. */
+export function answer(message: unknown, ok: (j: Record<string, unknown>) => boolean = () => true) {
   const text = String(message ?? "").trim();
-  return object(text) ?? [...text.matchAll(/^(?:```(?:json)?\s*\n)?\{/gm)].reduce<Record<string, unknown> | undefined>((j, m) => j ?? object(text.slice(m.index)), undefined);
+  const parse = (t: string) => { try { return JSON.parse(t.trim()); } catch { return undefined; } };
+  const plain = (j: unknown) => (j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : undefined);
+  const whole = plain(parse(text));
+  if (whole) return ok(whole) ? whole : undefined;
+  // Top-level objects only, left to right: what a balanced span holds (an array, a nested object) is part of it, and an object that never closes is a cut-off answer, so nothing after it counts.
+  let found: Record<string, unknown> | undefined;
+  for (let at = text.search(/[{[]/); at >= 0 && at < text.length;) {
+    const t = balanced(text, at);
+    // A cut-off object after an answer is its malformed final version (`[` is never the answer, and a brace that doesn't open like JSON is prose).
+    if (!t) { if (text[at] === "{" && jsonStart(text.slice(at))) return undefined; break; }
+    const j = plain(parse(t));
+    // A malformed object is a cut-off final answer only once an answer-shaped object precedes it (else it is quoted prose), and only when it opens like JSON (`{foo}` is prose).
+    if (text[at] === "{" && !j) { if (found && jsonStart(t)) return undefined; }
+    else if (j && ok(j)) found = j;
+    at += t.length;
+    const next = text.slice(at).search(/[{[]/);
+    at = next < 0 ? -1 : at + next;
+  }
+  return found;
+}
+
+/** Why an engine's message isn't the answer asked for (the engine asks once more with it), or undefined when it is. */
+export function fault(message: unknown, what: string, ok: (j: Record<string, unknown>) => boolean) {
+  if (answer(message, ok)) return undefined;
+  return answer(message) ? `its JSON object has no valid ${what}` : "it holds no JSON object (the message was prose, cut off, or not valid JSON)";
 }

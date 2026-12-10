@@ -54,12 +54,6 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
   };
   expect(await holds(task)).toEqual({ armed: true });
   expect(await holds("00000000-0000-0000-0000-000000000000")).toEqual({ armed: false });
-  // The loop's port, as the runtime wires it, asks every loaded module with code; those without the hook hold none.
-  const port = ports.host?.waits;
-  if (!port) throw new Error("the runtime gave the loop no waits port");
-  expect(await port(TaskId.parse(task))).toBe(true);
-  expect(await port(TaskId.parse("00000000-0000-0000-0000-000000000000"))).toBe(false);
-
   // Another PR, a comment, or a non-close changes nothing.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 8, merged: true }), closed("2", "pull_request.synchronize", { number: 7 })])).toEqual([]);
   const first = await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })]);

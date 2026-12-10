@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
@@ -67,8 +67,6 @@ export async function loopWorld(
     logs?: string[];
     skills?: SkillIndex;
     setupGuide?: SetupGuidePort;
-    // What the loaded modules say about a task's waits (the runtime asks each module's `hook:waits`).
-    waits?: TaskWaits;
     // The push policy asked when a task is filed.
     filing?: FilingGate;
     deploy?: DeployPort;
@@ -154,7 +152,7 @@ export async function loopWorld(
     ...(o.secrets ? { secrets: o.secrets } : {}),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
@@ -196,6 +194,8 @@ export async function loopWorld(
       const t = turnOf(r);
       for (const c of t.calls) {
         const out = await ac.call(caller, c.name, c.args);
+        // As the box's MCP does once the answer clears its release check.
+        if (!out.isError) await ac.released(caller, c.name, c.args);
         made.push({ agent: AgentId.parse(b.agent), box: b.id, name: c.name, args: c.args, text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}) });
       }
       if (t.text !== undefined) {

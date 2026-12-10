@@ -532,3 +532,34 @@ const journalStep =
   () =>
   async <T>(_name: string, fn: () => Promise<T>): Promise<T> =>
     fn();
+
+test("an owner's word that lands between the sweep's read and its retirement leaves the reopened confirm task alone", async () => {
+  const { task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
+  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
+  await done(task);
+  const confirm = await w.tx((x) =>
+    createTask(x, { title: "Confirm whether chat.send was delivered", assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: "race-confirm", item: "race" }, waiting: { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id } }),
+  );
+  await w.q("update core.writes set wait_task = $2 where id = $1", [row.id, confirm]);
+  // The owner resolves the write right after the sweep has read its candidates and before it takes the locks.
+  const pool = w.core.store.pool;
+  const query = pool.query.bind(pool);
+  let raced = false;
+  Object.assign(pool, { query: async (...a: Parameters<typeof query>) => {
+    const out = await query(...a);
+    if (!raced && typeof a[0] === "string" && a[0].includes("Confirm whether")) {
+      raced = true;
+      await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, row.id, "delivered", { user: w.ownerId }));
+    }
+    return out;
+  } });
+  try {
+    await w.core.writes.proveUnknowns();
+  } finally {
+    Object.assign(pool, { query });
+  }
+  expect(raced).toBe(true);
+  // The owner's resolution reopened the self-task; the sweep did not cancel it or unlink it.
+  expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).not.toBe("cancelled");
+  expect((await writes(task))[0]).toMatchObject({ state: "delivered", wait_task: confirm });
+});

@@ -12,7 +12,7 @@ import { onHeadChanged, onPostOutcome, onPrState, onPullRequest, reviewFork } fr
 
 const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie", "codex-native"] }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
-const REPO = { type: "string", description: "owner/name" };
+const REPO = { type: "string", description: "owner/name or the repository's GitHub address; a pull request's tools also take its full address (https://github.com/owner/name/pull/12), then number may be left out" };
 const DECLARED = {
   code_review: {
     code_review_config: {
@@ -24,8 +24,8 @@ const DECLARED = {
       input_schema: objectSchema({}),
     },
     code_review_findings: {
-      description: "A pull request's findings, each with the id code_review_resolve takes and its outcome (open when none): { repo: owner/name, number, run? (one recorded review's own findings, with the head it reviewed) }. The merge's wait reason lists ids too, but cuts long lists.",
-      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, run: { type: "string", description: "a recorded review's run id (code_review_runs)" } }, ["repo", "number"]),
+      description: "A pull request's findings, each with the id code_review_resolve takes and its outcome (open when none): { repo: owner/name, number?, run? (one recorded review's own findings, with the head it reviewed) }. The merge's wait reason lists ids too, but cuts long lists.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" }, run: { type: "string", description: "a recorded review's run id (code_review_runs)" } }, ["repo"]),
     },
     code_review_combos: {
       description: "The reviews the gate runs on a change, for an Engineer's self-review: { repo: owner/name, base: the base branch, files: [{ path, previous?, additions, deletions }] } (the change from its merge base, renames detected). Returns { tier, ignore (the repo's globs), on_open, on_push }: the tier's mandatory combos { engine, model, effort } when a PR opens and on a push. A repo nobody watches gets the default entry's.",
@@ -51,16 +51,16 @@ const DECLARED = {
       input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["repo"]),
     },
     code_review_gate: {
-      description: "Whether a pull request's head may merge, the verdict the merge rule and the aidenhq/review status read: { repo: owner/name, number, head: the head's sha }. Returns pass or wait with each reason and what unblocks it, the head's risk tier and how many important findings are open.",
-      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, head: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "the head's commit sha" } }, ["repo", "number", "head"]),
+      description: "Whether a pull request's head may merge, the verdict the merge rule and the aidenhq/review status read: { repo: owner/name, number?, head: the head's sha }. Returns pass or wait with each reason and what unblocks it, the head's risk tier and how many important findings are open.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" }, head: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "the head's commit sha" } }, ["repo", "head"]),
     },
     code_review_resolve: {
-      description: "Close an open code review finding in code review's own store, with no GitHub write: { repo: owner/name, number, id (the finding's id: in the merge's wait reason, or `finding` on Aiden's thread in github_pr_threads), word: fixed | disputed | by design | won't fix, reason }. Say `fixed` only once the fix is published on the PR's branch, with what changed; `disputed` with why the finding is wrong (file:line). No role is needed beyond the grant; the call is recorded with your agent key.",
-      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, id: { type: "string" }, word: { enum: ["fixed", "disputed", "by design", "won't fix"] }, reason: { type: "string" } }, ["repo", "number", "id", "word", "reason"]),
+      description: "Close an open code review finding in code review's own store, with no GitHub write: { repo: owner/name, number?, id (the finding's id: in the merge's wait reason, or `finding` on Aiden's thread in github_pr_threads), word: fixed | disputed | by design | won't fix, reason }. Say `fixed` only once the fix is published on the PR's branch, with what changed; `disputed` with why the finding is wrong (file:line). No role is needed beyond the grant; the call is recorded with your agent key.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" }, id: { type: "string" }, word: { enum: ["fixed", "disputed", "by design", "won't fix"] }, reason: { type: "string" } }, ["repo", "id", "word", "reason"]),
     },
     code_review_dismiss: {
       description: "The owner's dismissal of an open finding, with the owner's reason (it no longer holds the PR's merge): { repo, number, id, reason }. The owner's own call; an agent answers a finding with code_review_resolve.",
-      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, id: { type: "string" }, reason: { type: "string" } }, ["repo", "number", "id", "reason"]),
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" }, id: { type: "string" }, reason: { type: "string" } }, ["repo", "id", "reason"]),
     },
     code_review_configure: {
       description:
@@ -100,8 +100,8 @@ const DECLARED = {
       input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" }, from: { type: "integer", minimum: 0, description: "the offset to read from: the report comes in pages of 6,000 characters, `next_from` names the next" } }, ["repo", "commit"]),
     },
     code_review_review_fork: {
-      description: "The owner's page asks the required reviews of a fork PR waiting under forks: manual (what `aiden review` from a member does): { repo: owner/name, number }. Queues the head's mandatory opening reviews; returns how many.",
-      input_schema: objectSchema({ repo: REPO, number: { type: "integer", minimum: 1 } }, ["repo", "number"]),
+      description: "The owner's page asks the required reviews of a fork PR waiting under forks: manual (what `aiden review` from a member does): { repo: owner/name, number? }. Queues the head's mandatory opening reviews; returns how many.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", minimum: 1, description: "the pull request's number; optional when repo is its full address" } }, ["repo"]),
     },
     code_review_runs: {
       description: "Review runs, newest first ({ repo?: owner/name (every repo when left out), number? (one PR; 0 the whole-repo reviews), days? (how far back), limit? (30, at most 500) }): the PR's author, state and title, head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",

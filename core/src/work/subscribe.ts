@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -56,7 +56,7 @@ export const Effect = z.discriminatedUnion("kind", [
   // as a filing comes back (open, or in any status with `dedupe_closed`) and nothing new is made; `evidence` rides on it.
   // `attach` (with `key`): the filing goes onto the open task carrying the filing `attach` instead, as evidence (`role`
   // 'owner' only for a module that closes that task's label). `labels`, `priority`: set with the task.
-  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: FilingKey.optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), of: OfPositions.optional() })
+  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: z.union([FilingKey, z.strictObject({ task: TaskId })]).optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), of: OfPositions.optional() })
     .refine((e) => (e.agent === undefined) !== (e.owner === undefined), "a task names one assignee: `agent` or `owner: true`")
     .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
   // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
@@ -142,7 +142,9 @@ const BATCH = 100;
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.reboot", "deploy.settled", "upgrade.problem"]);
 // A run starting or ending on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
 // can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
-const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed"]);
+const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed"]);
+// `task.unarmed` (a task left with nothing armed, work/unarmed.ts) is addressed: only the module its body names, the one that filed the task, takes it.
+const ADDRESSED = "task.unarmed";
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
 // (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
 const SETTINGS_CHANGED = "settings.changed";
@@ -420,6 +422,7 @@ const ownSettings = (body: unknown, module: string): { revision: unknown; keys: 
  */
 export function moduleSelects(e: Logged, filter: Selector, module: string): { connection: string; source: string | undefined; settings: { revision: unknown; keys: string[] } | undefined } | undefined {
   if (receipt(e) && e.source !== module) return undefined;
+  if (e.source === "core" && e.kind === ADDRESSED && z.object({ module: z.string() }).safeParse(e.body).data?.module !== module) return undefined;
   // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
   // the module's own settings changes, and a run's start where the selector names it).
   const kernel = e.source === "core";
@@ -524,7 +527,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     for (const e of rows) {
       // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
-      if (receipt(e)) continue;
+      if (receipt(e) || (e.source === "core" && e.kind === ADDRESSED)) continue;
       if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
@@ -909,7 +912,7 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   const keyed = new Map<string, TaskId[]>();
   for (const { effect: e } of effects) {
     if (e.kind === "comment" || (e.kind === "enqueue" && e.task)) ids.add(e.task ?? "");
-    if (e.kind === "create_task" && e.attach) for (const id of await filingTasks(w, e.attach, false)) ids.add(id);
+    if (e.kind === "create_task" && e.attach) for (const id of typeof e.attach === "string" ? await filingTasks(w, e.attach, false) : [e.attach.task]) ids.add(id);
     if (e.kind === "close_keyed") {
       const hit = await closableByKey(w, s.module, e.key, ctx.closesLabelled);
       keyed.set(e.key, hit);
@@ -919,6 +922,8 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   }
   ids.delete("");
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [...ids].sort()]);
+  // An adoption takes the numbering lock inside the batch: take it now, before any effect appends (a task, then the numbering, then the head).
+  if (effects.some(({ effect: e }) => e.kind === "create_task" && e.attach !== undefined)) await lockNumbering(w.tx, w.ws);
   const locked = Prelocked.taken(new Set(ids));
   return { locked, keyed };
 }
@@ -1010,7 +1015,14 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "create_task": {
         const authority = await effectAuthority(w, s, ev, e.of, ctx);
         const file = e.key ? { key: e.key, filer: s.module, ...(e.dedupe_closed ? { closed: true } : {}), ...(e.evidence ? { evidence: e.evidence } : {}) } : undefined;
-        if (file && e.attach) {
+        if (file && typeof e.attach === "object") {
+          // An adoption: an owner filing on one open task that has none of this module's, allowed only for a label the module closes.
+          assertLocked(locked, e.attach.task, "create_task attach");
+          const r = e.role !== "owner" ? { why: "an adoption is an owner filing: pass role: owner" } : await attachFilingToTask(w, e.attach.task, file, { kind: "system" }, ctx.closesLabelled);
+          if (typeof r === "object") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${r.why}`, position: BigInt(e.position) });
+          break;
+        }
+        if (file && typeof e.attach === "string") {
           // A second filing on another producer's open task: evidence, or owner only for a module that closes its label.
           const onto = await filingTasks(w, e.attach, false);
           for (const t of onto) assertLocked(locked, t, "create_task attach");

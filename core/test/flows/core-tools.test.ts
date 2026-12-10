@@ -547,26 +547,38 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
   }
 });
 
-test("the advisor retries an upstream's rate limit once, then gives up", async () => {
+test("a side call's rate limit and 503 are retried by its one owner until it answers, each try a recorded row; a bad request is not retried", async () => {
   w = await fresh();
   const agent = await w.agent("a");
   const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
   const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
-  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, { events: answer("advice") }, limited, limited, { events: answer("NO_REPLY") });
+  const down = { status: 503, headers: { "retry-after": "1" }, body: JSON.stringify({ error: { message: "Service unavailable" } }) };
+  const bad = { status: 400, body: JSON.stringify({ error: { message: "bad shape" } }) };
+  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, down, { events: answer("advice") }, bad, { events: answer("NO_REPLY") });
   const task = await w.task(agent);
+  const t0 = Date.now();
   await w.settled(task);
   const outs = outputs(w);
-  // The first ask is answered on its retry; the second meets the limit twice.
   expect(outs[0]).toStartWith("advice");
-  expect(outs[1]).toStartWith("error: advisor_failed: Rate limit exceeded upstream");
-  expect(w.bodies().filter((b) => String(b["instructions"]).startsWith("You advise an AI agent")).length).toBe(4);
+  // The 503 asked for a second: the owner waited at least that.
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(1_000);
+  expect(outs[1]).toStartWith("error: advisor_failed: bad shape");
+  const rows = await w.q("select try, status, outcome, http_status, latency_ms is not null as timed from core.spend where step like '%:advice' order by at, try");
+  expect(rows.map((r) => [r.status, r.outcome, r.http_status])).toEqual([
+    ["settled", "transient", 429],
+    ["settled", "transient", 503],
+    ["settled", "ok", 200],
+    ["settled", "request", 400],
+  ]);
+  expect(rows.every((r) => r.timed === true)).toBe(true);
 });
 
 test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
   const or = createOpenRouter({ secret: { secret: () => "k" } });
-  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down", limited: true });
-  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).limited).toBe(true);
-  expect(or.classify(503, JSON.stringify({ error: { message: "down" } })).limited).toBeUndefined();
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down" });
+  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).kind).toBe("transient");
+  expect(or.classify(402, JSON.stringify({ error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000" } })).kind).toBe("request");
+  expect(or.classify(404, JSON.stringify({ error: { message: "No endpoints found matching your data policy (Zero data retention)." } })).kind).toBe("model_unavailable");
   expect(retryAfterMs("2")).toBe(2_000);
   expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
   expect(retryAfterMs("soon")).toBeUndefined();
@@ -580,7 +592,8 @@ test("fan-out covers each item once and marks failures", async () => {
     agent,
     { events: calls(call("c1", "core__fanout_map", { instruction: "summarise", items: ["one", "two", "three"] })) },
     { events: answer("A") },
-    { status: 500, body: "down" },
+    // A request the provider refuses stays failed; a 5xx would be asked again by the call's one owner.
+    { status: 400, body: JSON.stringify({ error: { message: "bad item" } }) },
     { events: answer("C") },
     { events: answer("NO_REPLY") },
   );
@@ -724,50 +737,6 @@ test("a report on a task that is part of none is the run's reply there", async (
   await say(w, chat, "and the next one?");
   await w.settled(chat, 3);
   expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
-});
-
-test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {
-  w = await fresh();
-  const { agent, chat } = await chatAgent(w, "aiden");
-  const at = new Date(Date.now() + 3_600_000);
-  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "check the deploy" })) }, { events: answer("Reminder set.") });
-  await say(w, chat, "check the deploy in an hour");
-  await w.settled(chat, 2);
-  // The reminder comes due: the first silent end goes back with what is missing, the second ends the run.
-  w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
-  const before = (await w.specs(agent)).length;
-  w.clock.offsetMs = 3_601_000;
-  await w.core.pass();
-  await w.settled(chat, 3);
-  const after = (await w.specs(agent)).slice(before);
-  expect(after).toHaveLength(2);
-  expect(after[1]?.prompt).toContain("nothing armed to wake you");
-  // The owner's "thanks" needs no answer: one silent end, no second turn.
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const thanked = (await w.specs(agent)).length;
-  await say(w, chat, "thanks");
-  await w.settled(chat, 4);
-  expect((await w.specs(agent)).length - thanked).toBe(1);
-}, 20_000);
-
-test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
-  w = await fresh();
-  const agent = await w.agent("filer");
-  w.replyAs(
-    agent,
-    { events: calls(call("c1", "core__task_create", { title: "pay the invoice", assignee: "owner", priority: "high" }), call("c2", "core__task_create", { title: "plain", assignee: "owner" })) },
-    { events: calls(call("c3", "core__task_create", { title: "odd", assignee: "owner", priority: "critical" })) },
-    { events: answer("NO_REPLY") },
-  );
-  const task = await w.task(agent, { title: "file things" });
-  await w.settled(task);
-  expect(await w.q("select title, priority from core.tasks where parent_id = $1 order by number", [task])).toEqual([
-    { title: "pay the invoice", priority: "high" },
-    { title: "plain", priority: "none" },
-  ]);
-  expect(outputs(w).at(-1)).toStartWith("error:");
-  // The plan write the Board uses records it, so the task's history shows where it came from.
-  expect((await w.q("select 1 from events.log where kind = 'task.planned'")).length).toBe(1);
 });
 
 test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {

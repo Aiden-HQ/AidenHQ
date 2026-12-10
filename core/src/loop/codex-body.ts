@@ -2,13 +2,12 @@ import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
-import { AgentModels, type ProviderId } from "../models/index.ts";
+import { AgentModels, disposition, type Disposition, type ProviderId } from "../models/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
-import type { TaskWaits } from "./core-kit.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
@@ -17,6 +16,7 @@ import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
+import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
@@ -39,7 +39,7 @@ const End = z.union([
 ]);
 const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });
 const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
-// Legacy dispatch's retry of an Engineer run that only wrote a message (`madeNoChange`), as the turn after it.
+const InputKind = z.object({ kind: z.string() });
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 // A final that wrote a tool call as text (DeepSeek's DSML markup) goes back once on the same thread, as the loop's corrective
 // turn does; its markup is never posted.
@@ -77,7 +77,6 @@ export type CodexBodyDeps = ContextDeps &
     prompt: CodexPrompt;
     // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
     inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
-    waits?: TaskWaits;
     // The live text of the run's turn (its box's agent messages as they stream), cleared when the run finishes.
     stream: StreamBus;
     // The first wait of a launch that open reservations crowd out (a test shortens it); it doubles to HELD.max.
@@ -86,24 +85,8 @@ export type CodexBodyDeps = ContextDeps &
 
 /** How long a run waits out a provider pause that names no reset time. */
 export const PAUSE_MS = 5 * 60_000;
-// An Engineer's run that only wrote a message goes back this many times (legacy's six tries less the first), then says so.
-const NO_WORK_RETRIES = 5;
-const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 const NO_CALL_RETRIES = 1;
 const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, without using a tool. Say continue to try again.";
-
-// A run woken (its reminder, its blocker or child settling, a note from outside the fleet, its own check-in) that ends with
-// nothing said, closed or armed on a task its agent still holds goes back once: the follow-up it was woken for would otherwise
-// be dropped without a word.
-const SILENT_END =
-  'You are ending this run after a wake with no reply, nothing closed and nothing armed to wake you, and this task is still yours. If you are still watching something here, arm its wake now (how you work, "Waiting"), or say in a short reply what happens next; if nothing is left open, end with exactly NO_REPLY.';
-const WAKES = new Set(["reminder", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake", "wait.ended"]);
-const InputKind = z.object({ kind: z.string() });
-function isWake(n: AttemptCtx["inputs"][number], self: AttemptCtx["agent"]): boolean {
-  const kind = InputKind.safeParse(n.body).data?.kind;
-  if (kind && WAKES.has(kind)) return true;
-  return kind === "comment" && (n.sender.kind === "system" || (n.sender.kind === "connector" && !n.sender.attestedOwner) || (n.sender.kind === "agent" && n.sender.agent === self));
-}
 
 /**
  * An attempt the owned loop left suspended on its own question resumes through that ask's own continuation: the stored reply,
@@ -118,25 +101,6 @@ export async function settleAsked(a: AttemptCtx, store: Pick<Store, "pool">): Pr
   );
   const prefix = `${a.origKey}:reply:`;
   if (asked?.startsWith(prefix)) await a.ask(asked.slice(prefix.length), "");
-}
-
-// The run's agent still holds its open task and nothing is armed to wake it there: no reminder, blocker, open child task or
-// subscription (a feed), and no wait a module holds (`waits`, asked only when the core's own tables show none). A module that
-// can't answer is logged and counts as holding none. Journaled by the caller, so a rerun decides the same.
-async function heldUnarmed(store: Pick<Store, "tx">, a: Pick<AttemptCtx, "ws" | "task" | "agent">, waits?: TaskWaits): Promise<boolean> {
-  const { rowCount } = await store.tx((tx) =>
-    tx.query(
-      `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.status not in ('done', 'cancelled')
-         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
-         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-         and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
-         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
-         and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`,
-      [a.ws, a.task, a.agent],
-    ),
-  );
-  if (!rowCount) return false;
-  return !(await waits?.(a.task));
 }
 
 const SILENT = /\n\s*NO_REPLY\s*$/;
@@ -172,7 +136,7 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // lane's failure reply), never a silent note.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 // `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or never started): it resumes by itself, unsaid.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; cause?: Unfinished["cause"]; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -208,6 +172,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}` };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out", ...close };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
+  // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
+  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, cause: "provider", disposition: disposition(state.provider.kind), ...close };
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started" };
@@ -279,6 +245,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
+    const proof = row.executor?.proof;
+    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt }, { once: true }));
 
     // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
@@ -293,10 +262,6 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       // What the turns sent back (for markup or an unarmed follow-up) did: a close, its note, a report, work and steps. The next turn's state carries it.
       let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote" | "calls" | "failing" | "looped"> & { steps: number }) | undefined;
       let markup = false;
-      // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
-      let followUp = false;
-      let silentChecked = false;
-      let armedBefore = false;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
       let replyTries = 0;
@@ -381,36 +346,18 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continue;
           }
         }
-        // A final that promises a follow-up with nothing armed to wake the task goes back once, on the same thread, to arm it.
-        armedBefore ||= state.armed === true;
-        if (!followUp && !chat && end.exit === "done" && !armedBefore && !state.close && FOLLOW_UP.test(end.final) && z.boolean().parse(await a.step(`${T(turn)}:followup`, () => heldUnarmed(store, a, d.waits)))) {
-          followUp = true;
-          carry();
-          turn++;
-          prompt = { prompt: FOLLOW_UP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${FOLLOW_UP_CONTINUE}` };
-          continue;
-        }
-        const silentEnd = end.exit === "done" && (end.final.trim() === "" || end.final.trim() === NO_REPLY || SILENT.test(end.final));
-        if (!silentChecked && silentEnd && !armedBefore && !state.close && !state.reported && a.inputs.some((n) => isWake(n, a.agent)) && z.boolean().parse(await a.step(`${T(turn)}:silent`, () => heldUnarmed(store, a, d.waits)))) {
-          silentChecked = true;
-          carry();
-          turn++;
-          prompt = { prompt: SILENT_END, fullPrompt: `${p.fullPrompt}\n\n${SILENT_END}` };
-          continue;
-        }
-        // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
         // A run that sent the owner-approved write first did that work, so its words are its report.
         // Any other agent's run on work just given to it that wrote a message without a single tool call goes back once, then
         // says it stopped. A wake (a child's answer, a comment) may be answered from what it brought.
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
-        if (!chat && !held.length && (engineer ? madeNoChange({ ...end, steps }, state) : given && madeNoCall({ ...end, steps }, state))) {
-          if (nudged++ < (engineer ? NO_WORK_RETRIES : NO_CALL_RETRIES)) {
+        if (!chat && !held.length && given && madeNoCall({ ...end, steps }, state)) {
+          if (nudged++ < NO_CALL_RETRIES) {
             turn++;
             prompt = { prompt: NO_WORK_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${NO_WORK_CONTINUE}` };
             continue;
           }
-          await a.notice(`outcome:${T(turn)}`, engineer ? NO_WORK_STOPPED : NO_CALL_STOPPED);
-          return { unfinished: { why: engineer ? "only wrote a message, with no code change" : "only wrote a message, with no tool call", cause: "failed" as const } };
+          await a.notice(`outcome:${T(turn)}`, NO_CALL_STOPPED);
+          return { unfinished: { why: "only wrote a message, with no tool call", cause: "failed" as const } };
         }
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // Lost to the machinery: the item runs again by itself, so this run answers nothing (a tool's own note still stands).
@@ -428,6 +375,19 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           }
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, cause: "interrupted" as const } };
+        }
+        // The provider's own answer ended the run: a transient or ambiguous one resumes the item unsaid, any other parks it and its
+        // requester hears once (the episode's report).
+        if (out.failed && out.cause === "provider") {
+          const closing = out.close ? { close: out.close } : {};
+          const unfinished = { why: out.failed, cause: "provider" as const, ...(out.disposition ? { disposition: out.disposition } : {}) };
+          if (out.disposition === "resume") {
+            if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
+            return { ...closing, unfinished };
+          }
+          if (chat) return { reply: out.notice ?? out.failed, ...closing, unfinished };
+          if (out.notice) await a.notice(`outcome:${T(turn)}`, out.notice);
+          return { ...closing, unfinished };
         }
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
@@ -482,7 +442,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+  // `once`: a launch the spend limits hold or refuse comes back as that refusal (a release proof's verdict), never waited out or thrown.
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }, o: { once?: true } = {}): Promise<z.infer<typeof End>> {
     // What the box would serve now, read when the launch happens: a connection's status can change while the attempt waits (a
     // pause, a held launch), and the thread resumes only under the catalog the box's tools/list serves, never the snapshot
     // the attempt began with.
@@ -498,7 +459,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           agentProvider(ask.provider) ? d.runs.launch(a, launchedAsk, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
         ),
       );
-      if (!("kind" in launched) || launched.code !== "spend_held") break;
+      if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;
       // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
       // again, as legacy's spend-held job did on a later tick.
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
@@ -506,7 +467,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     }
     // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
     // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
-    if ("kind" in launched && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
+    if ("kind" in launched && !o.once && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

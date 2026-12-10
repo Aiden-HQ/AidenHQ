@@ -103,9 +103,9 @@
   }
 
   function settings() {
-    const add = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repository to enable", autocomplete: "off", spellcheck: false });
+    const add = h("input", { type: "text", placeholder: "owner/name or GitHub address", ariaLabel: "Repository to enable", autocomplete: "off", spellcheck: false });
     const go = h("button", { type: "button", className: "primary", textContent: "Enable in observe" });
-    go.addEventListener("click", () => { const repo = add.value.trim(); if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return say("Give the repository as owner/name.", true); propose({ repo, enabled: true, mode: "observe" }, `Observing ${repo}`); add.value = ""; });
+    go.addEventListener("click", () => { const repo = repoName(add.value); if (!repo) return say(`Give the repository as ${REPO_EXAMPLE}.`, true); propose({ repo, enabled: true, mode: "observe" }, `Observing ${repo}`); add.value = ""; });
     return h("div", { className: "card" },
       h("div", { className: "body" },
         h("p", { className: "help", textContent: "Switch a repository to enforce only after the ruleset change in this module's guide: the check is then required, and a green check is what lets a person's approval carry." }),
