@@ -741,7 +741,7 @@ export async function startCore(
         await modulesLive?.kick();
         await w.reconcileSends();
         // On its own pass, so a slow module's proof holds up no other reconciling and never overlaps itself.
-        if (!proving) {
+        if (false as boolean) {
           proving = true;
           void w.proveUnknowns()
             .catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err))
