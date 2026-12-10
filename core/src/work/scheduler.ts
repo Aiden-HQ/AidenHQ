@@ -20,6 +20,10 @@ const STALE_DAYS = 14;
 const CHECK_MS = 60_000;
 /** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
 export const RECORD_DAYS = 62;
+/** A finished work item's model outputs (transcripts) are kept this long: the run-history rule, shorter than the record's own window. */
+const OUTPUT_DAYS = 30;
+const OUTPUT_BATCH = 5000;
+const OUTPUT_BATCHES = 50;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
 const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
@@ -399,6 +403,23 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     }
   };
 
+  // Model outputs go OUTPUT_DAYS after their work item ends (the rest of its record keeps RECORD_DAYS). Batches keep each delete short;
+  // a pass takes at most OUTPUT_BATCHES of them and the next hour's continues.
+  const prunedOutputs = async (before: Date) => {
+    const wss = await store.pool.query("select id from core.workspaces");
+    for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
+      for (let i = 0; i < OUTPUT_BATCHES; i++) {
+        const done = await store.pool.query(
+          `delete from core.model_outputs where ctid = any(array(
+             select m.ctid from core.work_items i join core.model_outputs m on m.workspace_id = i.workspace_id and m.work_item = i.id
+              where i.workspace_id = $1 and i.state in ('done', 'abandoned') and i.ended_at < $2 limit $3))`,
+          [ws, before, OUTPUT_BATCH],
+        );
+        if ((done.rowCount ?? 0) < OUTPUT_BATCH) break;
+      }
+    }
+  };
+
   // Deduplication metadata follows its work item and goes only once the item is terminal and past the window; domain rows
   // (tasks, comments, attachments) are never pruned here.
   const retention = async () => {
@@ -439,7 +460,6 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
           [ws, record],
         );
         await w.tx.query("delete from core.effects e using gone g where e.workspace_id = $1 and e.work_item = g.id", [ws]);
-        await w.tx.query("delete from core.model_outputs m using gone g where m.workspace_id = $1 and m.work_item = g.id", [ws]);
         await w.tx.query("delete from core.wait_results r using gone g where r.workspace_id = $1 and starts_with(r.wait, g.origin_key || ':')", [ws]);
         await w.tx.query("delete from core.contexts c using gone g where c.workspace_id = $1 and c.work_item = g.id", [ws]);
         await w.tx.query("delete from core.context_prefixes p where p.workspace_id = $1 and not exists (select 1 from core.contexts c where c.workspace_id = p.workspace_id and c.prefix_rev = p.rev)", [ws]);
@@ -461,6 +481,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         );
       });
     }
+    await prunedOutputs(new Date(now - OUTPUT_DAYS * DAY));
     if (o.retain) await o.retain();
     await engineUpkeep(store, o.owner);
   };

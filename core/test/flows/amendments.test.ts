@@ -727,6 +727,25 @@ test("retention keeps a write whose delivery is unknown", async () => {
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "failed", { user: x.ownerId }))).toEqual({ id: write.id });
 });
 
+test("retention drops a finished item's model outputs after 30 days and keeps the rest of its record to 62", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const x = w;
+  const tasks = [await x.task(a), await x.task(a)];
+  for (const t of tasks) await x.settled(t);
+  const items = (await x.q("select id, task_id from core.work_items where task_id = any($1) order by task_id", [tasks])).map((r) => ({ id: String(r.id), task: String(r.task_id) }));
+  const [old, recent] = [items.find((i) => i.task === tasks[0])?.id ?? "", items.find((i) => i.task === tasks[1])?.id ?? ""];
+  for (const id of [old, recent]) await x.q("insert into core.model_outputs (workspace_id, work_item, step, output) values ($1, $2, 'm', '{}')", [x.ws, id]);
+  await x.q("update core.work_items set ended_at = now() - interval '40 days', state = 'done' where id = $1", [old]);
+  await x.q("update core.work_items set ended_at = now() - interval '20 days', state = 'done' where id = $1", [recent]);
+  const s = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(), attests: () => false });
+  await s.retention();
+  await s.close();
+  expect((await x.q("select work_item from core.model_outputs where work_item = any($1)", [[old, recent]])).map((r) => r.work_item)).toEqual([recent]);
+  // The item and its attempts stay until the record's own window.
+  expect(await x.q("select 1 from core.attempts where work_item = $1", [old])).not.toHaveLength(0);
+});
+
 test("an own-task close waits while newer input is owed", async () => {
   w = await world();
   const a = await w.agent("a");
