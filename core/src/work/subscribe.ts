@@ -125,7 +125,7 @@ const BATCH = 100;
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.alert", "deploy.settled", "upgrade.problem"]);
 // A run starting or ending on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
 // can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
-const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped"]);
+const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed"]);
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
 // (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
 const SETTINGS_CHANGED = "settings.changed";

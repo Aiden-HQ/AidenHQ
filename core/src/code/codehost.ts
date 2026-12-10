@@ -23,7 +23,7 @@ const ShipFacts = z.strictObject({
   baseRef: z.string().exactOptional(),
   current: z.number().int().nullable().exactOptional(),
   task: z.string().exactOptional(),
-  hold: z.strictObject({ kind: z.string(), heldKind: z.string().exactOptional(), heldFor: z.string().exactOptional(), reason: z.string().exactOptional() }).exactOptional(),
+  hold: z.strictObject({ kind: z.string(), reason: z.string().exactOptional() }).exactOptional(),
   filedOn: z.array(z.string()).exactOptional(),
 });
 const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
