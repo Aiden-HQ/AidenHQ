@@ -191,7 +191,7 @@ type UpdateLoopDeps = {
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
   problems?: { run(release: string, product: string): Promise<void> };
-  /** The modules the install added that this core or the waiting release (its module API) can't run, raised for the fleet (module-compat.ts). */
+  /** The modules the install added that the waiting release (its module API) would refuse, raised for the fleet (module-compat.ts). */
   modules?: { check(next?: NextRelease): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
@@ -247,6 +247,13 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     }
   }
 
+  // A waiting release that names its module API is checked against the modules the install added (never a veto on the update).
+  async function nextRelease(s: UpdaterStatus): Promise<void> {
+    const a = s.available && s.available.release !== s.running ? s.available : undefined;
+    const api = a?.manifest.module_api;
+    await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => console.error("update loop: the module check failed", e));
+  }
+
   async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
     const a = retry ?? s.available;
     if (!a) return "nothing available";
@@ -288,9 +295,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async tick(): Promise<void> {
       let s = await d.client.state();
       await alerts(s);
-      // A waiting release that names its module API is checked against the modules the install added, before the night takes it.
-      const api = s.available && s.available.release !== s.running ? s.available.manifest.module_api : undefined;
-      await d.modules?.check(s.available && typeof api === "string" ? { release: s.available.release, api } : undefined).catch((e: unknown) => console.error("update loop: the module check failed", e));
+      await nextRelease(s);
       // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
       if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
         await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
@@ -301,6 +306,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
+        // A release the check just found is checked before the night can take it.
+        await nextRelease(s);
         await consider(s, false).catch(defer);
       }
     },

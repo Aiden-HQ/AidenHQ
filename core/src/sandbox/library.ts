@@ -1,4 +1,4 @@
-import { MANIFEST_HEADER } from "@aidenhq/core-sdk";
+import { coreCovers, MANIFEST_HEADER } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
 
@@ -40,7 +40,7 @@ export function filesOf(entries: TreeEntry[] | undefined, dir = `modules/${LIBRA
 }
 
 const text = (v: Record<string, unknown>) => Bun.YAML.stringify(v, null, 2);
-const withoutHeader = ({ protocol: _p, version: _v, core: _c, ...rest }: Record<string, unknown>) => rest;
+const withHeader = (m: Record<string, unknown>) => ({ ...MANIFEST_HEADER, ...m, ...(typeof m.core === "string" && coreCovers(m.core) ? {} : { core: MANIFEST_HEADER.core }) });
 
 /** The module's files (`module`, the library unless a routine's declaring module) with the caller's changes applied, or the refusal naming what is wrong. */
 export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>, module: string = LIBRARY): { files: Record<string, string>; plan: string } | Refusal {
@@ -54,9 +54,9 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
   }
   // Only the library may be created here: a local module already exists (its manifest declares the routine being edited).
   if (!isMap(parsed) && module !== LIBRARY) return refuse("bad_module", `modules/${module}/manifest.yaml is missing: fix it in the instance repository first`);
-  // The library's manifest is the kernel's own, so its header is always this kernel's: a range written by an older kernel (one
-  // a module API major no longer covers) is replaced, and the change is checked against the module API it now names.
-  manifest = isMap(parsed) ? (module === LIBRARY ? { ...MANIFEST_HEADER, ...withoutHeader(parsed) } : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
+  // The library's manifest is the kernel's own: a header it lacks, or a range this kernel's module API is outside (written by
+  // a kernel of an older major), is this kernel's; a version and a range that still fit are kept.
+  manifest = isMap(parsed) ? (module === LIBRARY ? withHeader(parsed) : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
   const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
   const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
   const lines: string[] = [];

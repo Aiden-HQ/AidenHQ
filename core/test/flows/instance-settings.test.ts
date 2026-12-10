@@ -69,20 +69,21 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; platform?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
+function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; platform?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string }; order?: string[] } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
   const clock = { t: new Date(o.now ?? "2026-12-07T03:00:00+04:00") };
   const l = createUpdateLoop({
     client: p.client,
-    review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
+    review: async (t) => (reviewed.push(t), o.order?.push("review"), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
     owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
     incidents: {
       raise: async (a) => void told.push(`raise:${a.cause}:${a.episode}|${a.text}${a.severity ? `|${a.severity}` : ""}`),
       resolve: async (a) => (told.push(`resolve:${a.cause}:${a.episode}|${a.evidence}`), true),
     },
     rebooted: async (id, text) => void told.push(`reboot:${id}|${text}`),
+    modules: { check: async (n) => void o.order?.push(n ? `modules:${n.release}:${n.api}` : "modules:none") },
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
       has: async (sha) => seen.has(sha),
@@ -102,6 +103,17 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
 }
 
 const retryOf = (after: string, attempts = 1) => ({ [TARGET.release]: { attempts, at: "2026-12-06T00:00:00.000Z", after } });
+
+test("a waiting release's module API is checked against the install's own modules before the night reviews it, and never holds it", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started, available: { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release, module_api: "3.0.0" } } });
+  const order: string[] = [];
+  const x = loop(p, { order });
+  await x.l.tick();
+  await p.api.idle();
+  expect(order.slice(0, 3)).toEqual([`modules:${TARGET.release}:3.0.0`, `modules:${TARGET.release}:3.0.0`, "review"]);
+  expect(started).toEqual([TARGET.release]);
+});
 
 test("in the night window a due pull-only retry is reviewed and started again; before its backoff, and at the cap, nothing starts", async () => {
   const started: string[] = [];

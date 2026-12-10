@@ -16,7 +16,7 @@ import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { Turn } from "../models/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
-import { checkModuleCompat, type AddedModule, type NextRelease } from "./module-compat.ts";
+import { checkNextRelease, type AddedModule, type NextRelease } from "./module-compat.ts";
 import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 import { compareLink, createUpdateLoop, httpCall, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
@@ -135,7 +135,7 @@ function loopDeps(d: Deps) {
       repo: () => PRODUCT_REPO,
       now: d.now ?? (() => new Date()),
     }),
-    modules: { check: (next?: NextRelease) => checkModuleCompat({ store: d.store, ws: d.ws, run: d.incidents, added: d.added?.() ?? [], ...(next ? { next } : {}) }) },
+    modules: { check: (next?: NextRelease) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.() ?? [], ...(next ? { next } : {}) }) },
     refusals: updateRefusals(d.store, d.ws),
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     platform: () => d.view.get(d.ws, "exposure") === "gateway",

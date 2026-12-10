@@ -32,6 +32,10 @@ test("a library an older kernel wrote (a module API range this one refuses) take
   if ("kind" in built) throw new Error(built.why);
   expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ core: "^2.0.0", title: "library", agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
   expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
+  // A version and a range that still fit this kernel are the library's own and stay.
+  const kept = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0").replace("core: ^1.0.0", "core: ^2.0.0 || ^3.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
+  if ("kind" in kept) throw new Error(kept.why);
+  expect(Bun.YAML.parse(kept.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0", core: "^2.0.0 || ^3.0.0" });
 });
 
 test("a routine key with `_` (the seed compile's shape) is accepted, and another agent's is still theirs", () => {

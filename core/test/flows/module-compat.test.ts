@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checkModuleCompat, type AddedModule, type NextRelease } from "../../src/lifecycle/index.ts";
+import { checkNextRelease, checkRefusedModules, type AddedModule, type NextRelease } from "../../src/lifecycle/index.ts";
 import { createAgent, type IncidentPort } from "../../src/work/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -23,44 +23,53 @@ test("a refused local module, and one the waiting release would refuse, are the 
        ($1, 'velocity', 'local', 'd', 'loaded', null),
        ($1, 'fresh', 'local', 'd', 'refused', 'pinned: loading')`,
   );
-  const added: AddedModule[] = [{ name: "velocity", tier: "local", core: "^2.0.0" }];
   const next: NextRelease = { release: "core-2026.12.11", api: "3.0.0" };
-  const check = (o: { added?: AddedModule[]; next?: NextRelease } = {}) => checkModuleCompat({ store: w.core.store, ws: w.ws, run, added: o.added ?? added, ...(o.next ? { next: o.next } : {}) });
-  const open = async () =>
+  const refusals = () => checkRefusedModules({ store: w.core.store, ws: w.ws, run });
+  const waiting = (added: AddedModule[], n: NextRelease | undefined = next) => checkNextRelease({ ws: w.ws, run, added, ...(n ? { next: n } : {}) });
+  const velocity: AddedModule = { name: "velocity", tier: "local", core: "^2.0.0" };
+  const tasks = async () =>
     (await w.db.owner.pool.query(
       `select m.marker, t.status, t.assignee_agent_id, t.title, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
-        where t.workspace_id = $1 and m.marker like 'incident:core:modules|%' order by m.marker`,
+        where t.workspace_id = $1 and m.marker like 'incident:core:modules|%' order by m.marker, t.number`,
       [w.ws],
     )).rows;
 
-  await check({ next });
+  await refusals();
+  await waiting([velocity]);
   // One per module the install added (the official kit is the product's bug, filed elsewhere; a pin still loading is no problem).
-  let tasks = await open();
-  expect(tasks.map((t) => t.marker)).toEqual(["incident:core:modules|next-api:velocity", "incident:core:modules|refused:library", "incident:core:modules|refused:probe", "incident:core:modules|refused:vendor-kit"]);
-  for (const t of tasks) expect(t).toMatchObject({ status: "open", assignee_agent_id: steward });
-  const library = tasks.find((t) => t.marker.endsWith("refused:library"));
+  let all = await tasks();
+  expect(all.map((t) => t.marker)).toEqual(["incident:core:modules|next-api:velocity", "incident:core:modules|refused:library", "incident:core:modules|refused:probe", "incident:core:modules|refused:vendor-kit"]);
+  for (const t of all) expect(t).toMatchObject({ status: "open", assignee_agent_id: steward });
+  const library = all.find((t) => t.marker.endsWith("refused:library"));
   expect(library?.title).toBe("The local module library is refused at load");
   // The exact fix: the loader's own reason, and the one way a local module's files change (a reviewed change that pins it).
   expect(library?.body).toContain("set `core: ^2.0.0` in its manifest.yaml");
   expect(library?.body).toContain("library_change");
-  expect(library?.body).toContain("does not run until such a change pins it");
-  expect(tasks.find((t) => t.marker.endsWith("refused:vendor-kit"))?.body).toContain("Tell the owner");
-  const velocity = tasks.find((t) => t.marker.endsWith("next-api:velocity"));
-  expect(velocity?.title).toBe("The local module velocity will be refused after the update to core-2026.12.11");
-  expect(velocity?.body).toContain("provides module API 3.0.0");
-  expect(velocity?.body).toContain("set `core: ^3.0.0`");
-  // A repeat pass is nothing new.
-  await check({ next });
-  expect((await open()).length).toBe(4);
+  expect(library?.body).toContain("does not run until a reviewed change pins it");
+  expect(all.find((t) => t.marker.endsWith("refused:vendor-kit"))?.body).toContain("Tell the owner");
+  const ahead = all.find((t) => t.marker.endsWith("next-api:velocity"));
+  expect(ahead?.title).toBe("The local module velocity will be refused after the update to core-2026.12.11");
+  expect(ahead?.body).toContain("provides module API 3.0.0");
+  // A range the running kernel still loads: it can be pinned before the update.
+  expect(ahead?.body).toContain("set `core: ^2.0.0 || ^3.0.0`");
+  // Repeat passes are nothing new, and one pass never closes the other's incidents.
+  await refusals();
+  await waiting([velocity]);
+  expect((await tasks()).length).toBe(4);
   expect((await w.db.owner.pool.query("select count(*)::int as n from core.comments where workspace_id = $1 and kind = 'notice'", [w.ws])).rows[0]?.n).toBe(0);
 
   // The library is fixed (a reviewed change pinned it and it loads); velocity's range now covers the next API; the third-party
   // module is turned off; the reserved name is renamed. Each incident closes on the next pass.
   await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name in ('library', 'probe')");
   await owner("update core.modules set enabled = false where workspace_id = $1 and name = 'vendor-kit'");
-  await check({ next, added: [{ name: "velocity", tier: "local", core: "^2.0.0 || ^3.0.0" }] });
-  tasks = await open();
-  expect(tasks.map((t) => t.status)).toEqual(["done", "done", "done", "done"]);
-  // Not a page: none of this reached the owner.
+  await refusals();
+  await waiting([{ ...velocity, core: "^2.0.0 || ^3.0.0" }]);
+  all = await tasks();
+  expect(all.map((t) => t.status)).toEqual(["done", "done", "done", "done"]);
+  // The same refusal coming back after the fix is a new task, not a replay of the closed one.
+  await owner("update core.modules set state = 'refused', why = 'core: this module works with module API ^1.0.0, and this AidenHQ provides 2.1.0', loaded_at = now() where workspace_id = $1 and name = 'library'");
+  await refusals();
+  expect((await tasks()).filter((t) => t.marker.endsWith("refused:library")).map((t) => t.status)).toEqual(["done", "open"]);
+  // None of this reached the owner.
   expect((await w.db.owner.pool.query("select count(*)::int as n from events.log where workspace_id = $1 and kind = 'notice.owner'", [w.ws])).rows[0]?.n).toBe(0);
 });
