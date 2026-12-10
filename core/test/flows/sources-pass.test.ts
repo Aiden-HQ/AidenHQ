@@ -1,4 +1,4 @@
-import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
+import type { HistoryDays, ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import type { AgentId } from "../../src/kinds/index.ts";
@@ -16,7 +16,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string; ops?: boolean; review?: ReviewHook };
+type Opts = { cursor?: "time" | "token"; historyDays?: HistoryDays; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string; ops?: boolean; review?: ReviewHook };
 async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -118,12 +118,31 @@ test("first connect takes the live cursor, then reads its history window back an
     const activation = (await s.w.q("select live_since from core.source_accounts where source = 'test' and account = 'acct'"))[0].live_since;
     const floor = new Date(new Date(activation).getTime() - 7 * DAY).toISOString();
     expect(v.log.find((l) => l.includes(":history:"))).toContain(`"since":"${floor}"`);
+    expect(new Date((await s.scope()).baseline_from).toISOString()).toBe(floor);
     await s.nextPass();
     expect((await s.events()).sort()).toEqual(["acct/message:c1/fresh", ...[1, 2, 3, 4, 5].map((d) => `acct/message:c1/old${d}`)].sort());
     const bodies = await s.w.q("select body->>'id' as id, body->>'day0' as day0, body->>'recovered' as recovered from events.log where source = 'test' order by position");
     expect(bodies.filter((r) => r.id.includes("old")).every((r) => r.day0 === "true" && r.recovered === "true")).toBe(true);
     expect(bodies.find((r) => r.id.includes("fresh"))?.day0).toBeNull();
   }), 30_000);
+
+test("an all-history scope reads from 1970 as a silent baseline and records where it started", () =>
+  run({ historyDays: "all" }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("c1", "ancient", t0 - 400 * DAY);
+    v.add("c1", "recent", t0 - DAY);
+    await s.connect();
+    await s.settled();
+    const scope = await s.scope();
+    expect(Number(scope.history_days)).toBe(-1);
+    expect(new Date(scope.baseline_from).toISOString()).toBe("1970-01-01T00:00:00.000Z");
+    expect(v.log.filter((l) => l.startsWith("start:c1:"))).toContain("start:c1:1970-01-01T00:00:00.000Z");
+    expect(v.log.find((l) => l.includes(":history:"))).toContain('"since":"1970-01-01T00:00:00.000Z"');
+    const rows = await s.w.q("select ts, baseline from src_test.message order by ts");
+    expect(rows.map((r) => [String(r.ts), r.baseline])).toEqual([["ancient", true], ["recent", true]]);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
 test("dead time cursor re-reads with overlap", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();

@@ -16,7 +16,7 @@ afterEach(() => {
   unstubAllGlobals();
   clearCache();
 });
-const row = (o: object) => ({ source: "github", account: "acme", scope: "issues", state: "live", polledAt: new Date().toISOString(), fails: 0, error: null, auth: null, behind: false, gap: false, empty: false, why: null, resync: false, ...o });
+const row = (o: object) => ({ source: "github", account: "acme", scope: "issues", state: "live", coveredTo: new Date().toISOString(), baselineFrom: null, historyAll: false, fails: 0, error: null, auth: null, behind: false, gap: false, empty: false, why: null, resync: false, ...o });
 const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
 
 describe("warehouse sources", () => {
@@ -60,5 +60,26 @@ describe("warehouse sources", () => {
     await act(async () => [...li("gmail").querySelectorAll("button")].find((b) => b.textContent === "Resync")!.click());
     await wait();
     expect(sent.some((s) => s.method === "POST" && s.path === "/api/sources/gmail/acme/issues/resync")).toBe(true);
+  });
+
+  it("shows where a scope's baseline started, and calls the epoch all history", async () => {
+    const sources = [
+      row({ source: "hubspot", scope: "contacts", baselineFrom: "1970-01-01T00:00:00.000Z", historyAll: true }),
+      row({ source: "linear", baselineFrom: "2026-12-03T00:00:00.000Z" }),
+      row({ source: "jira", historyAll: true }),
+      row({ source: "slack", baselineFrom: null }),
+    ];
+    stubGlobal("EventSource", class { addEventListener() {} close() {} });
+    stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ sources }) })));
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(SourcesSection, { onSignIn: () => {} })));
+    await wait();
+    const li = (name: string) => [...el.querySelectorAll("li")].find((x) => x.textContent?.startsWith(name))!;
+    expect(li("hubspot").textContent).toContain("Baseline: all history.");
+    expect(li("linear").textContent).toContain("Baseline from");
+    expect(li("jira").textContent).toContain("Baseline: all history (start not recorded).");
+    expect(li("slack").textContent).not.toContain("Baseline");
   });
 });

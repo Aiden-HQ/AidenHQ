@@ -53,6 +53,10 @@ export type Table = z.infer<typeof Table>;
 export const ViewDecl = z.strictObject({ name: Ident, select: z.string().min(1), comment: z.string().optional() });
 export type ViewDecl = z.infer<typeof ViewDecl>;
 
+// How far back a scope's history starts: a number of days, or "all" for no date window.
+export const HistoryDays = z.union([z.number().int().min(0), z.literal("all")]);
+export type HistoryDays = z.infer<typeof HistoryDays>;
+
 // The static half of a source, fixed at load: what the kernel creates and how it schedules passes.
 export const SourceDecl = z.strictObject({
   name: Ident,
@@ -62,7 +66,7 @@ export const SourceDecl = z.strictObject({
   reads: z.record(Ident, z.string().min(1)).default({}),
   cursor: z.enum(["time", "token"]),
   overlapMs: z.number().int().min(0).default(0),
-  historyDays: z.number().int().min(0),
+  historyDays: HistoryDays,
   everyMs: z.number().int().min(0),
   // Where an event's id is unique (C2): "account" when the account key is the vendor namespace itself (a verified mailbox, a
   // Telegram account), "event" when each event names it (`SourceEvent.ns`: a Slack team, Drive's global file ids).
@@ -85,7 +89,7 @@ export type WindowExpired = z.infer<typeof WindowExpired>;
 export const ScopeDecl = z.strictObject({
   scope: z.string().min(1).max(500),
   retire: z.enum(["keep", "purge"]),
-  historyDays: z.number().int().min(0).optional(),
+  historyDays: HistoryDays.optional(),
   everyMs: z.number().int().min(0).optional(),
   requiredBy: z.array(z.string().min(1)).optional(),
   // When the vendor created the conversation, where it says: a scope created after the account's activation (a DM opened

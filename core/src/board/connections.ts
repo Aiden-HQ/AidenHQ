@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AUTH_FAILS } from "../sources/index.ts";
+import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
@@ -415,7 +415,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
       return store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select s.source, s.account, s.scope, s.state, s.covered_to, s.fails, s.last_error, s.auth, s.history_days,
+          `select s.source, s.account, s.scope, s.state, s.covered_to, s.baseline_from, s.fails, s.last_error, s.auth, s.history_days,
              (s.state = 'live' and s.every_ms > 0 and s.covered_to is not null and s.covered_to < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
              exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap,
              r.why as retired_why
@@ -427,7 +427,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
            where s.workspace_id = $1 and (s.state <> 'retired' or r.bulk = 'true') order by s.source, s.account, s.scope`,
           [ctx.ws],
         );
-        const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, covered_to: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), history_days: z.number(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
+        const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, covered_to: z.date().nullable(), baseline_from: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), history_days: z.number(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
         // "Empty" is a contradiction, not just a state: only a running scope whose source tables hold no data row while a
         // finished pass this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
         const empty = new Map<string, boolean>();
@@ -448,7 +448,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
           const isEmpty = running && empty.get(row.source) === true;
           // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
           // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
-          return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days > 0) };
+          return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };
         });
         return { sources };
       });
