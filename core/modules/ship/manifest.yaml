@@ -52,6 +52,8 @@ settings:
     type: array
     default: []
     writers: [owner]
+    # The github module's change feed reads it too (exact repos and `org/*`), so every repo Ship works has a feed.
+    read_by: [github]
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true

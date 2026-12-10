@@ -15,7 +15,8 @@ cite them) for any change under `core/`.
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
 - **[R:core.event-positions]** An event's position comes from its workspace's `events.heads` row, locked in the append
-  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none, and
+  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none (its receipt in
+  `events.keys`, the only dedupe, outlives the log: 30 days), and
   pruning raises `pruned_through` but never lowers the head. Readers checkpoint a position and treat `gap` as missed
   events. Enforced by: `core/test/flows/events.test.ts`.
 - **[R:core.step-contract]** Every side effect inside an attempt (model, tool, clock, randomness, network, a local

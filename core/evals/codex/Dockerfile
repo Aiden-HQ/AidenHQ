@@ -6,8 +6,8 @@
 # product's image.
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
-# apt-source: debian trixie
-RUN apt-get update && apt-get install -y --no-install-recommends git=1:2.47.3-0+deb13u1 libnss-wrapper=1.1.16-1 ripgrep=14.1.1-1+b4 jq=1.7.1-6+deb13u4 procps=2:4.0.4-9 && rm -rf /var/lib/apt/lists/*
+ARG SECURITY_REFRESH=unset
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends git libnss-wrapper ripgrep jq procps && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force && codex --version
 WORKDIR /opt/aidenhq
