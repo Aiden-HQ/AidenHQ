@@ -156,4 +156,9 @@ test("each revision of a message is settled once: an edit is judged in its place
     "slack:D2:1765000000.000100:rev:1765000100.000000",
   ]);
   expect(await rows(x, "select count(*)::int as n from intake.items where ev->>'deleted' = 'true'")).toEqual([{ n: 0 }]);
+  // A source that names no object (Telegram, WhatsApp) keeps the message's id on its revisions: the deletion finds it by that.
+  await slack("T1:D2:1765000000.000300", { id: "D2:1765000000.000300", text: "Send me the numbers?" });
+  await settledOn(x, "the second message waits", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000300' and state = 'queued'")).length === 1);
+  await slack("T1:D2:1765000000.000300#deleted", { id: "D2:1765000000.000300", revision: "deleted", deleted: true });
+  await settledOn(x, "its deletion retires it", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000300' and state = 'dropped'")).length === 1);
 }, 120_000);

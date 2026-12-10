@@ -252,6 +252,11 @@ test("the same promise restated elsewhere joins the loop: its origin is evidence
   await attach();
   await x.core.pass();
   expect((await obligation(x, "test:s")).evidence).toHaveLength(1);
+  // Adopted later (Open Loops turned on after the second origin was filed): the origin is evidence from the start.
+  await rows(x, "delete from mod_open_loops.obligations where key = $1", ["test:s"]);
+  await tick(x, "readopt");
+  await settled(x, "the task is adopted again", async () => Boolean(await obligation(x, "test:s")));
+  expect((await obligation(x, "test:s")).evidence).toEqual([expect.objectContaining({ kind: "origin", item: "test:s:again" })]);
 }, 180_000);
 
 test("only a message answers an ask: a label change in its conversation does not make the loop due", async () => {

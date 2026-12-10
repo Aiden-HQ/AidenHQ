@@ -99,6 +99,8 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
       parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
   );
+  // Origins it already carries (adopted late, or its filing event came first) are evidence from the start.
+  await fold(q, t);
   return [];
 }
 
@@ -116,7 +118,7 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
   const [t] = await findTasks(host, { task: e.taskId });
   if (!t || !isOpen(t) || !t.labels.includes(LABEL)) return [];
   if (e.kind === "task.filed") {
-    const added = await fold(q, t, e);
+    const added = await fold(q, t);
     if (added !== undefined) return added ? [{ kind: "emit", event: DUE, body: {} }] : [];
   }
   return [...(await adopt(q, host, t, await chaseEntries(host))), { kind: "emit", event: DUE, body: {} }];
@@ -127,12 +129,13 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
  * where it came from as the producer filed it: the row is due now. Answers how many it added; undefined when the task has no
  * open row yet (it is adopted).
  */
-async function fold(q: Query, t: Found, e: Delivered): Promise<number | undefined> {
+async function fold(q: Query, t: Found): Promise<number | undefined> {
   const { rows } = await q("select evidence from obligations where task_id = $1 and closed_at is null for update", [t.task]);
   const r = rows[0];
   if (!r) return undefined;
   const seen = new Set((Array.isArray(r.evidence) ? r.evidence : []).flatMap((x) => (isMap(x) && typeof x.item === "string" ? [x.item] : [])));
-  const at = e.at ?? new Date().toISOString();
+  // Dated when it joins, so the next judgment shows it as new whenever the filing itself was made.
+  const at = new Date().toISOString();
   const added = t.filings
     .filter((f) => f.role === "evidence" && !seen.has(f.key))
     .map((f) => {

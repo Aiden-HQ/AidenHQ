@@ -229,8 +229,9 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   if ((await q("select 1 from processed where object = $1", [object])).rowCount) return out;
   // A message's later revision or its deletion retires what still waits on its earlier ones: an edit is judged in their place,
   // a deletion leaves nothing to judge.
-  if (ev.object && (ev.revision || ev.deleted)) {
-    await q("update items set state = 'dropped', claim = null, claim_until = null, reader = null, next_at = null where state = 'queued' and id <> $1 and ev->>'connection' = $2 and ev->>'object' = $3", [itemId(ev), ev.connection, ev.object]);
+  // The message is its `object`, or, where the source names none (Telegram, WhatsApp), the id its revisions keep.
+  if (ev.revision || ev.deleted) {
+    await q("update items set state = 'dropped', claim = null, claim_until = null, reader = null, next_at = null where state = 'queued' and id <> $1 and ev->>'connection' = $2 and coalesce(ev->>'object', ev->>'id') = $3", [itemId(ev), ev.connection, ev.object ?? ev.id]);
   }
   if (ev.deleted) {
     await q("insert into processed (object, action) values ($1, 'deleted') on conflict do nothing", [object]);
