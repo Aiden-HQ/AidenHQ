@@ -175,6 +175,9 @@ const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), rou
 const ArgWhen = z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) });
 // A tool that sends two shapes names a raw per route (Gmail's messages/send at /raw, its drafts/send at /message/raw).
 const RoutedRaw = z.strictObject({ at: text, route: Regex });
+// A body field a request may carry: a bare name allows it on every request, and `{ at, route }` only on requests on that
+// route (GitHub's product report creates an issue with a title and edits nothing but the state when it reopens it).
+const Field = z.union([text, z.strictObject({ at: text, route: Regex })]);
 const Verify = z.strictObject({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
@@ -190,7 +193,7 @@ const Verify = z.strictObject({
   // request's answer at `answer`. The opening request carries nothing else.
   via: z.strictObject({ route: Regex, at: text, answer: text }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
-  only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
+  only: z.strictObject({ body: z.array(Field).optional(), query: z.array(text).optional() }).optional(),
   // A body value, when present, must equal the argument or be one of its items; `when` names an argument it holds only while given.
   member: z.array(Pointer.extend({ when: text.optional() })).optional(),
   // A path segment (`at`: its 0-based index in the path as sent) that must be the argument itself: a delete acts on the one

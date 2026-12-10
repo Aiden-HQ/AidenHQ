@@ -55,13 +55,13 @@ export function issueTask(position: string, kind: string, ref: string, title: st
  * The issue's triage task, when the per-author cap admits it (past the cap it waits: the sweep has it, with `triage: new+backlog`).
  * An opening triages an issue once; the sweep (`again`) triages one again that changed since the last look.
  */
-export async function triage(q: Query, r: Repo, number: number, author: string, member: boolean, position: string, again = false): Promise<Effect[]> {
+export async function triage(q: Query, r: Repo, number: number, author: string, member: boolean, position: string, again = false, of?: string[]): Promise<Effect[]> {
   const rk = r.repo.toLowerCase();
   const runs = (await q("select author, reject_labels, closed_reject, answered from triage_runs where repo = $1 and author = $2 and at > now() - interval '1 day'", [rk, author])).rows.map((x): Run => ({ author: String(x.author), reject_labels: z.array(z.string()).parse(x.reject_labels), closed_reject: x.closed_reject === true, answered: x.answered === true }));
   if (!admit(runs, author, member, r.triage_cap_per_author_day || DEFAULT_CAP).ok) return [];
   const filed = await q(`insert into triage_runs (repo, number, author) values ($1, $2, $3) on conflict (repo, number) do ${again ? "update set author = excluded.author, at = now(), reject_labels = '{}', closed_reject = false, answered = false" : "nothing"}`, [rk, number, author]);
   if (!filed.rowCount) return [];
   const ref = `${r.repo}#${number}`;
-  return [issueTask(position, "maintainer-triage", ref, `Maintainer: triage ${ref}`, `${ref} is open without a fix label. Judge it by the skill triage and give your verdict with github_issue_verdict.`)];
+  return [issueTask(position, "maintainer-triage", ref, `Maintainer: triage ${ref}`, `${ref} is open without a fix label. Judge it by the skill triage and give your verdict with github_issue_verdict.`, of)];
 }
 

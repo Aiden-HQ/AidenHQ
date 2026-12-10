@@ -619,7 +619,13 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
           content: { arg: body, at: /body, route: "POST /repos/[^/]+/[^/]+/issues(?:/\\d+/comments)?" }
-          only: { body: [title, body, state] }
+          only:
+            body:
+              - { at: title, route: "POST /repos/[^/]+/[^/]+/issues" }
+              - { at: body, route: "POST /repos/[^/]+/[^/]+/issues(?:/\\d+/comments)?" }
+              - { at: state, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
+          allowed:
+            /state: [open]
       github_issue_label:
         none: changes an issue's labels; it carries no text
         verify:

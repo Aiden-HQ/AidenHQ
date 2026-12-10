@@ -1271,8 +1271,29 @@
                         "body": {
                           "type": "array",
                           "items": {
-                            "type": "string",
-                            "minLength": 1
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "route": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "route"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
                           }
                         },
                         "query": {

@@ -18,7 +18,7 @@ const DAY_MS = 86_400_000;
 const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean(), created_at: z.string(), actor: z.string().nullable().optional(), app_id: z.number().nullable().optional() })), unreadable: z.string().optional() });
 const Decision = z.object({ trusted: z.boolean() });
 const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
-const IssueFixes = z.object({ state: z.string(), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), ours_last: z.object({ marker: z.string().nullable(), at: z.string() }).nullable().default(null), open_prs: z.array(z.number()).optional() });
+const IssueFixes = z.object({ state: z.string(), author: z.string().default(""), member: z.boolean().default(false), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), ours_last: z.object({ marker: z.string().nullable(), at: z.string() }).nullable().default(null), open_prs: z.array(z.number()).optional() });
 const PrFixes = z.object({ merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string(), refs: z.boolean().default(false) })) });
 const Inventory = z.object({ issues: z.array(z.object({ number: z.number(), author: z.string(), member: z.boolean(), labels: z.array(z.string()), updated_at: z.string(), fleet_filed: z.boolean().default(false) })), next_page: z.number().optional() });
 const Item = z.object({ id: z.coerce.string(), position: z.string(), kind: z.string(), repo: z.string(), number: z.number(), data: z.record(z.string(), z.unknown()), tries: z.number() });
@@ -105,13 +105,20 @@ async function backToMaintainer(ctx: HostApi, r: Repo, number: number, why: stri
 async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const ref = `${r.repo}#${it.number}`;
   const of = [it.position];
+  const decides = r.fixes || r.features;
   switch (it.kind) {
     case "label":
     case "reopen": {
       const label = typeof it.data.label === "string" ? it.data.label : undefined;
       // One timeline read; a timeline too long to read is no trusted label (it files nothing).
       const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, ...(label ? { label } : {}) }));
-      return fromLabels(q, ctx, r, it.number, events, label ? [label] : [r.fix_label, BUILD, DECISION], position, of);
+      const filed = await fromLabels(q, ctx, r, it.number, events, label ? [label] : [r.fix_label, BUILD, DECISION], position, of);
+      if (it.kind !== "reopen" || filed.length || r.triage === "off") return filed;
+      const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));
+      // A trusted fix, build or decision label already has its task (or one is open); anything else is triaged again.
+      const labelled = f.labels.some((l) => ((r.fixes && same(l, r.fix_label)) || (decides && (l === BUILD || l === DECISION))) && trusted(events, l));
+      if (f.state !== "open" || labelled || (await openTask(ctx, [`maintainer-triage:${ref}`]))) return filed;
+      return triage(q, r, it.number, f.author, f.member, position, true, of);
     }
     case "comment": {
       const comment = Number(it.data.comment);
