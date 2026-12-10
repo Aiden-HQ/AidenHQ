@@ -389,46 +389,58 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
   const other = await w.agent("other");
   const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
   const marked = async (id: string) => (await w?.q("select 1 from core.code_untrusted where task_id = $1", [id]))?.length === 1;
-  w.replyAs(agent, { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   const clean = await w.task(agent, { title: "trusted" });
   const fork = await w.task(agent, { title: "fork's PR" });
   await w.settled(clean);
   await w.settled(fork);
+  // Each step waits for what the run filed, not for a count of finished attempts, then for every wake it caused to run out (a child
+  // filed under a task wakes its owner too) before the next step's replies are queued: a stray wake would take them.
+  const idle = () =>
+    until("no queued or running work", async () => {
+      const busy = await w!.q("select (select count(*) from core.pending where revision > acked and (failed_rev is null or revision > failed_rev)) + (select count(*) from core.attempts where state = 'running') as n");
+      return Number(busy[0]?.n) === 0 || undefined;
+    });
+  const filed = (parent: TaskId, not: string[]) =>
+    until("the filed child", async () => {
+      const kids = (await childrenOf(w!, parent)).filter((c) => !not.includes(String(c.id)));
+      return kids.length ? kids : undefined;
+    });
   const make = (extra: Record<string, unknown>) => ({ title: "child", body: "Do it.", assignee: { agent: "other" }, ...extra });
   await w.tx((x) => markUntrusted(x.tx, x.ws, fork, "a fork's head"));
   // A run on an untrusted task files untrusted work, filed under its own task or under another task of its own.
   w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   await w.tx((x) => comment(x, fork, { body: "go", by: w!.owner }));
-  await w.settled(fork, 2);
-  const own = await childrenOf(w, fork);
+  const own = await filed(fork, []);
   expect(own.length).toBe(1);
   expect(await marked(TaskId.parse(own[0]?.id))).toBe(true);
+  await idle();
   w.replyAs(agent, { events: calls(call("c2", "core__task_create", make({ parent: await numberOf(clean) }))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   await w.tx((x) => comment(x, fork, { body: "again", by: w!.owner }));
-  await w.settled(fork, 3);
-  const under = await childrenOf(w, clean);
+  const under = await filed(clean, []);
   expect(under.length).toBe(1);
   expect(await marked(TaskId.parse(under[0]?.id))).toBe(true);
+  await idle();
   // A trusted run filing under an untrusted parent: the parent alone marks the child.
   w.replyAs(agent, { events: calls(call("c4", "core__task_create", make({ parent: await numberOf(fork) }))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   await w.tx((x) => comment(x, clean, { body: "file under the fork", by: w!.owner }));
-  await w.settled(clean, 2);
-  const underFork = (await childrenOf(w, fork)).filter((c) => c.id !== own[0]?.id);
+  const underFork = await filed(fork, [String(own[0]?.id)]);
   expect(underFork.length).toBe(1);
   expect(await marked(TaskId.parse(underFork[0]?.id))).toBe(true);
+  await idle();
   // A part the system files under an untrusted task (after the owner's reply) starts untrusted too.
   const part = await w.tx((x) => createTask(x, { title: "part", assignee: { user: w!.ownerId }, parent: fork, by: { kind: "system" }, authority: "owner", quiet: true }));
   expect(await marked(part)).toBe(true);
+  await idle();
   // A run on a trusted task files trusted work.
   w.replyAs(agent, { events: calls(call("c3", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   await w.tx((x) => comment(x, clean, { body: "go", by: w!.owner }));
-  await w.settled(clean, 3);
-  const trusted = (await childrenOf(w, clean)).filter((c) => c.id !== under[0]?.id);
+  const trusted = await filed(clean, [String(under[0]?.id)]);
   expect(trusted.length).toBe(1);
   expect(await marked(TaskId.parse(trusted[0]?.id))).toBe(false);
   expect(await marked(clean)).toBe(false);
