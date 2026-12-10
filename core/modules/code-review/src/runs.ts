@@ -149,7 +149,9 @@ export async function startQueued(ctx: HostApi, position: string | undefined, ro
       // A newer head superseded this run while its box was being laid, or a tier change re-queued it: nobody will read it, so it stops now.
       if (!linked.rowCount) await ctx.host("checks.stop", { id: check.id });
     } catch (e) {
-      await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`));
+      // Only the attempt this starter claimed fails: a tier change may have skipped and re-queued the run while its box was being
+      // laid, and if a newer starter already has that attempt, its own result is the one read.
+      await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`, r.created_at));
       heads.push(r);
       continue;
     }

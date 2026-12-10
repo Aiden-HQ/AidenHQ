@@ -237,3 +237,59 @@ test("a push review a tier change retired comes back as the same required run, a
   expect((await gate(h, 7, B)).reasons.map((r) => r.code)).toEqual(["failed"]);
   expect(await rows(h, `select 1 from ${T}.runs where number = 7 and not mandatory and status <> 'skipped' limit 1`)).toEqual([]);
 });
+
+test("a failed push review retired while its PR was a draft gates again when the draft is marked ready", async () => {
+  h = await fresh({ code_review: AUTHOR_TIERS(NONE) }, FILES);
+  // An outsider's PR: its opening review posts clean, so the head would pass on it alone.
+  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
+  const [opened] = await newRuns(h);
+  const opening = opened!.markers[0]!.replace("review:", "");
+  await finishCheck(h, opening, { findings: [] });
+  await postOutcome(h, opening);
+  // Its one push round runs and fails.
+  await deliver(h, event("pull_request.synchronize", pr(7, B, { author_kind: "outside" })));
+  const [pushed] = await newRuns(h);
+  const push = pushed!.markers[0]!.replace("review:", "");
+  await finishCheck(h, push, { findings: [] }, { verdict: "fail" });
+  // A draft whose tier is re-judged a member's and back: the failed push review stays retired while the head is ineligible.
+  await deliver(h, event("pull_request.converted_to_draft", pr(7, B, { author_kind: "outside", draft: true })));
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "agent", draft: true })));
+  expect(await rows(h, `select mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ mandatory: false }]);
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "outside", draft: true })));
+  expect(await rows(h, `select mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ mandatory: false }]);
+  // The head's classification is cached at this stamp, so becoming ready must reconcile what the tier names without a re-read.
+  await deliver(h, event("pull_request.ready_for_review", pr(7, B, { author_kind: "outside" })));
+  expect(await rows(h, `select mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ mandatory: true }]);
+  expect((await gate(h, 7, B)).reasons.map((r) => r.code)).toEqual(["failed"]);
+});
+
+test("a starter whose check is refused after its run was re-queued fails only the attempt it claimed", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  const spend = async (value: number) => {
+    const subject = { kind: "setting" as const, key: "spend_day_usd" };
+    const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
+    const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
+    expect("code" in saved).toBe(false);
+  };
+  const hold = await h.core.store.pool.connect();
+  try {
+    // The day limit refuses this check's envelope, and the starter waits where it would take it.
+    await spend(0.005);
+    await hold.query("select pg_advisory_lock(hashtext('core.spend.limits'))");
+    const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
+    await until("the run to be claimed", async () => {
+      const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
+      return (r?.status === "running" && r.check_id === null) || undefined;
+    });
+    // A tier change skipped that attempt and a later one re-queued it, and another starter already has the newer attempt and its check.
+    await h.db.owner.pool.query(`update ${T}.runs set status = 'running', check_id = 'chk_newer', check_hash = 'newer', created_at = now(), started_at = now() where number = 7`);
+    await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))");
+    await delivery;
+    // The refused start touched nothing: the newer attempt is still the one running.
+    expect(await rows(h, `select status, check_id from ${T}.runs where number = 7`)).toEqual([{ status: "running", check_id: "chk_newer" }]);
+  } finally {
+    await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
+    hold.release();
+    await spend(50);
+  }
+});
