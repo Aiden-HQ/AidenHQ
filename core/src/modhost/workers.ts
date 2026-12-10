@@ -11,7 +11,7 @@ import { GIB, type Sandbox } from "./sandbox.ts";
 import { errText } from "../kinds/index.ts";
 
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
-type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
+type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler" | "db_only";
 /** `retryAt`: the call failed and cannot succeed before then (epoch ms): the module said so (`RetryAt`). */
 export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string; retryAt?: number };
 /** The agent a call outside any attempt acts as (a module's own write, or a read as an agent's grants). */
@@ -20,7 +20,8 @@ export type CallBy = { module: string; agent: string; app?: string };
  *  reach is never taken for an agent's, and an agent's never for the owner's. */
 export const OWNER_CALL = "@owner";
 // `read`: the op is a tool call authorized as a read.
-type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean };
+// `dbOnly`: a module's event delivery: only `HANDLER_FNS` may be called, and the first other call fails the whole invoke.
+type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
   const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
   const c = m.manifest.connections?.[conn];
@@ -43,6 +44,9 @@ export type LiveCall = {
   renewable: boolean;
   // `hook:args`, `hook:result`, `hook:answer` and `plan:` run before review: they may not call tools.
   preReview: boolean;
+  dbOnly: boolean;
+  // The first host call a dbOnly call was refused: the invoke ends `db_only` whatever the module does after it.
+  violation?: string;
   ended: boolean;
   // Undone when the call ends however it ends: open transactions roll back, streams close.
   cleanup: (() => void)[];
@@ -105,6 +109,16 @@ type Worker = {
 };
 
 const HUNG_WINDOW_MS = 5 * 60_000;
+// What a module's event delivery may call: the kernel's own state, never anything that reaches a network, a vendor, a model or
+// a box (those belong in the module's work pass). Exact names; a function not listed is refused, so a new one is refused here
+// until it is known to be database work.
+const DB_WORK = ["db.query", "db.tx", "settings.read", "incident.raise", "incident.resolve", "incident.open", "module.health", "points.read", "tasks.find", "writes.found", "writes.pending", "agents.directory", "notices.answered", "checks.result", "apps.auto_deploying"];
+const HANDLER_FNS: ReadonlyMap<string, (args: unknown) => boolean> = new Map([
+  ...DB_WORK.map((n): [string, (args: unknown) => boolean] => [n, () => true]),
+  // Without a check id, verify hashes the recipe's files in the kernel.
+  ["checks.verify", (a) => typeof a === "object" && a !== null && "id" in a && typeof a.id === "string" && a.id.length > 0],
+]);
+export const handlerFns = (): string[] => [...HANDLER_FNS.keys()];
 const PRE_REVIEW = new Set(["hook:args", "hook:result", "hook:answer"]);
 
 // The op namespaces every worker speaks, plus those later phases register; an op outside them is refused at parse.
@@ -140,7 +154,7 @@ export function startWorkers(d: WorkersDeps): Workers {
         console.error(`modhost: cleanup of ${id} failed`, err);
       }
     }
-    c.resolve(r);
+    c.resolve(c.violation ? { error: "db_only", why: c.violation } : r);
   };
 
   const write = (w: Worker, msg: unknown, rpc?: number) => {
@@ -159,7 +173,7 @@ export function startWorkers(d: WorkersDeps): Workers {
 
   // The four checks, in order: the token (this worker, this generation); the call is live on this worker; the module
   // is the call's own; the function is declared. A failed check says which, and runs nothing.
-  const check = (w: Worker, msg: HostCall): { call: LiveCall; fn: HostFn } | { refused: string } => {
+  const check = (w: Worker, msg: HostCall): { call: LiveCall; fn: HostFn } | { refused: string; code?: number } => {
     const claims = d.verify(msg.cap);
     if (!claims || claims.worker !== tokenId(w) || claims.gen !== w.gen) return { refused: "the capability token is not this worker's current one" };
     const call = live.get(msg.call);
@@ -167,13 +181,18 @@ export function startWorkers(d: WorkersDeps): Workers {
     if (!w.modules.some((m) => m.name === call.module.name)) return { refused: "the call's module is not in this worker" };
     const fn = d.hostFns.get(msg.fn);
     if (!fn || !fn.declared(call.module)) return { refused: `${msg.fn} is not declared by module ${call.module.name}` };
+    if (call.dbOnly && !HANDLER_FNS.get(msg.fn)?.(msg.args)) {
+      const why = `an event handler works on the database only: ${msg.fn} belongs in the module's work pass, a subscription on its own \`${call.module.name}.due\``;
+      call.violation ??= why;
+      return { refused: why, code: ERR.db_only };
+    }
     return { call, fn };
   };
 
   async function dispatch(w: Worker | undefined, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }> {
     if (!w) return { error: { code: ERR.refused, message: "no such worker" } };
     const v = check(w, msg);
-    if ("refused" in v) return { error: { code: ERR.refused, message: v.refused } };
+    if ("refused" in v) return { error: { code: v.code ?? ERR.refused, message: v.refused } };
     const args = v.fn.args.safeParse(msg.args);
     if (!args.success) return { error: { code: ERR.refused, message: `bad arguments for ${msg.fn}: ${args.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}` } };
     try {
@@ -408,6 +427,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           ...(o.execute ? { execute: o.execute } : {}),
           renewable: Boolean(o.renew),
           preReview: PRE_REVIEW.has(op) || op.startsWith("plan:"),
+          dbOnly: o.dbOnly === true,
           ended: false,
           cleanup: [],
           data: (frame, stream) => write(w, { jsonrpc: "2.0", method: "data", params: { call: id, frame, ...(stream === undefined ? {} : { stream }) } }),

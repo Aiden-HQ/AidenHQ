@@ -48,7 +48,13 @@ async function setup() {
   };
   const subRow = async (id: string) => (await w.q("select position, state, tries from core.subscriptions where id = $1", [id]))[0];
   const head = async () => BigInt((await w.q("select position from events.heads"))[0].position);
-  return { w, sent, handled, ref, post, postAll, position, sub, subRow, head };
+  // The module's own work: a subscription on its own name, and the events it emitted for itself.
+  const ownSub = async () => {
+    await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_due", filter: { connection: "watcher", resource: "*", kind: ["watcher.due"] } }]));
+    return z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_due'"))[0]?.id);
+  };
+  const emitOwn = (id: string) => w.tx((x) => append(x.tx, x.ws, { source: "watcher", sourceId: `sub:test:${id}`, kind: "watcher.due", actor: { kind: "system" }, body: { id } }));
+  return { w, sent, handled, ref, post, postAll, position, sub, subRow, head, ownSub, emitOwn };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(fn: (s: S) => Promise<void>) {
@@ -561,9 +567,9 @@ test("a subscription behind by many pages drains them on one kick", () =>
     expect(s.handled.map((b) => b.length)).toEqual([50, 50, 20]);
   }));
 
-test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
+test("a work pass's failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {
-    const sub = await s.sub();
+    const sub = await s.ownSub();
     const reset = s.w.clock.offsetMs + Date.now() + 600_000;
     let runs = 0;
     const seen: string[] = [];
@@ -573,7 +579,7 @@ test("a failure that names a reset parks the subscription until then: no retry b
       seen.push(...ids(events));
       return [];
     };
-    for (let i = 1; i <= 4; i++) await s.post({ id: `e${i}` });
+    for (let i = 1; i <= 4; i++) await s.emitOwn(`e${i}`);
     for (let i = 0; i < 6; i++) await s.w.core.pass();
     // Asked once, then held: six passes before the reset made one call, and the batch is still owed whole.
     expect(runs).toBe(1);

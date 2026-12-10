@@ -4,7 +4,8 @@ import { AgentNotice, append, lockHead, read, recordNotice, type Logged } from "
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, refuse, TaskId, UserId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
-import { serialPass } from "./loop.ts";
+import { serialLane, serialPass } from "./loop.ts";
+import { openIncidents, raiseIncident } from "./incidents.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
@@ -19,7 +20,8 @@ export type Delivered = { position: string; source: string; sourceId: string; co
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
-type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], deadlineMs: number): Promise<unknown> };
+// `dbOnly`: an event delivery, whose host calls are kept to the database (the module host refuses the rest).
+type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], o: { deadlineMs: number; dbOnly: boolean }): Promise<unknown> };
 type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string }) => Promise<ToolResult>;
 // What an owner channel's button press says (the notify module decides it): one decision on its digest and the text it sat under, or every waiting one.
 export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
@@ -299,11 +301,16 @@ export async function handOverRoutine(w: W, sub: string): Promise<void> {
   }
 }
 const MODULE_BATCH = 50;
-const MODULE_LANES = 4;
 const SLOW_HANDLER_MS = 50;
 const SLOW_PASS_MS = 1000;
-const HANDLE_MS = 30_000;
+// An event delivery is database work only: twice the slowest healthy full batch measured live (50 events, 2.5 s). A work pass
+// (the module's own `.due`, ticks and receipts) may read vendors and start checks, in its own lane.
+const EVENT_MS = 5_000;
+const WORK_MS = 30_000;
 const POISON_TRIES = 3;
+/** The producer of the incidents the consumer raises about a module's delivery; one cause per module. */
+export const DELIVERY = "core:consumer";
+export const deliveryCause = (module: string) => `module:${module}`;
 
 /** A handler's failure that cannot succeed before `at` (epoch ms), as the module said it (the SDK's `RetryAt`): the subscription waits for it, and no try is counted. */
 export class HandlerRetry extends Error {
@@ -311,6 +318,19 @@ export class HandlerRetry extends Error {
   constructor(message: string, at: number) {
     super(message);
     this.at = at;
+  }
+}
+type DeliveryKind = "event" | "work";
+/** Work: what the module produced for itself (its emitted events, ticks and call receipts); anything else is an event. */
+const kindOf = (e: Delivered, module: string): DeliveryKind => (e.source === module && e.actor.kind === "system" ? "work" : "event");
+type Timing = { handler: string; kind: DeliveryKind; ms: number; events: number; outcome: string; at: Date };
+const RECENT_MS = 10 * 60_000;
+/** A delivery that broke the subscriber contract: it ran past its budget, or an event delivery made a host call other than database work. */
+export class HandlerBreach extends Error {
+  readonly reason: "timeout" | "db_only";
+  constructor(message: string, reason: "timeout" | "db_only") {
+    super(message);
+    this.reason = reason;
   }
 }
 export const RELEASE = "release:";
@@ -771,6 +791,39 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     effectsTail = run.catch(() => undefined);
     return run;
   };
+  // Each module's slowest handler of the last ten minutes, by handler, and when a delivery of it last broke the contract. In
+  // memory: the incident a breach raises holds what was seen, and after a restart the slowest is measured afresh.
+  const timings = new Map<string, Map<string, Timing>>();
+  const lastBreach = new Map<string, Date>();
+  const timed = (module: string, t: Timing) => {
+    const by = timings.get(module) ?? new Map<string, Timing>();
+    const cur = by.get(t.handler);
+    if (!cur || t.ms >= cur.ms || t.at.getTime() - cur.at.getTime() > RECENT_MS) by.set(t.handler, t);
+    timings.set(module, by);
+  };
+  const slowestOf = (module: string): Timing | undefined => {
+    const now = deps.now().getTime();
+    return [...(timings.get(module)?.values() ?? [])].filter((t) => now - t.at.getTime() <= RECENT_MS).sort((a, b) => b.ms - a.ms)[0];
+  };
+  // A broken delivery opens the module's incident at once (one while it is open), even when the batch then succeeds event by event.
+  const breached = async (s: z.infer<typeof ModuleSub>, kind: DeliveryKind, b: { reason: HandlerBreach["reason"]; ms: number }, events: Delivered[]) => {
+    lastBreach.set(s.module, deps.now());
+    const what = b.reason === "timeout" ? `ran past its ${(kind === "event" ? EVENT_MS : WORK_MS) / 1000} s budget` : "made a host call an event handler may not make (event handlers do database work only)";
+    const slow = slowestOf(s.module);
+    const body = [
+      `Module ${s.module}'s handler ${s.handler} ${what}, on ${events.length} event(s) from position ${events[0]?.position ?? "?"} (${b.ms} ms).`,
+      "Its batch is retried one event at a time; an event that fails three times is set aside (fleet_status dead_events) and the subscription moves on. Other modules are not held up.",
+      slow ? `Its slowest recent handler: ${slow.handler} (${slow.kind}), ${slow.ms} ms for ${slow.events} event(s), ${slow.outcome}.` : "",
+      `Fix it in the module: an event handler records what it owes and emits its own \`${s.module}.due\`; network, vendor and model calls run in that work pass. Then replay the set-aside events on the Board.`,
+    ].filter(Boolean).join("\n\n");
+    await store
+      .tx(async (tx) => {
+        const w: W = { ...deps, tx, ws: s.workspace_id };
+        if ((await openIncidents(w, DELIVERY)).some((i) => i.cause === deliveryCause(s.module))) return;
+        await raiseIncident(w, DELIVERY, { cause: deliveryCause(s.module), episode: String(deps.now().getTime()), title: `${s.module}'s event delivery broke its contract`.slice(0, 200), body: body.slice(0, 4_000), facts: { module: s.module, handler: s.handler, reason: b.reason, position: events[0]?.position ?? "" } });
+      })
+      .catch((err: unknown) => console.error(`consumer: raising ${s.module}'s delivery incident failed`, err));
+  };
   // Resolves true when the subscription moved its cursor over a full page, so more may be waiting for it.
   const modulePass = async (s: z.infer<typeof ModuleSub>): Promise<boolean> => {
     const calls = ports.subscribers;
@@ -792,9 +845,18 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (locked.rowCount) await behind(tx, s.workspace_id, s.id, s.position, prunedThrough);
         return undefined;
       }
-      const { events, refused, granted } = await moduleEvents(tx, s.workspace_id, s, rows);
+      const all = await moduleEvents(tx, s.workspace_id, s, rows);
+      // One kind a delivery: the page is cut before the first event of the other kind, and the rest is read on the next run.
+      const first = all.events[0];
+      const kind = first ? kindOf(first, s.module) : "event";
+      const cut = all.events.find((e) => kindOf(e, s.module) !== kind);
+      if (cut) {
+        const kept = rows.filter((r) => r.position < BigInt(cut.position));
+        const events = all.events.filter((e) => BigInt(e.position) < BigInt(cut.position));
+        return { rows: kept, events, refused: all.refused, granted: all.granted, kind, full: true, reached: kept.at(-1)?.position ?? s.position };
+      }
       const full = rows.length === limit;
-      return { rows, events, refused, granted, full, reached: full ? (rows.at(-1)?.position ?? through) : through };
+      return { rows, events: all.events, refused: all.refused, granted: all.granted, kind, full, reached: full ? (rows.at(-1)?.position ?? through) : through };
     });
     if (!batch) return false;
     const last = batch.rows.at(-1);
@@ -821,13 +883,15 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, first.position.toString()]);
         } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
       }));
-    const done = await runHandler(s, batch.events, calls);
+    const done = await runHandler(s, batch.events, calls, batch.kind);
     if ("error" in done) {
-      // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the event.
-      if (done.retryAt !== undefined) {
+      // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the
+      // event. Only a work pass defers so: an event delivery that cannot finish now records what it owes for its work pass instead.
+      if (done.retryAt !== undefined && batch.kind === "work") {
         parked.set(s.id, done.retryAt);
         return false;
       }
+      if (done.breach) await breached(s, batch.kind, done.breach, batch.events);
       await failed(done.error);
       return false;
     }
@@ -854,17 +918,21 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
   // checkpoint commits, so a re-run batch files each once.
-  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number }> => {
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, kind: DeliveryKind, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> => {
     let raw: unknown;
     const started = performance.now();
+    let outcome = "ok";
+    const ms = () => Math.round(performance.now() - started);
     try {
-      raw = await calls.handle(s.module, s.handler, events, HANDLE_MS);
+      raw = await calls.handle(s.module, s.handler, events, { deadlineMs: kind === "event" ? EVENT_MS : WORK_MS, dbOnly: kind === "event" });
     } catch (err) {
-      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}) };
+      outcome = err instanceof HandlerBreach ? err.reason : "failed";
+      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerBreach ? { breach: { reason: err.reason, ms: ms() } } : {}) };
     } finally {
       // The event path's cost per handler, to find the ones doing slow work inline.
-      const ms = Math.round(performance.now() - started);
-      if (ms >= SLOW_HANDLER_MS) console.warn(`consumer: handler ${s.module}.${s.handler} took ${ms} ms for ${events.length} events (${Math.round(ms / events.length)} ms/event)`);
+      const took = ms();
+      timed(s.module, { handler: s.handler, kind, ms: took, events: events.length, outcome, at: deps.now() });
+      if (took >= SLOW_HANDLER_MS) console.warn(`consumer: handler ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
     }
     const parsed = z.array(Effect).max(500).safeParse(raw);
     if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };
@@ -908,30 +976,52 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     };
     await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
     const t2 = performance.now();
+    if (t2 - t0 >= SLOW_PASS_MS) console.warn(`consumer: pass took ${Math.round(t2 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)})`);
     if (!ports.workspace) return;
-    const modules = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1 order by module, handler", [ports.workspace]);
-    // Modules run side by side (a few at a time, for the store's pool), each module's subscriptions in turn, so one slow
-    // handler holds back only its own module's work rather than every subscriber's.
-    const byModule = new Map<string, z.infer<typeof ModuleSub>[]>();
-    for (const s of modules.rows.map((r) => ModuleSub.parse(r))) byModule.set(s.module, [...(byModule.get(s.module) ?? []), s]);
-    const queue = [...byModule.values()];
-    let more = false;
-    const lane = async () => {
-      for (let list = queue.shift(); list; list = queue.shift())
-        await each(list, async (s) => {
-          if (await modulePass(s)) more = true;
-        });
-    };
-    await Promise.all(Array.from({ length: MODULE_LANES }, lane));
-    const t3 = performance.now();
-    if (t3 - t0 >= SLOW_PASS_MS) console.warn(`consumer: pass took ${Math.round(t3 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)}, modules ${Math.round(t3 - t2)})`);
-    // A subscription still behind after a full page goes again at once, rather than one page per kick.
-    if (more) loop.kick();
+    // Each module's lanes run on their own: the pass kicks them and never waits for a handler.
+    const listed = await store.pool.query("select distinct module, filter->>'connection' = module as own from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
+    for (const r of listed.rows.map((x) => z.object({ module: z.string(), own: z.boolean() }).parse(x))) laneOf(ports.workspace, r.module, r.own).kick();
+  };
+  // A module's subscriptions on its own name (the only ones its own emitted events, ticks and receipts reach) form its work lane;
+  // the rest its event lane. A lane runs its subscriptions in turn, one invocation at a time; lanes run side by side.
+  const lanes = new Map<string, ReturnType<typeof serialLane>>();
+  const laneOf = (ws: WorkspaceId, module: string, own: boolean) => {
+    const key = `${module}|${own ? "work" : "events"}`;
+    const known = lanes.get(key);
+    if (known) return known;
+    const lane = serialLane(`consumer ${key}`, async () => {
+      const { rows } = await store.pool.query(
+        "select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1 and module = $2 and (filter->>'connection' = module) = $3 order by handler",
+        [ws, module, own],
+      );
+      let more = false;
+      for (const s of rows.map((r) => ModuleSub.parse(r))) {
+        // A subscription still behind after a full page goes again at once, rather than one page per kick.
+        if (await modulePass(s).catch((err: unknown) => (console.error(`consumer: subscription ${s.id} failed`, err), false))) more = true;
+      }
+      return more;
+    });
+    lanes.set(key, lane);
+    return lane;
   };
   const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
-    pass: loop.run,
+    // A drain: one consumer pass, then every lane until it has caught up.
+    pass: async () => {
+      await loop.run();
+      await Promise.all([...lanes.values()].map((l) => l.idle()));
+    },
+    /** What the delivery health check reads of a module: its slowest recent handler and its last broken delivery. */
+    delivery: {
+      slowest: (module: string) => slowestOf(module),
+      breachAt: (module: string) => lastBreach.get(module),
+      // The module's episode ended: its timings and breach start afresh.
+      settled: (module: string) => {
+        timings.delete(module);
+        lastBreach.delete(module);
+      },
+    },
     // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
     // subscription would not be handed is refused. The `replayed` record commits with the delivery.
     replay: async (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => {
@@ -992,17 +1082,25 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (!events) return refuse("pruned", "the event is not in the routed log");
       if (!events.length) return refuse("not_deliverable", "this subscription is not handed that event");
       const keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:r${k}:${n}`;
-      const done = await runHandler(s, events, calls, keyOf);
-      if ("error" in done) return refuse("handler_failed", done.error);
-      await store.tx(async (tx) => {
-        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
-        await record(tx);
+      const first = events[0];
+      const delivery = first ? kindOf(first, s.module) : "event";
+      // In the subscription's own lane, so a replay never runs beside the live delivery of the same handlers.
+      return laneOf(ws, s.module, s.filter.connection === s.module).exclusive(async () => {
+        const done = await runHandler(s, events, calls, delivery, keyOf);
+        if ("error" in done) return refuse("handler_failed", done.error);
+        await oneAtATime(() =>
+          store.tx(async (tx) => {
+            await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
+            await record(tx);
+          }),
+        );
+        return undefined;
       });
-      return undefined;
     },
     async close() {
       await (await listening).close();
       await loop.close();
+      await Promise.all([...lanes.values()].map((l) => l.close()));
     },
   };
 }

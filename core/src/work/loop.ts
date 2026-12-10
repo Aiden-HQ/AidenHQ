@@ -34,3 +34,42 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
     },
   };
 }
+
+// A pass run only when kicked (no timer), never two at once, a kick during a pass running one more after it, and a pass that
+// says more is waiting kicking itself; `exclusive` runs other work in the same line, between passes.
+export function serialLane(name: string, pass: () => Promise<boolean>) {
+  let tail: Promise<void> = Promise.resolve();
+  let queued = false;
+  let closing = false;
+  const kick = () => {
+    if (closing || queued) return;
+    queued = true;
+    tail = tail.then(async () => {
+      queued = false;
+      const more = await pass().catch((err: unknown) => (console.error(`${name}: pass failed`, err), false));
+      if (more) kick();
+    });
+  };
+  const idle = async () => {
+    for (let t = tail; ; t = tail) {
+      await t;
+      if (t === tail) return;
+    }
+  };
+  return {
+    kick,
+    idle,
+    exclusive<T>(fn: () => Promise<T>): Promise<T> {
+      const run = tail.then(fn);
+      tail = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+    async close() {
+      closing = true;
+      await idle();
+    },
+  };
+}
