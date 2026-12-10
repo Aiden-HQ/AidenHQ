@@ -701,6 +701,9 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (effects.length) await storeTail(tx, position, effects);
     return effects;
   };
+  // A retry whose earlier attempt kept calls has not handed them to the consumer yet: return them before any PR read, and ask
+  // for another pass for the rest.
+  if (out.some((x) => x.kind === "call")) return [...out, ...(await wake(ctx, position))];
   // Ended checks first: settling one marks its PR due, which this pass then reconciles.
   await settleFinished(ctx, roomy);
   // Calls an earlier version's event deliveries stored (`handOver`), sent once, at this pass's position.
@@ -715,9 +718,10 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (!sent.length) break;
     out.push(...sent);
   }
-  // The statuses events owe, in their own commits before any PR is read, so a PR whose read fails still loses its stale status: a pending
-  // state (a retarget or a re-judged author clears a head's tier), and the verdict of a PR with no due row left (it closed meanwhile).
+  // The statuses events owe, in their own commits before any PR is read: a pending state (a retarget or a re-judged author
+  // clears a head's tier), and the verdict of a PR with no due row left (it closed meanwhile).
   const ready = "pending is not null or (verdict and not exists (select 1 from due d where d.repo = owed_status.repo and d.number = owed_status.number))";
+  let wroteStatus = false;
   while (roomy()) {
     const sent = await ctx.db.tx(async (tx) => {
       const rows = (await tx.query(`select repo, number, head, pending, verdict from owed_status where ${ready} order by seq limit 50 for update skip locked`)).rows;
@@ -733,8 +737,12 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       return rows.length ? kept(tx, calls) : [];
     });
     if (!sent.length && !(await ctx.db.query(`select 1 from owed_status where ${ready} limit 1`)).rowCount) break;
+    if (sent.length) wroteStatus = true;
     out.push(...sent);
   }
+  // The consumer files a pass's calls only when it returns: end this pass with the statuses, so they are filed before the reads,
+  // and ask for the pass that does the reads.
+  if (wroteStatus) return [...out, ...(await wake(ctx, position))];
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
   await drain(ctx, out, "due", async (tx) => {
     // The claim takes the due row and its PR's row together, skipping a PR an event batch holds (which locks the PR row, then

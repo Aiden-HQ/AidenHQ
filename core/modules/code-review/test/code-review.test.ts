@@ -1217,8 +1217,21 @@ test("a retarget's pending status is filed by the work pass, never by the event 
   const filed = (await settle(h)) as Effects;
   const pending = filed.filter((e) => e.tool === "github_commit_status" && e.args.description.includes("reading the risk tier for the new base"));
   expect(pending).toHaveLength(1);
-  // It comes before the head's own status write of the same pass.
+  // It comes before the head's own status write, which the next pass makes after the PR read.
   expect(filed.findIndex((e) => e === pending[0])).toBeLessThan(filed.findLastIndex((e) => e.tool === "github_commit_status"));
+});
+
+test("a retarget's pending status is handed over before the work pass reads the PR", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A));
+  const reads = async () => Number((await rows(h, "select count(*)::int as n from mod_github.reads"))[0]?.n);
+  await op(h, "subscriber:code-review.on_pull_request", { events: [event("pull_request.edited", A, { base_ref: "release" })] });
+  const before = await reads();
+  // The pass that owes the pending status hands it over and leaves the PR due, so the read waits for the next pass.
+  const first = (await workPass(h)) as Effects;
+  expect(first.filter((e) => e.tool === "github_commit_status" && e.args.description.includes("reading the risk tier for the new base"))).toHaveLength(1);
+  expect(await reads()).toBe(before);
+  expect(await rows(h, `select count(*)::int as n from ${T}.due where repo = '${REPO}' and number = 7`)).toEqual([{ n: 1 }]);
 });
 
 test("calls an older version stored at a pull request event's position are sent once, by the work pass", async () => {
