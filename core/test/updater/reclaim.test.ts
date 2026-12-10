@@ -3,11 +3,12 @@ import { inspected, renderReclaim, reclaimDocker, stoppedFor, type ReclaimDeps }
 import type { Result } from "../../src/updater/index.ts";
 
 type Box = { id: string; running?: boolean; finishedAt?: string; labels?: Record<string, string>; goneAfterFirstRead?: boolean };
+type Image = { id: string; digest: string; labels?: Record<string, string> };
 const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
-function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean } = {}) {
+function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean; keep?: string[]; images?: Image[] } = {}) {
   const calls: string[][] = [];
   const seen = new Set<string>();
   const fail = (what: string) => (o.fail ?? []).includes(what);
@@ -34,6 +35,15 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
       return { code: 0, out: `${b.running ?? false}|${b.finishedAt ?? "0001-01-01T00:00:00Z"}|${l["com.docker.compose.service"] ?? ""}|${l["aidenhq.computer"] ?? ""}|${l["aidenhq.sandbox"] ?? ""}`, err: "" };
     }
     if (k === "docker rm") return fail("rm") ? { code: 1, out: "", err: "in use" } : { code: 0, out: "", err: "" };
+    if (k === "docker image") {
+      if (fail("image")) return { code: 1, out: "", err: "image step failed" };
+      if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).map((i) => JSON.stringify({ ID: i.id, Digest: i.digest })).join("\n"), err: "" };
+      if (argv.includes("inspect")) {
+        const img = o.images?.find((x) => x.id === argv.at(-1));
+        return img ? { code: 0, out: JSON.stringify(img.labels ?? {}), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
+      }
+      if (argv.includes("rm")) return { code: 0, out: "", err: "" };
+    }
     if (k === "docker system") {
       if (o.dfFail) return { code: 1, out: "", err: "df failed" };
       const [before, after] = o.df ?? ["10GB", "10GB"];
@@ -42,7 +52,7 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
     }
     return { code: 0, out: "", err: "" };
   };
-  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}) };
+  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}), ...(o.keep ? { keep: o.keep } : {}) };
   return { calls, run: () => reclaimDocker(deps), order: () => calls.map((c) => c.join(" ")) };
 }
 
@@ -104,22 +114,42 @@ test("images unused for 48 h go, keeping aidenhq.keep, and no volume is ever pru
   expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
 });
 
-test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and running ones, and drops the image age filter", async () => {
+test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and running ones, and keeps release and aidenhq.keep images", async () => {
   const w = world([
     { id: "young", finishedAt: new Date(NOW - 60_000).toISOString(), labels: { "aidenhq.oneoff": "1" } },
     { id: "running", running: true, finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
     { id: "service", finishedAt: ago(0.02), labels: { "aidenhq.oneoff": "1", "com.docker.compose.service": "warehouse" } },
     { id: "sandbox", finishedAt: ago(0.02), labels: { "aidenhq.oneoff": "1", "aidenhq.sandbox": "job-9" } },
     { id: "never", labels: { "aidenhq.oneoff": "1" } },
-  ], { tight: true, deleted: ["sha256:aaa"] });
+  ], {
+    tight: true,
+    keep: ["sha256:current", "sha256:previous"],
+    images: [
+      { id: "img-current", digest: "sha256:current" },
+      { id: "img-previous", digest: "sha256:previous" },
+      { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
+      { id: "img-unused", digest: "sha256:unused" },
+    ],
+  });
   const out = await w.run();
   expect(w.order().filter((c) => c.startsWith("docker rm"))).toEqual(["docker rm young"]);
   expect(out.removed_containers).toBe(1);
-  const image = w.order().find((c) => c.includes("image prune"));
-  expect(image).toBe("timeout -k 30s 10m docker image prune -af --filter label!=aidenhq.keep");
-  expect(image).not.toContain("until=");
+  // Current and previous release images, and anything labelled aidenhq.keep, stay; the unused one goes with no age filter.
+  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-unused"]);
+  expect(out.removed_images).toBe(1);
+  expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
+  expect(out.problems).toEqual([]);
   expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
   expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
+});
+
+test("a tight sweep with no manifest keep set keeps every image and tells it", async () => {
+  const w = world([], { tight: true, images: [{ id: "img-unused", digest: "sha256:unused" }] });
+  const out = await w.run();
+  expect(w.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
+  expect(out.removed_images).toBe(0);
+  expect(out.problems.join(" ")).toContain("every image was kept");
+  expect(out.last_success).toBeNull();
 });
 
 test("a failed step is told with its cause and the others still run; bytes are only reported when both reads worked", async () => {
