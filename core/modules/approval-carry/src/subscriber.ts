@@ -6,8 +6,8 @@
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 //   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
-import { backOff, bindingOf, changedRepos, drain, evaluate, moreDue, oldestDue, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
+import { appRequired, call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
+import { backOff, bindingOf, changedRepos, drain, evaluate, haveApp, needApp, waitingForApp, moreDue, oldestDue, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
@@ -48,8 +48,15 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
   const changed = await changedRepos(ctx);
   for (const repo of changed.repos) {
     try {
-      for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+      const prs = await openPrs(ctx, repo);
+      await haveApp(ctx.db.query, repo);
+      for (const p of prs) out.push(...(await evaluate(ctx, repo, p.number, position)));
     } catch (err) {
+      // The checker App missing is a set-up state: said once on the page, looked at again in an hour, never retried per event.
+      if (appRequired(err)) {
+        await needApp(ctx.db.query, repo);
+        continue;
+      }
       console.error(`approval-carry: the settings pass for ${repo} stopped part way; the next event tries it again`, err);
       failed.push(repo);
     }
@@ -62,6 +69,7 @@ export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
+  if (await waitingForApp(ctx.db.query, repo)) return [];
   if (e.kind === "github.pr_state") return snapshot(ctx, repo, e.body.data, e.position);
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));

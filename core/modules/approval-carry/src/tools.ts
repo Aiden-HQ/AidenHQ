@@ -2,7 +2,7 @@
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
 import { REPO_NAME, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
-import { bindingOf } from "./evaluate.ts";
+import { bindingOf, waitingForApp } from "./evaluate.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
 const Pr = z.strictObject({ repo: z.string().regex(REPO_NAME), number: z.number().int().positive() });
@@ -61,11 +61,21 @@ async function overview(_input: unknown, ctx: HostApi) {
   for (const [repo, s] of Object.entries(allRepos(setting.value))) {
     if (!s.enabled) continue;
     const prs = [];
-    for (const p of await gh.openPrs(ctx, repo)) {
+    let missing = await waitingForApp(ctx.db.query, repo);
+    let open: { number: number; head: string }[] = [];
+    if (!missing) {
+      try {
+        open = await gh.openPrs(ctx, repo);
+      } catch (err) {
+        if (!gh.appRequired(err)) throw err;
+        missing = true;
+      }
+    }
+    for (const p of open) {
       const v = (await ctx.db.query("select conclusion, reason, title, uncovered from verdicts where repo = $1 and number = $2 and head = $3 order by at desc limit 1", [repo, p.number, p.head])).rows[0];
       prs.push({ number: p.number, head: p.head, verdict: v ? { conclusion: v.conclusion, reason: text(v.reason), title: text(v.title), uncovered: z.array(z.coerce.number()).parse(v.uncovered) } : null });
     }
-    repos.push({ repo, mode: s.mode, model: s.model, prs });
+    repos.push({ repo, mode: s.mode, model: s.model, prs, needs_app: missing });
   }
   return { repos, problems: validate(setting.value) };
 }
