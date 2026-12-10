@@ -17,7 +17,7 @@ const SINCE = "## Owner decisions\n\n- Kernel updates need no ask. (2026-12-09)\
 async function open(held: string, crossed = true) {
   w = await settingsWorld();
   const world = w;
-  if (crossed) await world.q("insert into cutover.runs (workspace_id, stage, ended_at) values ($1, 'tail', now())", [world.ws]);
+  if (crossed) await world.q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported')", [world.ws]);
   if (held) {
     const [cur] = await world.s.read(world.ws, [{ kind: "setting", key: "owner_profile" }]);
     await world.s.save(world.ws, { changes: [{ subject: { kind: "setting", key: "owner_profile" }, value: held, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
