@@ -408,6 +408,11 @@ kbd {
 .approval-head .muted { flex: none; }
 /* The card for the owner: its task, the ask and why it is his (ApprovalCard v2). Only the Why-you callout is highlighted. */
 .approval-sentence { margin: 0; font-weight: 650; font-size: var(--text-lg); line-height: 1.4; }
+.approval-summary { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
+.approval-summary-label { margin: 0; font-size: var(--text-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+.approval-summary-part { display: grid; gap: 2px; }
+.approval-summary-part h4 { margin: 0; font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.approval-summary-part p { margin: 0; font-size: var(--text-body); line-height: 1.5; color: var(--text); }
 .approval-facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--text-base); }
 .approval-facts dt { color: var(--muted); }
 .approval-facts dd { margin: 0; overflow-wrap: anywhere; }

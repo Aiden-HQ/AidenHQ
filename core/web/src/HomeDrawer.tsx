@@ -3,9 +3,9 @@
 // Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
 import { useEffect, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
-import { ExplainPanel, Decide, FencedText, asks } from "./ApprovalCard";
+import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
 import { SignInRequired } from "./kernel";
-import { homeApi, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
+import { homeApi, type Explanation, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
 import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
@@ -90,6 +90,8 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
   const { busy, setBusy, run } = useBusy();
   // The digest of the full request the explanation shows: Approve waits for it.
   const [shown, setShown] = useState<string | null>(null);
+  // The summary's first line replaces the technical task title in the drawer's header.
+  const [summary, setSummary] = useState<Explanation["summary"]>(null);
   const task = useTask(row.task?.id ?? "", onSignIn);
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
@@ -133,14 +135,14 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
       {later}
     </>
   );
-  const title = row.kind === "approval" ? `Approve ${asks(row.decision)}?` : (row.task?.title ?? "");
+  const title = row.kind === "approval" ? (summary?.why ?? "Approve this request?") : (row.task?.title ?? "");
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
       <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : row.kind === "approval" && row.decision.task ? [["Chat", <a href={`#/t/${row.decision.task.identifier}`}>{row.decision.task.identifier} · Open the chat</a>]] : [["Task", "Not tied to a task"]]}>
         {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
-        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} />}
+        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} onSummary={setSummary} />}
         {row.kind !== "approval" && <TaskText task={task} />}
       </DetailBody>
     </RowDrawer>

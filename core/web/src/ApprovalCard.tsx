@@ -107,9 +107,10 @@ export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { 
 }
 
 /** Who decides, why, and the exact request: read on demand. Another party's words (the request, the reviewer's note) are plain text. */
-export function ExplainPanel({ write, onSignIn, onShown, onRow }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void }) {
+export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void; /** Called once the explanation is in, so a card header can show its summary line. */ onSummary?: (summary: Explanation["summary"]) => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
+  const more = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     let live = true;
     homeApi.explain(write).then(
@@ -117,40 +118,62 @@ export function ExplainPanel({ write, onSignIn, onShown, onRow }: { write: strin
         if (!live) return;
         setX(r);
         onRow?.(r.row);
-        if (!r.request.partial) onShown?.(r.digest);
+        onSummary?.(r.summary);
+        if (!r.request.partial && more.current?.open) onShown?.(r.digest);
       },
       (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
     );
     return () => void (live = false);
-  }, [write, onSignIn, onShown, onRow]);
+  }, [write, onSignIn, onShown, onRow, onSummary]);
   if (error) return <p className="home-muted">Couldn't explain this: {error}</p>;
   if (!x) return <Bone h={96} />;
   const req = x.request;
+  const s = x.summary ?? neutralSummary(x);
   return (
     <div className="home-explain-body">
-      <p className="approval-sentence">{x.sentence}</p>
+      <section className="approval-summary" aria-label="Machine summary">
+        <p className="approval-summary-label">Machine summary</p>
+        <div className="approval-summary-part"><h4>Why you are deciding this</h4><p>{s.why}</p></div>
+        <div className="approval-summary-part"><h4>What the change does</h4><p>{s.what}</p></div>
+        <div className="approval-summary-part"><h4>Why the change is needed</h4><p>{s.needed}</p></div>
+      </section>
       {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><Clamped f={x.asked} /></div>}
       <div className="home-detail-part"><h4 className="home-detail-h">Who decides</h4><p>{x.decider.words}</p></div>
-      {x.review && <div className="home-detail-part"><h4 className="home-detail-h">Reviewer's note</h4><p className="home-pre-line" title="Written by the reviewer">{x.review.note}</p></div>}
-      {x.ownerReason && <div className="home-detail-part"><h4 className="home-detail-h">Your reason</h4><p>{x.ownerReason}</p></div>}
-      <div className="home-detail-part">
-        <h4 className="home-detail-h">What changes</h4>
+      {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}
+      <details className="approval-more" ref={more} onToggle={(e) => e.currentTarget.open && !req.partial && onShown?.(x.digest)}>
+        <summary>Details</summary>
+        <dl className="approval-facts">
+          <dt>Task</dt><dd>{x.row?.task?.title ?? "No task"}</dd>
+          <dt>Tool</dt><dd>{req.tool} on {req.connection}{req.account ? ` (${req.account})` : ""}</dd>
+          <dt>Request</dt><dd className="mono">{x.digest.slice(0, 12)}</dd>
+        </dl>
+        {x.review && <div className="home-detail-part"><h4 className="home-detail-h">Reviewer's note</h4><p className="home-pre-line" title="Written by the reviewer">{x.review.note}</p></div>}
+        {x.ownerReason && <div className="home-detail-part"><h4 className="home-detail-h">Your reason</h4><p>{x.ownerReason}</p></div>}
+        <h4 className="home-detail-h">The exact request</h4>
         {req.rendered && <pre className="home-pre" title="The request as it will read">{req.rendered.text}</pre>}
         {/* The arguments are what the digest covers, so they show even beside a rendered view. */}
         <pre className="home-pre" title="The request as the agent sent it">{req.args.text}</pre>
         {req.partial && <p className="home-muted">Shortened here; the whole request is what the decision covers.</p>}
-      </div>
-      {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}
-      <details className="approval-more">
-        <summary>Details</summary>
-        <dl className="approval-facts">
-          <dt>Tool</dt><dd>{req.tool} on {req.connection}{req.account ? ` (${req.account})` : ""}</dd>
-          <dt>Request</dt><dd className="mono">{x.digest.slice(0, 12)}</dd>
-        </dl>
       </details>
     </div>
   );
 }
+
+/** The same neutral words the board uses when a summary could not be written. */
+const neutralSummary = (x: Explanation): NonNullable<Explanation["summary"]> => {
+  const tool = toolWords(x.request.tool);
+  const what = `An agent asked to ${tool} on ${x.request.connection}.`;
+  if (x.row.decision?.state === "pending") return { why: "An agent asks for your approval.", what: `An agent asks to ${tool} on ${x.request.connection}.`, needed: "Your approval is needed before it runs." };
+  const state = x.row.state;
+  const after = state === "delivered" ? "It has run." : state === "failed" ? "It failed." : state === "unknown" ? "Its result is unknown." : state === "sending" ? "It is running now." : state === "refused" || state === "cancelled" ? "It did not run." : "It has not run yet.";
+  if (x.decider.kind === "owner") {
+    const why = x.row.decision?.state === "approved" ? "You approved this request." : x.row.decision?.state === "rejected" ? "You rejected this request." : "You decided this request.";
+    return { why, what, needed: after };
+  }
+  if (x.decider.kind === "reviewer") return { why: "The AI reviewer is checking this request.", what, needed: `It runs only if the reviewer approves it. ${after}` };
+  if (x.decider.kind === "code") return { why: "This request needs no decision.", what, needed: `It runs by itself. ${after}` };
+  return { why: "No one decides this request.", what, needed: after };
+};
 
 /**
  * One approval card: who asked, what, the outcome; a pending one is decided here. Its fold shows who decides and the exact
@@ -161,6 +184,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
   // A pending card opens on its request: Approve needs it shown.
   const [explained, setExplained] = useState(forOwner(d));
   const [request, setRequest] = useState<string | null>(null);
+  const [summary, setSummary] = useState<Explanation["summary"]>(null);
   // One decided while on screen stays open; one already decided when it arrived folds in a chat.
   const [seenPending] = useState(forOwner(d));
   // An expired card (timed out, or replaced by a newer request) folds to one muted line; a tap shows it whole.
@@ -193,7 +217,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
         {d.task ? (
           <button type="button" className="chat-open" onClick={() => open(d.task!.id)} title="Open the task">
             <span className="chat-agent">{who}</span>
-            <span className="chat-title">{d.task.title}</span>
+            <span className="chat-title">{summary?.why ?? (forOwner(d) ? "An agent asks for your approval." : d.task.title)}</span>
           </button>
         ) : (
           <span className="chat-agent">{who}</span>
@@ -204,7 +228,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
           <button type="button" className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">Fold</button>
         )}
       </div>
-      <p className="approval-sentence">{forOwner(d) ? "Approve " : ""}{asks(d)}</p>
+      {!explained && <p className="approval-sentence">{forOwner(d) ? "Approve " : ""}{asks(d)}</p>}
       {!forOwner(d) && (
         <div className={`approval-outcome${bad(d) ? " bad" : ""}`}>
           <b>{outcomeOf(d)}</b>
@@ -215,7 +239,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
       <button type="button" className="link-btn small approval-explain" onClick={() => (setRequest(null), setExplained(!explained))} aria-expanded={explained}>
         {explained ? "Hide the explanation" : forOwner(d) ? "Explain: who decides this, and why" : "Explain this decision"}
       </button>
-      {explained && <ExplainPanel write={d.id} onShown={setRequest} />}
+      {explained && <ExplainPanel write={d.id} onShown={setRequest} onSummary={setSummary} />}
       <Decide d={d} shown={explained ? request : null} hold={hold} />
     </li>
   );

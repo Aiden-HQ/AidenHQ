@@ -57,7 +57,7 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
     if (own !== undefined) return own;
     if (path === "/api/home" && method === "GET") return answer(home());
     if (path.startsWith("/api/tasks/") && method === "GET") return answer({ description: "", parentRef: null, labels: [], createdAt: "2026-12-01T00:00:00Z", assigneeName: "Iris", identifier: "WOR-1" });
-    if (path.startsWith("/api/writes/") && method === "GET") return answer({ id: "w1", sentence: "Merge the PR", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest: "sha256:9f2c", outcome: null });
+    if (path.startsWith("/api/writes/") && method === "GET") return answer({ id: "w1", sentence: "Merge the PR", summary: { why: "You must decide whether your agent may add finished work to the shared main copy.", what: "It adds the work to the main copy.", needed: "The work is ready and waiting to join." }, decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest: "sha256:9f2c", outcome: null, row: decisionRow });
     if (method === "POST") return answer({ ok: true });
     return answer({ code: "not_found", why: "no route" }, 404);
   }));
@@ -103,6 +103,10 @@ describe("Home", () => {
     expect(post(sent, "/api/decisions/d1/decide")).toEqual([]);
     expect(sent.some((s) => s.path === "/api/writes/w1?full=true")).toBe(true);
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-more")!;
+    expect(details.open).toBe(false);
+    await act(async () => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
     await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.click());
     await settle();
     expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "approve" });
@@ -146,7 +150,7 @@ describe("Home", () => {
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
     const btn = (t: string) => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t)!;
-    expect(drawer.textContent).toContain("Merge the PR");
+    expect(drawer.textContent).toContain("You must decide whether your agent may add finished work to the shared main copy.");
     await act(async () => btn("Reject…").click());
     const reason = drawer.querySelector<HTMLInputElement>("input.decide-reason")!;
     await act(async () => {
@@ -166,6 +170,8 @@ describe("Home", () => {
     await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .ui-digest-open")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-more")!;
+    await act(async () => details.querySelector("summary")!.click());
     await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.click());
     await settle();
     expect(drawer.textContent).toContain("the card changed");
@@ -428,7 +434,7 @@ describe("Home", () => {
       const m = /^\/api\/writes\/(w\d)\?full=true$/.exec(path);
       if (!m || method !== "GET") return undefined;
       const digest = m[1] === "w1" ? "sha256:9f2c" : "sha256:aaaa";
-      return answer({ id: m[1], sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null });
+      return answer({ id: m[1], sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null, row: m[1] === "w1" ? decisionRow : second });
     };
     const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label))!;
     const pickBoth = async (el: HTMLElement) => {
@@ -460,7 +466,7 @@ describe("Home", () => {
       expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "reject" });
     });
 
-    it("approves all only after every whole request has loaded with its digest", async () => {
+    it("approves all only after every whole request has loaded and its Details is opened", async () => {
       let hold: ((v: unknown) => void) | undefined;
       const gate = (path: string, method: string) => (path === "/api/writes/w2?full=true" && method === "GET" ? new Promise((r) => (hold = r)).then(() => whole(path, method)) : whole(path, method));
       const { el, sent } = await mount(gate, two);
@@ -471,6 +477,11 @@ describe("Home", () => {
       expect(button(dialog, "Approve all").disabled).toBe(true);
       await act(async () => hold!(undefined));
       await settle();
+      const details = [...dialog.querySelectorAll<HTMLDetailsElement>("details.approval-more")];
+      expect(details).toHaveLength(2);
+      expect(details.every((d) => !d.open)).toBe(true);
+      expect(button(dialog, "Approve all").disabled).toBe(true);
+      for (const d of details) await act(async () => d.querySelector("summary")!.click());
       expect(button(dialog, "Approve all").disabled).toBe(false);
       await act(async () => button(dialog, "Approve all").click());
       await settle();

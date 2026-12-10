@@ -7,6 +7,7 @@ import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
 import type { Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "./search.ts";
+import type { SummaryDeps } from "./reads/summary.ts";
 
 // Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
 // they serve is left out (or refuses `not_wired`), never guessed.
@@ -67,4 +68,4 @@ export type BoxProofRow = { cause: string; task: string; number: number; verdict
 export type BoardPorts = { boxProof?: BoxProofPort; skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
-export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };
+export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts; summary?: SummaryDeps };

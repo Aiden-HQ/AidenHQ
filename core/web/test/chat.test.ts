@@ -268,7 +268,8 @@ describe("what the thread shows", () => {
     const decision = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha", expiresAt: "2026-12-07T00:00:00Z" }, task: null, agent: { key: "max", name: "Max" }, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-06T08:00:00Z" };
     const state = { thread: thread({ comments: [comment("c1", "agent", "Which channel?")], decisions: [decision], waiting: { kind: "reply", wait: "w-ask", since: "2026-12-06T08:00:00Z", toOwner: true } }) };
     const { el } = await open(state);
-    expect(el.querySelector("#ask-aiden .approval-list")?.textContent).toContain("post message");
+    expect(el.querySelector("#ask-aiden .approval-list .approval-card.ap-pending")).not.toBeNull();
+    expect(el.querySelector("#ask-aiden .approval-list")?.textContent).toContain("Max");
     expect(el.querySelector("#ask-aiden .qform")).not.toBeNull();
   });
 

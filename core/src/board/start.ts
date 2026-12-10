@@ -378,6 +378,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       settings,
       writes: p.writes,
       work: p.work,
+      ...(o.search?.models ? { summary: { models: o.search.models, billing: p.billing } } : {}),
       ports: {
         search,
         // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.

@@ -596,9 +596,18 @@ export type ModuleContents = z.infer<typeof ModuleContents>;
 // --- Decisions ---
 export const DecisionsList = z.object({ rows: z.array(DecisionRow) });
 export const ExplainQuery = z.object({ full: z.enum(["true", "false"]).optional() });
+/** The short plain-language summary a card opens with: the decision and why it is this person's, the visible change, and the need. */
+export const ApprovalSummary = z.object({
+  why: z.string(),
+  what: z.string(),
+  needed: z.string(),
+});
+export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
 export const Explanation = z.object({
   id: Id,
   sentence: z.string(),
+  /** Cached or generated for this write; a read that could not generate one falls back to neutral plain words. */
+  summary: ApprovalSummary.nullable(),
   decider: z.object({ kind: z.enum(["code", "reviewer", "owner", "pending-owner", "none"]), words: z.string() }),
   path: z.array(z.string()),
   review: z.object({ note: z.string() }).nullable(),
