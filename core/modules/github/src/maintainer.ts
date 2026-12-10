@@ -422,7 +422,7 @@ function decisionNeedsAuthority(r: MaintainedRepo, which: string, a: z.infer<typ
 // The Maintainer's verdict on an issue, one write whatever the verdict: the code, not the caller, decides what the repo's
 // settings make of it (its `actions`, its protected labels, its fix label) and writes the citation line. Each comment carries
 // the verdict's marker, which the sweep verdicts read back, only from the install's own account.
-export const ISSUE_VERDICTS = ["real", "decision", "duplicate", "invalid", "fixed", "ask", "note", "merged", "no_reply", "quiet"] as const;
+const ISSUE_VERDICTS = ["real", "decision", "duplicate", "invalid", "fixed", "ask", "note", "merged", "no_reply", "quiet"] as const;
 type IssueVerdict = (typeof ISSUE_VERDICTS)[number];
 const SWEEPS: readonly IssueVerdict[] = ["no_reply", "quiet"];
 // How long a quiet notice stands before the issue closes.
