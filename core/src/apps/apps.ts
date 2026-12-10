@@ -215,8 +215,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
   const App = z.strictObject({ name: NAME });
   const Gen = z.strictObject({ name: NAME, gen: z.number().int().positive() });
-  // An operational tool's precheck, before it records anything: a read-only status would admit any granted reader.
-  add("apps.actionable", App, async (call, a) => (await live(call, a.name), { ok: true }));
+  // An operational tool's precheck, before it records anything: the caller may act, and the launcher can answer for the app.
+  add("apps.actionable", App, async (call, a) => {
+    await live(call, a.name);
+    await d.port.status(a.name);
+    return { ok: true };
+  });
 
   // Every app this caller may read, each with its status, and (where it may act on the app) the owner and operational details.
   add("apps.list", z.strictObject({}), async (call) => {

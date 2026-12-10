@@ -506,7 +506,7 @@ test("an agent reads every app, acts only on the apps it owns, and an app only o
 
 test("an install with no deploy port answers a deploy without starting anything", async () => {
   const a = await runWorld({ launcher: false });
-  expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.status") });
+  expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.actionable") });
   expect(a.fake.starts).toEqual([]);
 }, 60_000);
 
