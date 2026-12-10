@@ -12,6 +12,14 @@ export function actionLines(x: Extraction): string[] {
   return x.actions.map((a) => `- [ ] ${a.owner ? inline(a.owner) : "Unassigned"} — ${inline(a.action)}${a.deadline ? ` (due: ${inline(a.deadline)})` : ""}`);
 }
 
+/** An action line reduced to the form `actionLines` renders, for comparison: any list marker and a checked box compare as one. */
+export function comparableActionLine(line: string): string {
+  return line
+    .trim()
+    .replace(/^[-*+]\s+/, "- ")
+    .replace(/^(-\s+\[)[xX](\])/, "$1 $2");
+}
+
 /** The bullet lines of a stored note's `## Actions` section, trimmed; the section ends at the next `## ` heading. */
 export function noteActionLines(note: string): string[] {
   const lines = note.split(/\r?\n/);
@@ -21,7 +29,7 @@ export function noteActionLines(note: string): string[] {
   for (const line of lines.slice(start + 1)) {
     if (line.trim().startsWith("## ")) break;
     const bullet = line.trim();
-    if (/^[-*+] /.test(bullet) && bullet !== "- None recorded") out.push(bullet);
+    if (/^[-*+] /.test(bullet) && comparableActionLine(bullet) !== "- None recorded") out.push(bullet);
   }
   return out;
 }

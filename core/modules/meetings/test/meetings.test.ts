@@ -473,6 +473,39 @@ test("a publish over a hand-edited note names an action added with another Markd
   expect(await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'")).toEqual([{ n: 1 }]);
 }, 60_000);
 
+test("a publish over a hand-edited note matches its actions written with another bullet or a checked box", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, [
+    "* [ ] Sam Owner — Send the budget to finance (due: Friday)",
+    "+ [x] Dana Example — Book the venue for the offsite",
+  ]);
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits" });
+  expect(await store(h, "select note, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note, pubs: 1 }]);
+}, 60_000);
+
+test("a correction to an action in a hand-edited note saves and leaves the note as written", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, HAND_ACTIONS);
+  const [fixed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Sam Owner", replace: "Samuel Owner" } }]);
+  expect(fixed).toMatchObject({ meeting_id: "evt-1" });
+  expect(Number(fixed?.replaced)).toBeGreaterThanOrEqual(1);
+  const [row] = await store(h, "select note, extraction->'actions'->0->>'owner' as owner from mod_meetings.meetings where id = 'evt-1'");
+  expect(row).toEqual({ note, owner: "Samuel Owner" });
+}, 60_000);
+
 // The event a notes file is attached to keeps it when a later candidate has no title evidence, while a file whose earlier
 // revision was published, or whose all-stopword title names a later meeting, never overwrites the earlier note.
 const attachedTo = (file: string) => [{ title: "Notes by Gemini", file_id: file, url: `https://docs.example.test/${file}` }];
