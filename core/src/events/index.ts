@@ -56,7 +56,7 @@ export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: 
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
- * idempotency key its delivery uses, and the notice as recorded, both the same on a retry.
+ * idempotency key its delivery uses, and the notice as recorded (as asked, for a retry after the log pruned the original).
  */
 export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task?: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
   const r = await write(tx, ws, { source: n.source, sourceId: n.key, kind: NOTICE_EVENT, actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
