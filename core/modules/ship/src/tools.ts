@@ -1,14 +1,15 @@
 // Ship's tools on its worker connection `ship`. The owner's Fleet page reads (`ship_config`, `ship_status`) and proposes
 // (`ship_configure` with no attempt: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
-import { z, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap, REPO_NAME, RepoInput, repoArg, repoName } from "@aidenhq/core-sdk";
+import { isWaitCode, waitOf } from "./round.ts";
 import { readConfig } from "./subscriber.ts";
 import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, validate } from "./settings.ts";
 
 type Dict = Record<string, unknown>;
 
 const Input = z.strictObject({
-  repo: z.string().regex(REPO_NAME).or(z.literal("defaults")).optional(),
+  repo: z.literal("defaults").or(RepoInput).optional(),
   change: z.unknown().optional(),
   paused: z.boolean().optional(),
   // Several repos' changes (and the kill switch) together: the Fleet page's pending edits.
@@ -80,7 +81,7 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
   const ownerOnly = (what: string) => new Error(`${what} is the owner's: ask them to do it from the Fleet page`);
   const repoPaused = a.edits ? a.edits.paused : a.paused;
   if (a.remove === true || a.add === true) {
-    if (a.repo === undefined || a.repo === "defaults") throw new Error("add and remove take a repo (owner/name)");
+    if (a.repo === undefined || a.repo === "defaults") throw new Error("add and remove take a repo (owner/name or its GitHub address)");
     if (a.remove && a.add) throw new Error("add and remove are separate changes");
     if (a.edits || repoPaused !== undefined) throw new Error("adding or removing a repo is its own change: pause separately");
     if (!byOwner) throw ownerOnly(a.remove ? "removing a repo" : "adding a repo");
@@ -102,13 +103,13 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
     changes.ship = value;
     return { changes, summary, loosened: [], problems: validate(value) };
   }
-  const repos: [string, unknown][] = a.edits ? Object.entries(a.edits.repos ?? {}) : a.repo !== undefined ? [[a.repo, a.change]] : [];
+  const repos: [string, unknown][] = a.edits ? Object.entries(a.edits.repos ?? {}).map(([k, v]) => [k === "defaults" ? k : (repoName(k) ?? k), v]) : a.repo !== undefined ? [[a.repo, a.change]] : [];
   if (!repos.length && repoPaused === undefined) throw new Error("say what to change: a repo and its change, or paused");
   if (a.edits && (a.repo !== undefined || a.paused !== undefined)) throw new Error("use edits (its own paused too) or repo, change and paused, not both");
   if (repos.length) {
     let value: unknown = raw;
     for (const [r, change] of repos) {
-      if (r !== "defaults" && !REPO_NAME.test(r)) throw new Error(`${r.slice(0, 100)} isn't owner/name`);
+      if (r !== "defaults" && !REPO_NAME.test(r)) throw new Error(`${r.slice(0, 100)} isn't owner/name, for example acme/api`);
       // Dropping a repo's entry takes it off Ship: the owner's, like Remove.
       if (!byOwner && change === null && r !== "defaults" && removable(r, fleet, entryKey(value, r) !== undefined)) throw ownerOnly("removing a repo");
       value = applyChange(value, r, change);
@@ -135,9 +136,20 @@ export const shipTools = {
   },
 
   ship_status: async (input: unknown, ctx: HostApi) => {
-    const only = isMap(input) && typeof input.repo === "string" ? input.repo.toLowerCase() : undefined;
+    const only = isMap(input) && input.repo !== undefined && input.repo !== "" ? repoArg(input.repo).toLowerCase() : undefined;
     const { raw, paused, fleet } = await readConfig(ctx);
-    const { rows } = await ctx.db.query("select repo, number, state, via, case when state = 'active' then 'GitHub refused the merge; Ship asks again every hour: ' || refused else held_why end as held_why, at from adoptions where (state in ('held', 'stopped') or (state = 'active' and refused is not null)) and ($1::text is null or repo = $1) order by at", [only ?? null]);
+    // The PRs that need someone: stopped, held for a person (round.ts `WAITS`), late past a machine wait's bound, or whose merge GitHub refuses. `owner` says who acts.
+    const { rows: all } = await ctx.db.query("select repo, number, state, via, refused, wait_code, wait_why, needs_handoff, at, (extract(epoch from now() - wait_since) * 1000)::float8 as age from adoptions where state <> 'closed' and ($1::text is null or repo = $1) order by at", [only ?? null]);
+    const rows = all.flatMap((x) => {
+      if (x.state === "stopped") return [{ repo: x.repo, number: x.number, state: "stopped", why: "a draft or the stop label", owner: "person" }];
+      if (x.refused !== null) return [{ repo: x.repo, number: x.number, state: String(x.state), why: `GitHub refused the merge; Ship asks again, at most hourly: ${String(x.refused)}`, owner: "github" }];
+      const w = isWaitCode(x.wait_code) ? waitOf(x.wait_code) : undefined;
+      if (w?.hold) return [{ repo: x.repo, number: x.number, state: "held", why: String(x.wait_why ?? ""), owner: String(w.owner) }];
+      // A machine's wait past its bound: late, said with who it waits on (only while Ship works the PR: a wait stored before a
+      // pause or a repo turned off is not read again, so its age says nothing).
+      const working = !paused && effective(raw, String(x.repo), fleet)?.enabled === true;
+      return working && w && w.bound !== null && Number(x.age) > w.bound ? [{ repo: x.repo, number: x.number, state: "late", why: String(x.wait_why ?? ""), owner: String(w.owner) }] : [];
+    });
     const r = isMap(raw) && isMap(raw.repos) ? raw.repos : {};
     // Each listed repo (an entry of its own, or one of the fleet's named repos): its preset, whether it follows the defaults, and the headline settings.
     const names = [...new Set([...Object.keys(r), ...fleet.filter((f) => !f.includes("*"))])].filter((n) => !only || n.toLowerCase() === only);
@@ -153,7 +165,7 @@ export const shipTools = {
       paused,
       repos,
       defaults: { preset: presetOf(raw, "*/*"), own: isMap(defaults) ? Object.fromEntries(Object.entries(defaults).filter(([k]) => k !== "preset")) : {}, settings: effective(raw, "*/*", ["*/*"]) },
-      holds: rows.map((x) => ({ repo: x.repo, number: x.number, state: x.state, why: x.held_why })),
+      holds: rows.map((x) => ({ repo: x.repo, number: x.number, state: x.state, why: x.why, owner: x.owner })),
     };
   },
 

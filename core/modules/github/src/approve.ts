@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo } from "./client.ts";
 import { publishable, reviewOf } from "./codehost.ts";
 import { write, type Write } from "./tool.ts";
@@ -18,7 +18,7 @@ export const approveWrites: Record<string, Write> = {
   pr_approve: write(
     "Approve a pull request as the GitHub App at the head you name (the review is bound to that commit) once code review has passed that head, and dismiss the App's own earlier approvals made on another commit; with `dismiss_only`, only that dismissal. Never the owner's sign-in (that would count as a person's): where the App can't send it, the call is refused. Only a module's own filing (Ship's), only while the PR is open at that head.",
     z.object({
-      repo: z.string().min(3).max(201).describe("owner/repo"),
+      repo: RepoInput.describe("owner/repo, or the repository's GitHub address"),
       number: z.number().int().min(1).max(9_999_999_999),
       head: z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it"),
       ask: z.string().min(1).max(200).optional().describe("A module's own filing names its ask (its event position)"),

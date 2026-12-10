@@ -2,7 +2,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate } from "../work/index.ts";
+import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -68,6 +68,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       },
     },
     trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
+    closesLabelled: (module) => host.registry.modules.get(module)?.manifest.closes_labelled ?? [],
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;
       if (!calls) return undefined;
@@ -79,12 +80,18 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
 }
 
 /** The read gate delivery applies, without the consumer: module reads the detector must judge as delivery would. */
-export function consumerGate(host: ModuleHost | undefined): ModuleGate {
+export function consumerGate(host: ModuleHost | undefined): ModuleGate & WorklistPorts {
   const ports = consumerPorts({ ...(host ? { host } : {}), writes: () => undefined, sources: () => [] });
   return {
     ...(ports.readsOf ? { readsOf: ports.readsOf } : {}),
     ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
     ...(ports.callsOf ? { callsOf: ports.callsOf } : {}),
+    ...(host
+      ? {
+          worklists: () => [...host.registry.modules.values()].flatMap((m) => (m.manifest.worklist ?? []).map((w) => ({ module: m.name, ...w }))),
+          readOwn: (module, sql, params) => host.ownRows(module, sql, params),
+        }
+      : {}),
   };
 }
 
@@ -94,7 +101,7 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
   // A module no longer loaded keeps no subscriber.
   await store.pool.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and not (module = any($2))", [ws, names]);
   for (const m of host.registry.modules.values()) {
-    const subs = Object.entries(m.manifest.subscribes ?? {}).map(([conn, s]) => ({ handler: s.handler, filter: Selector.parse({ ...s.filter, connection: conn.replace(/\?$/, "") }), history: s.history === true }));
+    const subs = Object.entries(m.manifest.subscribes ?? {}).map(([conn, s]) => ({ handler: s.handler, filter: Selector.parse({ ...s.filter, connection: conn.replace(/\?$/, "") }), history: s.history === true, ...(s.on_behind ? { onBehind: s.on_behind } : {}) }));
     await store.tx(async (tx) => {
       await syncModuleSubscriptions(tx, ws, m.name, subs);
       // Loaded, its routines and handlers made again from where they stood: nothing parked is owed any more.

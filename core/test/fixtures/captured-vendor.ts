@@ -153,6 +153,8 @@ export type ReplayReport = {
   expected: { events: number; rows: number };
   events: { missing: string[]; extra: string[]; twice: string[] };
   rows: { missing: string[]; extra: string[]; baselineWrong: string[]; dataWrong: string[] };
+  // Announced events whose `day0` mark disagrees with the oracle (set exactly on Day 0 items, those before `live_since`).
+  day0Wrong: string[];
   injected: { deadCursor: number; deadline: number; late: number; pushed: number };
   // Each source's scope at the end and its dispositions: what to read when the report is not clean.
   scopes: { source: string; state: string; error: string | null; dispositions: string[] }[];
@@ -179,8 +181,9 @@ function rng(seed: number) {
 type Feed = { vendor: FakeVendor; cursor: "time" | "token"; items: VItem[] };
 
 // One run. Each captured connection is a source of event-only items (time and token cursors alternate); the rows are
-// one more source with one generic table. Run with `mid`, `live_since` sits mid-capture, so the half before it replays
-// as silent history. Returns what differs from the capture: an empty report is a pass.
+// one more source with one generic table. Run with `mid`, `live_since` sits mid-capture and the history window reaches
+// the capture's start, so the half before it is the first connect's Day 0: read back and announced once, marked `day0`.
+// Returns what differs from the capture: an empty report is a pass.
 export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boolean; seed?: number; pageSize?: number }): Promise<ReplayReport> {
   const random = rng(o.seed ?? 7);
   const first = Math.min(cap.events[0]?.at ?? Infinity, cap.rows[0]?.at ?? Infinity);
@@ -195,7 +198,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
   const feeds = new Map<string, Feed>();
   const loaded = [...connections, ROWS].map((c, i) => {
     const cursor: "time" | "token" = c === ROWS || i % 2 === 1 ? "token" : "time";
-    const vendor = fakeVendor({ cursor, overlapMs: OVERLAP_MS, pageSize: o.pageSize ?? 250, now });
+    const vendor = fakeVendor({ cursor, overlapMs: OVERLAP_MS, pageSize: o.pageSize ?? 250, now, existsNow: true });
     vendor.scopes = [{ scope: "all", retire: "keep" }];
     const name = c === ROWS ? ROWS : sourceName(c);
     const items: VItem[] =
@@ -314,11 +317,12 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
 
     // Passes run until nothing more lands: each round moves the clock past the next pass (and a short backoff) and waits
     // for every pass it made due. A round is short, so a pass's 10-minute budget is not spent by the clock jumping.
-    // The oracle's sets: every captured event at or after its scope's `live_since` exactly once, nothing else; every row
-    // once, baseline exactly when it is older than `live_since`, with the captured data.
-    const want = new Set(cap.events.filter((e) => e.at >= cutoffOf(sourceName(e.connection))).map((e) => e.key));
+    // The oracle's sets: every captured event from its scope's Day 0 window (`live_since` less the history days) exactly
+    // once, nothing else; every row once, baseline exactly when it is older than that window, with the captured data.
+    const windowOf = (source: string) => cutoffOf(source) - historyDays * DAY_MS;
+    const want = new Set(cap.events.filter((e) => e.at >= windowOf(sourceName(e.connection))).map((e) => e.key));
     const rowsWant = new Map(cap.rows.map((r) => [r.key, r]));
-    const heldWant = [...held].reduce((n, [name, list]) => n + (name === ROWS ? list.length : list.filter((i) => i.at >= cutoffOf(name)).length), 0);
+    const heldWant = [...held].reduce((n, [name, list]) => n + (name === ROWS ? list.length : list.filter((i) => i.at >= windowOf(name)).length), 0);
 
     // Passes run until everything wanted has landed (or, on a failing replay, nothing more lands for a while): each round
     // moves the clock past the next pass and any short backoff, and waits for every pass it made due. A round is short,
@@ -347,7 +351,12 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
     await settle(target);
 
     const got = new Map<string, number>();
-    for (const r of await w.q("select source, body->>'id' as id, count(*) as n from events.log where source = any($1) group by 1, 2", [connections])) got.set(`${String(r.source)}:${String(r.id)}`, Number(r.n));
+    const day0 = new Map<string, boolean>();
+    for (const r of await w.q("select source, body->>'id' as id, count(*) as n, bool_or(body ? 'day0') as day0 from events.log where source = any($1) group by 1, 2", [connections])) {
+      got.set(`${String(r.source)}:${String(r.id)}`, Number(r.n));
+      day0.set(`${String(r.source)}:${String(r.id)}`, r.day0 === true);
+    }
+    const beforeLive = new Map(cap.events.map((e) => [e.key, e.at < cutoffOf(sourceName(e.connection))]));
     const rowsGot = new Map<string, { baseline: boolean; data: unknown }>();
     for (const r of await w.q(`select key, baseline, data from src_${ROWS}.row`)) rowsGot.set(String(r.key), { baseline: r.baseline === true, data: r.data });
     const scopes = (await w.q("select s.source, s.state, s.last_error, coalesce(array_agg(d.outcome || ': ' || d.why) filter (where d.outcome is not null), '{}') as d from core.source_scopes s left join core.dispositions d on d.subject = s.source || '/' || s.account || '/' || s.scope group by 1, 2, 3 order by 1")).map((r) => ({
@@ -367,9 +376,10 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       rows: {
         missing: [...rowsWant.keys()].filter((k) => !rowsGot.has(k)).sort(),
         extra: [...rowsGot.keys()].filter((k) => !rowsWant.has(k)).sort(),
-        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < cutoffOf(ROWS)).map(([k]) => k).sort(),
+        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < windowOf(ROWS)).map(([k]) => k).sort(),
         dataWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && !isDeepStrictEqual(rowsGot.get(k)?.data, r.row)).map(([k]) => k).sort(),
       },
+      day0Wrong: [...day0].filter(([k, d]) => beforeLive.has(k) && beforeLive.get(k) !== d).map(([k]) => k).sort(),
       injected,
       scopes,
     };
@@ -380,4 +390,4 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
 
 // A report with nothing missing, extra, doubled or misclassified.
 export const clean = (r: ReplayReport) =>
-  [r.events.missing, r.events.extra, r.events.twice, r.rows.missing, r.rows.extra, r.rows.baselineWrong, r.rows.dataWrong].every((l) => l.length === 0);
+  [r.events.missing, r.events.extra, r.events.twice, r.rows.missing, r.rows.extra, r.rows.baselineWrong, r.rows.dataWrong, r.day0Wrong].every((l) => l.length === 0);

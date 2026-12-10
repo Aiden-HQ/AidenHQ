@@ -12,23 +12,34 @@ function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-monitoring-"));
   cpSync(here, join(dir, "monitoring"), { recursive: true, filter: (p) => !p.includes("/test") });
   mkdirSync(join(dir, "chief-of-staff", "agents", "chief-of-staff"), { recursive: true });
-  writeFileSync(join(dir, "chief-of-staff", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: A stand-in for the chief of staff.\nagents:\n  chief-of-staff: { name: Aiden }\n");
+  writeFileSync(join(dir, "chief-of-staff", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: A stand-in for the chief of staff.\nagents:\n  chief-of-staff: { name: Aiden }\n");
   writeFileSync(join(dir, "chief-of-staff", "agents", "chief-of-staff", "AGENTS.md"), "A stand-in agent.\n");
   return dir;
 }
 
-export type Fakes = { alerts: unknown[]; asked: string[] };
+// `healthy`: Prometheus scrapes every target, evaluates every rule group and reads fresh textfiles; false, a target is down.
+// `firing`: the label sets Prometheus itself fires now (`/api/v1/alerts`), whatever Alertmanager holds.
+export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; firing: Record<string, string>[] };
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
 export async function monitoringWorld(): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: [], asked: [] };
+  const fakes: Fakes = { alerts: [], asked: [], healthy: true, firing: [] };
   const server = Bun.serve({
     port: 0,
     fetch(req) {
       const url = new URL(req.url);
       fakes.asked.push(`${url.pathname}${url.search}`);
       if (url.pathname === "/api/v2/alerts") return Response.json(fakes.alerts);
-      if (url.pathname === "/api/v1/query") return Response.json({ status: "success", data: { resultType: "vector", result: [] } });
+      const now = new Date().toISOString();
+      if (url.pathname === "/api/v1/targets") return Response.json({ status: "success", data: { activeTargets: [{ labels: { job: "node" }, health: fakes.healthy ? "up" : "down", lastScrape: now }, { labels: { job: "cadvisor" }, health: "up", lastScrape: now }] } });
+      if (url.pathname === "/api/v1/alerts") return Response.json({ status: "success", data: { alerts: fakes.firing.map((labels) => ({ labels, state: "firing" })) } });
+      if (url.pathname === "/api/v1/rules") return Response.json({ status: "success", data: { groups: [{ name: "host", lastEvaluation: now, rules: [{ health: "ok" }] }] } });
+      if (url.pathname === "/api/v1/query") {
+        const q = url.searchParams.get("query") ?? "";
+        // One Alertmanager, no send errors, and the updater's two textfiles 20 s old; any other query has no series.
+        const value = q === "prometheus_notifications_alertmanagers_discovered" ? "1" : q.startsWith("sum(increase(prometheus_notifications_errors_total") ? "0" : q.startsWith("time() - max(node_textfile_mtime_seconds") ? "20" : undefined;
+        return Response.json({ status: "success", data: { resultType: "vector", result: value === undefined ? [] : [{ metric: {}, value: [Date.now() / 1000, value] }] } });
+      }
       return new Response("no", { status: 404 });
     },
   });

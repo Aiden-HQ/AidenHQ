@@ -93,7 +93,7 @@ tests:
               summary: "systemd unit aidenhq-ci-runner@7.service (user) has failed (CI runners, aidenhq-ci-net, timers)"
 
   # A healthy core host, as the updater's textfiles write it (src/updater/host-metrics.ts: units are the host's own, scope="system"; the
-  # kernel and its services are compose containers of project aidenhq, a stopped one is the updater's host.alert, not a rule here):
+  # kernel and its services are compose containers of project aidenhq, a stopped one is the updater's own incident, not a rule here):
   # nothing fires, though an exited unit and a stopped container are in the series.
   - name: a healthy core host fires nothing
     interval: 1m

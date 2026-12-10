@@ -16,8 +16,8 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 // The writes of the tests before this one stay in the world: `earlier` is how many to skip.
 let earlier = 0;
-const world = (o: { app?: (api: string) => AppMint; checker?: (api: string) => AppMint; review?: () => Promise<void> } = {}) =>
-  pool("apps", { dynamicMints: true }).then(async (w) => {
+const world = (o: { app?: (api: string) => AppMint; checker?: (api: string) => AppMint; review?: () => Promise<void>; credentials?: Record<string, Record<string, string>> } = {}, key = "apps") =>
+  pool(key, { dynamicMints: true, ...(o.credentials ? { credentials: o.credentials } : {}) }).then(async (w) => {
     await w.h.q("update core.tools set review = 'none' where tool = 'github_issue_comment'");
     earlier = Number((await w.h.q("select count(*)::int as n from core.writes"))[0]?.n);
     if (o.app) w.useApp(o.app);
@@ -164,13 +164,57 @@ test("a write filed as one App is never sent as a replacement App", async () => 
   expect(mutations(w)).toEqual([]);
 }, 60_000);
 
-test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is refused when filed, sending nothing", async () => {
+test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is filed as the owner", async () => {
   const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
   g = await world({ app: app({ installed }) });
+  answers(g, { installed, write: (r) => (r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 201, body: { id: 1 } }) });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  // The refusal is remembered: the next write is filed as the owner rather than asking the App again.
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).map((r) => r.headers.authorization)).toEqual([APP, OWNER]);
+  expect(await g.h.q(`select state, account from core.writes order by created_at offset ${earlier}`)).toEqual([
+    { state: "failed", account: "app:12345" },
+    { state: "delivered", account: "default" },
+  ]);
+}, 60_000);
+
+test("a cached permission refusal falls back for the operation that was refused, not every write with the same permission", async () => {
+  const installed = { "acme/api": { issues: "write", metadata: "read" } };
+  g = await world({ app: app({ installed }) });
+  answers(g, { installed, write: (r) => (path(r).endsWith("/assignees") && r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 201, body: { id: 1 } }) });
+  // A pull request's assignee write declares issues alone, yet GitHub refuses an App short of pull requests: the refusal is kept for that write.
+  expect(await g.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write on acme/api") });
+  // An issue create declares the same permission but is a different operation: it still goes as the App, which can open it.
+  expect(await g.call("github_issue_create", { repo: "acme/api", title: "an issue", body: "text" })).toMatchObject({ kind: "ok" });
+  // The refused operation itself is filed as the owner next time.
+  expect(await g.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).map((r) => [path(r), r.headers.authorization])).toEqual([
+    ["/repos/acme/api/issues/7/assignees", APP],
+    ["/repos/acme/api/issues", APP],
+    ["/repos/acme/api/issues/7/assignees", OWNER],
+  ]);
+}, 60_000);
+
+test("an App-only connection's cached permission refusal still refuses the write when filed, sending nothing", async () => {
+  const installed = { "acme/api": { checks: "write", metadata: "read" } };
+  g = await world({ checker: checkerApp({ installed }) });
+  checkerAnswers(g, installed);
+  const healthy = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (r.method !== "GET" && path(r) === "/repos/acme/api/check-runs" ? { status: 403, body: { message: "Resource not accessible by integration" } } : healthy(r, n));
+  const run = { repo: "acme/api", sha: SHA, name: "aidenhq/approval-holds", conclusion: "success", title: "ok", summary: "fine" };
+  expect(await asChecker(g, "checker_check_run", run)).toMatchObject({ kind: "failed", error: expect.stringContaining("403") });
+  const sent = mutations(g).length;
+  expect(await asChecker(g, "checker_check_run", { ...run, conclusion: null })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("on acme/api") });
+  expect(mutations(g).length).toBe(sent);
+}, 60_000);
+
+test("a cached permission refusal with no owner credential names the connection's missing sign-in, not app_lacks", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
+  g = await world({ app: app({ installed }), credentials: {} }, "no-owner");
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
   const sent = mutations(g).length;
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("has no credential for account default: connect it in Settings → Connections") });
   expect(mutations(g).length).toBe(sent);
 }, 60_000);
 

@@ -6,10 +6,10 @@
 # module network, and the node-exporter textfile directory.
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: monitoring
 title: Monitoring
-description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off); critical ones also tell you in one line.
+description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off) that closes itself once the alert has really cleared; critical ones also tell you in one line.
 requires:
   - chief-of-staff
 settings:
@@ -161,24 +161,16 @@ connections:
         none: "changes Grafana's own alert routing; it sends no message to anyone"
       grafana_api_request:
         none: "an API request to this server's own Grafana; it sends no message to anyone"
-# Alerts are filed as the fleet's operator's work (the module providing fleet_ops, else Aiden): one task per alert, and one owner
-# notice for a critical one. The notice and the filing act as Aiden.
+# Each alert is the fleet's incident (the kernel's `incident.*`): one task for the fleet's operator (the module providing fleet_ops,
+# else Aiden) that closes only when Prometheus vouches the alert cleared, and one owner notice for a critical one.
 migrations: true
 legacy_import:
   files: [data/modules/monitoring/]
 worker: { entry: src/worker.ts }
 # Alertmanager's own API is read each minute (it cannot sign a webhook, and a poll needs no credential): one row per
-# alert that is firing, which announces `monitoring.alert` once when it first appears.
+# alert that is active, and each pass raises and resolves the alerts' incidents.
 sources:
   alerts: { connection: monitoring, reads: [alerts] }
-subscribes:
-  monitoring:
-    handler: on_alert
-    filter: { kind: [monitoring.alert, monitoring.alert_resolved] }
-  # A host service that stayed stopped (the updater's health loop, through the kernel): one task for the operator like any alert.
-  core:
-    handler: on_host_alert
-    filter: { kind: [host.alert] }
 services:
   prometheus:
     image: ghcr.io/aiden-hq/monitoring-prometheus@sha256:99ce6eca8c46c3bc4eb67336a7315de8ad28c944e154c0faf49d38d9cae21ff0
@@ -239,7 +231,7 @@ services:
     volume: true
     limits: { memory: 512m, cpus: 1 }
   mcp-grafana:
-    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:d52e07e8b6d6c8bc55c6c3ddab21ec295f24498f87a707f7374fe068a0caaa80
+    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:c7bcffd3b75b8e48c356981135d0b3f19183695a84872e3bbf9e006fe53547d9
     port: 8000
     command:
       - --transport

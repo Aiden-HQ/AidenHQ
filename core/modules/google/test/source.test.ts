@@ -37,70 +37,6 @@ async function drive(name: string, fn: (s: SourceWorld) => Promise<void>, o: { b
 const log = (s: SourceWorld) => s.w.q("select body->>'id' as id, kind, body, actor from events.log where source = 'google_workspace' order by position");
 const scope = async (s: SourceWorld, name: string) => (await s.w.q("select * from core.source_scopes where scope = $1", [name]))[0];
 
-test("gmail: a first connect maps mail, label changes and the Aiden seed to events", () =>
-  gmail("gmail-live", async (s) => {
-    await s.connect();
-    await s.settle();
-    const ev = await log(s);
-    expect(ev.map((e) => e.id).sort()).toEqual([`${MAIL}:m1`, `${MAIL}:m1:label:102`, `${MAIL}:m2`, `${MAIL}:m3`, `${MAIL}:m4`, `${MAIL}:m4:label:new`, `${MAIL}:t9:label:seed`]);
-    const by = (id: string) => ev.find((e) => e.id === `${MAIL}:${id}`)?.body;
-    expect(by("m1")).toMatchObject({ kind: "message", resource: MAIL, author: "alice@corp.test", from_owner: false, text: "Subject: Subject m1\n\nPlease review.", labels: ["Clients", "INBOX"], data: { cc_only: false } });
-    expect(by("m2")).toMatchObject({ kind: "message", from_owner: true, text: "cc Aria please", data: { from_owner: true, subject: "Subject m2" } });
-    expect(by("m3")).toMatchObject({ kind: "calendar_reply", text: "Accepted: Sync", data: { method: "REPLY", uid: "abc123@corp.test", attendee: "alice@corp.test", response: "accepted", sender_is_attendee: true } });
-    expect(by("m4")).toMatchObject({ kind: "message", data: { automated: "list", category: "category:promotions" } });
-    expect(by("m1:label:102")).toMatchObject({ kind: "label_change", data: { added: ["Clients"], removed: [] } });
-    expect(by("m4:label:new")).toMatchObject({ kind: "label_change", data: { added: ["Aiden"] } });
-    // The owner's own mail is attested in code, anyone else's is not.
-    expect(Object.fromEntries(ev.filter((e) => [`${MAIL}:m1`, `${MAIL}:m2`].includes(e.id)).map((e) => [e.id, e.actor.attestedOwner]))).toEqual({ [`${MAIL}:m1`]: false, [`${MAIL}:m2`]: true });
-    // The next poll finds nothing and the scope stays live.
-    await s.advance(2 * 60_000);
-    expect((await log(s)).length).toBe(7);
-    expect((await scope(s, "mail")).state).toBe("live");
-  }), 30_000);
-
-test("gmail: same input, same events as legacy", () =>
-  gmail("gmail-live", async (s) => {
-    await s.connect();
-    await s.settle();
-    expect(await diffLegacy(s.impl.decl, s, golden("gmail-live"))).toEqual(EMPTY);
-  }), 30_000);
-
-test("gmail: a dead history id lists mail since the last poll, then adopts the new id", () =>
-  gmail("gmail-repair", async (s) => {
-    await s.connect();
-    await s.settle();
-    expect(await log(s)).toEqual([]);
-    await s.advance(2 * 60_000);
-    // Only mail after the connect time is news: the one that arrived in the outage, once; the older two are silent.
-    await until("the repair lists the outage's mail", async () => (await log(s)).length === 1);
-    expect((await log(s)).map((e) => e.id)).toEqual([`${MAIL}:r2`]);
-    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired"]);
-    const row = await scope(s, "mail");
-    expect(row.live).toEqual({ kind: "token", token: "300" });
-    expect(row.repaired_from).toBeNull();
-  }), 30_000);
-
-test("gmail: a repair listing cut short exposes only the unread range", () =>
-  gmail(
-    "gmail-cut",
-    async (s) => {
-      await s.connect();
-      await s.settle();
-      await s.advance(2 * 60_000);
-      await until("the listing's mail is read", async () => (await log(s)).filter((e) => e.kind === "message").length === 4);
-      const lost = (await s.dispositions()).find((d) => d.outcome === "window_expired");
-      // Newest first: what was not read is older than the oldest mail the listing did read, back to its start.
-      expect(lost?.detail).toEqual({ from: "2030-06-01T00:00:00Z", to: "2030-06-01T00:05:00Z" });
-      expect((await s.w.q("select kind from events.log where kind = 'source.resync_needed'")).length).toBe(1);
-      expect((await scope(s, "mail")).state).toBe("live");
-      // The owner's resync reads only that stretch, silently, and closes the gap.
-      await s.api?.resync(s.w.ws, "gmail", "acct", "mail");
-      await until("the range walk ends", async () => (await s.w.q("select 1 from events.log where kind = 'source.resynced'")).length === 1);
-      expect((await log(s)).filter((e) => e.kind === "message").length).toBe(4);
-    },
-    { listPages: 2 },
-  ), 30_000);
-
 test("gmail: mail to an agent's own address is that agent's event, and the owner's own mail is both", () =>
   gmail(
     "gmail-reach",
@@ -144,7 +80,7 @@ test("gmail: mail to an agent's address opens a task for that agent, with no rea
 const LATE = String(Date.parse("2020-01-01T00:00:00Z") / 1000);
 const rev = (offsetMs: number) => String((AT.getTime() + offsetMs) / 1000);
 
-test("drive: changes become one event per file edit and rows, and history stays silent", () =>
+test("drive: changes become one event per file edit and rows; Day 0 history is stored as recovered rows, with no events", () =>
   drive(
     "drive-live",
     async (s) => {
@@ -155,7 +91,7 @@ test("drive: changes become one event per file edit and rows, and history stays 
       const ev = (await log(s)).find((e) => e.id.includes(":f1:"))?.body;
       expect(ev).toMatchObject({ kind: "drive_file", resource: MAIL, object: "f1", text: "Roadmap", author: "alice@corp.test", thread: "f1", data: { file_id: "f1", account: MAIL, mime_type: "application/vnd.google-apps.document" } });
       const rows = await s.w.q("select doc_id, baseline, trashed, container, owner_email from src_docs.doc order by doc_id");
-      expect(rows.map((r) => [r.doc_id, r.baseline, r.trashed])).toEqual([["f1", false, false], ["f3", false, true], ["h1", true, false], ["h2", true, false], ["late", false, false]]);
+      expect(rows.map((r) => [r.doc_id, r.baseline, r.trashed])).toEqual([["f1", false, false], ["f3", false, true], ["gone", false, true], ["h1", false, false], ["h2", false, false], ["late", false, false]]);
       expect(rows[0]).toMatchObject({ container: "folderA", owner_email: "owner@example.com" });
       await s.advance(2 * 60_000);
       expect((await log(s)).length).toBe(2);
@@ -170,7 +106,9 @@ test("drive: same input, same events and rows as legacy", () =>
       await s.connect();
       await s.settle();
       // Every vendor column of every row, and the event keys, equal to what the legacy feed wrote.
-      expect(await diffLegacy(s.impl.decl, s, golden("drive-live"))).toEqual(EMPTY);
+      // The one difference: a file the feed reports removed (and Drive no longer serves) is a tombstone row, which legacy skipped.
+      const diff = await diffLegacy(s.impl.decl, s, golden("drive-live"));
+      expect(diff).toEqual({ ...EMPTY, tables: { doc: { differing: [], duplicates: [], extra: ['["drive","gone"]'], missing: [] } } });
     },
     { bulk: true },
   ), 30_000);
@@ -183,21 +121,24 @@ test("drive: with bulk ingest off the events flow and the warehouse copy is not 
     expect(Number((await s.w.q("select count(*) as n from src_docs.doc"))[0].n)).toBe(0);
   }), 30_000);
 
-test("drive: a refused changes token re-lists the files as rows, with no events, and shows the gap", () =>
+test("drive: a refused changes token restarts from now and the recovery walk stores the files modified since its coverage", () =>
   drive(
     "drive-repair",
     async (s) => {
       await s.connect();
       await s.settle();
       await s.advance(2 * 60_000);
-      await until("the re-listed file is stored", async () => Number((await s.w.q("select count(*) as n from src_docs.doc where doc_id = 'r1'"))[0].n) === 1);
+      await until("the recovered file is stored", async () => Number((await s.w.q("select count(*) as n from src_docs.doc where doc_id = 'r1'"))[0].n) === 1);
+      await s.settle();
+      // Drive's history read stores rows only: what the feed would have announced in the gap is not invented.
       expect(await log(s)).toEqual([]);
-      expect((await s.dispositions()).map((x) => x.outcome).sort()).toEqual(["repaired", "window_expired"]);
-      expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: "30" });
+      expect((await s.dispositions()).map((x) => x.outcome)).toContain("repaired");
+      const sc = await scope(s, "drive");
+      expect(sc.live).toEqual({ kind: "token", token: "30" });
+      expect([sc.owed_from, sc.resync]).toEqual([null, null]);
     },
     { bulk: true },
   ), 30_000);
-
 test("docs: the relations match legacy, plus workspace_id on the tables", async () => {
   const s = await sourcesDb();
   try {

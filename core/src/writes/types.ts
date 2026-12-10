@@ -15,11 +15,14 @@ export type WriteRecord = {
 // `account`: the account the kernel binds a call it composes to (a summoned reply goes as the account the summons came in on); a
 // model's call never names one here.
 export type ToolCall = { connection: string; tool: string; args: unknown; account?: string };
-export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string } | { kind: "unknown" };
+// `unauthorized`: a read that failed because the connection holds no usable credential for the account (or the vendor answered 401):
+// the owner must connect again, so a source reading it is waiting on authorization, not failing.
+export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true } | { kind: "unknown" };
 // `detachDelivery` (owner chat): a delivery that lands `unknown`, or a send the gate escalates, is held by a self-task
 // and the call returns at once, so the calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.
-export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean }) | { resume: WriteId }) => Promise<ToolResult>;
+// `epoch`: the box generation a call came from; a write made again in a later epoch of the same work item is the same operation.
+export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean; epoch?: string }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
 export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId } | { kind: "delivery"; wait: string; write: WriteId };
@@ -29,13 +32,18 @@ export type TaskWaits = {
   // Ends the task's wait only when it is this exact wait, so resolving an older write never releases a newer one. `by`
   // is whoever ended it; a detached wait's end becomes that actor's input to the self-task's agent.
   resumed(tx: Tx, ws: WorkspaceId, task: TaskId, wait: string, payload: unknown, by?: Actor): Promise<void>;
-  // The running attempt's own task holds a detached wait (an unknown delivery of a write it resumed).
+  // The running attempt's own task holds a detached wait (a write's decision a run left suspended).
   hold(tx: Tx, ws: WorkspaceId, task: TaskId, wait: DetachedWait): Promise<void>;
   detach(
     tx: Tx,
     ws: WorkspaceId,
     o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; body?: string; wait: DetachedWait; effectKey: string; item: string },
   ): Promise<{ task: TaskId; number: number }>;
+  // A task waits on a fact its source will report (the typed wait): `end` wakes each waiting task's agent once.
+  arm(tx: Tx, ws: WorkspaceId, task: TaskId, o: { source: string; key: string; label: string; item?: string }): Promise<boolean>;
+  end(tx: Tx, ws: WorkspaceId, o: { source: string; key: string; outcome: string }): Promise<number>;
+  // Closes a self-task that only held a write's delivery for the owner to confirm; the kernel proves or leaves the write unknown itself.
+  retire(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<void>;
   // Reports a delivery outcome on a task whose write had no live run to resume (an imported write the owner resolved).
   report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
 };
@@ -50,8 +58,9 @@ export type Executor = {
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
   // restart answers with it. The workspace goes with it, so an executor serving several workspaces proves only its own.
+  // `unsupported`: the owner of the connection has no way to prove this write at all (no handler), so no later proof is coming.
   // A proved failure may carry its words (a module write's recorded refusal).
-  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | { state: "delivered"; result: unknown } | { state: "failed"; error: string }>;
+  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | "unsupported" | { state: "delivered"; result: unknown } | { state: "failed"; error: string }>;
 };
 // The module host's side of a tool call. `ref` is absent for a write with no attempt (system, owner, module); `ws` is
 // always the write's workspace.

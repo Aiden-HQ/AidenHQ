@@ -1,4 +1,4 @@
-import { REPO_NAME, z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
 
 // The Maintainer's settings tools. The repo list is the github module's setting `maintainer_repos`: `maintainer_config` reads
@@ -8,7 +8,24 @@ import { github } from "./github.ts";
 export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"];
 const Entry = z.record(z.string(), z.unknown());
 const Listed = z.object({ set: z.array(z.unknown()), repos: z.array(Entry), defaults: z.unknown() });
-const Change = z.strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(z.string().trim().regex(REPO_NAME, "a repo is owner/name, for example acme/api")).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() });
+// A repo is named in any form people paste (owner/name, its GitHub address); the change works on the canonical owner/name.
+const asRepo = (v: string) => repoName(v) ?? v;
+const uniqueRepos = (repos: Record<string, Record<string, unknown>>) => {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [k, v] of Object.entries(repos)) {
+    const name = asRepo(k);
+    if (Object.keys(out).some((o) => o.toLowerCase() === name.toLowerCase())) throw new Error(`${name} is named twice in edits: give each repo once`);
+    out[name] = v;
+  }
+  return out;
+};
+const Change = z
+  .strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(RepoInput).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() })
+  .transform((c) => ({
+    ...c,
+    ...(c.edits ? { edits: { repos: uniqueRepos(c.edits.repos) } } : {}),
+    ...(c.remove === undefined ? {} : { remove: Array.isArray(c.remove) ? c.remove.map(asRepo) : asRepo(c.remove) }),
+  }));
 
 const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
 const entryOf = (e: unknown): Record<string, unknown> => (typeof e === "string" ? { repo: e } : Entry.parse(e));

@@ -1,7 +1,7 @@
 import { COLUMN_TYPES } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { grantSourceReads } from "../../src/sources/index.ts";
+import { grantSourceReads, validateDecl } from "../../src/sources/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 type W = Awaited<ReturnType<typeof sourcesDb>>;
@@ -196,3 +196,32 @@ test("an upgrade moves existing github issue keys to lowercase, keeping one row 
     ]);
   }));
 
+
+test("a source can drop its search list: the tsv column and index go, a null tsv view and a view over it keep working", () =>
+  inDb(async (w) => {
+    const q = (sql: string) => w.db.owner.pool.query(sql);
+    const withView = (search: boolean) => {
+      const table = search ? MESSAGE : { ...MESSAGE, search: undefined };
+      const tsv = search ? "tsv" : "null::tsvector as tsv";
+      return testDecl({ tables: [table, testDecl().tables[1]!], views: [{ name: "messages", select: `SELECT channel_id, ts, text, seq, ${tsv} FROM src_test.message` }] });
+    };
+    await w.apply(withView(true));
+    // A view over the published view, as an app's would be.
+    await q("create view public.over_messages as select channel_id, tsv from src_test.messages");
+    const hasTsv = async () => (await q("select 1 from pg_attribute where attrelid = 'src_test.message'::regclass and attname = 'tsv' and not attisdropped")).rowCount;
+    const hasIndex = async () => (await q("select 1 from pg_class where relnamespace = 'src_test'::regnamespace and relname = 'message_tsv'")).rowCount;
+    expect([await hasTsv(), await hasIndex()]).toEqual([1, 1]);
+    await w.apply(withView(false));
+    expect([await hasTsv(), await hasIndex()]).toEqual([0, 0]);
+    expect((await q("select tsv from src_test.messages")).rows.every((r) => r.tsv === null)).toBe(true);
+    expect((await q("select channel_id, tsv from public.over_messages")).rowCount).toBe(0);
+    // Loading it again changes nothing; going back to a search list on the existing table is still refused.
+    await w.apply(withView(false));
+    await expect(w.apply(withView(true))).rejects.toThrow(/search \(text\) cannot change/);
+    await q("drop view public.over_messages");
+  }));
+
+test("a source keyed by its events' own namespace cannot derive events from rows, which name none", () => {
+  expect(() => validateDecl(testDecl({ namespace: "event" }))).toThrow("announce derives events with no namespace");
+  expect(() => validateDecl(testDecl({ namespace: "event", tables: [{ ...MESSAGE, announce: undefined }] }))).not.toThrow();
+});

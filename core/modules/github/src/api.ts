@@ -1,4 +1,4 @@
-import type { AuthNeed, FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
+import { NeedsAuthorization, type AuthNeed, type FetchFrom, type HttpRequest, type HttpResponse, type Json } from "@aidenhq/core-sdk";
 import { dig, isRec, str } from "./json.ts";
 import { Rates, type Tier } from "./rate.ts";
 
@@ -8,7 +8,7 @@ export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 // `rates`: the worker's shared record of GitHub's budgets (rate.ts `rates`); a test leaves it out for one of its own.
 export type Deps = { http: Http; now(): number; config: Config; /** The bot login of the App the install writes as (the host's `app.identity`); undefined when no App is set up. */ appLogin?(): Promise<string | undefined>; warn?: (message: string) => void; rates?: Rates };
 // What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
-export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The fleet's GitHub org (`github_fleet_org`): every repo of it gets a feed, for code review's default reviews. */ fleetOrg?(): Promise<string>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for), each with a key that changes when its settings do: the feed says so (a resync), so the module judges the repo's open PRs again. */ queued?(): Promise<Record<string, string>>; /** The branches auto-deploying apps build from (the kernel's `codehost.deploy_branches`): the feed announces their moves too. */ deployBranches?(): Promise<{ repo: string; branch: string }[]>; /** The source's people still without an email, after a user id (the declared read `no_email`), for the `emails` scope. */ noEmail?(after: string): Promise<{ user_id: string; handle: string }[]> };
+export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The orgs whose every live, non-fork repo gets a feed: the fleet's (`github_fleet_org`, code review's and Ship's default repos) and Ship's fleet `org/*` entries. */ watchedOrgs?(): Promise<string[]>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for). */ queued?(): Promise<Record<string, string>>; /** The branches auto-deploying apps build from (the kernel's `codehost.deploy_branches`): the feed announces their moves too. */ deployBranches?(): Promise<{ repo: string; branch: string }[]>; /** The source's people still without an email, after a user id (the declared read `no_email`), for the `emails` scope. */ noEmail?(after: string): Promise<{ user_id: string; handle: string }[]> };
 
 export class RateLimited extends Error {
   retryAfterMs: number | undefined;
@@ -28,16 +28,6 @@ export class Yield extends Error {
 }
 // A GraphQL or REST cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone).
 export class CursorRejected extends Error {}
-
-// GitHub refused a read for authorization only: the owner must fix it (a sign-in that expired or was revoked, an org's SAML SSO,
-// an OAuth app an org restricts, a GitHub App not installed). A transient refusal (a timeout, a 5xx, a rate limit) is never this.
-export class NeedsAuthorization extends Error {
-  readonly need: AuthNeed;
-  constructor(need: AuthNeed) {
-    super(need.message);
-    this.need = need;
-  }
-}
 
 // A read whose path names a repository (`/repos/owner/name/...`): a 403 on one is a grant to that one repo, not the
 // credential's, so it stays an ordinary failed pass (the App loses access to one repo; the owner grants it back and the next

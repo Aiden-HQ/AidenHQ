@@ -47,8 +47,28 @@ read the document live before quoting or acting. Document text is fenced as data
 ## Scopes and repair
 
 Each connection's account has a scope per table or feed it reads (`core.source_scopes`). A scope is `starting`, `history`,
-`live`, `needs_resync`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and
-whether it is behind or has a gap.
+`live`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and whether it is
+behind or has a gap.
+
+- **Coverage (C1).** A scope keeps three facts apart: activation (`live_since`, which a reconnect never moves), verified
+  coverage (`covered_to`, where the last complete, read live page sequence began) and owed (`owed_from`, one merged range
+  to now). Every gap widens the owed range from the last proven boundary: a disconnect or reconnect, a dead cursor (a fresh
+  cursor from now replaces it), a paused account, a connector's `sources.gap` signal, an owner's or agent's replay "from
+  T". The scope's own pass claims the debt into a recovery walk (a history walk with a frozen `[from, to]`, `resync.owed`)
+  before any vendor call; the walk pages the source's bounded history read, takes turns with live reads and backs off on
+  its own clock, announces every item in its range that was never announced (`events.keys` dedupes; the event carries
+  `recovered` and `occurred_at`), and clears only its own debt: a gap arriving during it starts the next walk. What the
+  vendor can no longer serve is a `window_expired` disposition with exact bounds (`Page.lost`).
+- **Where debt comes from.** Day 0: an account's first connect owes its history window (activation less the source's history
+  days), read back announcing with `recovered` and `day0`, for Intake to judge. A scope the vendor created during a gap
+  (`ScopeDecl.created` after activation) owes from its creation; a scope only newly kept starts silent at now. An account
+  pause owes from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A
+  reconnect keeps activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
+- **Receipts.** A connection's receipts (`events.keys`) are kept back to the oldest range its sources still owe or walk, so a
+  walk never announces twice; past that they age out after 30 days like any other.
+- **Identity (C2).** An event's key is `ns/id/revision`: the vendor namespace (the account, or the event's `ns` for a
+  source declaring `namespace: "event"`), the object and its transition, so push, poll, recovery and another account of
+  the same namespace announce an item once.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
   repository) runs only with bulk ingest on. A connection cut over from legacy whose source schemas held rows ends bulk-on;
@@ -61,9 +81,10 @@ whether it is behind or has a gap.
   `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The
   Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
   re-baselines it. A scope the source no longer declares stays retired.
-- **Resync.** On a running scope with an uncovered `window_expired` range, Resync walks only that range; on a
-  `needs_resync` or empty scope it re-baselines from the scope's own live cursor and the source's history walk, keeping the
-  cursor's position and module state so items that arrived since the last poll still reach their subscribers.
+- **Resync.** On a running scope, Resync owes from a given instant or the open `window_expired` range's start, and the
+  recovery walk reads it back announcing; on an empty scope it re-baselines (silently) from the scope's own live cursor and
+  the source's history walk, keeping the cursor's position and module state so items that arrived since the last poll still
+  reach their subscribers. An agent replays a scope "from T" with `core.source_replay` (an unreviewed write: a re-read).
 - **Cutover.** The pre-copy applies every loaded module's source schemas first, then refuses (rather than skips) a served
   source's legacy table that holds rows with no new-core target, so a declaration that fails stops the copy instead of
   leaving rows behind.
@@ -144,7 +165,7 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 
 ## Reading
 
-apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents three tools:
+apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
@@ -156,7 +177,26 @@ apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents three tool
   `rows_truncated` marks a delivered row that was cut to `row_chars`. The page fits the agent-facing tool result, and its
   cursor names the last delivered row, so no omitted row is skipped. Rows younger than five seconds wait, so a transaction
   that took a lower `seq` but committed later is not missed.
-- `source_ack(view, cursor)`: advances the cursor to what `source_new` returned, after the rows were handled.
+- `source_export(view, filter, rows, bytes)`: the bulk path for a large backlog. It writes the rows after the caller's own
+  cursor for that filter (the same start as `source_new`) as JSON Lines to
+  `/workspace/.aidenhq/exports/source-export-<id>.jsonl` in the calling agent attempt's own sandbox workspace, and returns
+  `{file, rows, first_seq, last_seq, cursor, bytes}`; the file is complete before the cursor exists. One line is one row
+  object (no `tsv`), oldest first. A batch holds at most `rows` (default 5,000, max 20,000) and about `bytes` of row JSON
+  (default 16 MB, min 256 KB, max 32 MB), ending at a row boundary, so no row inside the last written seq is cut or skipped.
+  The first row always goes, so a batch may pass the byte bound by at most that one row. A row larger than the 32 MB file is
+  refused rather than truncated, naming the row and the way past it (read it with `source_new`, ack that cursor, export again);
+  every smaller row is written whole, however large. An empty batch returns
+  `{file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0}`. It needs the attempt's own workspace: a
+  call outside an agent attempt is refused, and `source_new` stays its path. The transport is one bounded kernel host call
+  (`apps.workspace_export`): the kernel checks the box is the calling attempt's own (same agent, task and generation), reads
+  with the same agents' reader login and filter SQL, then re-checks the caller's authority in a short transaction before and
+  again after the launcher writes through that generation's container only, under `.aidenhq/exports`, never elsewhere in the
+  volume: a grant revoked before the write withholds the file, one revoked during the write removes the file it wrote, refuses
+  the result and advances no cursor, and no connection or row lock is held across the write.
+- `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
+  handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
+  only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows
+  at worst. Export files stay in the task's workspace until its volume is reclaimed or the agent removes them.
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when

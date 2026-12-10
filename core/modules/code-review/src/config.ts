@@ -64,6 +64,8 @@ export function entryOf(cfg: Config, repo: string): Entry | undefined {
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
 const TERRA = "~openai/gpt-terra-latest";
+const LUNA = "~openai/gpt-luna-latest";
+const HAIKU = "anthropic/claude-haiku-5.5";
 const m = (engine: Engine, model: string, effort: string): Combo => ({ engine, model, effort, mandatory: true });
 const NONE: TierCfg = { on_open: [], on_push: [], push_rounds: 0 };
 /** The presets a repo starts from (default standard): what each tier runs. Every combo is mandatory (ship approves only on a review that covers the head). */
@@ -76,9 +78,9 @@ export const PRESETS = {
   },
   standard: {
     skip: NONE,
-    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
-    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
+    trivial: { on_open: [m("codex-native", LUNA, "medium")], on_push: [], push_rounds: 0 },
+    standard: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 2 },
   },
   thorough: {
     skip: NONE,
@@ -163,7 +165,7 @@ const FIELDS = ["repo", "preset", "repo_class", "rules", "by_tier", "drafts", "f
 
 function entry(raw: unknown): Entry | { error: string } {
   if (!isMap(raw)) return { error: "a repo is { repo: owner/name, … }" };
-  if (typeof raw.repo !== "string" || !REPO_NAME.test(raw.repo)) return { error: "repo is owner/name" };
+  if (typeof raw.repo !== "string" || !REPO_NAME.test(raw.repo)) return { error: "repo is owner/name, for example acme/api" };
   const extra = Object.keys(raw).filter((k) => !FIELDS.includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")}` };
   const preset = raw.preset ?? "standard";

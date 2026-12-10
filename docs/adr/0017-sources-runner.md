@@ -11,8 +11,11 @@ ingest into the kernel on the one Postgres.
 ## Decision
 
 - `core/src/sources` runs every source: a module declares its tables and views (untrusted, validated before any SQL)
-  and maps vendor pages; the kernel owns cursors, repair, history, backoff and the store. Passes are engine runs spawned
-  by the scheduler's one due pass, never a second poller.
+  and maps vendor pages; the kernel owns cursors, repair, history, backoff and the store. The scheduler's one due pass
+  starts every pass, never a second poller: an ordinary live poll runs there directly under an expiring scope claim
+  (`live_run`, `live_until`), and a scope starting, walking history, waiting on authorization or owing a recovery walk is
+  an engine run, which resumes after a crash (2026-12-10: 80% of live polls read nothing, and as engine runs they wrote
+  four queue rows each).
 - One transaction per page: the `src_*` rows, the change log, the events, the module state and the cursor commit
   together, after the workspace's head lock, so warehouse `seq` and event positions both follow commit order. A page
   over 200 items commits in chunks of 200 and only its last chunk saves the cursor and module state: earlier chunks may
@@ -35,5 +38,6 @@ ingest into the kernel on the one Postgres.
 ## Supersedes
 
 `kernel/sdk/src/source-store.ts`, per-module outboxes and cursor files, and the Steward's gap repair (retired in phase 9). The
-runner repairs a bad cursor itself; a source that still fails or needs a resync is listed in `fleet_status`
+runner replaces a bad cursor itself and owes its gap, which a recovery walk reads back (C1, 2026-12-10); a source that
+still fails or needs a resync is listed in `fleet_status`
 (`failing_sources`) for the ported Fleet Steward to judge (owner, 2026-12-07).

@@ -104,7 +104,25 @@ const GLOBAL = `{
 	# Only the gate and the kernel share the gate secret: a visitor's copy of this header is never passed on.
 	header_up -X-Aidenhq-Gate
 }
+# Compression is the proxy's job in every mode (the kernel sends plain bytes). The allow list names text types only, so an event
+# stream (text/event-stream) can never match and keeps flushing frame by frame.
+(compress) {
+	encode zstd gzip {
+		minimum_length 512
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type application/manifest+json*
+			header Content-Type image/svg+xml*
+			header Content-Type text/plain*
+		}
+	}
+}
 (upstream) {
+	import compress
 	reverse_proxy ${KERNEL} {
 		import strip
 		header_up X-Forwarded-Proto {scheme}
@@ -112,6 +130,7 @@ const GLOBAL = `{
 }
 # From outside (a public name, the tailnet, the tunnel) the probe header is dropped; the loopback sites keep it, for the updater.
 (outside) {
+	import compress
 	reverse_proxy ${KERNEL} {
 		import strip
 		header_up -X-Aidenhq-Probe
@@ -162,6 +181,12 @@ http://:3130 {
 }
 `;
 
+// The apps' doors reached from a LAN or a tailnet (compose publishes it on the host's address there as 3130): the outside hygiene.
+const APPS_OUTSIDE = `http://:3132 {
+	import gate_outside
+}
+`;
+
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
@@ -196,7 +221,7 @@ ${tls}	reverse_proxy ${t.upstream} {
 `;
   switch (e.mode) {
     case "local":
-      return `${HEAD}${off(GLOBAL)}${LOOPBACK}`;
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}${e.lan ? APPS_OUTSIDE : ""}`;
     case "public": {
       const acme = `		issuer acme {
 			profile shortlived
@@ -236,7 +261,7 @@ ${tls()}	import gate_outside
     }
     case "tailscale":
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
-      return `${HEAD}${GLOBAL}${LOOPBACK}${originOf(e)} {
+      return `${HEAD}${GLOBAL}${LOOPBACK}${APPS_OUTSIDE}${originOf(e)} {
 	import outside
 	import response
 }

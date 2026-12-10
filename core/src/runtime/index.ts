@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
-import type { AppsHost, AppsPart } from "../apps/index.ts";
+import type { AppsHost, AppsPart, ExportAuthority, WorkspaceFiles } from "../apps/index.ts";
 import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
@@ -17,16 +17,18 @@ import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDec
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
+import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, oweAccountTx, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindFactWaits } from "./fact-waits.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
@@ -40,7 +42,10 @@ export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
-export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { consumerGate } from "./routing.ts";
+export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
+export { boxInventory, carryForward, fileProof, PROOF_AGENT, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxProofDeps, type BoxRoute, type Inventory, type ProofRef } from "./box-proof.ts";
+export { mountHttpTimings } from "./timings.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };
@@ -104,7 +109,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number };
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles };
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: Summon; chats?: boolean }[];
@@ -161,6 +166,7 @@ export async function startCore(
 ): Promise<{
   store: Store;
   identity: Identity;
+  incidents: IncidentPort;
   engine: Engine;
   writes: Writes;
   billing: Billing;
@@ -338,7 +344,9 @@ export async function startCore(
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
-  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  // A run log is masked against the install's own secrets, as well as the token shapes maskSecrets knows.
+  const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
@@ -357,8 +365,8 @@ export async function startCore(
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
   let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
-  const replayTool = sourceReplayOps({ store, now: deps.now ?? (() => new Date()), sources: () => sourcesDeps });
+  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}), owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined) });
+  const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
       c.connection === CORE_CONNECTION
@@ -388,14 +396,16 @@ export async function startCore(
       : vendor.execute(w),
     status: (w) =>
       w.connection === CORE_CONNECTION ? coreStatus(w)
-      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
-      : (vendor.status?.(w) ?? Promise.resolve("unknown")),
+      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unsupported" as const))
+      : (vendor.status?.(w) ?? Promise.resolve("unsupported" as const)),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const origin = deps.board?.origin;
   const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
+  const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
+  if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
@@ -420,7 +430,7 @@ export async function startCore(
       return filing;
     };
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
-    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
+    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
     const bound = appsPart.bindAppHostFns(host, appsHost);
     bindDeployBranches(host, bound.deployBranches);
     appsPart.bindPreviewHostFns(host, appsHost);
@@ -439,12 +449,31 @@ export async function startCore(
   let estimating = false;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && appsPart && deps.modules && schemaDeps) {
-    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
+    // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
+    // or a kernel with no computers) answers that an export has nowhere to write, and source_new stays the path.
+    const workspace: WorkspaceFiles | undefined = deps.apps.workspace ?? (launcher ? {
+      write: (box, name, data) => launcher.workspace(box.sandbox, box.gen, name, data),
+      remove: (box, name) => launcher.workspaceRemove(box.sandbox, box.gen, name),
+    } : undefined);
+    // A grant revoked before the write withholds the file; one revoked during the launcher call removes it and refuses the
+    // result, so no cursor advances. Both checks are short transactions: no pooled connection or lock is held across the write.
+    const exportAuthority: ExportAuthority = async (ref, write) => {
+      const check = () => store.tx(async (tx) => authorize(tx, ref, { connection: "apps", tool: "source_export" }, await limits(tx, ref.ws)));
+      const before = await check();
+      if (before.kind === "refused") return { refused: before.why };
+      await write();
+      const after = await check();
+      if (after.kind === "refused") return { refused: after.why };
+      return { ok: true } as const;
+    };
+    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), exportAuthority, ...(workspace ? { workspace } : {}), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
   }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
       const decl = await applySchema(schemaDeps, srcCfg.ws, l.module, l.decl);
-      sourceList.set(decl.name, loadedSource(l.module, l, decl, l.listen ?? false));
+      const loaded = loadedSource(l.module, l, decl, l.listen ?? false);
+      await recordConnection(store, srcCfg.ws, decl.name, loaded.connection);
+      sourceList.set(decl.name, loaded);
     }
     if (host && !deps.sources) for (const l of await hostSources(host, schemaDeps, srcCfg.ws, undefined, declFailed)) sourceList.set(l.decl.name, l);
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
@@ -577,9 +606,11 @@ export async function startCore(
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };
+  if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
   const sd = sourcesDeps;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
+  let proving = false;
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
@@ -628,7 +659,7 @@ export async function startCore(
         )
       : undefined;
   // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
-  const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
+  const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, incidents, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
   const prebuilder =
     sb && launcher && git
@@ -712,6 +743,13 @@ export async function startCore(
         }
         await modulesLive?.kick();
         await w.reconcileSends();
+        // On its own pass, so a slow module's proof holds up no other reconciling and never overlaps itself.
+        if (!proving) {
+          proving = true;
+          void w.proveUnknowns()
+            .catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err))
+            .finally(() => void (proving = false));
+        }
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
         if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();
@@ -845,7 +883,7 @@ export async function startCore(
     return forBox(ref, item, sandbox);
   });
   // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
-  const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
+  const gateway = sb ? { limits, price: sb.price, ...(sb.account ? { account: sb.account } : {}), ...(sb.memory ? { memory: sb.memory } : {}), ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
   if (http && sb && git && reconciler && gateway) {
     const routes = sb.kit.sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -894,6 +932,8 @@ export async function startCore(
   return {
     store,
     identity,
+    // Raise and resolve incidents from core producers (the updater's alerts, the CI runners): `work/incidents.ts`.
+    incidents,
     // An agent box's MCP calls (ADR 0024); absent when the core runs scripted bodies.
     agentCalls,
     agentInbox: loop?.agentInbox,
@@ -933,6 +973,7 @@ export async function startCore(
     // No more claims (a drain); `close` still waits for what is running.
     pause() {
       started.pause();
+      if (sourcesDeps) pausePasses(sourcesDeps);
     },
     async close() {
       closing = true;
@@ -946,6 +987,7 @@ export async function startCore(
       await view.close();
       await writers?.consumer.close();
       await writers?.scheduler.close();
+      if (sourcesDeps) await drainPasses(sourcesDeps);
       await Promise.all(settling);
       await sourcesReconciling;
       await started.close();
@@ -981,7 +1023,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
     resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
-    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from?: string) => replay(d, ws, source, account, scope, from),
+    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
     due: () => dueSources(d),
     spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).

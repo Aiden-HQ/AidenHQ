@@ -12,6 +12,8 @@ export function whatsappVendor() {
   const feed = updateFeed(db);
   for (const f of scenario) if (f.phase === "pre") feed.push(f.u);
   const v = {
+    /** The adapter's own queue file, for a test to put a corrupt row in. */
+    db,
     notices: new Array<Obj>(),
     /** Everything that arrives after the connect. */
     live() {

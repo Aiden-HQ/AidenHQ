@@ -2,7 +2,7 @@
 # endpoint) is now worker code on mod_aria; her fast chat lane is her chat task on the one loop (the `chat` model role).
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: aria
 title: Aria, calendar assistant
 description: Your executive assistant for the calendar. She answers quick questions from your calendar, mail and documents, books and moves meetings at a time that is really free, replies to the other person for you, sets reminders and can tidy your week overnight if you turn that on.
@@ -134,6 +134,7 @@ pages:
     icon: chat
     order: 20
     connection: aria
+    static: true
     view: ui://aria/page
     tools: [aria_config, aria_configure]
     settings: [aria_working_hours, aria_stretch_hours, aria_blocking_calendars, aria_preferences, aria_optimizer_prompt]

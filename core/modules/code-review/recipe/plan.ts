@@ -130,7 +130,7 @@ Answer only this JSON: {"areas": [{"name": "...", "include": ["src/api/", "READM
     });
     // A cut-off plan is not a plan: a partial area list would drop files from the review.
     if (r.incomplete) return `the planner's answer was cut off (${r.incomplete})`;
-    return answer(r.text) ?? "an answer that isn't JSON";
+    return answer(r.text, (j) => Array.isArray(j.areas)) ?? "an answer that isn't JSON";
   } catch (e) {
     return `the planner's call failed (${String((e as Error).message).slice(0, 100)})`;
   }

@@ -20,7 +20,7 @@ function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-telegram-"));
   cpSync(new URL("..", import.meta.url).pathname, join(dir, "telegram"), { recursive: true, filter: (p) => !p.includes("/test") && !p.includes("/adapter") });
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 

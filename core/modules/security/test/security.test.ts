@@ -73,8 +73,8 @@ test("a scan files one fix task per new finding", async () => {
   expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("openssl 3.0.1") });
   expect(String(effects[0]?.body)).toContain("Fixed in 3.0.2 for openssl 3.0.1");
   // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for nothing more:
-  // the vulnerability's task was decided (and the kernel files nothing twice for the same marker).
-  expect(effects.every((e) => e.once === true)).toBe(true);
+  // the vulnerability's task was decided (and the kernel files nothing twice under the same group's filing key, a closed task included).
+  expect(effects.every((e) => typeof e.key === "string" && e.key.startsWith("finding-group:") && e.dedupe_closed === true)).toBe(true);
   expect(await op(h, "subscriber:security.on_security", { events: batch })).toEqual(effects);
   const again = (await op(h, "subscriber:security.on_security", { events: page.items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
   expect(again).toEqual([]);
@@ -136,7 +136,7 @@ test("a per-vulnerability claim from before the source key no longer blocks its 
   expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
   // The claim cannot prove a task exists, so this possible no-op spends no slot.
   expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([]);
-  // The finding's own task marker is what the kernel's `once` uses, so a legacy task that does exist still files nothing twice.
+  // The group's filing key is what the kernel dedupes by, so a legacy task that does exist still files nothing twice.
   // Another CVE in the same source version is covered by this one task.
   const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
   expect(await op(h, "subscriber:security.on_security", { events: [next] })).toEqual([]);
@@ -496,9 +496,9 @@ test("the security source declares valid tables and mirrors findings by sequence
   expect(await op(h, "source:security.start", { account: "default", scope: "findings", since: "now" })).toEqual({ kind: "token", token: "0" });
 });
 
-test("the findings view keeps its tsv column, so an app's view over it survives the release", () => {
-  expect(DECL.views.find((v) => v.name === "findings")?.select).toContain("seq, tsv,");
-  expect(DECL.tables.find((t) => t.name === "finding")?.search).toEqual(["package", "vuln_id", "title", "description"]);
+test("the findings view keeps its tsv column, now always null, so an app's view over it survives the release", () => {
+  expect(DECL.views.find((v) => v.name === "findings")?.select).toContain("seq, null::tsvector as tsv,");
+  expect(DECL.tables.find((t) => t.name === "finding")?.search).toBeUndefined();
 });
 
 test("a finding resolved over 90 days ago is purged from the store and, once, from the mirror; a recent or out-of-scope one stays", async () => {
@@ -545,8 +545,8 @@ test("a store upgraded before finding_seq existed republishes its findings as hi
     expect([...byId.values()].every((i) => String(i.row.finding_seq) === moved.find((r) => r.finding_id === i.row.finding_id)?.seq)).toBe(true);
     // Writing a republished row is history: it fills finding_seq without announcing the finding as new.
     const liveSince = new Date("2000-01-01T00:00:00Z");
-    expect(classify({ at: String(byId.get("f2")?.at) }, "changed", liveSince, false)).toEqual({ baseline: true, announce: false });
-    expect(classify({ at: String(byId.get("f3")?.at) }, "new", liveSince, false)).toEqual({ baseline: false, announce: true });
+    expect(classify({ at: String(byId.get("f2")?.at) }, "changed", liveSince, { silent: false })).toEqual({ baseline: true, announce: false, recovered: false });
+    expect(classify({ at: String(byId.get("f3")?.at) }, "new", liveSince, { silent: false })).toEqual({ baseline: false, announce: true, recovered: false });
     // The mark clears only once the cursor proves the last page committed, so a retried page is still history.
     expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 1 }]);
     await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" });
@@ -731,4 +731,30 @@ test("once a scan has listed an image as running, a Paperclip-named image is tri
   expect(effects).toHaveLength(1);
   expect(String(effects[0]?.body)).toContain("docker ps");
   expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'p2'")).toEqual([{ verdict: null }]);
+});
+
+test("a history walk resumes from its page, reads only its window and ends", async () => {
+  h = await fresh();
+  const many = Array.from({ length: 600 }, (_, i) => finding({ finding_id: `h${String(i).padStart(3, "0")}`, package: `pkg${String(i).padStart(3, "0")}`, vuln_id: `CVE-2026-${2000 + i}` }));
+  expect(await scanned(h, result(many))).toEqual({ ok: { written: 600, failure: null, notes: 0 } });
+  type Page = { page: { items: { table: string; row: Record<string, unknown> }[]; done: boolean; next: { page?: string } } };
+  const walk = async (window: { since: string; until: string }) => {
+    const found: string[] = [];
+    let page: string | undefined;
+    for (let n = 0; n < 10; n++) {
+      const r = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { ...window, ...(page ? { page } : {}) }, mode: "history" })) as Page;
+      found.push(...r.page.items.filter((i) => i.table === "finding").map((i) => String(i.row.finding_id)));
+      if (r.page.done) return { found, pages: n + 1 };
+      expect(r.page.next.page).toBeDefined();
+      expect(r.page.next.page).not.toBe(page);
+      page = r.page.next.page;
+    }
+    throw new Error("the walk never ended");
+  };
+  const now = Date.now();
+  const inside = await walk({ since: new Date(now - 3_600_000).toISOString(), until: new Date(now + 3_600_000).toISOString() });
+  expect(inside.pages).toBeGreaterThan(1);
+  expect(new Set(inside.found).size).toBe(600);
+  // A window that holds none of the rows reads them all and returns none.
+  expect((await walk({ since: "2020-01-01T00:00:00.000Z", until: "2020-01-02T00:00:00.000Z" })).found).toEqual([]);
 });

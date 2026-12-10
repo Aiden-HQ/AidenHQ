@@ -49,7 +49,7 @@ test("the facts decide first: a task closed on a run that did not finish is unme
   const worker = await x.agent("worker");
   const number = async (t: string) => Number((await x.q("select number from core.tasks where id = $1", [t]))[0]?.number);
   // The run stopped before finishing and closed its task: graded unmet with why, and the grader is not woken for it.
-  x.bodies.set(worker, async () => ({ close: "done", unfinished: "stopped for making no progress" }));
+  x.bodies.set(worker, async () => ({ close: "done", unfinished: { why: "stopped for making no progress", cause: "failed" } }));
   const stopped = await x.task(worker, { title: "Check in" });
   await x.settled(stopped);
   const n1 = await number(stopped);
@@ -68,7 +68,7 @@ test("the facts decide first: a task closed on a run that did not finish is unme
   const silent = await x.task(worker, { title: "Tidy" });
   await x.settled(silent);
   const [ev] = await x.q("select body from events.log where kind = 'task.done' and task_id = $1", [silent]);
-  expect(ev?.body).toEqual({ number: await number(silent), data: { holds_write: false, reported: false, last_run: "done", last_why: null } });
+  expect(ev?.body).toEqual({ number: await number(silent), data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] });
 });
 
 test("grading's one line is declared for the task drawer over its own read tool", () => {

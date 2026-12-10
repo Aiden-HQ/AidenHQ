@@ -11,7 +11,7 @@ const BASE = Date.parse("2026-12-03T10:00:00Z");
 const ALL = Array.from({ length: 40 }, (_, i) => `m${String(i).padStart(2, "0")}`);
 
 // A database for one run of the worker, and the handles to start, stop and inspect it.
-async function rig() {
+async function rig(history = false) {
   const db = await withDb();
   const ws = WorkspaceId.parse(randomUUID());
   await db.owner.tx(async (tx) => {
@@ -30,7 +30,7 @@ async function rig() {
     q,
     hold: (name: string) => hold(latches, name),
     async start() {
-      const p = Bun.spawn(["bun", workerFile], { env: { ...process.env, DATABASE_URL: db.url, WS: ws, BASE: String(BASE) }, stdout: "inherit", stderr: "inherit" });
+      const p = Bun.spawn(["bun", workerFile], { env: { ...process.env, DATABASE_URL: db.url, WS: ws, BASE: String(BASE), ...(history ? { HISTORY: "1" } : {}) }, stdout: "inherit", stderr: "inherit" });
       procs.add(p);
       await until("the worker to start", async () => (await q("select 1 from public.test_markers where name = $1", [`ready:${p.pid}`])).length > 0, 30_000);
       return p;
@@ -40,12 +40,12 @@ async function rig() {
       await p.exited;
       procs.delete(p);
     },
-    // Every message's event (by id, with how many times it was appended) and every stored row, once the walk is done.
+    // Every message's event (by the message id that ends its key's id part, with how many times it was appended) and every stored row, once the walk is done.
     async result() {
       await until("all forty are read", async () => (await q("select count(distinct ts) as n from src_test.message"))[0]?.n === "40" && (await q("select live_run from core.source_scopes"))[0]?.live_run === null, 60_000);
       const events = await q("select source_id, count(*) as n from events.log where source = 'test' group by 1 order by 1");
       const rows = await q("select ts, baseline from src_test.message order by ts");
-      return { events: events.map((e) => [String(e.source_id).slice(String(e.source_id).lastIndexOf("/") + 1), Number(e.n)]), rows: rows.map((r) => [String(r.ts), r.baseline]) };
+      return { events: events.map((e) => [decodeURIComponent(String(e.source_id).split("/")[1] ?? "").split("/").at(-1), Number(e.n)]), rows: rows.map((r) => [String(r.ts), r.baseline]) };
     },
     async close() {
       for (const p of procs) await this.kill(p);
@@ -59,10 +59,15 @@ async function rig() {
 // This database's waiter on the checkpoint latch, and no other backend of the shared server.
 const WAITER = "locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()) and objid = (hashtext('latch:checkpoint')::bigint & 4294967295)::text::oid";
 
+// A history walk's rows are baseline and announce nothing.
+const walked = { events: [], rows: ALL.map((id) => [id, true]) };
 const uninterrupted = { events: ALL.map((id) => [id, 1]), rows: ALL.map((id) => [id, false]) };
 
+// A history walk is always an engine run: its page steps are checkpointed, and a kernel killed between a page and its checkpoint
+// resumes from the checkpoint. (A first sync's live reads may fall to a direct claim after a crash, so the walk is what is pinned;
+// a live poll has no checkpoint: the next test.)
 test("restart mid-page", async () => {
-  const r = await rig();
+  const r = await rig(true);
   try {
     // Killed before a page commits: the third fetch never returns.
     const third = await r.hold("fetch:3");
@@ -88,6 +93,35 @@ test("restart mid-page", async () => {
     await checkpoint();
 
     await r.start();
+    expect(await r.result()).toEqual(walked);
+  } finally {
+    await r.close();
+  }
+}, 120_000);
+
+test("restart mid direct live poll", async () => {
+  const r = await rig();
+  try {
+    // Every poll refetches the vendor's overlap window, so once the first sync is live each poll walks all forty in pages.
+    // The second fetch of a direct poll waits at its latch, after the first page committed.
+    const second = await r.hold("live:2");
+    const w1 = await r.start();
+    await until("a direct poll's second fetch is in flight", async () => (await r.q("select 1 from public.test_markers where name = 'in:live:2'")).length > 0, 30_000);
+    const [claim] = await r.q("select live_run, live_until > now() as held, runs from core.source_scopes");
+    expect(String(claim?.live_run)).toMatch(/^direct:/);
+    expect(claim?.held).toBe(true);
+    await r.kill(w1);
+    // The dead kernel's claim stays on the scope until it expires: a poll cannot start meanwhile.
+    expect((await r.q("select live_run from core.source_scopes"))[0]?.live_run).toBe(claim?.live_run);
+    await second();
+    // The claim's real life is two minutes; shorten what is left of it to seconds.
+    await r.q("update core.source_scopes set live_until = now() + interval '2 seconds'");
+
+    await r.start();
+    await until("the expired claim is released and the scope polls again", async () => {
+      const [s] = await r.q("select live_run, runs, state from core.source_scopes");
+      return s?.state === "live" && Number(s.runs) > Number(claim?.runs) && s.live_run !== claim?.live_run;
+    }, 30_000);
     expect(await r.result()).toEqual(uninterrupted);
   } finally {
     await r.close();

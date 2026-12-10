@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
@@ -33,7 +33,7 @@ connections:
     # never answers.
     timeout_s: 300
     tools:
-      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, app_query, app_requests, app_roles, app_run_result, source_sample]
+      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, source_export, app_query, app_requests, app_roles, app_run_result, source_sample]
       write: [app_deploy, app_restart, app_rollback, app_incident, app_api, app_build_update, source_ack, app_request_reply, app_request_from_owner, app_role_set, person_identity_decide]
       # A one-off command changes the app's own data, and a stateful app's deploy may migrate it: the AI reviewer decides each first.
       destructive: [app_run_request, app_deploy_stateful]
@@ -47,7 +47,7 @@ connections:
       app_restart: { none: "starts the app's current image again on this server; it sends no message to anyone" }
       app_rollback: { none: "starts the app's previous healthy image on this server; it sends no message to anyone" }
       app_incident: { none: "records an app's outage on this server and wakes the app builder's incident routine; it sends no message to anyone" }
-      app_api: { none: "calls the app's own API on this server; it sends no message to anyone", readback: true }
+      app_api: { none: "calls the app's own API on this server; it sends no message to anyone" }
       app_build_update: { none: "updates an app's build record on this server; it sends no message to anyone" }
       source_ack: { none: "moves the caller's own cursor over a source; it sends no message to anyone" }
       app_run_request: { none: "runs one npm script inside the app's own container on this server; it sends no message to anyone" }
@@ -89,12 +89,16 @@ subscribes:
     handler: on_previews
     filter:
       kind: [apps-platform.tick, call.outcome]
+# app.deploying: a deploy, restart or rollback took the app's claim (the Apps page shows it under way).
+# app.recovered: a look found the app healthy again after an outage (its incident closed).
+# app.changed: what the Apps page shows of an app changed otherwise: a deploy, restart or rollback let go of its claim, a health
+# look saw it differently (its state, health or address check), or its build record moved.
 # app.deployed: one per healthy deploy (data { sha, image }), read by the design module's after-deploy UI review.
 # app.incident: a deploy whose app never answered healthy, or a running app that stopped answering (the health tick, once a minute; data { kind, detail }); it wakes the app-incident routine.
 # app.request: a person asked about their access in an app; it wakes the app-request routine.
 # app.feedback: an app's own intake got something new (one per signal): the routine its module subscribes wakes on it.
 events:
-  kinds: [app.deployed, app.incident, app.request, app.feedback]
+  kinds: [app.deploying, app.deployed, app.incident, app.recovered, app.changed, app.request, app.feedback]
 agents:
   app-maintainer:
     name: Iris
@@ -105,7 +109,7 @@ agents:
     max_parallel: 2
     effort: high
     connections:
-      apps: [app_list, app_status, app_logs, app_view, app_check, app_deploy, app_deploy_stateful, app_restart, app_rollback, app_incident, app_query, app_api, warehouse_query, source_new, source_ack, app_requests, app_roles, app_run_result, app_request_reply, app_role_set, app_run_request, app_build_update, web_view]
+      apps: [app_list, app_status, app_logs, app_view, app_check, app_deploy, app_deploy_stateful, app_restart, app_rollback, app_incident, app_query, app_api, warehouse_query, source_new, source_export, source_ack, app_requests, app_roles, app_run_result, app_request_reply, app_role_set, app_run_request, app_build_update, web_view]
       core?: [fleet_catalog, source_replay]
       # The plan page and its review comments (its handbook's step 2), when Primer is connected.
       primer?: [primer_whoami, primer_resolve_url, primer_get_document, primer_get_version_content, primer_list_versions, primer_get_comments, primer_get_document_comments, primer_list_documents, primer_find_document, primer_get_doc, primer_create_document, primer_add_version, primer_reply_to_thread]

@@ -49,7 +49,7 @@ const Missed = Routine.extend({ next_at: z.date() });
 // A routine that is not paused yet files nothing: its agent is disabled, or a connection it needs is not connected (`why`).
 const Held = Routine.extend({ why: z.string() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
-// A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
+// A connected source that keeps failing, or waits on the owner to authorize it
 // (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
 // `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
 // refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
@@ -57,7 +57,7 @@ const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // `overdue_since`: set when the scope's next pass (or its account's rate-limit pause, if later) was due over an hour ago and has
 // not run, failing or not: a scope that silently stopped. `connected` false says its connection is the reason.
 const Source = z.object({
-  source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
+  source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), covered_to: z.date().nullable(),
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
   overdue_since: z.date().nullable(), connected: z.boolean(),
 });
@@ -179,7 +179,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
       `select t.number, ${title}, a.key as agent, t.updated_at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
        where t.workspace_id = $1 and t.status = 'open' and a.enabled and t.chat_agent is null and t.updated_at < $2
          and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
-         and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
+         and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and ((p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)) or p.live_run is not null))
          and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
          and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
          and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
@@ -272,7 +272,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
     failing_sources: await list(
       tx,
       Source,
-      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth,
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.covered_to, s.auth,
          case when a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
               and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source) then greatest(s.next_at, a.paused_until) end as overdue_since,
          -- The module's connection named as the source when it has one (the usual pairing), else every connection of the module:
@@ -284,7 +284,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
        from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2)))
+         and (s.state = 'needs_authorization' or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.covered_to, a.live_since) end < $2)))
               -- Due over an hour ago and not run, with or without an error: a one-time scope that finished (no next pass) is not.
               or (a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
               and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source)))

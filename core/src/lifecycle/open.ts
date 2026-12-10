@@ -106,14 +106,14 @@ export function moduleMigrations(modules: string): string {
 }
 
 /** `GET /live` for the process, `GET /ready` for the gate: 200 `aidenhq-ready <release> <install id>` only when open (the install id tells
- * this install from another AidenHQ a name might point at); held answers 503
- * (`aidenhq-held prepared` once the held kernel passed its checks, so `aidenhq prepared` can tell the two apart). */
+ * this install from another AidenHQ a name might point at); held answers 503 (`aidenhq-held prepared <release>` once the held kernel
+ * passed its checks, so `aidenhq prepared` can tell the two apart, and the updater can tell through the route which release holds). */
 export function mountLifecycle(http: Http, lc: Lifecycle, o: { install?: string } = {}): void {
   http.route("GET", "/live", () => new Response("ok"));
   http.route("GET", "/ready", () =>
     lc.isOpen() && lc.isPrepared()
       ? new Response(`aidenhq-ready ${lc.release}${o.install ? ` ${o.install}` : ""}`)
-      : new Response(lc.isPrepared() ? "aidenhq-held prepared" : "aidenhq-held", { status: 503 }),
+      : new Response(lc.isPrepared() ? `aidenhq-held prepared ${lc.release}` : "aidenhq-held", { status: 503 }),
   );
 }
 

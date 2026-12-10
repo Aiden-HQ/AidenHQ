@@ -187,7 +187,8 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   (apt would otherwise refuse the whole `-y` transaction), so they keep their version and the rest of the kernel update still
   lands. Each step
   runs whatever the ones before it did and a failure fails the unit; a failed list refresh skips that day's install. It never
-  reboots: `Automatic-Reboot` stays `"false"`, and the operator reboots when `/var/run/reboot-required` appears, as before.
+  reboots: `Automatic-Reboot` stays `"false"` (unattended-upgrades reboots at a fixed time with no look at running jobs), and the
+  updater's idle reboot (below) does it when `/var/run/reboot-required` appears.
   A migrated host keeps both units (the new core has no kernel update of its own).
 - **The public firewall** (root-owned `aidenhq-public-fw` and `aidenhq-public-fw.path`, from `ops/vm/setup.sh`): apply never reinstalls root units. A public host that predates the module-door flag keeps 8447 open until the installer is rerun (https://get.aidenhq.ai, as for any upgrade) or `sudo bash ops/vm/setup.sh` runs; apply prints a notice while the path unit is missing.
 - **After changing kernel code:** apply-config restarts `aidenhq-kernel` (SIGTERM; `KillMode=process`): the kernel stops following its jobs (offsets saved in `data/kernel/kernel.db`) and exits; the next kernel adopts every job whose shell is still that run (pid and its `.exit` file name) and reports one that died while no kernel ran as lost, which the kernel resumes in the same session.
@@ -243,6 +244,23 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 
 - Monitoring (module `monitoring`): Prometheus, Alertmanager and Grafana; every alert becomes a Fleet Ops incident. Setup, alerts and access: [docs/design/monitoring.md](design/monitoring.md).
 
+### Idle reboot
+
+A package that needs a reboot (a kernel, libc) leaves `/var/run/reboot-required`; on Debian and Ubuntu a kernel newer than the
+running one (`uname -r`) counts too, since a kernel install there leaves no flag. The updater's health loop (`core/src/updater/reboot.ts`)
+then reboots the host itself, with no owner step and no owner notice. It acts once a minute only when no
+update or apply holds the updater lock, no apt run or kernel-updates timer is active, the clock in the owner's `timezone` is in
+03:00-05:00, and nothing runs: the kernel's `GET /v1/busy` (probe key: agent attempts that are not parked, live sandboxes) plus
+no CI runner holding a job. A reboot that stays blocked for 24 h (the flag's age) goes at the next window anyway: the updater
+first calls the kernel's `POST /v1/drain` (its SIGTERM drain's `pause`: no new work starts), gives what runs 2 minutes, then
+reboots; steps still running resume from the journal as after any restart. A drain the window's end or the flag's disappearance
+leaves behind is undone by restarting the kernel. The updater logs a line (`journalctl -u aidenhq-updater`) and, once the reboot is
+queued, raises an `info` updater alert with a `reboot:` id, which the kernel files as a `host.reboot` event (the fleet's log, never
+the owner's notice) and acknowledges. After the reboot the vault unit, Docker (containers are `restart: unless-stopped`; nothing is
+stopped by hand) and the updater unit come back by themselves, as `core/scripts/rehearsal/checks.sh after-reboot` checks.
+Unattended-upgrades' own `Automatic-Reboot` stays off: it reboots at a fixed time with no look at running jobs. Hosts still on
+the legacy kernel keep the manual rule until their cutover.
+
 ## Backups
 
 `scripts/backup.sh [output-dir] [--plain]` writes a directory `aidenhq-<timestamp>/` of `.tar.gz` parts (`.tar` with
@@ -261,7 +279,13 @@ On core the same reclaim runs from the updater's health loop every four hours (`
 
 After a cutover settles `good`, the same four-hourly round also removes what legacy left behind (`core/src/updater/legacy-reclaim.ts`, the list from `LegacyHost.leftovers` in `legacy-host.ts`, as legacy's own `.env`, `config/runner.yaml` and defaults place it). At once: the runner's work and state folders (job workspaces, checks, codex homes, logs), the launcher's state, the sources cache, the `aidenhq-apply` link, the installer's disk-guard script and the keep-labelled legacy images (`aidenhq/computer`, `aidenhq-local/*`). Seven days after the cutover settled (`ROLLBACK_WINDOW_MS`: the soak plus margin), the stores a rollback to legacy would need: its data folder (Paperclip's database, the kernel's and the modules' stores), its state folder (the generations ledger), the `gen-<n>` checkpoints and the warehouse's volumes. Only those paths go, under the legacy user's home or checkout and never through a link (a link itself is removed, never its target); the checkout itself, the instance repository, both vaults, the notes folder, a kube install's `data/apps/.volumes` and `/var/lib/aidenhq` stay, by name and by where they really are (a folder holding one goes around it), and scratch that holds a rollback store (by name or real location) waits for the window. Nothing is removed while one of those protected settings cannot be resolved, and the rollback stores stay past the window when the cutover could not archive a local module's data (its notice says so). Each stage runs once (`legacy-reclaim.json` beside `cutover.json` records the list, the sizes measured before anything went and what finished) and tells the owner once, with sizes; a removal that fails is told and tried again next round.
 
-On core the health loop also tells a release that broke one model: after each start the kernel sends one tiny request per configured model the way that caller's request goes (roles and agents' own and declared models on Responses; code review's on each engine's own route, Claude Code's Messages included, and on Responses where that differs for self-review and rechecks), and a model whose endpoint refuses it (a 4xx that is not a rate limit, a lost sign-in or the spend limit) goes once per release and model to the Fleet Steward as an alert task (to the owner directly only when no monitoring module files it), with the model and the endpoint's own words (`core/src/sandbox/canary.ts`). It costs a few tokens, is skipped under the spend limits and does not roll the update back.
+On core the kernel also tells a release that broke the agents' runs. Once a release is open, it files one release proof per route its agents take: each role's pick, each enabled agent's own and declared models, each enabled routine's model and each open task's pinned model, on the provider in use (the Claude plan included, on Claude Code). A proof is one real agent run of the kernel's internal `core-box-proof` agent, with zero connections. It must list its tools and call `core__task_get` on itself through the box's MCP (`core/src/runtime/box-proof.ts`, `core/src/loop/proof.ts`).
+
+The verdict comes from what the kernel recorded, never the model's words:
+- **Failed:** a listener fault, a refused key or request, a model the provider no longer serves, a skipped call.
+- **Inconclusive:** a deadline, a limit or an outage. It changes nothing.
+
+A failure goes once per route to the Fleet Steward as a `core:canary` incident (cause `box:<harness>:<provider>:<model>`), proved again every hour until a pass resolves it. The owner's Board session can ask for the running release's proofs (`POST`/`GET /api/box-proof`), which graduation does. Code review's models, which no agent box runs, keep the small one-request probe on each engine's own route (Claude Code's Messages included, and Responses where that differs for self-review and rechecks; `core/src/sandbox/canary.ts`). Neither check rolls the update back.
 
 A one-off container is one with the opt-in label `aidenhq.oneoff=1` (the one `ops/security-sbom.sh` puts on its scan container), no compose service and no `aidenhq.computer` label: the class a `docker run` without `--rm` leaves behind (two syft scans left 140 GB). It goes once it has been *stopped* for over a day, read from `State.FinishedAt` (`docker container prune --filter until=` filters on created time, so it would delete a compose service an apply's generation snapshot had just stopped); one never started is kept, and the stop time is read again immediately before `docker rm`, so a one-off restarted in between is kept. A container someone started by hand is never removed, however old, and no volume is touched (`docker rm` without `-v`). Disk pressure itself is left to `DiskSpaceLow`/`DiskNearlyFull`.
 
@@ -345,6 +369,11 @@ Two tools for moving an instance onto the new core, both inert unless used:
   an idle folder keeps its files: delete the folder once the capture is done. The folders: `data/modules/slack/slack-live/`,
   `data/modules/telegram/telegram-live/`, `data/modules/channel-telegram/telegram/`, `data/modules/whatsapp/whatsapp-live/` and
   the vault's `modules/primer/`. Create the folder owned by the container's user to start capturing, delete it to stop.
+- **Retire cutover data.** `ops/retire-cutover-data.sh` (a dry run by default; `--run` acts) archives and drops the
+  `cutover_pc` snapshot once the recorded verification passed, the gate task closed, the owner profile repair ran, the snapshot
+  went unread over a window, and the cutover settled `good` at least 7 days ago; it also archives then deletes the old data
+  directory (`--no-legacy-data` keeps it). `cutover.runs`, `cutover.seqmap`, `cutover.obligations` and `cutover.report` stay:
+  `aidenhq verify` and `aidenhq import --report` still read them.
 
 ## Logs and debugging a run
 
@@ -491,7 +520,7 @@ exact email match only).
 
 ## Security module
 
-Security Watch, the Red Teamer and the scanner: [modules/security](../modules/security/README.md#how-it-runs). The host inventory timer is `aidenhq-security-sbom.timer` (`ops/security-sbom.sh`).
+Security Watch, the Red Teamer and the scanner: [core/modules/security](../core/modules/security). The host inventory is part of the scan round, not a timer: the launcher scans `/` read-only into `/aidenhq-images/host.json` (`core/launcher/api.ts`, `stageHost`), `core/image/bin/aidenhq-sbom` adds it to the batch the `scan` check reads (`core/modules/security/recipe/scan.ts`), and `core/modules/security/src/rounds.ts` starts a round about daily. `ops/security-sbom.sh` and its units are legacy: only the old `security-scanner` service installed them, and a core install does not run that service.
 
 ## Vault
 

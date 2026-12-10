@@ -28,14 +28,24 @@ const suite: PortSuite<ReturnType<typeof telegramVendor>> = {
 
 portSuite(suite);
 
-test("the history walk stores older messages as baseline and never posts them; a live message is read once", () =>
+test("the first connect's history window is announced as Day 0 news, never posted by the module; a live message is read once", () =>
   withWorld(suite, async (w, v) => {
     await suite.play(w, v);
     const rows = await w.rows("message");
-    expect(rows.filter((r) => r.message_id === "1" || r.message_id === "2" || r.message_id === "5").length).toBe(3);
-    const events = (await w.events()).map((e) => String(e.source_id));
-    expect(events.filter((id) => ["7:1", "7:2", "7:5", "8:3"].includes(id))).toEqual([]);
-    expect(events).toContain("7:10");
+    expect(rows.filter((r) => ["1", "2", "5"].includes(String(r.message_id))).length).toBe(3);
+    const events = await w.w.q("select body from events.log where source = 'telegram_account' and body->>'kind' = 'message' and body->>'object' is null order by position");
+    const byId = new Map(events.map((e) => [String(e.body.id), e.body]));
+    // The history window (messages 1 and 2) is recovered news: announced once, with recovered and day0 set, stored not baseline.
+    for (const id of ["7:1", "7:2"]) expect(byId.get(id)).toMatchObject({ recovered: true, day0: true });
+    expect((await w.w.q("select message_id, baseline from src_telegram.message where message_id in ('1', '2') order by message_id")).map((r) => r.baseline)).toEqual([false, false]);
+    // What was already queued at connect (5) is baseline and a message without text (3) is stored: neither is announced.
+    expect([...byId.keys()].filter((id) => ["7:5", "8:3"].includes(id))).toEqual([]);
+    // A live message is announced once, as plain live news; no event is a duplicate and nothing is sent by the module.
+    expect(byId.get("7:10")).not.toHaveProperty("recovered");
+    expect(events.filter((e) => e.body.id === "7:10").length).toBe(1);
+    const ids = events.map((e) => String(e.body.id));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(w.requests.filter((r) => /send|post|write/i.test(r.tool))).toEqual([]);
   }), 120_000);
 
 test("an agent's own send, a message without text and a muted channel under `tagged` are stored or left, never posted", () =>
@@ -101,11 +111,28 @@ test("a delete after a post in the same page, in a chat muted by then, is applie
   expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["chat", "message", "message"].map((t, i) => (i === 2 ? "tombstone" : t)));
 });
 
-test("a record that is not the shape the source reads is skipped, and the records behind it still land", async () => {
+test("a record that is not the shape the source reads is reported as invalid, and the records behind it still land", async () => {
   const bad = { seq: 1, kind: "reaction", chat: { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false }, message_id: "5", reactions: [{ reaction: "x", count: "many", mine: false }] };
   const user = { seq: 2, kind: "user", user_id: "20", handle: null, display_name: null, is_bot: false };
   const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [bad, user], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
   const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
   expect(p).toMatchObject({ done: true, next: { token: "2" } });
   expect(p.items.map((i) => i.table)).toEqual(["users"]);
+  expect(p.invalid).toEqual([{ ref: "1", why: expect.stringContaining("not the shape") }]);
 });
+
+// A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
+test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>
+  withWorld(suite, async (w, v) => {
+    v.db.exec(`insert into updates (body) values ('{"kind":"message","secret":"SECRET-PAYLOAD"}')`);
+    v.db.exec(`insert into updates (body) values ('{corrupt SECRET-BODY')`);
+    await suite.play(w, v);
+    const bad = (await w.dispositions()).filter((d) => d.outcome === "invalid_item");
+    expect(bad).toHaveLength(2);
+    expect(bad.map((d) => Object.keys(d.detail as object))).toEqual([["ref"], ["ref"]]);
+    expect(JSON.stringify(bad)).not.toContain("SECRET");
+    expect((await w.events()).map((e) => String(e.source_id))).toContain("7:10");
+    // Read past, not re-read: another pass adds no disposition.
+    await w.advance(MIN);
+    expect((await w.dispositions()).filter((d) => d.outcome === "invalid_item")).toHaveLength(2);
+  }), 120_000);

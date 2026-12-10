@@ -14,10 +14,10 @@ name: ci
 
 on:
   pull_request:
-    # edited: a retarget changes what CI must test (the base), so it re-runs in full. An edit that leaves the base alone (the
-    # title, the body) starts this workflow too, but every job is skipped (`if` below, `ci-required` included) and the run
-    # cancels nothing. The PR title is the `title` workflow's.
-    types: [opened, synchronize, reopened, edited]
+    # Never `edited`: GitHub judges a required check by this workflow's newest run, and a run a title or body edit started
+    # judges nothing, so its skipped gate left a green head BLOCKED (#3966). A retarget is followed by a branch update (Ship's
+    # path), whose new head runs CI. The PR title is the `title` workflow's.
+    types: [opened, synchronize, reopened]
   # The nightly full run: every suite, flow test and tier; a red one opens or updates an issue (`nightly-alert`).
   schedule:
     - cron: "17 2 * * *"
@@ -34,8 +34,8 @@ permissions:
 # GitHub drops a pending run when a newer one joins the group): the release cut reads main's result, and a cancelled run
 # says nothing about it (nor does `ci-required` below, which posts no check for a cancelled run).
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null) }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # select.ts: a push to main, the nightly and a manual run test everything; the nightly and a manual run add every tier.
@@ -50,7 +50,6 @@ jobs:
   # or secret: `contents: read`, no `${{ secrets.* }}`, no `GITHUB_TOKEN` in a step.
   suites:
     name: ${{ matrix.group == 'web' && 'core-web' || 'suites' }}
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -118,7 +117,6 @@ jobs:
   # Legs: 24 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
     name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 24 || 16 }})
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -264,7 +262,6 @@ jobs:
   # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), for a change under their
   # paths and in the nightly. The release cut in aidenhq-distro calls the same workflow on the sha it releases.
   tiers:
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base != null) }}
     uses: ./.github/workflows/tiers.yml
     with:
       sha: ${{ github.sha }}
@@ -274,7 +271,6 @@ jobs:
   # nightly. Runs PR code with no token or secret, like `suites`.
   core-tier:
     name: core-${{ matrix.tier }}
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -317,7 +313,6 @@ jobs:
   # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed dependency
   # manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan, never skips it.
   images:
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -358,7 +353,6 @@ jobs:
   # covers them, and every one is pinned: modules/ci/template/.github/supply-chain/pins.ts), the secret scan, the SDK version
   # bump and the monitoring rules (promtool). Beside the tests: only ci-required waits for it.
   policy:
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base != null) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -574,7 +568,7 @@ jobs:
     name: ${{ github.event_name == 'schedule' && 'nightly-required' || 'ci-required' }}
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
-    if: ${{ !cancelled() && (github.event.action != 'edited' || github.event.changes.base != null) }}
+    if: ${{ !cancelled() }}
     needs: [images, policy, suites, core-pg, tiers, core-tier, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5

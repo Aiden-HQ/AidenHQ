@@ -50,27 +50,41 @@ const Roster = z.object({
   revs: AgentRevs,
 });
 
+// What an agent's state is read from: its running and parked attempts, its queued and failing work.
+const LIVE = `cross join lateral (select count(*) filter (where a.waiting is null) as running, count(*) filter (where a.waiting is not null) as parked, min(a.started_at) as working_since
+    from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running') live`;
+const QUEUED = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)
+       and not exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.id = p.live_run and a.state = 'running'))`;
+const FAILING = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.failed_rev is not null and p.live_run is null)`;
+
 const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
     (select m.tier from core.modules m where m.workspace_id = g.workspace_id and m.name = g.module) as module_tier,
     (select coalesce(json_agg(json_build_object('id', t.id, 'number', t.number, 'title', t.title) order by r.started_at), '[]'::json)
        from (select a.task_id, a.started_at from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null order by a.started_at limit 3) r
        join core.tasks t on t.workspace_id = g.workspace_id and t.id = r.task_id) as now_tasks,
-    (select json_build_object('id', t.id, 'number', t.number, 'title', t.title)
-       from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
-       where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1) as last_task,
+    (select json_build_object('id', t.id, 'number', t.number, 'title', t.title) from core.tasks t where t.workspace_id = g.workspace_id and t.id = l.task_id) as last_task,
     ${revsSql("g.workspace_id", "'agent:' || g.id", AGENT_FIELDS)} as revs,
-    (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null) as running,
-    (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is not null) as parked,
-    (select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)
-       and not exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.id = p.live_run and a.state = 'running')) as queued,
-    (select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.failed_rev is not null and p.live_run is null) as failing,
-    (select min(a.started_at) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running') as working_since,
-    l.at as last_at, l.state as last_state, l.why as last_why
+    live.running, live.parked,
+    ${QUEUED} as queued,
+    ${FAILING} as failing,
+    live.working_since, l.at as last_at, l.state as last_state, l.why as last_why
   from core.agents g
-  left join lateral (select coalesce(ended_at, started_at) as at, state, why from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id order by started_at desc limit 1) l on true
+  ${LIVE}
+  left join lateral (select a.task_id, coalesce(a.ended_at, a.started_at) as at, a.state, a.why from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1) l on true
   where g.workspace_id = $1`;
 
-function stateOf(r: z.infer<typeof Roster>): RosterAgent["state"] {
+const TeamState = Roster.pick({ key: true, name: true, enabled: true, running: true, parked: true, queued: true, failing: true });
+
+/** The agents the Home team strip shows (not paused), with their state: nothing else of the roster is read. */
+export async function teamStrip(tx: Tx, ws: WorkspaceId): Promise<{ agent: { key: string; name: string }; state: RosterAgent["state"] }[]> {
+  const { rows } = await tx.query(`select g.key, g.name, g.enabled, live.running, live.parked, ${QUEUED} as queued, ${FAILING} as failing from core.agents g ${LIVE} where g.workspace_id = $1 and g.enabled and not g.internal order by g.name`, [ws]);
+  return rows.map((x) => {
+    const r = TeamState.parse(x);
+    return { agent: { key: r.key, name: r.name }, state: stateOf(r) };
+  });
+}
+
+function stateOf(r: Pick<z.infer<typeof Roster>, "enabled" | "running" | "failing" | "parked" | "queued">): RosterAgent["state"] {
   if (!r.enabled) return "paused";
   if (r.running > 0) return "working";
   if (r.failing > 0) return "failing";

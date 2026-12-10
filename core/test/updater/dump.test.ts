@@ -43,7 +43,7 @@ const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
     pg: { db },
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-    exposeLocal: async () => undefined,
+
     selfReplace: async () => undefined,
   });
 const listable = async () => (await exec([...compose, "exec", "-T", "postgres", "pg_restore", "--list"], { stdinFile: join(dumps, "pre-upgrade.dump") })).code === 0;
@@ -112,9 +112,9 @@ devPgTest("roles of other databases changing mid-dump do not restart it", async 
   }
 }, 60_000);
 
-devPgTest("a dump that does not pass pg_restore --list is never kept", async () => {
-  const unreadable: Exec = async (argv, o) => (argv.includes("--list") ? { code: 1, out: "", err: "not a dump" } : exec(argv, o));
-  await expect(hostFor(unreadable).dump()).rejects.toThrow("pg_restore --list");
+devPgTest("a dump that does not decode with pg_restore is never kept", async () => {
+  const unreadable: Exec = async (argv, o) => (argv.includes("--file=/dev/null") ? { code: 1, out: "", err: "not a dump" } : exec(argv, o));
+  await expect(hostFor(unreadable).dump()).rejects.toThrow("decoding the dump with pg_restore");
   expect(existsSync(join(dumps, "pre-upgrade.dump"))).toBe(false);
   expect(existsSync(join(dumps, "pre-upgrade.dump.partial"))).toBe(false);
 }, 60_000);

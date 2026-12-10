@@ -3,7 +3,7 @@
 # which asks the job tools `login` and `app-session` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: design
 title: Design
 description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
@@ -92,6 +92,7 @@ pages:
     icon: palette
     order: 6
     connection: design
+    static: true
     view: ui://design/page
     tools: [design_overview, design_runs, design_run, design_image, design_configure, design_pass_start, design_pass_stop]
     settings: [ui_testing]

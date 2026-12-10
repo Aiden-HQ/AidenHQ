@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { SignInRequired } from "./kernel";
 import { settingsApi } from "./kernel-settings";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { useHome } from "./queries";
 import { SettingsCard, History, pick } from "./SettingsForm";
 import { Page, type SettingsHook } from "./settings-ui";
 import { Banner, Button, Meter } from "./ui";
@@ -14,7 +14,7 @@ const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits
 
 export function AutonomyPage({ settings: { data, error, reload }, onSignIn }: { settings: SettingsHook; onSignIn: () => void }) {
   const rows = pick(data?.rows ?? [], ["autonomy"]);
-  const waiting = useQuery(QUERIES.home, onSignIn).data?.greeting.needs ?? 0;
+  const waiting = useHome(onSignIn).count;
   return (
     <Page title="Autonomy" sub="Every write (a push, merge, apply, deploy or outbound message) is checked before it happens. Autonomy says how much of that the AI reviewer decides and how much waits for you.">
       {error && <Banner tone="danger">Couldn't load this page: {error}.</Banner>}

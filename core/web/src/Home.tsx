@@ -4,14 +4,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { StaleAnswer } from "./kernel-tasks";
-import { homeApi, type FaceRef, type Home, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
+import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
 import { tasksApi } from "./kernel-tasks";
 import { asks } from "./ApprovalCard";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
 import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
-import { QUERIES, useQuery } from "./queries";
+import { useHome } from "./queries";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
@@ -94,7 +94,7 @@ function useAllNeeds(open: boolean, asOf: string | undefined, onSignIn: () => vo
 /** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the owner's tasks
  * (Your day); `onDone` checks one off, as Tasks does. */
 export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front, day, onDone }: { card?: string; name?: string; onSignIn: () => void; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
-  const q = useQuery(QUERIES.home, onSignIn);
+  const q = useHome(onSignIn);
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
@@ -322,10 +322,11 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const now = new Date();
   const date = `${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })} · ${timeIn(undefined, now)}`;
 
-  if (!data) return <HomeSkeleton error={q.error} retry={reload} />;
+  if (!data) return <HomeSkeleton error={q.error} retry={reload} painted={q.painted} name={name} />;
   const gs = data.getStarted;
   const sinceCard = hasSince && <SinceCard visit={since} reopen={reopen} markSeen={() => homeApi.seen(data.since.position).then(() => reload())} />;
-  const todayCard = data.today && data.today.events.length > 0 ? <TodayCard today={data.today} /> : null;
+  const todayV = todayView(data.today, data.todayRead);
+  const todayCard = todayV ? <TodayCard view={todayV} /> : null;
   // The rows still open here: an answered row leaves the count at once, before the kernel catches up.
   const handledListed = [...receipts.values()].filter((r) => data.needs.rows.some((n) => needKey(n) === needKey(r.row))).length;
   const n = Math.max(0, data.needs.total - handledListed);
@@ -672,13 +673,42 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, toast: Toast,
 }
 
 /** Today's calendar: each event opens its meeting (the video call, else the calendar page) in a new tab. */
-function TodayCard({ today }: { today: NonNullable<Home["today"]> }) {
+/** A calendar read older than this is said to be: a fresh one is not worth a line. */
+const TODAY_FRESH_MS = 10 * 60_000;
+/**
+ * The calendar's card. The board reads it on its own timer: `read.at` is when it last landed (null: not yet, after a restart), `read.error` why the
+ * newest try failed. An empty answer shows no card; one not yet read shows the card waiting, never an empty day.
+ */
+type TodayView = { reading: true } | { reading?: false; events: NonNullable<Home["today"]>["events"]; note: string | null; warn: boolean };
+function todayView(today: Home["today"], read: Home["todayRead"]): TodayView | null {
+  const events = today?.events ?? [];
+  if (read && read.at === null && !read.error) return { reading: true };
+  const readAt = read?.at ? new Date(read.at) : undefined;
+  const note = read?.error
+    ? `Couldn't read your calendar${readAt ? ` since ${timeIn(undefined, readAt)}` : ""}: ${read.error}.${events.length ? " Showing what was read then." : ""}`
+    : readAt && Date.now() - readAt.getTime() > TODAY_FRESH_MS
+      ? `Calendar read at ${timeIn(undefined, readAt)}`
+      : null;
+  return events.length || note ? { events, note, warn: !!read?.error } : null;
+}
+function TodayCard({ view }: { view: TodayView }) {
+  if (view.reading) {
+    return (
+      <SectionCard title="Today" flush>
+        <p className="home-note" role="status">Reading your calendar…</p>
+      </SectionCard>
+    );
+  }
+  const { events, note } = view;
   return (
-    <SectionCard title="Today" meta={`${today.events.length} event${today.events.length === 1 ? "" : "s"}`} flush>
-      <DigestList
-        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
-        limit={today.events.length}
-      />
+    <SectionCard title="Today" meta={events.length ? `${events.length} event${events.length === 1 ? "" : "s"}` : undefined} flush>
+      {events.length > 0 && (
+        <DigestList
+          items={events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
+          limit={events.length}
+        />
+      )}
+      {note && <p className={`home-note${view.warn ? " home-note-warn" : ""}`} role="status">{note}</p>}
     </SectionCard>
   );
 }
@@ -708,25 +738,30 @@ function TeamRow({ team }: { team: Home["team"] }) {
 }
 
 /** Home's shape while its one read is on its way: the grid's blocks, never a spinner. */
-function HomeSkeleton({ error, retry }: { error: string; retry: () => void }) {
+function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: () => void; painted?: HomePainted | undefined; name?: string | undefined }) {
+  const first = name?.split(/\s+/)[0];
+  const n = painted?.greeting.needs ?? 0;
+  const hour = hourIn(undefined);
+  const hello = painted ? `Good ${hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"}${first ? `, ${first}` : ""}. ${needsLine(n)}`.trim() : "";
   return (
     <Page className="home" label="Home">
       <header className="home-head">
-        <Bone w={180} h={14} />
-        <Bone w="min(640px, 90%)" h={34} />
+        {painted ? <h1>{hello}</h1> : (<><Bone w={180} h={14} /><Bone w="min(640px, 90%)" h={34} /></>)}
       </header>
       {error && (
         <Banner tone="danger" action={<Button size="sm" onClick={retry}>Retry</Button>}>
           Couldn't load Home: {error}
         </Banner>
       )}
+      {painted && !error && <Banner>Showing what this device last saw, from {timeIn(undefined, new Date(painted.asOf))}. Updating…</Banner>}
       <div className="home-pair" aria-busy="true" aria-label="Loading">
         <Bone h={340} className="home-bone" />
         <div className="home-side">
-          <Bone h={190} className="home-bone" />
+          {painted?.today && painted.today.events.length > 0 ? <TodayCard view={{ events: painted.today.events, note: null, warn: false }} /> : <Bone h={190} className="home-bone" />}
           <Bone h={130} className="home-bone" />
         </div>
       </div>
+      {painted && painted.team.length > 0 && <TeamRow team={painted.team} />}
     </Page>
   );
 }

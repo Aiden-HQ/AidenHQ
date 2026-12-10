@@ -2430,6 +2430,43 @@
         "additionalProperties": false
       }
     },
+    "worklist": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "due": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "grace_min": {
+            "default": 10,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          }
+        },
+        "required": [
+          "table",
+          "due"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "closes_labelled": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+      }
+    },
     "prompts": {
       "type": "array",
       "items": {
@@ -3287,6 +3324,9 @@
             "type": "string",
             "pattern": "^ui:\\/\\/.*"
           },
+          "static": {
+            "type": "boolean"
+          },
           "tools": {
             "default": [],
             "type": "array",
@@ -3561,6 +3601,10 @@
           },
           "history": {
             "type": "boolean"
+          },
+          "on_behind": {
+            "type": "string",
+            "const": "resync"
           }
         },
         "required": [
@@ -3768,5 +3812,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 1.2.0)"
+  "title": "AidenHQ module manifest (module API 2.0.0)"
 }

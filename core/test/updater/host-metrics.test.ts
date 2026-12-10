@@ -69,7 +69,9 @@ function host(
     df?: () => Result | Promise<Result>;
     prune?: () => { last_run: number; last_success: number | null };
     now?: () => number;
+    timings?: () => string | null;
     reclaim?: () => { last_run: number; last_success: number | null; removed_containers: number; removed_images: number; reclaimed_bytes: number | null } | null;
+    cutover?: () => { state: "running" | "complete" | "failed" | "none"; detail: string; at: number } | null;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
@@ -113,6 +115,8 @@ function host(
         ...(o.prune ? { prune: o.prune } : {}),
         ...(o.now ? { now: o.now } : {}),
         ...(o.reclaim ? { reclaim: async () => o.reclaim?.() ?? null } : {}),
+        ...(o.timings ? { timings: async () => o.timings?.() ?? null } : {}),
+        ...(o.cutover ? { cutover: () => o.cutover?.() ?? null } : {}),
       }),
     file: (n: string) => readFileSync(join(dir, n), "utf8"),
   };
@@ -249,4 +253,31 @@ test("docker.prom carries the build-cache prune's last run and success", async (
   const text = h.file("docker.prom");
   expect(text).toContain("aidenhq_docker_build_cache_prune_last_run_timestamp_seconds 1765260000");
   expect(text).toContain("aidenhq_docker_build_cache_prune_last_success_timestamp_seconds 1765250000");
+});
+
+test("the kernel's route timings are published as http.prom, and a kernel that does not answer leaves a file with no series", async () => {
+  const text = "# TYPE aidenhq_http_request_duration_seconds histogram\naidenhq_http_request_duration_seconds_count{route=\"GET /api/home\"} 3\n";
+  const up = host({ timings: () => text });
+  expect(await up.round()).toContain("http.prom");
+  expect(up.file("http.prom")).toBe(text);
+  const down = host({ timings: () => null });
+  await down.round();
+  expect(down.file("http.prom")).not.toMatch(/^aidenhq_/m);
+  // Without the dependency (monitoring off, no kernel route) nothing is written.
+  const none = host();
+  expect(await none.round()).not.toContain("http.prom");
+});
+
+test("secrets.prom carries the last cutover state and its reason, and says when none was recorded", async () => {
+  const done = host({ cutover: () => ({ state: "complete", detail: "the secrets now live in the database; removed 1 vault unit", at: 1_765_260_000 }) });
+  expect(await done.round()).toContain("secrets.prom");
+  const text = done.file("secrets.prom");
+  expect(text).toContain('aidenhq_secrets_cutover{state="complete",detail="the secrets now live in the database; removed 1 vault unit"} 1');
+  const failed = host({ cutover: () => ({ state: "failed", detail: "the old vault could not mount at /var/lib/aidenhq/secrets: mountpoint is not empty", at: 1_765_260_000 }) });
+  await failed.round();
+  expect(failed.file("secrets.prom")).toContain('state="failed"');
+  expect(failed.file("secrets.prom")).toContain("mountpoint is not empty");
+  const before = host({ cutover: () => null });
+  await before.round();
+  expect(before.file("secrets.prom")).toContain('aidenhq_secrets_cutover{state="none",detail="no cutover recorded"} 1');
 });

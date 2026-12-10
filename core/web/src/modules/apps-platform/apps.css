@@ -18,13 +18,17 @@
 .apps-card .ui-tile-head { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-3); row-gap: 1px; align-items: center; }
 .apps-card .ui-tile-head > .ui-mono { grid-row: span 2; border-radius: var(--radius); }
 .apps-card .ui-tile-title { font-size: var(--text-lg); font-weight: 600; line-height: 1.3; }
-.apps-card .ui-tile-desc { font-size: var(--text-body); line-height: 1.5; min-height: 0; }
+.apps-card .ui-tile-desc { font-size: var(--text-body); line-height: 1.5; min-height: 0; -webkit-line-clamp: 3; line-clamp: 3; }
 .apps-card .ui-tile-facts { display: block; }
 .apps-sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-base); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .apps-sub > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .apps-sub-ok > i { background: var(--working); }
 .apps-sub-failed { color: var(--bad-text); }
 .apps-sub-failed > i { background: var(--urgent); }
+.apps-sub-busy { color: var(--text); }
+.apps-sub-busy > i { background: var(--accent); animation: ui-breathe 2.4s var(--ease) infinite; }
+.apps-sub-needs { color: var(--warn-text); }
+.apps-sub-needs > i { background: var(--warn); }
 .apps-sub.needs { color: var(--accent); font-weight: 500; }
 .apps-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; row-gap: 10px; font-size: var(--text-xs); color: var(--muted); }
 .apps-stages > i { height: 4px; border-radius: 2px; background: var(--border); }

@@ -165,9 +165,9 @@ code review's service and recipe, and the computer image.
   | Tier | `on_open` | `on_push` | `push_rounds` |
   |---|---|---|---|
   | `skip` | none | none | 0 |
-  | `trivial` | codex, deepseek flash, medium | none | 0 |
-  | `standard` | codex, deepseek flash, medium | codex-native, Terra, low | 1 |
-  | `sensitive` | codex-native Terra medium | codex-native, Terra, low | 2 |
+  | `trivial` | codex-native, Luna, medium | none | 0 |
+  | `standard` | codex-native, Terra, medium | claude-code, Haiku, low | 1 |
+  | `sensitive` | codex-native, Terra, medium | claude-code, Haiku, low | 2 |
 
 - **Classification.** The service classifies a head when any input changed since the last classification (head, base branch,
   author kind, the repo's class and rules), then triggers, so a head's first review already uses its tier. The tier is the
@@ -334,9 +334,12 @@ changed; the acknowledgement is left to the newer head), while a run whose PR mo
   GitHub write, and the secondary rate limit on those blocked the fleet; owner, 2026-11-22; nits off GitHub entirely, owner,
   2026-11-25). They stay on the board's Reviews page and in the run's record; the summary counts them in one line
   (`N smaller notes on the board`). `max_nits` is a board-only setting now: how many nits a run keeps.
-  A thread sits on its lines when they are on the reviewed diff, else on the nearest diff line of its file
-  (saying where it really is), else a file comment (a file GitHub shows no patch for). The diff is the PR's current merge base
-  to the reviewed commit, never the review's stored base (`base.sha` goes stale once Ship merges main in). The review body is
+  A thread sits on its line when the line is on the PR's diff, else it is a file comment on its changed file. The review run
+  reads that from its own diff (merge base to the reviewed commit, GitHub's three lines of context, renames followed) and stores
+  it with the finding (`run_findings.place`); the post places from it and reads no file list from GitHub. Each comment says how
+  to answer it in its thread, and an answer in any form (a reply there, a PR comment, `code_review_resolve`, the owner's
+  dismissal) resolves the finding's thread (`thread_due`, drained by the work pass: each thread settles on its own, so a failure
+  on one is retried while another's success is kept, and the entry waits for a copy a pending review may still post). The review body is
   created first, without comments, then each line comment is its own request: a path or line GitHub refuses (422) drops that
   finding from the inline set, and the body carries it instead, so one bad anchor never refuses the review. Only a finding in no
   changed file has no thread; it is a collapsed block in the summary instead. A finding an earlier review already opened a

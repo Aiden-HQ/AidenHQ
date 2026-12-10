@@ -16,16 +16,28 @@ export function shownStages(kind: "app" | "teammate", b?: BuildRow): readonly St
 /** "velocity-tracker" → "Velocity tracker", for an app whose registry names no title. */
 export const titleOf = (x: { name: string; title?: string }) => x.title || x.name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-/** The platform's state (healthy, unhealthy, failed, not deployed, pending, unknown) in the board's status words. */
-export function appStatus(a: AppRow): { tone: StatusTone; word: string } {
+/** The platform's state in the board's status words, and the one line under it a card shows. */
+export function appStatus(a: AppRow): { tone: StatusTone; word: string; line?: string } {
+  if (a.state === "deploying")
+    return a.deployed_at === undefined ? { tone: "busy", word: "Deploying its first version", line: "It opens once it answers." } : { tone: "busy", word: "Deploying a new version", line: "It opens again once the new version answers." };
+  if (a.state === "building") return { tone: "busy", word: "Building a new version", line: "The running version keeps serving while it builds." };
+  if (a.state === "update failed") return { tone: "needs", word: "Live · its update didn't go out", line: "The new version wasn't healthy, so the previous one serves again. The App builder is on it." };
   if (a.healthy) return { tone: "ok", word: "Live" };
-  if (a.state === "unhealthy") return { tone: "failed", word: "Not running" };
-  if (a.state === "failed") return { tone: "failed", word: "Its last deploy failed" };
+  if (a.state === "unhealthy") return { tone: "failed", word: "Not running", ...(a.incident ? { line: `${a.incident.detail}. The App builder is on it.` } : {}) };
+  if (a.state === "failed") return { tone: "failed", word: "Its last deploy failed", line: "Nothing is serving it. The App builder is on it." };
   // No deploy on this core yet, or its module is not loaded: waiting on the platform, never a failure.
   if (a.state === "pending") return { tone: "idle", word: "Awaiting its first deploy" };
   if (a.state === "unknown") return { tone: "idle", word: "Not ready yet" };
   if (a.state === "not deployed") return { tone: "idle", word: "Not deployed yet" };
   return { tone: "idle", word: "Checking" };
+}
+
+/** Why an app has no link yet, in a sentence; nothing once its link opens. */
+export function doorWords(a: AppRow): string | undefined {
+  if (a.url) return undefined;
+  if (a.door?.why) return `Its address didn't open from this server: ${a.door.why}. Some routers block names that point at a private address; the App builder has been told.`;
+  if (a.door?.checking) return "Its address is being checked; the link appears here once it opens (within a minute).";
+  return undefined;
 }
 
 /** The owner's next step on a build, when it has one: comments on a new plan, or the design pick. */

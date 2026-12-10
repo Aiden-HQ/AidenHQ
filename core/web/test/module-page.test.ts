@@ -123,6 +123,29 @@ describe("module page", () => {
     expect(answer("r3").structuredContent).toEqual({ content: [] });
   });
 
+  it("answers a page's model catalog request with the board's own catalog read, and an empty list when it can't be read", async () => {
+    const mute = { id: "acme/no-tools", name: "Acme: No tools", in: 1, cachedIn: 0, out: 4, output: 1000, context: null, created: null, tools: false, reasoning: false };
+    const luna = { id: "~openai/gpt-luna-latest", name: "OpenAI: GPT Luna", in: 1, cachedIn: 0, out: 4, output: 1000, context: 400000, created: null, tools: true, reasoning: true };
+    let ok = true, answerProvider = "openrouter";
+    const { fake, fromFrame, sent } = await mountView((p) => (p === "/api/models" ? (ok ? { provider: answerProvider, models: [luna, mute] } : answer({ code: "not_ready", why: "loading" }, 503)) : undefined));
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
+    await settle();
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "c1", method: "aidenhq/models", params: {} }));
+    await settle();
+    expect((fake.posts.find((m) => m.id === "c1") as { result: unknown }).result).toEqual({ models: [luna] }); // a model that cannot call tools is left out
+    expect(sent.filter((s) => s.path === "/api/models").length).toBe(1); 
+    ok = false;
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "c2", method: "aidenhq/models", params: {} }));
+    await settle();
+    expect((fake.posts.find((m) => m.id === "c2") as { result: unknown }).result).toEqual({ models: [] });
+    // Module model ids are OpenRouter's: another active provider's models are never offered.
+    ok = true;
+    answerProvider = "chatgpt";
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "c3", method: "aidenhq/models", params: {} }));
+    await settle();
+    expect((fake.posts.find((m) => m.id === "c3") as { result: unknown }).result).toEqual({ models: [] });
+  });
+
   it("Save asks the page to flush first and saves its newest proposal", async () => {
     const { el, fake, fromFrame, sent } = await mountView((p, m, b) => (p === "/api/pages/m-test/tools/maintainer_configure" ? proposed(b.arguments.value) : p === "/api/settings" && m === "POST" ? { revision: "r1", rev: {} } : undefined));
     await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { flush: true } } }));

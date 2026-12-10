@@ -12,7 +12,7 @@ const HEAD_CHANGED = "code_review.head_changed";
 const CONTEXT = "aidenhq/review";
 
 
-export type CallEffect = { position: string; kind: "call"; connection: "github"; tool: "github_commit_status" | "github_pr_review" | "github_pr_line_comment" | "github_issue_comment" | "pr_setup"; ref?: string; args: Record<string, unknown> };
+export type CallEffect = { position: string; kind: "call"; connection: "github"; tool: "github_commit_status" | "github_pr_review" | "github_pr_line_comment" | "github_issue_comment" | "pr_setup" | "github_pr_thread_resolve"; ref?: string; args: Record<string, unknown> };
 
 /** Tells the status subscriber a head's verdict may have changed; `change` names what changed so each change is one event. */
 export async function announce(ctx: HostApi, at: Ref & { head: string }, change: string): Promise<void> {
@@ -50,7 +50,7 @@ export function causeBody(c: FailureCause): string {
 /** A pending status for a head whose verdict is being read again (a retarget's new tier): an earlier success no longer stands. */
 export function pendingStatus(entry: Entry | undefined, at: Ref & { head: string }, position: string, description: string): CallEffect[] {
   if (!(entry && gatesAny(entry))) return [];
-  return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: "pending", description } }];
+  return [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${at.repo}#${at.number}`, args: { repo: at.repo, sha: at.head, context: CONTEXT, state: "pending", description } }];
 }
 
 /** The status call a head's verdict owes now: none when the repo is not gated or nothing is known. Every state change asks again, so a write GitHub refused is repaired by the next one. */
@@ -59,7 +59,7 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
   const v = verdict(await factsFor(tx, entry, at, at.head));
   const status = statusOf(v);
   if (!status) return [];
-  const out: CallEffect[] = [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
+  const out: CallEffect[] = [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${at.repo}#${at.number}`, args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
   // The status carries 140 characters, so each failed run's whole cause is posted once, whatever number of status writes follow.
   for (const cause of v.causes ?? []) {
     const claimed = (await tx.query("update runs set cause_position = $2 where id = $1 and cause_position is null returning cause_position", [cause.run, position])).rows[0]?.cause_position;
@@ -69,4 +69,4 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
   return out;
 }
 
-export const isCall = (x: unknown): x is CallEffect => isMap(x) && x.kind === "call" && (x.tool === "github_commit_status" || x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "github_issue_comment" || x.tool === "pr_setup");
+export const isCall = (x: unknown): x is CallEffect => isMap(x) && x.kind === "call" && (x.tool === "github_commit_status" || x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "github_issue_comment" || x.tool === "pr_setup" || x.tool === "github_pr_thread_resolve");

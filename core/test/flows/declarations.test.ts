@@ -60,6 +60,44 @@ async function ownerSave(x: HostWorld, subject: Subject, value: unknown) {
   if ("kind" in r) throw new Error(r.why);
 }
 
+// The peer contributes to the kit's point only while the kit is on (`kit.notes?`).
+function optionalPeer(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-peer-"));
+  cpSync(join(decl, "peer"), dir, { recursive: true });
+  const f = join(dir, "manifest.yaml");
+  writeFileSync(f, readFileSync(f, "utf8").replace("  kit.notes:", "  kit.notes?:"));
+  return dir;
+}
+
+describe("an optional contribution follows its point owner's admission", () => {
+  test("it is adopted when the owner publishes after the contributor, and the owner's schema still decides", async () => {
+    const x = await world({ local: root({ kit, peer: optionalPeer() }) });
+    h = x;
+    const bound = { bound: { connection: "kit", account: "default" } };
+    const read = async () => ((await x.host.workers.invoke("kit", "tool:kit.kit_points", {}, 10_000, bound)) as { value: { contributor: string; id: string }[] }).value.map((r) => `${r.contributor}/${r.id}`);
+    // Owner first (the loader prefers it): present.
+    expect(await read()).toEqual(["kit/hello", "peer/world"]);
+    // The contributor published while the owner was absent: its row is missing, until the owner publishes.
+    await x.q("delete from core.module_contributions where contributor = 'peer'");
+    expect(await read()).toEqual(["kit/hello"]);
+    const m = mod(x, "kit");
+    expect(await x.host.publish({ ...m })).toEqual({ ok: true });
+    expect(await read()).toEqual(["kit/hello", "peer/world"]);
+    // A schema that refuses the adopted entry refuses the owner's revision, naming both modules.
+    await x.q("delete from core.module_contributions where contributor = 'peer'");
+    const schemaDir = mkdtempSync(join(tmpdir(), "ahq-kit-"));
+    cpSync(kit, schemaDir, { recursive: true });
+    writeFileSync(join(schemaDir, "points/notes.json"), JSON.stringify({ type: "object", properties: { text: { type: "string", maxLength: 18 } } }));
+    expect(await x.host.publish({ ...m, dir: schemaDir })).toEqual({ refused: expect.stringMatching(/kit\.notes.*schema refuses module peer's contribution world/) });
+    expect(await x.q("select 1 from core.module_contributions where contributor = 'peer'")).toEqual([]);
+    // An owner that ends unadmitted leaves no contribution to it.
+    await x.q("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, 'kit.notes', 'peer', 'world', '{}')", [x.ws]);
+    await ownerSave(x, { kind: "module", module: "kit" }, { on: false });
+    await x.host.converge();
+    expect(await x.q("select 1 from core.module_contributions where point like 'kit.%'")).toEqual([]);
+  }, 120_000);
+});
+
 // Tests that only add to one world share it (each says what it leaves); the rest boot their own.
 describe("on a world with the kit and its peer", () => {
   let h: HostWorld;
@@ -383,12 +421,50 @@ test.skipIf(!linux)("the untrusted ceiling holds after expansion", async () => {
   expect(await grantsOf(h, "kit-bot")).not.toContain("peer.peer_read");
 }, 60_000);
 
+// A third-party consumer publishes before its provider when the provider's agent reports to the consumer's (a cycle the
+// optional `peer?` cannot order the right way). Its `calls.as` agent still keeps the read the provider's manifest adds.
+test("a calls.as agent keeps a read from a manifest whose owner publishes later", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-later-"));
+  const write = (name: string, yaml: string, files: Record<string, string> = {}) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), yaml);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(dir, name, dirname(path)), { recursive: true });
+      writeFileSync(join(dir, name, path), text);
+    }
+  };
+  const head = (name: string) => ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ""].join("\n");
+  write("consumer", head("consumer") + [
+    "agents:",
+    "  consumer-bot:",
+    "    name: Consumer",
+    "    connections:",
+    '      "peer?": read',
+    "calls: { as: consumer-bot, peer: [peer_read] }",
+    "",
+  ].join("\n"), { "agents/consumer-bot/AGENTS.md": "# Consumer\n\nReads the peer once it loads.\n" });
+  write("provider", head("provider") + [
+    "connections:",
+    "  peer:",
+    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: none }",
+    "    tools: { read: [peer_read], write: [], destructive: [] }",
+    "agents:",
+    "  provider-bot:",
+    "    name: Provider",
+    "    reports_to: consumer-bot",
+    "",
+  ].join("\n"), { "agents/provider-bot/AGENTS.md": "# Provider\n\nProvides the peer read.\n" });
+  h = await world({ thirdParty: [join(dir, "consumer"), join(dir, "provider")] });
+  expect(Object.fromEntries(h.host.registry.refused)).toEqual({});
+  expect(await grantsOf(h, "consumer-bot")).toEqual(["peer.peer_read"]);
+}, 60_000);
+
 
 test("every agent searches and reads the web unless its declaration turns it off", async () => {
   const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
   writeFileSync(
     join(pair, "manifest.yaml"),
-    ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
+    ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
   );
   for (const a of ["open-bot", "closed-bot"]) {
     mkdirSync(join(pair, "agents", a), { recursive: true });
@@ -427,6 +503,86 @@ test("a subscribes block that stops parsing refuses its module loudly, as any ma
     await second.close();
   }
 }, 60_000);
+
+test("a label its recorded owner drops is free for the module that claims it in the same load", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-labels-"));
+  for (const name of ["aboard", "zintake"]) mkdirSync(join(dir, name), { recursive: true });
+  const manifest = (name: string, label: string | null) =>
+    [
+      "protocol: 2",
+      "version: 1.0.0",
+      "core: ^2.0.0",
+      `name: ${name}`,
+      `title: ${name}`,
+      "description: A module that declares one label.",
+      ...(label ? ["labels:", `  - { name: ${label}, color: "#${name === "aboard" ? "111111" : "222222"}" }`] : []),
+      "",
+    ].join("\n");
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  h = await world({ local: dir });
+  const x = h;
+  expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "zintake", color: "#222222" }]);
+  // The next load moves it: zintake drops the label and aboard, which publishes first, claims it.
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
+  const second = await x.restart();
+  try {
+    const host = second.modules;
+    if (!host) throw new Error("the module host did not start");
+    expect(host.registry.refused.get("aboard")).toBeUndefined();
+    expect(host.registry.modules.has("aboard")).toBe(true);
+    expect(host.registry.modules.has("zintake")).toBe(true);
+    expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+  } finally {
+    await second.close();
+  }
+  // An owner that is in this load and still declares the label keeps it: the later publisher is refused.
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  const third = await x.restart();
+  try {
+    const host = third.modules;
+    if (!host) throw new Error("the module host did not start");
+    expect(host.registry.modules.has("aboard")).toBe(true);
+    expect(host.registry.refused.get("zintake")).toBe("label shared belongs to module aboard");
+    expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+  } finally {
+    await third.close();
+  }
+}, 90_000);
+
+test("a live update retries a module whose label its owner drops later in the same pass", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-labels-live-"));
+  for (const name of ["aboard", "zintake"]) mkdirSync(join(dir, name), { recursive: true });
+  const manifest = (name: string, label: string | null) =>
+    [
+      "protocol: 2",
+      "version: 1.0.0",
+      "core: ^2.0.0",
+      `name: ${name}`,
+      `title: ${name}`,
+      "description: A module that declares one label.",
+      ...(label ? ["labels:", `  - { name: ${label}, color: "#${name === "aboard" ? "111111" : "222222"}" }`] : []),
+      "",
+    ].join("\n");
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  h = await world({ local: dir });
+  const x = h;
+  expect(await x.host.converge()).toEqual({ changed: [], retry: false });
+  // The owner changes both live modules: zintake drops the label and aboard, which publishes first, claims it.
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
+  const changed = (module: string) => x.tx((w) => append(w.tx, w.ws, { source: "settings", sourceId: `test:live:${module}`, kind: "module.changed", actor: { kind: "system" }, body: { module } }));
+  await changed("aboard");
+  await changed("zintake");
+  const r = await x.host.converge();
+  expect([...r.changed].sort()).toEqual(["aboard", "zintake"]);
+  expect(r.retry).toBe(false);
+  expect(x.host.registry.refused.get("aboard")).toBeUndefined();
+  expect(x.host.registry.modules.get("aboard")?.manifest.labels).toEqual([{ name: "shared", color: "#111111" }]);
+  expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+}, 90_000);
 
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
@@ -482,7 +638,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
   const commit = (listed: boolean, note = "") => {
     const base = "modules/library";
     mkdirSync(join(repoDir, base, "skills/owner-taste"), { recursive: true });
-    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
+    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
     writeFileSync(join(repoDir, base, "skills/owner-taste/SKILL.md"), `---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.${note}\n`);
     git("add", "-A");
     git("commit", "-q", "--allow-empty", "-m", "library");
@@ -507,7 +663,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
     mkdirSync(dirname(join(folder, "library", rel)), { recursive: true });
     writeFileSync(join(folder, "library", rel), text);
   };
-  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
   write("manifest.yaml", manifest(true));
   write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
   h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: (repo) => (known && repo === "acme/instance" ? { url: repoDir } : undefined) } });
@@ -552,22 +708,24 @@ test("a module agent's internal flag is written from its declaration and cleared
   }
 }, 60_000);
 
-test("a provider turned on while the host runs resolves a declared routine's optional need", async () => {
-  const x = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+test("only a required need holds a routine or a recipe: an optional one is never waited on, its provider on or off", async () => {
+  const x = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
   try {
     const peerModule = mod(x, "peer");
     const kitModule = mod(x, "kit");
+    const recipe = mod(x, "kit-recipe");
     const routine = kitModule.manifest.routines?.["kit-daily"] ?? fail("no routine");
-    // Peer is running without its connection, so the kit's optional need resolves to nothing.
+    const needs = async (key: string) => (await x.q("select needs from core.schedules where key = $1", [key]))[0]?.needs;
+    expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["kit", "peer?"] } } } })).toEqual({ ok: true });
+    expect(await x.host.publish({ ...recipe, manifest: { ...recipe.manifest, needs: ["kit", "peer?"] } })).toEqual({ ok: true });
+    expect(await needs("kit.kit-daily")).toEqual(["kit"]);
+    expect(await needs("kit-recipe.kit-digest")).toEqual(["kit"]);
+    // Peer drops its connection and publishes it again while the host runs: neither waits on it.
     expect(await x.host.publish({ ...peerModule, manifest: { ...peerModule.manifest, connections: {} } })).toEqual({ ok: true });
-    expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["peer?"] } } } })).toEqual({ ok: true });
-    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual([]);
-    // Peer publishes its connection while the host runs: the kit's routine now waits on it.
+    expect(await needs("kit.kit-daily")).toEqual(["kit"]);
     expect(await x.host.publish(peerModule)).toEqual({ ok: true });
-    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual(["peer"]);
-    // Peer drops it again: the need goes with it.
-    expect(await x.host.publish({ ...peerModule, manifest: { ...peerModule.manifest, connections: {} } })).toEqual({ ok: true });
-    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual([]);
+    expect(await needs("kit.kit-daily")).toEqual(["kit"]);
+    expect(await needs("kit-recipe.kit-digest")).toEqual(["kit"]);
   } finally {
     await x.close();
   }

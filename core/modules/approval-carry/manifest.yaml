@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: approval-carry
 title: Approval carry-forward
 description: "Keeps a person's approval in force across the pushes that follow it (conflicts, renumbers, CI fixes, required threads) when an independent checker rates them as the same intent. Off until you enable a repository."
@@ -49,6 +49,7 @@ pages:
     icon: reviews
     order: 6
     connection: approval_carry
+    static: true
     view: ui://approval-carry/page
     tools: [approval_carry_overview, approval_carry_dismiss, approval_carry_configure]
     settings: [approval_carry]
@@ -75,6 +76,7 @@ events:
   kinds:
     - approval_carry.dismiss_requested
     - approval_carry.reevaluate_requested
+    - approval_carry.due
 subscribes:
   github:
     handler: on_github
@@ -89,7 +91,8 @@ subscribes:
         - pull_request_review.dismissed
         - merge_group.checks_requested
         - merge_group.closed
-        - github.resync
+        # The feed's snapshot of a repo's open PRs (at least every 15 minutes): what drifted or still waits is marked due.
+        - github.pr_state
       resource: "*"
   # A judge check ended (its result is read from the kernel, verified and recorded), and this module's setting changed.
   core:
@@ -105,6 +108,14 @@ subscribes:
       kind:
         - approval_carry.dismiss_requested
         - approval_carry.reevaluate_requested
+  # The retry clock: due PRs judged by their full binding, owed by a snapshot (or the pass before, while more are due).
+  # Its work lives in the `due` table, so a retention gap loses nothing: it moves past one itself, and the next snapshot asks again.
+  approval-carry:
+    handler: on_due
+    on_behind: resync
+    filter:
+      kind:
+        - approval_carry.due
 # The judge: a credential-free box with a model token. It reads the PR's words (one uploaded file) and the two versions through
 # read-only tools and has no write tool. The trees are the approved commit (approved), the base commit the head contains
 # (base_merged) and the base commit the person reviewed against (approved_base); the head is the workspace.

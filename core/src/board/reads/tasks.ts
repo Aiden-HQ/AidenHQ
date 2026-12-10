@@ -28,7 +28,7 @@ export const Row = z.object({
   id: z.string(),
   number: Num,
   title: z.string(),
-  body: z.string(),
+  body: z.string().optional(),
   status: z.enum(["open", "waiting_owner", "done", "cancelled"]),
   priority: z.enum(["none", "low", "medium", "high", "urgent"]),
   labels: z.array(z.string()),
@@ -63,9 +63,9 @@ export const Row = z.object({
 });
 export type Row = z.infer<typeof Row>;
 
-// $1 workspace, $2 the viewing user; callers append their own `where`.
-export const CARD = `select t.id, t.number, t.title, t.body, t.status, t.priority, t.labels, t.assignee_agent_id, t.assignee_user_id, g.name as agent_name,
-    (select f.name from core.agents f where f.workspace_id = t.workspace_id and f.id::text = t.created_by->>'agent') as filed_by,
+// $1 workspace, $2 the viewing user; callers append their own `where`. A card list leaves the description out.
+const cardSql = (body: boolean) => `select t.id, t.number, t.title, ${body ? "t.body, " : ""}t.status, t.priority, t.labels, t.assignee_agent_id, t.assignee_user_id, g.name as agent_name,
+    (select f.name from core.agents f where f.workspace_id = t.workspace_id and f.id = case when t.created_by->>'agent' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.created_by->>'agent')::uuid end) as filed_by,
     t.created_at, t.updated_at, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, t.executor, t.project_id, t.parent_id, t.schedule_id, t.merged_into,
     p.live_run, coalesce(p.revision > p.acked, false) as owed, coalesce(p.failed_rev is not null and p.live_run is null, false) as failed,
     r.state as run_state, r.started_at as run_started,
@@ -80,6 +80,8 @@ export const CARD = `select t.id, t.number, t.title, t.body, t.status, t.priorit
   left join core.attempts r on r.workspace_id = t.workspace_id and r.id = p.live_run and r.state = 'running'
   left join core.task_reads tr on tr.workspace_id = t.workspace_id and tr.task_id = t.id and tr.user_id = $2
   left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id`;
+// The lists carry no description: only a task's own page reads it.
+export const CARD = cardSql(false);
 
 type Ctx = { today: string; labels: Map<string, string> };
 
@@ -194,7 +196,9 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const done = await rows("t.assignee_user_id = $2 and t.status in ('done', 'cancelled') and t.updated_at > $3", [new Date(i.now.getTime() - 2 * 86_400_000)], "order by t.updated_at desc limit 100");
   // A closed agent task stays on the Delegated board for the rest of the owner's day.
   const work = await rows(
-    "t.assignee_agent_id is not null and (t.status in ('open', 'waiting_owner') or (t.updated_at at time zone $3)::date = ($4::timestamptz at time zone $3)::date)",
+    // An internal identity's work (the kernel's release proofs) is nobody's delegated work.
+    `t.assignee_agent_id is not null and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
+     and (t.status in ('open', 'waiting_owner') or (t.updated_at at time zone $3)::date = ($4::timestamptz at time zone $3)::date)`,
     [tz, i.now],
     `order by t.updated_at desc limit ${WORK_MAX}`,
   );
@@ -346,7 +350,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const tz = validZone(i.tz) ? i.tz : "UTC";
   const labels = await labelColors(tx, i.ws);
   const c: Ctx = { today: dayIn(tz, i.now), labels: new Map(labels.map((l) => [l.name, l.color])) };
-  const got = await tx.query(`${CARD} where t.workspace_id = $1 and t.id = $3`, [i.ws, i.user, id]);
+  const got = await tx.query(`${cardSql(true)} where t.workspace_id = $1 and t.id = $3`, [i.ws, i.user, id]);
   if (!got.rows[0]) return undefined;
   const r = Row.parse(got.rows[0]);
   const waiting = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [i.ws, id]);
@@ -389,7 +393,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const lineage = await lineageOf(tx, i, id, c);
   return {
     ...cardOf(r, c),
-    description: r.body,
+    description: r.body ?? "",
     bucket: bucketOf(r, c.today),
     lane,
     comments: comments.rows.map((x) => {

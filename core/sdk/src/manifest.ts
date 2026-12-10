@@ -17,9 +17,9 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
-export const MODULE_API = "1.2.0";
+export const MODULE_API = "2.0.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any 1.x kernel can load it. */
-export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^1.0.0" } as const;
+export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 // One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
@@ -28,6 +28,17 @@ const triple = (v: string) => {
   const [major = 0, minor = 0, patch = 0] = v.split(/[.-]/).map(Number);
   return { major, minor, patch };
 };
+/** What each major changed, named in the refusal of a module declaring an older major: there is no shim, so the module must be updated. */
+const API_BREAKS: Record<number, string> = {
+  2: "parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid",
+};
+/** Why a `core:` range that misses `api` is refused: the module is told what the major changed, when it is an older one. */
+export function coreMiss(range: string, api: string = MODULE_API): string {
+  const major = triple(api).major;
+  const older = range.split(" || ").every((term) => triple(term.slice(1)).major < major);
+  const change = older ? API_BREAKS[major] : undefined;
+  return `core: this module works with module API ${range}, and this AidenHQ provides ${api}${change ? ` (module API ${major} changed: ${change})` : ""}: use a version of the module made for it, or update AidenHQ`;
+}
 /** Whether a `core:` range covers a module API version: some caret term has its major and is at or below it. */
 export function coreCovers(range: string, api: string = MODULE_API): boolean {
   const a = triple(api);
@@ -208,8 +219,8 @@ const Send = z
     // Fields of the answer saved as the module's secrets, never recorded (Slack's new app's client id and signing secret).
     save: Saves.optional(),
     recheck: z.literal(true).optional(),
-    // The agent that made the write can read its effect back from the target (an app's own API), so a write whose delivery is
-    // unknown returns to that agent to reconcile, and is never held for the owner.
+    // Deprecated, no effect: a module that can prove a lost write answers `hook:status` for it (core asks every connection's module).
+    // Removed in module API 2.0.0 (the deprecation window ends with the 1.x major); core/sdk/test/manifest.test.ts fails once MODULE_API reaches it.
     readback: z.literal(true).optional(),
   })
   .superRefine((s, ctx) => {
@@ -592,7 +603,7 @@ const Routine = z.strictObject({
   // Phase 4's event routines.
   event: z.record(z.string(), z.unknown()).optional(),
   status: z.enum(["active", "paused"]).optional(),
-  // Connections its slots wait on: a slot passes unrun, with its reason, while one is not connected; `name?` waits only while a loaded module declares it.
+  // Connections its slots wait on: a slot passes unrun, with its reason, while one is not connected; a `name?` one is never waited on.
   needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection name, with ? when optional")).optional(),
   after_connect: name.optional(),
   after_setup: z.boolean().optional(),
@@ -613,6 +624,11 @@ export type RoutineDecl = z.infer<typeof Routine>;
 // A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the
 // module's own subscriber (`subscribes: { <module>: { handler, filter: { kind: [<module>.tick] } } }`). One schedule line.
 const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional() });
+
+// A worklist: rows a module's own dispatcher owes work on, `due` (a timestamptz column of `table` in the module's own schema)
+// null when nothing is owed. Fleet status lists the module when a row has been due past `grace_min` (default 10) minutes.
+const SqlIdent = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a plain lowercase SQL identifier");
+const Worklist = z.strictObject({ table: SqlIdent, due: SqlIdent, grace_min: z.number().int().min(1).max(1440).default(10) });
 
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
@@ -766,6 +782,9 @@ export const PageEntry = z.strictObject({
   order: z.number(),
   connection: name,
   view: z.string().startsWith("ui://").optional(),
+  // The view's HTML is the same for every open of one build of the module (its data comes through `tools`): the Board keeps the first
+  // answer until the module's code changes, instead of asking the worker each time.
+  static: z.boolean().optional(),
   tools: z.array(text).default([]),
   settings: z.array(text).optional(),
   secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
@@ -793,8 +812,10 @@ export const Selector = z.strictObject({
 export type Selector = z.infer<typeof Selector>;
 // `subscribes: { <connection>: { handler, filter } }`: the worker handler the connection's events matching `filter` are
 // handed to (the connection is the key; `name?` is optional), `history` to start from the log's start rather than its head.
+// `on_behind: resync`: when retention overtakes it, the subscription moves past the gap itself instead of stopping until the
+// owner resyncs it. Only for a handler that converges from level events (`github.pr_state`); one that needs every event never.
 const Subscribes = z
-  .record(z.string().regex(/^([a-z0-9][a-z0-9_-]*\??|\*)$/, "a connection name, with ? when optional"), z.strictObject({ handler: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a handler name: lowercase letters, digits and _"), filter: Selector.omit({ connection: true }), history: z.boolean().optional() }))
+  .record(z.string().regex(/^([a-z0-9][a-z0-9_-]*\??|\*)$/, "a connection name, with ? when optional"), z.strictObject({ handler: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a handler name: lowercase letters, digits and _"), filter: Selector.omit({ connection: true }), history: z.boolean().optional(), on_behind: z.literal("resync").optional() }))
   .refine((s) => new Set(Object.values(s).map((e) => e.handler)).size === Object.keys(s).length, "one handler per connection: two connections naming one handler would overwrite each other's selector");
 /**
  * `journeys:` (the Board's Flow): per journey, the event kind that starts it and the one that ends it, among the events the
@@ -897,6 +918,11 @@ export const Manifest = z.strictObject({
   agents: z.record(name, Agent).optional(),
   routines: z.record(name, Routine).optional(),
   ticks: z.record(name, Tick).optional(),
+  worklist: z.array(Worklist).max(10).optional(),
+  // Task labels whose open tasks this module may end by a filing key it did not file (`close_keyed`), and attach an owner
+  // filing to (an adoption): the module that owns those tasks' lifecycle (Open Loops: `waiting-on`). Honoured for official
+  // and local modules only.
+  closes_labelled: z.array(z.string().trim().min(1).max(60)).max(10).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
   // Skills this module adds to other agents' lists, by agent key: how a local `library` module's skills reach the agents that use them.
@@ -906,7 +932,7 @@ export const Manifest = z.strictObject({
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
   // A recipe: one routine on an existing agent, held to the tools in `uses` (plus the web search when `web_search`).
   kind: z.literal("recipe").optional(),
-  // Connections, or connection modules, a recipe's slots wait on; `name?` drops while absent.
+  // Connections, or connection modules, a recipe's slots wait on; a `name?` one is never waited on.
   needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection or module name, with ? when optional")).optional(),
   uses: Grants.optional(),
   web_search: z.literal(true).optional(),
@@ -933,6 +959,7 @@ export const Manifest = z.strictObject({
   journeys: Journeys.optional(),
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
   if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   if (m.kind === "recipe") {
@@ -1116,8 +1143,8 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 
 /**
  * A local module's manifest written before manifests named their version (module API 1.0.0): version 1.0.0 working with
- * ^1.0.0, so an install's pinned modules keep loading across that upgrade; until their manifests name the keys. The window
- * ends with module API 2.0.0 ([R:design.module-api]). A manifest that names either key keeps it.
+ * the current major's base range (MANIFEST_HEADER), until their manifests name the keys; the `^1` default ended with module
+ * API 2.0.0 ([R:design.module-api]). A manifest that names either key keeps it.
  */
 export function withLegacyLocalHeader(raw: unknown): unknown {
   return isMap(raw) && raw.protocol === 2 ? { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw } : raw;
@@ -1182,7 +1209,7 @@ export const KEY_HOMES: Record<string, Home> = {
   connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
   license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
+  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, worklist: { to: "worklist" }, closes_labelled: { to: "closes_labelled" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
   group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "sources.<name>.summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },
@@ -1256,7 +1283,7 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   if (todo.length) return { ok: false, errors: todo };
   // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
   const core = isMap(raw) ? raw.core : undefined;
-  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [`core: this module works with module API ${core}, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`] };
+  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [coreMiss(core)] };
   const parsed = Manifest.safeParse(raw);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
   const manifest = parsed.data;

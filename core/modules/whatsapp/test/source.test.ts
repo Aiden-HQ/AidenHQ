@@ -62,3 +62,25 @@ test("a revoke after a message under a LID in the same page blanks that address 
   const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
   expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([lid.key]);
 });
+
+test("a history walk reports its whole range as lost and ends, without reading the queue", async () => {
+  const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
+  const ctx = { tools: { call: async () => { throw new Error("the queue is not read"); } }, host: async () => ({}) } as unknown as HostApi;
+  expect(await whatsapp().fetch({ account: "a", scope: "chats" }, from, "history", {}, ctx)).toEqual({ items: [], done: true, lost: [{ from: from.since, to: from.until }] });
+});
+
+// A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
+test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>
+  withWorld(suite, async (w, v) => {
+    v.db.exec(`insert into updates (body) values ('{"kind":"message","secret":"SECRET-PAYLOAD"}')`);
+    v.db.exec(`insert into updates (body) values ('{corrupt SECRET-BODY')`);
+    await suite.play(w, v);
+    const bad = (await w.dispositions()).filter((d) => d.outcome === "invalid_item");
+    expect(bad).toHaveLength(2);
+    expect(bad.map((d) => Object.keys(d.detail as object))).toEqual([["ref"], ["ref"]]);
+    expect(JSON.stringify(bad)).not.toContain("SECRET");
+    expect((await w.rows("message")).map((r) => r.message_id)).toContain("D0");
+    // Read past, not re-read: another pass adds no disposition.
+    await w.advance(MIN);
+    expect((await w.dispositions()).filter((d) => d.outcome === "invalid_item")).toHaveLength(2);
+  }), 120_000);

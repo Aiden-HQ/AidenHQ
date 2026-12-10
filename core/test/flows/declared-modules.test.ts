@@ -14,7 +14,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
 const RECIPES = [
-  "calendar-guard", "end-of-day-wrap", "follow-up-chaser", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
+  "calendar-guard", "end-of-day-wrap", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
   "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];
@@ -64,14 +64,14 @@ function standIns(): Map<string, { manifest: Obj; skills: string[] }> {
     const prior = out.get(name)?.manifest.connections;
     out.set(name, {
       manifest: {
-        protocol: 2, version: "1.0.0", core: "^1.0.0", name, title: `${name} stand-in`, description: `Stands in for the ${name} module until it is ported.`,
+        protocol: 2, version: "1.0.0", core: "^2.0.0", name, title: `${name} stand-in`, description: `Stands in for the ${name} module until it is ported.`,
         connections: { ...(isObj(prior) ? prior : {}), [c]: { transport: { kind: "mcp", url: `https://${c}.${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
       },
       skills: [],
     });
   }
   for (const [owner, names] of skills) {
-    const e = out.get(owner) ?? { manifest: { protocol: 2, version: "1.0.0", core: "^1.0.0", name: owner, title: `${owner} stand-in`, description: `Stands in for the ${owner} module's skills until it is ported.` }, skills: [] };
+    const e = out.get(owner) ?? { manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: owner, title: `${owner} stand-in`, description: `Stands in for the ${owner} module's skills until it is ported.` }, skills: [] };
     e.skills.push(...names);
     out.set(owner, e);
   }
@@ -239,8 +239,8 @@ test("board points accept their contributors", async () => {
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");
   const dir = mkdtempSync(join(tmpdir(), "ahq-contrib-"));
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: contrib\ntitle: Contributor\ndescription: Every board contribution the legacy modules make.\n");
-  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^1.0.0", name: "contrib", title: "Contributor", description: "Every board contribution the legacy modules make.", contributes } });
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: contrib\ntitle: Contributor\ndescription: Every board contribution the legacy modules make.\n");
+  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "contrib", title: "Contributor", description: "Every board contribution the legacy modules make.", contributes } });
   expect(result).toEqual({ ok: true });
   const rows = await h.q("select point, count(*)::int as n from core.module_contributions where contributor = 'contrib' group by point order by point");
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));

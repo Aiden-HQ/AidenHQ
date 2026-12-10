@@ -4,13 +4,13 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, StopRun, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
+  BoxProofAsk, BoxProofQuery, BoxProofs, AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
 } from "./contract.ts";
-import type { BoardDeps } from "./ports.ts";
+import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
@@ -25,6 +25,7 @@ import { NoInput, route, type AnyRoute, type Ctx } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
 const noOwner = refuse("not_owner", "sign in as the owner");
+const proofRow = (r: BoxProofRow) => ({ cause: r.cause, task: r.task, number: r.number, verdict: r.verdict ?? null, detail: r.detail ?? null });
 const notFound = (what: string) => refuse("not_found", `no such ${what}`);
 
 /** A Costs read's window: the last `days` (30 by default), or a custom `from` to `to` (at most now). Never wider than spend is kept; the series is hourly up to a week. */
@@ -357,13 +358,13 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "POST",
       path: "/api/tasks/:id/stop",
       auth: "session",
-      input: NoInput,
+      input: StopRun,
       output: Stopped,
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          const stopped = await stop(w(tx, ctx.ws), t.id, o.by);
+          const stopped = await stop(w(tx, ctx.ws), t.id, o.by, "stopped by the owner", ctx.input.run ? [ctx.input.run] : undefined);
           return typeof stopped === "boolean" ? { stopped } : stopped;
         }),
     }),
@@ -676,11 +677,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!id) return notFound("agent");
         const saved = await settings.ownerSave(ctx.ws, ctx.user, [{ subject: { kind: "agent", agent: id, field: "enabled" }, value: false, base: ctx.input.base }], ctx.via);
         if ("kind" in saved) return saved;
-        const { rows } = await store.pool.query("select id from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'running' order by started_at", [ctx.ws, id]);
         let stopped = 0;
         // One transaction per attempt, so a stop never holds two tasks' locks.
+        // The one Stop, naming each run: an agent turned off keeps the input those runs were handling owed for when it is back.
+        const { rows } = await store.pool.query("select id, task_id from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'running' order by started_at", [ctx.ws, id]);
         for (const r of rows) {
-          const done = await asOwner(ctx, (tx, o) => stopRun(w(tx, ctx.ws), z.string().parse(r.id), o.by));
+          const done = await asOwner(ctx, (tx, o) => stop(w(tx, ctx.ws), TaskId.parse(r.task_id), o.by, "stopped by the owner", [z.string().parse(r.id)]));
           if (typeof done !== "boolean") return done;
           if (done) stopped++;
         }
@@ -792,10 +794,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const i = await readIn(ctx);
         if ("kind" in i) return i;
         const status = await ports?.status?.facts(ctx.ws).catch(() => undefined);
-        const today = await ports?.today?.today(ctx.ws, i.user).catch(() => undefined);
+        const today = await ports?.today?.today(ctx.ws, i.user);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
-          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today: today?.today, todayRead: today?.read, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
         });
       },
     }),
@@ -889,6 +891,36 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const p = ports?.search;
         const { q, limit, offset } = ctx.input;
         return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, vector: null, model: "" }));
+      },
+    }),
+    // Graduation's release proof: the owner's session only, for the release that runs (a candidate is proved where it runs).
+    route({
+      method: "POST",
+      path: "/api/box-proof",
+      auth: "session",
+      input: BoxProofAsk,
+      output: BoxProofs,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        const p = ports?.boxProof;
+        if (!p) return refuse("not_wired", "the release proof is not available in this build");
+        if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
+        const r = await p.ask();
+        return { release: p.release, notConfigured: r.notConfigured, routes: r.proofs.map(proofRow) };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/box-proof",
+      auth: "session",
+      input: BoxProofQuery,
+      output: BoxProofs,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        const p = ports?.boxProof;
+        if (!p) return refuse("not_wired", "the release proof is not available in this build");
+        if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
+        return { release: p.release, notConfigured: false, routes: (await p.results()).map(proofRow) };
       },
     }),
     route({

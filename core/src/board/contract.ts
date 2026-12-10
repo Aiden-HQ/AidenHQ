@@ -300,6 +300,8 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
+/** `run`: the run the page showed working; a Stop never ends another (one that started since stops nothing). */
+export const StopRun = z.object({ run: Id.optional() });
 // `request`: made once per send and resent on a retry, so a chat is started once.
 export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
 export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
@@ -338,6 +340,9 @@ export const AgentState = z.enum(["working", "queued", "waiting", "idle", "faili
 export type AgentState = z.infer<typeof AgentState>;
 export const Today = z.object({ timezone: z.string(), events: z.array(z.object({ id: Id, start: At, title: z.string(), all_day: z.boolean(), url: z.string().optional(), prep: z.string().optional() })) });
 export type Today = z.infer<typeof Today>;
+/** When the calendar was last read (null before the first read) and why the newest attempt failed (null when it did not). */
+export const TodayRead = z.object({ at: At.nullable(), error: z.string().nullable() });
+export type TodayRead = z.infer<typeof TodayRead>;
 export const GetStarted = z.object({
   phase: z.enum(["open", "done"]),
   steps: z.array(z.object({ id: z.enum(["model", "teammate", "reach"]), state: z.enum(["todo", "done", "skipped"]) })),
@@ -359,6 +364,8 @@ export const Home = z.object({
   /** Past the retention watermark `clamped` is true and `from` is that watermark: the window began earlier than the log reaches, and `total` is null. */
   since: z.object({ position: z.string(), from: z.string(), clamped: z.boolean(), total: z.number().nullable(), items: z.array(SinceItem) }),
   today: Today.optional(),
+  /** The calendar's read: left out when no module declares one. */
+  todayRead: TodayRead.optional(),
   /** Left out when no connection-status port is wired. */
   getStarted: GetStarted.optional(),
   team: z.array(z.object({ agent: FaceRef, state: AgentState })),
@@ -829,6 +836,15 @@ export const SecretMapInput = z.object({
 });
 // --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
 // `name` is what the provider calls it (the id when it gives none); `created` is when the provider released it (null when unknown), the order the list comes in.
+// The release proof graduation runs (runtime/box-proof.ts): one proof per route this release's agents take, and each one's verdict.
+export const BoxProofAsk = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofs = z.object({
+  release: z.string(),
+  notConfigured: z.boolean(),
+  routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable() })),
+});
+
 export const ModelCatalog = z.object({
   provider: z.string(),
   models: z.array(
@@ -975,7 +991,7 @@ export const ConnectionTile = z.object({
 });
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
 /**
- * One warehouse source's scope as the owner reads it: what it last brought in (`polledAt`) and how it stands. `behind`: a live scope that
+ * One warehouse source's scope as the owner reads it: how far its reading is proven (`coveredTo`) and how it stands. `behind`: a live scope that
  * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `empty`: the source's tables
  * hold no rows while a recent pass reported rows; `why`: why a retired scope was left out (`retired` only); `resync`: the owner may press
  * Resync (it restarts a scope behind its cursor, walks a gap, clears a refused authorisation, or re-baselines a retired one or an empty
@@ -986,8 +1002,8 @@ export const SourceRow = z.object({
   source: z.string(),
   account: z.string(),
   scope: z.string(),
-  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization", "retired"]),
-  polledAt: At.nullable(),
+  state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
+  coveredTo: At.nullable(),
   fails: z.number(),
   error: Fenced.nullable(),
   auth: z.object({ cause: z.string(), message: Fenced, url: z.string().optional() }).nullable(),

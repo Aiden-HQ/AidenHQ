@@ -3,13 +3,18 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
 
-// Two lookups a module that wakes an agent for its own source's news needs (Primer's comment on a document an agent published):
-// which task made the thing the news is about, and the open task a marker names. Each reads only the module's own writes and
-// markers, and tells only the task, the agent's key and whether it is still open: never an argument or a vendor's answer.
+// Lookups a module needs: which task made the thing its source's news is about (Primer's comment on a document an agent
+// published), and the tasks a marker or filing names. Never an argument or a vendor's answer.
 
 const Found = z.strictObject({ tools: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,79}$/)).min(1).max(10), contains: z.string().regex(/^[\w:.-]{1,200}$/) });
-const Marker = z.strictObject({ marker: z.string().min(1).max(500) });
 type Hit = { task: string; agent: string; open: boolean } | null;
+const PAGE = 100;
+const Strs = z.array(z.string().min(1).max(500)).min(1).max(100);
+const Find = z
+  .strictObject({ keys: Strs.optional(), markers: Strs.optional(), task: z.uuid().optional(), label: z.string().min(1).max(60).optional(), counterparty: z.string().min(1).max(500).optional(), after: z.string().regex(/^\d+$/).optional() })
+  .refine((a) => [a.keys, a.markers, a.task, a.label, a.counterparty].filter((x) => x !== undefined).length === 1, "name one of keys, markers, task, label or counterparty");
+const FilingsOut = z.array(z.object({ key: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]), evidence: z.record(z.string(), z.unknown()).nullable().optional() }));
+type FoundTask = { task: string; number: number; status: string; assignee: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
 
 export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, HostFn> {
   const declared = (m: { manifest: { connections?: Record<string, unknown> | undefined } }) => Object.keys(m.manifest.connections ?? {}).length > 0;
@@ -49,21 +54,49 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
         return rows.length > 0;
       },
     },
-    // The newest task carrying a marker the module itself set (`<module>:…`), with its agent and whether it is still open.
-    "tasks.by_marker": {
-      args: Marker,
-      declared,
-      async run(call, args): Promise<Hit> {
-        const a = Marker.parse(args);
-        if (!a.marker.startsWith(`${call.module.name}:`)) throw new HostRefused(`a marker looked up by module ${call.module.name} starts with ${call.module.name}:`);
+    // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a
+    // conversation), by `task` id, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with
+    // its status, assignee (an agent's key, or "owner"), labels and filings; a filing's evidence (origin, counterparty, due) is
+    // told only to an official or local module, and a third-party module finds only tasks it filed.
+    "tasks.find": {
+      args: Find,
+      declared: () => true,
+      async run(call, args): Promise<{ tasks: FoundTask[]; next?: string }> {
+        const a = Find.parse(args);
+        const evidence = call.module.tier !== "third-party";
+        // A counterparty search matches on evidence, so it is evidence too.
+        if (a.counterparty !== undefined && !evidence) throw new Error("tasks.find: a counterparty search is for official and local modules");
+        // A third-party module sees only the tasks it filed, and only its own filings on them.
+        const only = evidence ? null : call.module.name;
+        const after = a.after === undefined ? null : a.after;
         const { rows } = await d.store.pool.query(
-          `select t.id, g.key, t.status in ('open', 'waiting_owner') as open from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-             join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-            where m.workspace_id = $1 and m.marker = $2 order by t.created_at desc limit 1`,
-          [d.ws, a.marker],
+          `select t.id, t.number, t.status, t.labels, t.created_at, g.key as agent, t.assignee_user_id is not null as owner,
+             coalesce((select jsonb_agg(jsonb_build_object('key', m.marker, 'filer', m.filer, 'role', m.role, 'evidence', case when $8 then m.evidence end) order by m.marker)
+               from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and ($9::text is null or m.filer = $9)), '[]'::jsonb) as filings
+           from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+           where t.workspace_id = $1 and ($7::bigint is null or t.number < $7)
+             and ($9::text is null or exists (select 1 from core.task_markers o where o.workspace_id = t.workspace_id and o.task_id = t.id and o.filer = $9))
+             and case
+               when $2::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2) and m.filer is not null)
+               when $3::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($3))
+               when $4::uuid is not null then t.id = $4
+               when $5::text is not null then $5 = any(t.labels) and t.status in ('open', 'waiting_owner')
+               else t.status in ('open', 'waiting_owner') and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and m.evidence->'counterparty'->>'address' = $6)
+             end
+           order by t.number desc limit ${PAGE + 1}`,
+          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, evidence, only],
         );
-        const r = rows[0];
-        return r ? { task: String(r.id), agent: String(r.key), open: r.open === true } : null;
+        const page = rows.slice(0, PAGE).map((r): FoundTask => ({
+          task: String(r.id),
+          number: Number(r.number),
+          status: String(r.status),
+          assignee: typeof r.agent === "string" ? r.agent : r.owner === true ? "owner" : null,
+          labels: Array.isArray(r.labels) ? r.labels.map(String) : [],
+          filings: FilingsOut.parse(r.filings),
+          created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+        }));
+        const last = page.at(-1);
+        return rows.length > PAGE && last ? { tasks: page, next: String(last.number) } : { tasks: page };
       },
     },
   };

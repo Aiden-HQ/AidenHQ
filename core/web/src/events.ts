@@ -5,12 +5,12 @@
 import { useEffect, useRef } from "react";
 import { reloadMounted } from "./cache";
 
-export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings";
+export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings" | "updates" | "apps";
 /** What an event names besides its task: a `connections` event names the connection and its module. */
 type EventInfo = { connection?: string; module?: string };
 type Handler = (task?: string, info?: EventInfo) => void;
 
-const NAMES: EventName[] = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"];
+const NAMES: EventName[] = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates", "apps"];
 const LIVE_MS = 60_000;
 /** A live stream still misses what changes without an event (a chat's acknowledgement notice): a slow reconcile catches it. */
 const RECONCILE_MS = 300_000;
@@ -23,7 +23,7 @@ let heard = 0;
 let backstop: ReturnType<typeof setInterval> | undefined;
 
 /** Refetch every mounted view: its cached queries and its own loaders. */
-function refetchMounted() {
+export function refetchMounted() {
   reloadMounted();
   for (const f of mounted) f();
 }

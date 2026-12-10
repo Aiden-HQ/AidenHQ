@@ -53,9 +53,15 @@ export const Turn = z.discriminatedUnion("kind", [
 export type Turn = z.infer<typeof Turn>;
 
 export type Tokens = { input: number; cached: number; output: number };
-export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: Tokens };
+/** What one call is recorded as beside its cost (core.spend's per-call columns): its time, its time to first output, what it came to and the HTTP status. */
+export type CallRecord = { latencyMs?: number | undefined; firstTokenMs?: number | undefined; outcome?: string | undefined; httpStatus?: number | undefined };
+export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: Tokens; call?: CallRecord };
 
-export const ModelErrorKind = z.enum(["quota", "auth", "transient", "refused", "unlisted"]);
+/**
+ * What a provider call came to, by the one vocabulary every caller shares (the gateway, `billedTurn`, the Claude plan's
+ * harness result). `transient` is the only kind that is retried: it is proven to have run nothing (see `outcome.ts`).
+ */
+export const ModelErrorKind = z.enum(["quota", "auth", "request", "model_unavailable", "transient", "ambiguous"]);
 export type ModelErrorKind = z.infer<typeof ModelErrorKind>;
 
 export class ModelError extends Error {
@@ -63,22 +69,22 @@ export class ModelError extends Error {
   readonly resetAt: string | undefined;
   // Proven never to have reached the vendor (no provider, a refused connection, a refusal with no generation), so it cost nothing.
   readonly unsent: boolean;
-  // An upstream's rate limit (a passing refusal worth one more try), and how long it asked to be left alone.
-  readonly limited: boolean;
+  // How long the upstream asked to be left alone (`Retry-After`), and the HTTP status it answered, when it did.
   readonly retryAfterMs: number | undefined;
-  constructor(kind: ModelErrorKind, message: string, resetAt?: string, unsent = false, limit?: { retryAfterMs?: number | undefined }) {
+  readonly status: number | undefined;
+  constructor(kind: ModelErrorKind, message: string, o: { resetAt?: string | undefined; unsent?: boolean; retryAfterMs?: number | undefined; status?: number | undefined } = {}) {
     super(message);
     this.name = "ModelError";
     this.kind = kind;
-    this.resetAt = resetAt;
-    this.unsent = unsent;
-    this.limited = limit !== undefined;
-    this.retryAfterMs = limit?.retryAfterMs;
+    this.resetAt = o.resetAt;
+    this.unsent = o.unsent ?? false;
+    this.retryAfterMs = o.retryAfterMs;
+    this.status = o.status;
   }
 }
 
-/** A provider's reading of a refusal: its kind, for a plan limit when it resets, and whether it is an upstream's rate limit. */
-export type Classified = { kind: ModelErrorKind; message: string; resetAt?: string; limited?: true };
+/** A provider's reading of a refusal: its kind (never `ambiguous`: delivery is judged by the caller), for a plan limit when it resets. */
+export type Classified = { kind: Exclude<ModelErrorKind, "ambiguous">; message: string; resetAt?: string };
 
 export type RequestBody = Record<string, unknown>;
 

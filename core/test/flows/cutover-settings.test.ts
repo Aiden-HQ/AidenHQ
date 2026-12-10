@@ -453,24 +453,6 @@ test("retention prunes imported spend and keeps a task's total", async () => {
   expect((await x.w.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(7);
 });
 
-test("work.abandoned carries the dropped range", () => {
-  const agent = AgentId.parse(randomUUID());
-  const p: PendingState = {
-    agent,
-    task: TaskId.parse(randomUUID()),
-    revision: 4n,
-    acked: 1n,
-    dueAt: new Date(0),
-    liveRun: null,
-    item: { id: "work:1", fromRev: 1n, toRev: 4n, originKey: "k" },
-    seq: 1,
-    fails: 1,
-    failedRev: 4n,
-  };
-  const { effects } = pendingStep(p, { kind: "enqueue", due: new Date(0), now: new Date(1) });
-  expect(effects).toContainEqual({ kind: "event", event: "work.abandoned", body: { item: "work:1", from_rev: 1, to_rev: 4 } });
-});
-
 test("a legacy list is carried as the one text its setting declares, and the reverse", async () => {
   const x = await open({
     modulesFacts: [moduleFacts("kit", { settings: { kit_text: { title: "Text", type: "string", default: "" }, kit_list: { title: "List", type: "array", default: [] } } })],

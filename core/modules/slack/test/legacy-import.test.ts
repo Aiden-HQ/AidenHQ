@@ -16,7 +16,7 @@ afterEach(async () => {
   h = undefined;
 });
 
-test("the legacy slack-live store: bindings and notes carry, owed events are owed once each, the rest is listed with why", async () => {
+test("the legacy slack-live store: bindings and notes are dropped with their reason, owed events are owed once each, the rest is listed with why", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-slack-"));
   cpSync(here, join(dir, "slack"), { recursive: true, filter: (p) => !p.includes("/test") });
   h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
@@ -46,19 +46,16 @@ test("the legacy slack-live store: bindings and notes carry, owed events are owe
       { legacyRef: "1", key: "outbox:Ev1", state: "outbox", file: SLACK_DB },
       { legacyRef: "replay:Ev3", key: "outbox:Ev3", state: "kv.replay", file: SLACK_DB },
     ]);
-    expect(v.counts).toMatchObject({ bindings: { carried: 1 }, channel_memory: { carried: 1 }, owner_dm: { read: 1, carried: 1 } });
+    expect(v.counts).toMatchObject({ owner_dm: { read: 1, carried: 1 } });
     const why = v.dropped.map((d) => `${d.table}: ${d.why}`).sort();
     expect(why).toEqual([
-      "kv.bind: 1 rows: a binding to a channel or agent the new core does not have",
-      "kv.mem: 1 rows: a note on a channel no longer bound",
+      "kv.bind: 2 rows: channel binding is gone (owner decision, 12-10)",
+      "kv.mem:C0BOUND01: channel binding is gone (owner decision, 12-10); the note was: launch on Friday",
+      "kv.mem:C0GONE001: channel binding is gone (owner decision, 12-10); the note was: old",
       "kv.other: 1 rows: event-seen and socket marks of the old process",
       "outbox: 1 rows: given up by legacy itself (dead) or not for the kernel's log",
       "pair_codes: 1 rows: short-lived pairing codes; the Board mints new ones",
     ]);
   }
-  const rows = await h.db.owner.pool.query("select channel, agent::text from mod_slack.bindings");
-  expect(rows.rows).toEqual([{ channel: "C0BOUND01", agent: ada }]);
   expect((await h.db.owner.pool.query("select owner, channel from mod_slack.owner_dm")).rows).toEqual([{ owner: "UOWNER", channel: "D0OWNER" }]);
-  const notes = await h.db.owner.pool.query("select channel, note, revision, updated_at, task from mod_slack.channel_memory");
-  expect(notes.rows).toEqual([{ channel: "C0BOUND01", note: "launch on Friday", revision: 3, updated_at: new Date("2026-11-20T10:00:00Z"), task: null }]);
 });

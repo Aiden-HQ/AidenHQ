@@ -57,7 +57,7 @@ function fakeRepo() {
     },
   };
 }
-const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
+const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
 
 // The core with a stand-in registry binding: the settings ports see the modules the last load found, as the runtime binds them.
 async function modulesWorld() {
@@ -339,6 +339,35 @@ test("a pinned module installs from its sha", async () => {
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { library: [], problems: [expect.stringContaining("40-character sha")] } });
   expect(await install(w, "gadget")).toMatchObject({ status: 422, body: { why: expect.stringContaining("40-character sha") } });
 }, 30_000);
+
+test("what a marketplace lists is read from git once per pin: a second read spawns nothing, a moved pin reads again", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  let spawns = 0;
+  w.fetch.run = async (argv, o) => {
+    spawns++;
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const first = await w.call("GET", "/api/modules");
+  expect(first.body).toMatchObject({ library: [{ name: "gadget" }] });
+  const cold = spawns;
+  expect(cold).toBeGreaterThan(0);
+  const second = await w.call("GET", "/api/modules");
+  expect(spawns).toBe(cold);
+  expect(second.body).toEqual(first.body);
+  // An install's own check of the listing is the same kept read.
+  const shown = (first.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
+  await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
+  // The marketplace moves on: its new pin is read.
+  const next = mkt.commit({ "extra/manifest.yaml": manifest("extra") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: next }]);
+  const before = spawns;
+  await w.call("GET", "/api/modules");
+  expect(spawns).toBeGreaterThan(before);
+}, 60_000);
 
 test("a saved marketplace at its sha lists its modules", async () => {
   const w = await modulesWorld();
@@ -726,20 +755,18 @@ test("suggestions offer only official modules that are off, run something and wh
   put("paused", `kind: recipe\nneeds: [mailbox]\n${routine("paused")}`);
   const facts = catalogue(official);
   const off = new Set(facts.map((f) => f.name));
-  const names = (connected: string[], o = off, on = new Set<string>()) => suggestions(facts, o, on, new Set(connected)).map((s) => s.name);
+  const names = (connected: string[], o = off) => suggestions(facts, o, new Set(connected)).map((s) => s.name);
   expect(names([])).toEqual([]);
   // A module's need is every one of its connections: the module being on with one of two connected is not enough.
   expect(names(["gmail"])).toEqual(["by-connection"]);
   expect(names(["gmail", "docs"])).toEqual(["by-connection", "digest", "with-optional"]);
-  expect(suggestions(facts, off, new Set(), new Set(["gmail", "docs"])).find((s) => s.name === "digest")).toMatchObject({ title: "digest", because: ["mailbox"] });
-  // An optional need counts once its provider is on: the scheduler then waits for it too.
+  expect(suggestions(facts, off, new Set(["gmail", "docs"])).find((s) => s.name === "digest")).toMatchObject({ title: "digest", because: ["mailbox"] });
+  // An optional need never holds a routine, so it is not read.
   expect(names(["gmail", "docs"])).toContain("with-optional");
-  expect(names(["gmail", "docs"], off, new Set(["side"]))).not.toContain("with-optional");
-  expect(names(["gmail", "docs", "sidec"], off, new Set(["side"]))).toContain("with-optional");
   // One already on is never offered again, and at most three are offered.
   expect(names(["gmail", "docs"], new Set(["by-connection"]))).toEqual(["by-connection"]);
   for (const n of ["a", "b", "c"]) put(n, `kind: recipe\nneeds: [mailbox]\n${routine()}`);
-  expect(suggestions(catalogue(official), new Set(catalogue(official).map((f) => f.name)), new Set(), new Set(["gmail", "docs"]))).toHaveLength(3);
+  expect(suggestions(catalogue(official), new Set(catalogue(official).map((f) => f.name)), new Set(["gmail", "docs"]))).toHaveLength(3);
 });
 
 test("GET /api/library/suggestions reads the catalogue, the off official modules and their connections", async () => {

@@ -87,7 +87,7 @@ export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: s
   orgs: async () => c.orgs ?? [],
   coverage: async () => c.coverage ?? [],
   repos: async () => c.repos ?? [],
-  fleetOrg: async () => c.fleet ?? "",
+  watchedOrgs: async () => (c.fleet ? [c.fleet] : []),
 });
 
 // A pull request as the REST list gives it.
@@ -102,7 +102,7 @@ export function scopeDriver(source: ReturnType<typeof githubSource>, scope: stri
   let cursor: Cursor | undefined;
   const walk = async (from: (c: Cursor) => FetchFrom): Promise<Page> => {
     const started = await source.start(scope, "now");
-    if ("windowExpired" in started) throw new Error("window expired");
+    if ("windowExpired" in started || "needsAuthorization" in started) throw new Error(`start answered ${JSON.stringify(started)}`);
     cursor ??= started;
     const res: FetchResult = await source.fetch(scope, from(cursor), mode, state);
     if (!("page" in res)) throw new Error(`fetch answered ${JSON.stringify(res)}`);

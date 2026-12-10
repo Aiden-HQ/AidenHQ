@@ -34,7 +34,7 @@ const credentials = { "probe-vendor/a": { authorization: vendorToken("a") }, "pr
 const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
 const writeIn = (dir: string, name: string, manifest: string, main: string) => {
   mkdirSync(join(dir, name, "src"), { recursive: true });
-  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
+  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
   writeFileSync(join(dir, name, "src", "main.ts"), main);
 };
 const write = (name: string, manifest: string, main: string) => writeIn(local, name, manifest, main);
@@ -81,7 +81,7 @@ beforeAll(async () => {
   // Modules whose migration reaches outside its schema, and a broken link among them (refused on its own; the rest load).
   for (const [name, sql] of [["evil-commit", "create table z (); commit; create table w ();"], ["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
     mkdirSync(join(local, name, "migrations"), { recursive: true });
-    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
+    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
     writeFileSync(join(local, name, "migrations", "0001.sql"), sql);
   }
   symlinkSync(join(local, "moved-away"), join(local, "gone"));
@@ -464,8 +464,19 @@ test("a module reports itself degraded and recovered, and fleet_status carries i
   // A repeat keeps when it began.
   await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "still failing" } }]));
   expect(await h.q("select detail, since from core.module_health where module = 'probe'")).toEqual([{ detail: "still failing", since }]);
+  // It is also the module's own incident: one task while it stays degraded, whoever is there to take it.
+  const tasks = () => h.q("select t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'incident:probe|health'");
+  expect(await tasks()).toEqual([{ status: "open" }]);
+  // A bare `ok` clears the row but proves nothing recovered: the incident stays for its agent.
   await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }]));
   expect(await degraded()).toEqual([]);
+  expect(await tasks()).toEqual([{ status: "open" }]);
+  // Degraded again is the same outage's task; the success the module observed closes it.
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing again" } }]));
+  expect(await tasks()).toEqual([{ status: "open" }]);
+  await results(probe(h, [{ fn: "module.health", args: { state: "ok", evidence: "acme/api#7 passed" } }]));
+  expect(await degraded()).toEqual([]);
+  expect(await tasks()).toEqual([{ status: "done" }]);
 });
 
 test("a module that is turned off leaves the degraded list, though its health row stays", async () => {

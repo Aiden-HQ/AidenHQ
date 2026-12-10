@@ -135,7 +135,9 @@ function repliesTo(r: Requester, e: { from: Actor; fromTask?: TaskId; ownerPrinc
   return e.from.kind === "agent" && e.from.agent === r.agent && e.fromTask === r.task;
 }
 
-export type Item = { id: string; fromRev: bigint; toRev: bigint; originKey: string };
+// `gen`: the item's execution generation. A failed or interrupted execution keeps its item (its range, effect keys and origin),
+// and the next one runs as the next generation on a fresh box, over the whole owed range.
+export type Item = { id: string; fromRev: bigint; toRev: bigint; originKey: string; gen: number };
 export type PendingState = {
   agent: AgentId;
   task: TaskId;
@@ -146,68 +148,72 @@ export type PendingState = {
   item: Item | null;
   seq: number;
   fails: number;
+  // Set while the item is parked: a failure that is not machinery waits for newer input or an explicit Retry.
   failedRev: bigint | null;
   // The agent already holds max_parallel active runs on its other tasks: this row may not spawn now (it stays eligible).
   atCap?: boolean;
   // The agent is off: its input stays owed, and runs when it is back (an attempt it could not run would only be refused).
   agentOff?: boolean;
+  // The task is closed or no longer this agent's: nothing spawns for it (its input is retired with the close or move).
+  targetGone?: boolean;
 };
+/** How an execution that did not finish ends: machinery that lost it resumes by itself; anything else parks until new input or Retry. */
+export type Recovery = { kind: "resume"; at?: Date } | { kind: "park" };
 export type PendingEvent =
   // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
   | { kind: "enqueue"; due: Date; now: Date; hold?: boolean }
   | { kind: "due"; now: Date }
   | { kind: "finished"; run: string; now: Date }
-  | { kind: "failed"; run: string; now: Date }
+  | { kind: "failed"; run: string; now: Date; recovery: Recovery }
   | { kind: "retry"; now: Date }
   | { kind: "retire" }
-  // The owner stopped `run`: its snapshot is abandoned and acked; input that arrived since stays owed.
-  | { kind: "stopped"; run: string; now: Date };
+  // The owner stopped `run` (or, with `run: null`, the item waiting to resume): its snapshot is acked; input that arrived since stays owed.
+  | { kind: "stopped"; run: string | null; now: Date };
 type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
+  // A kept item runs again: its range grows to the owed revision and its execution generation moves on.
+  | { kind: "extend_item"; item: Item; grew: boolean }
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
   | { kind: "event"; event: string; body?: Record<string, unknown> };
 
 const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
 const eligible = (p: PendingState, now: Date) =>
-  p.atCap !== true && p.agentOff !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
+  p.atCap !== true && p.agentOff !== true && p.targetGone !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
 
 // Spawns the next attempt (P2) when the row is eligible. `liveRun` holds the spawn key until the shell replaces it with
-// the engine's run id in the same transaction.
+// the engine's run id in the same transaction. A kept item (an execution that did not finish) runs again as its next
+// generation over everything owed now, so its settled effects are found and added input can only narrow it.
 function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { state: PendingState; effects: PendingEffect[] } {
   if (!eligible(p, now)) return { state: p, effects };
   const seq = p.seq + 1;
   const key = spawnKey(p.agent, p.task, seq);
   let item = p.item;
   if (!item) {
-    item = { id: `work:${p.agent}:${p.task}:${seq}`, fromRev: p.acked, toRev: p.revision, originKey: key };
+    item = { id: `work:${p.agent}:${p.task}:${seq}`, fromRev: p.acked, toRev: p.revision, originKey: key, gen: 0 };
     effects.push({ kind: "open_item", item });
+  } else {
+    const grew = p.revision > item.toRev;
+    item = { ...item, toRev: p.revision, gen: item.gen + 1 };
+    effects.push({ kind: "extend_item", item, grew });
   }
   effects.push({ kind: "spawn", key, item: item.id, origKey: item.originKey });
-  return { state: { ...p, seq, item, liveRun: key }, effects };
+  return { state: { ...p, seq, item, liveRun: key, failedRev: null }, effects };
 }
 
-// P1's abandon rule: a failed item with nothing running gives way to input that arrived after its snapshot.
-function abandonFailed(p: PendingState, effects: PendingEffect[]): PendingState {
-  if (p.failedRev === null || p.liveRun !== null || !p.item || p.revision <= p.failedRev) return p;
-  // The range the abandonment drops (E8-7): the soak counts owner inputs inside it.
-  effects.push(
-    { kind: "end_item", item: p.item.id, as: "abandoned" },
-    { kind: "event", event: "work.abandoned", body: { item: p.item.id, from_rev: Number(p.item.fromRev), to_rev: Number(p.item.toRev) } },
-  );
-  return { ...p, acked: p.item.toRev, failedRev: null, item: null };
-}
+// Machinery's backoff between resumes: 1 min doubling to 1 h, counted by the row's failures since its last finished run.
+const backoffMs = (fails: number) => Math.min(60_000 * 2 ** Math.max(0, fails - 1), 3_600_000);
 
 export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingState; effects: PendingEffect[] } {
   const effects: PendingEffect[] = [];
   switch (e.kind) {
     case "enqueue": {
-      // Owed input keeps the earliest due time; the first input after everything was acked sets its own.
-      const owed = p.revision > p.acked;
+      // Unclaimed owed input keeps the earliest due time; the first input after everything was claimed or acked sets its own (a
+      // run's claimed range never makes later input due early).
+      const owed = p.revision > (p.item && p.item.toRev > p.acked ? p.item.toRev : p.acked);
       const next = { ...p, revision: p.revision + 1n, dueAt: owed && p.dueAt < e.due ? p.dueAt : e.due };
-      const kept = abandonFailed(next, effects);
-      return e.hold ? { state: kept, effects } : spawnIfDue(kept, e.now, effects);
+      return e.hold ? { state: next, effects } : spawnIfDue(next, e.now, effects);
     }
     case "due":
       return spawnIfDue(p, e.now, effects);
@@ -219,29 +225,31 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
     }
     case "failed": {
       if (e.run !== p.liveRun || !p.item) return { state: p, effects };
-      // A run cut short because its agent went off did not fail the work: its input stays owed, and runs when the agent is back.
-      if (p.agentOff === true) {
-        effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
-        return { state: { ...p, liveRun: null, item: null }, effects };
-      }
-      const next = { ...p, liveRun: null, fails: p.fails + 1, failedRev: p.item.toRev };
-      return spawnIfDue(abandonFailed(next, effects), e.now, effects);
+      // The item stays: its range is still owed (acked does not move), and its next execution keeps its identity.
+      const next = { ...p, liveRun: null, fails: p.fails + 1 };
+      // A run cut short because its agent went off did not fail the work: it runs when the agent is back.
+      if (p.agentOff === true) return { state: { ...next, fails: p.fails }, effects };
+      if (e.recovery.kind === "resume") return spawnIfDue({ ...next, dueAt: e.recovery.at ?? new Date(e.now.getTime() + backoffMs(next.fails)) }, e.now, effects);
+      // Parked at what this execution saw: input that arrived while it ran is new, and runs it again at once.
+      return spawnIfDue({ ...next, failedRev: p.item.toRev }, e.now, effects);
     }
     case "retry": {
+      // An explicit Retry of a parked item runs it at once.
       if (p.failedRev === null || p.liveRun !== null || !p.item) return { state: p, effects };
-      const backoffMs = Math.min(60_000 * 2 ** Math.max(0, p.fails - 1), 3_600_000);
       effects.push({ kind: "event", event: "attempt.retry" });
-      return { state: { ...p, failedRev: null, dueAt: new Date(e.now.getTime() + backoffMs) }, effects };
+      return spawnIfDue({ ...p, failedRev: null, dueAt: e.now }, e.now, effects);
     }
     case "stopped": {
-      if (e.run !== p.liveRun) return { state: p, effects };
+      if (e.run !== p.liveRun || (e.run === null && !p.item)) return { state: p, effects };
+      // An agent turned off keeps what its run was handling owed, for when it is back.
+      if (p.agentOff === true) return { state: { ...p, liveRun: null }, effects };
       if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
-      const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null };
+      const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null, fails: 0 };
       return spawnIfDue(next, e.now, effects);
     }
     case "retire": {
       if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
-      return { state: { ...p, item: null, acked: p.revision, liveRun: null, failedRev: null }, effects };
+      return { state: { ...p, item: null, acked: p.revision, liveRun: null, failedRev: null, fails: 0 }, effects };
     }
     default: {
       const never: never = e;

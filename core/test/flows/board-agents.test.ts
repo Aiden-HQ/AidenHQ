@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentPage, Agents, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
+import { AgentPage, Agents, Board, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
 import type { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { LoadedModule, Registry } from "../../src/modhost/index.ts";
 import { seedDefault } from "../../src/settings/index.ts";
@@ -148,7 +148,7 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
   expect(card.window.days).toBe(7);
 });
 
-test("pause and stop now pauses through settings and settles the running attempt as a stopped failed run", async () => {
+test("pause and stop now pauses through settings and stops the running attempt through the one Stop", async () => {
   const x = await open();
   const a = await x.agent("runner");
   const hold = Promise.withResolvers<void>();
@@ -160,7 +160,8 @@ test("pause and stop now pauses through settings and settles the running attempt
   expect((await x.call("POST", "/api/agents/:key/stop", { params: { key: "runner" }, input: { base: 5 } })).status).toBe(409);
   const res = await x.call("POST", "/api/agents/:key/stop", { params: { key: "runner" }, input: { base: 0 } });
   expect(res).toMatchObject({ status: 200, body: { stopped: 1 } });
-  expect((await x.attempts(t)).map((r) => [r.state, r.why])).toEqual([["failed", "stopped by the owner"]]);
+  // The one Stop: the run is superseded, not a failure, and its input stays owed for when the agent is back.
+  expect((await x.attempts(t)).map((r) => [r.state, r.why])).toEqual([["superseded", "stopped by the owner"]]);
   // The engine run is cancelled, the item stays retryable and the agent reads as paused.
   const run = (await x.attempts(t))[0].id;
   expect(await x.q("select state from absurd.t_runs where task_id::text = $1", [run])).toEqual([{ state: "cancelled" }]);
@@ -217,4 +218,15 @@ test("an off shipped module's teammate is listed from its manifest facts, not on
   reg = registryOf(x.ws, []);
   const list = Teammates.parse((await x.call("GET", "/api/teammates")).body);
   expect(list.rows).toEqual([{ ref: "loops:tess", key: "tess", name: "Tess", job: "Chases loops", sample: "Chased Dana.", module: "loops", onTeam: false, connections: ["chat_api"], face: null, staff: [] }]);
+});
+
+test("the board names who filed a task, and a malformed filer on an old task does not break the board", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const by = (agent: string) => JSON.stringify({ kind: "agent", agent });
+  await x.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 'filed by alpha', $2, $3, 'owner'), ($1, 2, 'filed by nobody', $2, $4, 'owner')", [x.ws, a, by(a), by("not-a-uuid")]);
+  const board = Board.parse((await x.call("GET", "/api/board")).body);
+  const filer = (title: string) => board.work.find((c) => c.title === title)?.filedBy;
+  expect(filer("filed by alpha")).toBe("alpha");
+  expect(filer("filed by nobody")).toBeNull();
 });

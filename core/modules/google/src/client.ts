@@ -1,4 +1,4 @@
-import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { NeedsAuthorization, z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
 
 // Google's REST APIs as module code reaches them: reads through the kernel's `http.fetch` with the invocation's own
 // credential, writes as planned requests the kernel sends. The worker never holds a token.
@@ -16,9 +16,12 @@ export const GOOGLE: Api = {
 /** A Google answer that was not a success, with its HTTP status (404 gone, 409 an id already taken, 412 a changed ETag). */
 export class GoogleApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** Google's own machine-readable reasons (`notFound`, `insufficientFilePermissions`), one per error in the answer. */
+  readonly reasons: string[];
+  constructor(message: string, status: number, reasons: string[] = []) {
     super(message);
     this.status = status;
+    this.reasons = reasons;
   }
 }
 
@@ -29,10 +32,19 @@ const withParams = (url: string, params: Params) => {
   return u.toString();
 };
 
+const Reason = z.looseObject({ error: z.looseObject({ errors: z.array(z.looseObject({ reason: z.string().optional() })).optional() }) });
+function reasonOf(body: string): string[] {
+  try {
+    return (Reason.parse(JSON.parse(body)).error.errors ?? []).flatMap((e) => (e.reason ? [e.reason] : []));
+  } catch {
+    return [];
+  }
+}
+
 function problem(status: number, body: string): GoogleApiError {
   // Google's own words for the most common account problems, so the agent can say what the owner should change.
   const hint = status === 401 ? " The Google sign-in lapsed: reconnect the account in Settings → Connections." : status === 403 ? " Google refused: the account may lack the scope, or the API is off in its Cloud project." : "";
-  return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status);
+  return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status, reasonOf(body));
 }
 
 // Every answer is parsed with the caller's schema: Google's documented shape, loose where Google adds fields.
@@ -48,6 +60,8 @@ export type Google = {
 export function client(ctx: Pick<HostApi, "http">, api: Api): Google {
   const call = async (url: string, method: "GET" | "POST", body?: unknown, extra: Record<string, string> = {}) => {
     const res = await ctx.http.fetch({ url, method, credential: true, headers: { accept: "application/json", ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    // A 401 is a sign-in only the owner can renew: a source's pass waits on it instead of retrying every hour.
+    if (res.status === 401) throw new NeedsAuthorization({ cause: "expired", message: problem(res.status, res.body).message.slice(0, 1000) });
     if (res.status < 200 || res.status > 299) throw problem(res.status, res.body);
     return res.body;
   };

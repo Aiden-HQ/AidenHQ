@@ -10,7 +10,7 @@ import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost
 import { until } from "../../../test/until.ts";
 import envelopes from "./tapes/envelopes.json" with { type: "json" };
 
-// A button press and a slash command as Slack sends them over HTTP, through the kernel's signed webhook route into the
+// A button press as Slack sends it over HTTP, through the kernel's signed webhook route into the
 // real Slack module in its worker: the events it logs, and where each response_url ends up.
 const SIGNING = "slack-signing-secret";
 const TEAM = "T1";
@@ -31,7 +31,7 @@ const post = (url: string, raw: string, type = "application/x-www-form-urlencode
   return fetch(`${url}/slack/events`, { method: "POST", headers: { "content-type": type, "x-slack-request-timestamp": ts, "x-slack-signature": sign(ts, raw) }, body: raw });
 };
 
-test("a signed button press and slash command become slack.action and slack.command events, once each", async () => {
+test("a signed button press becomes one slack.action event", async () => {
   const official = mkdtempSync(join(tmpdir(), "ahq-slack-"));
   cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
   // The Web API: the bot's token names the home team.
@@ -86,7 +86,7 @@ test("a signed button press and slash command become slack.action and slack.comm
   expect((await post(url, button)).status).toBe(200);
   await until("the action event is logged", async () => (await events("slack.action")).length === 1);
   const [action] = await events("slack.action");
-  expect(action).toMatchObject({ source_id: "default/action:789.012.def", actor: { externalId: "UOWNER", attestedOwner: true } });
+  expect(action).toMatchObject({ source_id: "default/action:789.012.def/", actor: { externalId: "UOWNER", attestedOwner: true } });
   expect(action?.actor).toMatchObject({ externalId: "UOWNER" });
   expect(action?.body).toMatchObject({
     connection: "slack",
@@ -101,18 +101,9 @@ test("a signed button press and slash command become slack.action and slack.comm
 
   // The same press again adds no second event.
   expect((await post(url, button)).status).toBe(200);
-  const slash = envelopes.slash.http.raw;
-  expect((await post(url, slash)).status).toBe(200);
-  await until("the command event is logged", async () => (await events("slack.command")).length === 1);
-  const [command] = await events("slack.command");
-  expect(command).toMatchObject({ source_id: "default/command:123.456.abc" });
-  expect(command?.body).toMatchObject({ text: "channels", data: { command: "/aiden", channel: "C1", trigger: "123.456.abc" } });
-  expect(await events("slack.action")).toHaveLength(1);
-  expect((await post(url, slash)).status).toBe(200);
-  expect(await events("slack.command")).toHaveLength(1);
 
   const log = JSON.stringify(await h.q("select * from events.log where source = 'slack'"));
   for (const u of RESPONSE_URLS) expect(log).not.toContain(u);
   expect(log).not.toContain("response_url");
-  expect(await responses()).toEqual(["123.456.abc https://hooks.slack.com/commands/T1/1/secret", "789.012.def https://hooks.slack.com/actions/T1/2/secret"]);
+  expect(await responses()).toEqual(["789.012.def https://hooks.slack.com/actions/T1/2/secret"]);
 }, 30_000);

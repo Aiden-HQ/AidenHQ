@@ -3,7 +3,7 @@
 # takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -52,6 +52,8 @@ settings:
     type: array
     default: []
     writers: [owner]
+    # The github module's change feed reads it too (exact repos and `org/*`), so every repo Ship works has a feed.
+    read_by: [github]
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true
@@ -66,6 +68,7 @@ pages:
     icon: rocket
     order: 10
     connection: ship
+    static: true
     view: ui://ship/page
     tools: [ship_config, ship_configure, ship_status]
     settings: [ship, ship_paused]
@@ -75,7 +78,7 @@ pages:
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
   # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
   github_approve: [pr_approve]
   # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
@@ -91,7 +94,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure]
-      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete, pr_resolve_thread]
+      github: [github_issue_read, pr_close, pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, branch_sweep, branch_delete, pr_resolve_thread]
       # Ship's own approving review (its `calls`, made as this agent): gated by its own recheck.
       github_approve: [pr_approve]
       approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
@@ -111,11 +114,11 @@ subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
   # A fix task that ended or was reopened rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
   # A fix task's run that starts on a PR no longer open ends it. A run's start and end say whether the task is at work: an idle open
-  # task no longer keeps its PR waiting.
+  # task no longer keeps its PR waiting. A change to Ship's settings makes every PR it holds due (a repo turned back on included).
   core:
     handler: on_task
     filter:
-      kind: [task.created, task.done, task.cancelled, task.reopened, check.finished, attempt.started, attempt.done, attempt.failed, attempt.refused, attempt.stopped]
+      kind: [task.created, task.done, task.cancelled, task.reopened, check.finished, attempt.started, attempt.done, attempt.failed, attempt.refused, attempt.stopped, code.pushed, settings.changed]
   github:
     handler: on_github
     filter:
@@ -135,9 +138,17 @@ subscribes:
         - check_run.completed
         - status
         - push
-        - github.resync
         # The code host's own merge, close or retarget, said at once.
         - codehost.pr_changed
+      resource: "*"
+  # The feed's snapshot of a repo's open PRs (at least every 15 minutes): a PR Ship holds that changed or is gone is due a round
+  # (src/subscriber.ts `onState`). State only, so a retention gap loses nothing: it moves past one itself, and the next snapshot
+  # shows what drifted. The commands stay on `github` above, which keeps every event.
+  "*":
+    handler: on_state
+    on_behind: resync
+    filter:
+      kind: [github.pr_state]
       resource: "*"
   # Ship's own events: its tick (`ticks:` above) and `ship.due` (the event handlers' ask for the work pass: the pending events that
   # read GitHub and the rounds put off, src/subscriber.ts `drainPending`, duties.ts `onTick`), and the kernel's word on one of its
@@ -146,9 +157,10 @@ subscribes:
     handler: on_ship
     filter:
       kind: [ship.tick, ship.due, call.outcome]
-# The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
-# lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
-# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: 2 is the one retry
+# The repair, no credential and a model token: the PR's head merged with its base, a few small text conflicts resolved by one
+# model call per file (recipe/resolve.ts; anything unsure or larger is the Engineer's), generated paths and conflicted lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
+# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; model: the model or role of the conflict calls; intent: the PR's title and
+# description (data); attempt: the run's number at this head (a run that didn't finish is run again, with a wait that doubles)
 # of a run that didn't finish.
 checks:
   ship-repair:
@@ -156,6 +168,7 @@ checks:
     argv: [node, /aidenhq-judge/repair.ts]
     timeout_min: 30
     title: ship's repair
-    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int }
+    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int, model: text, intent: text }
+    model: true
     result: true
     keep: true

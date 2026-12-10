@@ -29,6 +29,10 @@ const delivered = async (x: ShipWorld, out: Out[]) => {
   return out;
 };
 const feed = async (x: ShipWorld, ...events: unknown[]) => delivered(x, await feedRaw(x, ...events));
+// The feed's `github.pr_state` (its snapshot of every open PR of the repo) as Ship's state-only subscription is handed it.
+const entry = (number: number, head: string, o: Record<string, unknown> = {}) => ({ number, head, base_ref: "main", draft: false, fork: false, author: "dev", author_kind: "owner", labels: [], reviews: "", checks: { state: "pending", failed: [] }, statuses: {}, ...o });
+const snapshot = async (x: ShipWorld, prs: unknown[], o: { reason?: string; tip?: string; position?: number } = {}) =>
+  delivered(x, (await op(x, "subscriber:ship.on_state", { events: [{ position: String(o.position ?? pos++), source: "github", kind: "github.pr_state", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { v: 1, reason: o.reason ?? "change", fingerprint: "f", at: new Date().toISOString(), default_branch: "main", default_tip: o.tip ?? "b1", prs } } }] })) as Out[]);
 const taskEvent = async (x: ShipWorld, kind: string, taskId: string, markers: string[] = []) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body: { number: 5, markers } }] })) as Out[];
 // A lifecycle event as the kernel sends it: `task.reopened` carries no body at all.
 const taskEventWith = async (x: ShipWorld, kind: string, taskId: string, body: unknown) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body }] })) as Out[];
@@ -46,7 +50,18 @@ const throughRepair = async (x: ShipWorld, ...events: unknown[]) => {
   return [...first, ...then];
 };
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+// What a PR waits on, as its round stored it (round.ts `WAITS`): every wait is derived again each round, none is a stored hold.
+const waitRow = async (x: ShipWorld, n?: number) => (await rows(x, `select state, wait_code, wait_why from mod_ship.adoptions${n === undefined ? "" : ` where number = ${n}`}`))[0];
+// A PR's round made due now, as its own deadline passing would.
+const dueNow = (x: ShipWorld, n: number) => x.db.owner.pool.query("update mod_ship.adoptions set next_at = now() where number = $1", [n]);
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
+// Ship's health once GitHub's merge refusals ended: the kernel took its ok and dropped the row, or (a kernel that does not take an
+// ok's evidence yet) refused the ok, leaving the row while Ship's own record shows nothing is left to report.
+const recovered = async (x: ShipWorld) => {
+  if ((await rows(x, "select detail from core.module_health where module = 'ship'"))[0] === undefined) return true;
+  const left = (await rows(x, "select count(*)::int as n from mod_ship.adoptions where refused is not null and state = 'active'"))[0]?.n;
+  return left === 0;
+};
 const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" && e.tool === tool).map((e) => e.args as Out);
 const tasks = (out: Out[]) => out.filter((e) => e.kind === "create_task");
 const without = (out: Out[], ...tools: string[]) => out.filter((e) => !(e.kind === "call" && tools.includes(String(e.tool))));
@@ -306,8 +321,9 @@ test("a fix at work holds the PR across a re-hand-off, and a reopened task holds
   await taskEvent(h, "task.created", "t27", [`ship:fix:${REPO}#26:h2:g2:review`]);
   await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
   expect(tasks(await taskEvent(h, "task.done", "t27"))).toEqual([]);
-  expect((await rows(h, "select state from mod_ship.adoptions where number = 26"))[0]?.state).toBe("held");
-  // Reopened (the kernel sends no body), the fix is at work again and the held PR resumes: a new head files no second task.
+  // It pushed nothing: the same fix is asked again after a backoff (never held, never capped: findings are not).
+  expect(await waitRow(h, 26)).toMatchObject({ state: "active", wait_code: "fix_backoff" });
+  // Reopened (the kernel sends no body), the fix is at work again: a new head files no second task.
   await taskEventWith(h, "task.reopened", "t27", null);
   expect((await rows(h, "select ended from mod_ship.fixes where task = 't27'"))[0]).toEqual({ ended: false });
   expect((await rows(h, "select state from mod_ship.adoptions where number = 26"))[0]).toEqual({ state: "active" });
@@ -333,8 +349,11 @@ test("a fix task filed under an earlier hand-off can still push while it is at w
 test("a fix row whose task never linked is dropped, and the cap counters its filing spent come back", async () => {
   h = await fresh();
   await h.setting("ship", ship);
-  await h.facts({ review: { passed: false, open_findings: 1 } });
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 34, label: "ship", actor: "maya" })))).toHaveLength(1);
+  // A CI fix (the caps count CI and conflict work, never findings).
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.labeled", { number: 34, label: "ship", actor: "maya" }));
+  await pastGrace(h);
+  expect(tasks(await feed(h, event("status", { head: "h1", prs: [34] })))).toHaveLength(1);
   expect((await rows(h, "select wakes, rounds from mod_ship.adoptions where number = 34"))[0]).toMatchObject({ wakes: 1, rounds: 1 });
   // The kernel refused the create: after the window the row goes, and nothing is left wanted on a later round.
   await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '11 minutes' where number = 34");
@@ -505,19 +524,22 @@ test("a conflict gets Ship's own repair with no agent, its merge commit through 
   expect(await rows(h, "select 1 from mod_ship.fixes")).toEqual([]);
 });
 
-test("what the repair leaves goes to the Engineer in its words; a repair stuck for five minutes holds from the tick", async () => {
+test("what the repair leaves goes to the Engineer in its words; a repair stuck for five minutes runs again from the tick", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
   await h.facts({ dirty: true });
   const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 61, label: "ship", actor: "maya" })));
   expect(fix).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts"), body: expect.stringMatching(/left 1 conflict[\s\S]*regen\.yml/) })]);
-  // Another PR whose repair never finishes: past five minutes the tick holds it, said on the PR.
+  // Another PR whose repair never finishes: due again when its five minutes are up, the tick runs the repair again (no hold).
   await feed(h, event("pull_request.labeled", { number: 62, label: "ship", actor: "maya" }));
-  expect(calls(await tick(h), "pr_note")).toEqual([]);
+  const runs = h.checks.runs.length;
+  expect((await rows(h, "select next_at > now() + interval '4 minutes' as later from mod_ship.adoptions where number = 62"))[0]).toEqual({ later: true });
   await h.db.owner.pool.query("update mod_ship.repairs set started_at = now() - interval '6 minutes' where number = 62");
-  const held = await tick(h);
-  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ number: 62, body: expect.stringContaining("made no progress") })]);
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions where number = 62"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  await dueNow(h, 62);
+  const again = await tick(h);
+  expect(calls(again, "pr_note")).toEqual([]);
+  expect(h.checks.runs).toHaveLength(runs + 1);
+  expect(await waitRow(h, 62)).toMatchObject({ state: "active", wait_code: "repair" });
 });
 
 test("a repair that took the base side of files the repo's CI makes again waits for that workflow before its head merges", async () => {
@@ -546,19 +568,24 @@ test("a repair that took the base side of files the repo's CI makes again waits 
   expect((await rows(h, "select regen from mod_ship.adoptions where number = 63"))[0]).toEqual({ regen: false });
 });
 
-test("a fix task that ended re-rounds its PR: nothing pushed holds it and assigns its author, a new head resumes it, and a merge closes open fix tasks", async () => {
+test("a fix task that ended re-rounds its PR: nothing pushed asks it again after a backoff under its own marker, and a merge closes open fix tasks", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
   await throughRepair(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }, { author: "zed" }));
   const marker = String((await rows(h, "select marker from mod_ship.fixes"))[0]?.marker);
   await taskEvent(h, "task.created", "t9", [marker]);
-  // The fix ended with the PR still at its head and still conflicting: a stall, told to the author and on the note.
+  // The fix ended with the PR still at its head and still conflicting: no hold, no person told; it is asked again after a backoff.
   const ended = await taskEvent(h, "task.done", "t9");
-  expect(calls(ended, "pr_assign")).toEqual([{ repo: REPO, number: 9, login: "zed" }]);
-  expect(calls(ended, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("fix ended without a new commit") })]);
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
-  // A new head clears the stall; a fix asked there is told when the PR merges.
+  expect(calls(ended, "pr_assign")).toEqual([]);
+  expect(await waitRow(h, 9)).toMatchObject({ state: "active", wait_code: "fix_backoff" });
+  await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '11 minutes' where number = 9");
+  await dueNow(h, 9);
+  const again = tasks(await tick(h));
+  expect(again).toEqual([expect.objectContaining({ markers: [`${marker}:r2`], body: expect.stringContaining("ended with nothing pushed") })]);
+  await taskEvent(h, "task.created", "t9b", [`${marker}:r2`]);
+  await taskEvent(h, "task.done", "t9b");
+  // A new head is a fresh start; a fix asked there is told when the PR merges.
   await h.facts({ head: "h2", dirty: true });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 9 })))).toHaveLength(1);
   const h2 = String((await rows(h, "select marker from mod_ship.fixes where head = 'h2'"))[0]?.marker);
@@ -637,36 +664,37 @@ test("a blocker outside the repo's fixes is a repair hold that admits the opener
   await h.facts({ task: "t1", checks: { state: "red", failing: 1 } });
   const opened = await feed(h, event("pull_request.opened", { number: 15, head: "h1" }, { author: "aidenhq" }));
   expect(opened).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("fixes don't cover") })]));
-  expect((await rows(h, "select state, held_kind, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "held", held_kind: "stall", held_for: "repair" });
-  // Ship already filed a fix at this generation: while it is active only its task pushes, but a repair hold admits the opener.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, true, 'fix15')");
+  expect(await waitRow(h, 15)).toMatchObject({ state: "active", wait_code: "red_uncovered" });
+  // No fix of Ship's is at work, so the opener pushes (no hold: the push gate reads the one decision). Once Ship files one, only it does.
   const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
-  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1", "fix15"], hold: { heldKind: "stall", heldFor: "repair" } } });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
+  expect(await pushes()).not.toMatchObject({ ship: { hold: expect.anything() } });
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, true, 'fix15')");
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix15"] } });
   // A filed fix that is still at work keeps the PR waiting even once the blocker clears: end it, as a re-run that went
   // green leaves nothing for it to push.
   await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
-  // The red check is re-run green at the same head, and no PR event comes: the tick rechecks the repair hold and Ship merges.
-  await h.db.owner.pool.query("update mod_ship.adoptions set rounded_at = now() - interval '40 minutes' where number = 15");
+  // The red check is re-run green at the same head, and no PR event comes: the feed's snapshot shows the checks changed, and Ship merges.
   await h.facts({ task: "t1", checks: { state: "green", failing: 0 } });
-  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
-  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "active", held_for: null });
+  expect(calls(await snapshot(h, [entry(15, "h1", { checks: { state: "success", failed: [] } })]), "pr_merge")).toHaveLength(1);
+  expect(await waitRow(h, 15)).toMatchObject({ state: "active", wait_code: null });
   // A fix task that ended no longer takes the opener's push: only an open one does.
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
 });
 
-test("a repair hold survives a draft round trip: only a held adoption keeps its repair reason", async () => {
+test("a wait for a person survives a draft round trip: it is derived again from the PR, not kept", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });
   await h.facts({ task: "t1", checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.opened", { number: 16, head: "h1" }, { author: "aidenhq" }));
-  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 16"))[0]).toEqual({ state: "held", held_for: "repair" });
+  expect(await waitRow(h, 16)).toMatchObject({ state: "active", wait_code: "red_uncovered" });
   // A draft and back moves the adoption through stopped and active without clearing its repair reason; the blocker is still there.
   await h.facts({ task: "t1", draft: true, checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.converted_to_draft", { number: 16 }));
   await h.facts({ task: "t1", draft: false, checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.ready_for_review", { number: 16 }));
-  // The round puts the still-blocked PR back on its repair hold instead of leaving it active.
-  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 16"))[0]).toEqual({ state: "held", held_for: "repair" });
+  // The round reads the still-blocked PR and says the same wait again.
+  expect(await waitRow(h, 16)).toMatchObject({ state: "active", wait_code: "red_uncovered" });
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {
@@ -728,18 +756,20 @@ test("a fork PR is adopted only where its author lets maintainers push; a new ou
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { headRepo: "zed/api", canModify: true } });
   await h.facts({ fork: true, canModify: true, head: "h2", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.synchronize", { number: 21 }));
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "fork" });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "fork_handoff" });
+  // The push gate refuses every push while it needs that fresh hand-off.
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { hold: { kind: "fork" } } });
   // A fresh hand-off takes it at its head again; a fix or a branch update it needs is never pushed to the fork, so that holds.
   await h.facts({ fork: true, canModify: true, head: "h2", dirty: true });
   const again = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
   expect(tasks(again)).toEqual([]);
   // The new head is reviewed too, before anything else is done with it.
   await said(h, `fork_review:${REPO}#21@h2`, "code_review_run", "delivered");
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("can't push fixes to a fork") });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "fork_fix", wait_why: expect.stringContaining("can't push fixes to a fork") });
   await h.facts({ fork: true, canModify: true, head: "h2", behind: true, review: { passed: false, open_findings: 0 } });
   const behind = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
   expect(calls(behind, "pr_update_branch")).toEqual([]);
-  expect((await rows(h, "select held_why from mod_ship.adoptions"))[0]?.held_why).toContain("doesn't push to a fork");
+  expect(String((await waitRow(h))?.wait_why)).toContain("doesn't push to a fork");
 });
 
 test("a new fork commit while a merge-verdict hold is on still needs a fresh hand-off", async () => {
@@ -749,13 +779,13 @@ test("a new fork commit while a merge-verdict hold is on still needs a fresh han
   await h.facts({ fork: true, canModify: true, mergeFail: "GitHub won't merge it (blocked by a branch rule)" });
   await feed(h, event("pull_request.labeled", { number: 25, label: "ship", actor: "maya", fork: true }));
   await said(h, `fork_review:${REPO}#25@h1`, "code_review_run", "delivered");
-  expect((await rows(h, "select state, held_kind, held_why from mod_ship.adoptions where number = 25"))[0]).toEqual({ state: "held", held_kind: "stall", held_why: expect.stringContaining("code host won't merge it") });
+  expect(await waitRow(h, 25)).toMatchObject({ state: "active", wait_code: "verdict_fail", wait_why: expect.stringContaining("code host won't merge it") });
   // The author pushes a new head with no hand-off: the stall resume must not take it, and no review or merge is started.
   await h.facts({ fork: true, canModify: true, head: "h2", mergeFail: "GitHub won't merge it (blocked by a branch rule)" });
   const moved = await feed(h, event("pull_request.synchronize", { number: 25, fork: true }));
   expect(calls(moved, "code_review_run")).toEqual([]);
   expect(calls(moved, "pr_merge")).toEqual([]);
-  expect((await rows(h, "select state, held_kind, held_why from mod_ship.adoptions where number = 25"))[0]).toEqual({ state: "held", held_kind: "fork", held_why: expect.stringContaining("needs a new hand-off") });
+  expect(await waitRow(h, 25)).toMatchObject({ state: "active", wait_code: "fork_handoff", wait_why: expect.stringContaining("needs a new hand-off") });
 });
 
 test("a fork PR is reviewed by code review before Ship does anything else with it: asked again if it did not land, then it goes on", async () => {
@@ -763,6 +793,9 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
   await h.setting("ship", ship);
   // A fork that is green, reviewed and ready: the one thing Ship does at hand-off is ask code review for its one-off review.
   await h.facts({ fork: true, canModify: true });
+  // Code review has begun no run yet: the round reads its runs, and only a run begun at the head lands the review.
+  const runs = (r: string) => h.db.owner.pool.query(`update "mod_code_review".answers set f = $1`, [r]);
+  await runs('{"runs":[]}');
   const ref = `fork_review:${REPO}#22@h1`;
   const first = await feed(h, event("pull_request.labeled", { number: 22, label: "ship", actor: "maya", fork: true }));
   expect(first.filter((e) => e.kind === "call" && e.tool !== "pr_note")).toEqual([expect.objectContaining({ position: expect.any(String), connection: "code_review", tool: "code_review_run", args: { pr_url: `https://github.com/${REPO}/pull/22`, head: "h1" }, ref })]);
@@ -786,19 +819,21 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
   const landed = await said(h, ref, "code_review_run", "delivered");
   expect(landed).toEqual(expect.arrayContaining([merge(22, "h1")]));
   expect(await rows(h, "select kind, landed from mod_ship.asks where kind = 'fork_review'")).toEqual([{ kind: "fork_review", landed: true }]);
-  // A same-repository PR is never sent to code review this way, and a fork's review that never lands holds it after three asks.
+  // A same-repository PR is never sent to code review this way, and a fork's review that never lands is asked again with a wait
+  // that doubles, never held (it is reported stuck past its bound instead).
   await h.facts({ fork: false, canModify: true });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 23, label: "ship", actor: "maya" })), "code_review_run")).toEqual([]);
   await h.facts({ fork: true, canModify: true });
+  await runs('{"runs":[]}');
   await feed(h, event("pull_request.labeled", { number: 24, label: "ship", actor: "maya", fork: true }));
-  for (const tries of [2, 3]) {
-    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 24");
+  for (const [tries, ago] of [[2, 11], [3, 21], [4, 41]] as const) {
+    await h.db.owner.pool.query(`update mod_ship.asks set at = now() - interval '${ago - 2} minutes' where number = 24`);
+    expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [24] })), "code_review_run")).toEqual([]);
+    await h.db.owner.pool.query(`update mod_ship.asks set at = now() - interval '${ago} minutes' where number = 24`);
     expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [24] })), "code_review_run")).toHaveLength(1);
     expect((await rows(h, "select tries from mod_ship.asks where number = 24"))[0]).toEqual({ tries });
   }
-  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 24");
-  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [24] })), "code_review_run")).toEqual([]);
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("did not land after 3 asks") });
+  expect(await waitRow(h, 24)).toMatchObject({ state: "active", wait_code: "fork_review" });
   // A member's fresh hand-off (the cause fixed) gives the review its asks again.
   await feed(h, event("issue_comment.created", { number: 24, pr: true, fork: true }, { author: "maya", text: "/ship" }));
   expect(await rows(h, "select tries, landed from mod_ship.asks where number = 24")).toEqual([{ tries: 1, landed: false }]);
@@ -828,13 +863,13 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
   await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '31 minutes'");
   await feed(h, event("status", { head: "h4", prs: [50] }));
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("regen.yml") });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "regen_late", wait_why: expect.stringContaining("regen.yml") });
   // A regeneration that ran and failed is never read as done.
   await h.facts({ head: "h4", dirty: true, regenRun: "none" });
   await throughRepair(h, event("issue_comment.created", { number: 50, pr: true }, { author: "maya", text: "/ship" }));
   await h.facts({ head: "h5", regenRun: "failed" });
   await feed(h, event("pull_request.synchronize", { number: 50 }));
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("failed to regenerate") });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "regen_failed", wait_why: expect.stringContaining("failed to regenerate") });
 });
 
 test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship adopts nothing", async () => {
@@ -880,26 +915,115 @@ test("a PR resumed from the stop label stops saying Ship is paused at its next r
   expect(calls(await feed(h, event("check_run.completed", { head: "h5", prs: [9] })), "pr_note")).toEqual([]);
 });
 
-test("a resync and the tick round the PRs waiting on time: a refused merge is asked again with no event of its own", async () => {
+test("a snapshot and the tick round the PRs waiting on time: an unanswered merge is asked again with a wait that doubles, never held", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   expect(await feed(h, event("pull_request.opened", { number: 22, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(22, "h1")]);
-  // A resync rounds every active adoption of the repo; the merge in flight is not asked again.
-  expect(await feed(h, event("github.resync", {}))).toEqual([]);
+  // The first snapshot Ship sees rounds the PR; the merge in flight is not asked again.
+  expect(await snapshot(h, [entry(22, "h1")])).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
+  // Its deadline is the merge's wait: due then with no event of its own.
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes', next_at = now()");
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 22, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
-  // Asked three times at one head and still not merged: a person is told, loudly, rather than asked forever.
-  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
-  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
-  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
-  const held = await tick(h);
-  expect(calls(held, "pr_merge")).toEqual([]);
-  // Told on the PR, where a person reads it; the PR's task is not commented, so its agent is not woken to push.
-  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("did not merge it after 3 asks") })]);
-  expect(held.filter((e) => e.kind === "comment")).toEqual([]);
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  // The second ask waits twice as long; then it is asked again, and so on (a merge that never lands is reported stuck, not held).
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes', next_at = now()");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '21 minutes', next_at = now()");
+  const third = await tick(h);
+  expect(calls(third, "pr_merge")).toHaveLength(1);
+  expect(third.filter((e) => e.kind === "comment")).toEqual([]);
+  expect(await waitRow(h)).toMatchObject({ state: "active" });
+});
+
+test("the feed's snapshot makes a PR Ship holds due only when it drifted; a replay or the same state reads nothing; a PR gone from it is read and closed", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.opened", { number: 23, head: "h1" }, { author: "aidenhq" }));
+  const reads = async () => (await h!.asked()).length;
+  const next = async () => (await rows(h!, "select next_at from mod_ship.adoptions where number = 23"))[0]?.next_at;
+  // The first snapshot is news: the PR is read again (still waiting on its checks).
+  let n = await reads();
+  await snapshot(h, [entry(23, "h1")]);
+  expect(await reads()).toBeGreaterThan(n);
+  // The same state again (a heartbeat), and an older snapshot (a replay) showing a new head: nothing is read.
+  n = await reads();
+  const at = await next();
+  await snapshot(h, [entry(23, "h1")], { reason: "heartbeat" });
+  await snapshot(h, [entry(23, "h9")], { position: 1 });
+  expect(await reads()).toBe(n);
+  expect(await next()).toEqual(at);
+  // After the feed lost events the same state is read again anyway (it may have gone and come back in the gap).
+  await snapshot(h, [entry(23, "h1")], { reason: "loss" });
+  expect(await reads()).toBeGreaterThan(n);
+  // The default branch moved: a PR on it is read again.
+  n = await reads();
+  await snapshot(h, [entry(23, "h1")], { tip: "b2" });
+  expect(await reads()).toBeGreaterThan(n);
+  // Its checks finished with no event of theirs reaching Ship: read, and merged.
+  await h.facts({ task: "t1" });
+  expect(calls(await snapshot(h, [entry(23, "h1", { checks: { state: "success", failed: [] } })], { tip: "b2" }), "pr_merge")).toEqual([{ repo: REPO, number: 23, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  // Gone from the snapshot (merged, its own events never seen): read, and closed.
+  await h.facts({ task: "t1", state: "merged" });
+  await snapshot(h, [], { tip: "b2" });
+  expect(await waitRow(h, 23)).toMatchObject({ state: "closed" });
+});
+
+// Live 12-10: code review's verdict landed and Ship merged 31 minutes later, on its recheck. The verdict is the
+// `aidenhq/review` commit status: its edge, or the feed's snapshot when the edge is missed, rounds the PR at once.
+test("code review's verdict landing merges the PR in one pass: by its status event, or by the snapshot when that event is missed", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  for (const [n, how] of [[44, "edge"], [45, "snapshot"]] as const) {
+    await h.facts({ task: `t${n}`, review: { passed: false, open_findings: 0 } });
+    expect(calls(await feed(h, event("pull_request.opened", { number: n, head: "h1" }, { author: "aidenhq" })), "pr_merge")).toEqual([]);
+    expect(await waitRow(h, n)).toMatchObject({ wait_code: "verdict_wait" });
+    if (how === "snapshot") await snapshot(h, [entry(n, "h1", { checks: { state: "success", failed: [] }, statuses: { "aidenhq/review": "pending" } })]);
+    // Its backstop is a read within two minutes; the verdict's own event comes first.
+    expect(await dueIn(h, n)).toBeLessThanOrEqual(125);
+    await h.facts({ task: `t${n}` });
+    const landed = how === "edge"
+      ? await feed(h, event("status", { head: "h1", prs: [n], context: "aidenhq/review", state: "success" }))
+      : await snapshot(h, [entry(n, "h1", { checks: { state: "success", failed: [] }, statuses: { "aidenhq/review": "success" } })]);
+    expect(calls(landed, "pr_merge")).toEqual([{ repo: REPO, number: n, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  }
+});
+
+// Live 12-10: ready but for one check still running, Ship waited, and nothing rounded it again when the check finished.
+test("a PR waiting on a running check merges in one pass once it completes: by its event, else by its two-minute re-read", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t46", checks: { state: "pending", failing: 0 } });
+  expect(calls(await feed(h, event("pull_request.opened", { number: 46, head: "h1" }, { author: "aidenhq" })), "pr_merge")).toEqual([]);
+  expect(await waitRow(h, 46)).toMatchObject({ wait_code: "checks_running" });
+  expect(await dueIn(h, 46)).toBeLessThanOrEqual(125);
+  await h.facts({ task: "t46" });
+  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [46], name: "lint", conclusion: "success" })), "pr_merge")).toEqual([{ repo: REPO, number: 46, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  // No event at all: its re-read comes due and merges.
+  await h.facts({ task: "t47", checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.opened", { number: 47, head: "h1" }, { author: "aidenhq" }));
+  await h.facts({ task: "t47" });
+  await dueNow(h, 47);
+  expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 47, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+});
+
+test("a wait on a person's approval is read again when the snapshot shows its reviews changed, not only on its recheck", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "standard" });
+  await feed(h, event("pull_request.labeled", { number: 43, label: "ship", actor: "maya" }));
+  // A required-review rule can be lifted with no PR change at all: the wait keeps a recheck (30 minutes).
+  expect(await rows(h, "select wait_code, next_at > now() + interval '29 minutes' as recheck from mod_ship.adoptions where number = 43")).toEqual([{ wait_code: "approval", recheck: true }]);
+  await snapshot(h, [entry(43, "h1")]);
+  const n = (await h.asked()).length;
+  await snapshot(h, [entry(43, "h1")], { reason: "heartbeat" });
+  expect((await h.asked()).length).toBe(n);
+  // Someone approved it: its reviews changed, so it is read, and waits on approval no longer.
+  await h.facts({ tier: "standard" });
+  await snapshot(h, [entry(43, "h1", { reviews: "a1b2c3d4e5f60718" })]);
+  expect((await h.asked()).length).toBeGreaterThan(n);
+  expect((await waitRow(h, 43))?.wait_code).not.toBe("approval");
 });
 
 // The kernel's word on one of Ship's named writes.
@@ -945,7 +1069,7 @@ test("green checks the code host still won't merge hold the PR with its reason; 
   await h.facts({ task: "t1", mergeFail: "GitHub won't merge it (blocked by a branch rule)" });
   const held = await feed(h, event("check_run.completed", { head: "h1", prs: [27] }));
   expect(calls(held, "pr_merge")).toEqual([]);
-  expect((await rows(h, "select state, held_kind, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall", held_why: "the code host won't merge it: GitHub won't merge it (blocked by a branch rule)" });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "verdict_fail", wait_why: "the code host won't merge it: GitHub won't merge it (blocked by a branch rule)" });
   // Quiet: the blocker is a person's to clear, and a push from the fix's agent would cancel an approval without clearing it.
   expect(held.filter((e) => e.kind === "comment")).toEqual([]);
   expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("blocked by a branch rule") })]);
@@ -959,21 +1083,22 @@ test("the tick rechecks a held merge verdict with no event: a changed reason rea
   await h.setting("ship", ship);
   await h.facts({ task: "t1", mergeFail: "GitHub won't merge it (blocked by a branch rule)" });
   expect(without(await feed(h, event("pull_request.opened", { number: 28, head: "h1" }, { author: "aidenhq" })), "pr_note")).toEqual([]);
-  expect((await rows(h, "select state, held_kind, held_why from mod_ship.adoptions where number = 28"))[0]).toEqual({ state: "held", held_kind: "stall", held_why: "the code host won't merge it: GitHub won't merge it (blocked by a branch rule)" });
-  // A fresh hold waits its turn; once it is old enough the tick rounds it without any PR event of its own.
+  expect(await waitRow(h, 28)).toMatchObject({ state: "active", wait_code: "verdict_fail", wait_why: "the code host won't merge it: GitHub won't merge it (blocked by a branch rule)" });
+  // A branch rule's verdict is not in the feed's snapshot: the wait is read again on its recheck (30 minutes), without any PR event of its own.
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 28");
+  expect((await rows(h, "select next_at between now() + interval '29 minutes' and now() + interval '31 minutes' as recheck from mod_ship.adoptions where number = 28"))[0]).toEqual({ recheck: true });
+  await dueNow(h, 28);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  expect((await rows(h, "select state from mod_ship.adoptions where number = 28"))[0]).toEqual({ state: "held" });
+  expect(await waitRow(h, 28)).toMatchObject({ wait_code: "verdict_fail" });
   // The same rule now refuses for a different reason: the round re-decides and the PR says the current blocker.
   await h.facts({ task: "t1", mergeFail: "Required status check is expected" });
-  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 28");
+  await dueNow(h, 28);
   const changed = await tick(h);
   expect(calls(changed, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("Required status check is expected") })]);
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions where number = 28"))[0]).toEqual({ state: "held", held_why: "the code host won't merge it: Required status check is expected" });
-  // The blocker cleared with no new commit: the tick lifts the hold and asks for the merge.
+  expect(await waitRow(h, 28)).toMatchObject({ wait_code: "verdict_fail", wait_why: "the code host won't merge it: Required status check is expected" });
+  // The blocker cleared with no new commit: the next recheck asks for the merge.
   await h.facts({ task: "t1" });
-  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 28");
+  await dueNow(h, 28);
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 28, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
 });
 
@@ -982,10 +1107,10 @@ test("work that arrives at a merge-verdict hold's head is still fixed, without a
   await h.setting("ship", ship);
   await h.facts({ task: "t1", mergeFail: "changes are requested" });
   expect(without(await feed(h, event("pull_request.opened", { number: 29, head: "h1" }, { author: "aidenhq" })), "pr_note")).toEqual([]);
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions where number = 29"))[0]).toEqual({ state: "held", held_kind: "stall" });
-  // A reviewer's actionable comment lands at the same head while the rule still refuses: the tick rechecks and files the fix.
+  expect(await waitRow(h, 29)).toMatchObject({ wait_code: "verdict_fail" });
+  // A reviewer's actionable comment lands at the same head while the rule still refuses: the recheck files the fix.
   await h.facts({ task: "t1", mergeFail: "changes are requested", member_comments: 1 });
-  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 29");
+  await dueNow(h, 29);
   const fixed = await tick(h);
   expect(tasks(fixed)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix review"), markers: [`ship:fix:${REPO}#29:h1:g1:review`] })]);
 });
@@ -995,13 +1120,13 @@ test("a conflict that arrives while a merge verdict refuses still starts Ship's 
   await h.setting("ship", ship);
   await h.facts({ task: "t1", mergeFail: "changes are requested" });
   await feed(h, event("pull_request.opened", { number: 30, head: "h1" }, { author: "aidenhq" }));
-  expect((await rows(h, "select state from mod_ship.adoptions where number = 30"))[0]).toEqual({ state: "held" });
-  // A base-branch merge makes the PR conflict without moving its head: the held round starts the repair.
+  expect(await waitRow(h, 30)).toMatchObject({ wait_code: "verdict_fail" });
+  // A base-branch merge makes the PR conflict without moving its head: the recheck starts the repair.
   await h.facts({ task: "t1", mergeFail: "changes are requested", dirty: true });
-  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 30");
+  await dueNow(h, 30);
   await tick(h);
   expect(h.checks.runs).toHaveLength(1);
-  expect((await rows(h, "select state from mod_ship.adoptions where number = 30"))[0]).toEqual({ state: "active" });
+  expect(await waitRow(h, 30)).toMatchObject({ state: "active", wait_code: "repair" });
 });
 
 test("a merge GitHub refused is asked again hourly, said on the PR once per reason, and the fleet hears of it until it merges", async () => {
@@ -1018,23 +1143,23 @@ test("a merge GitHub refused is asked again hourly, said on the PR once per reas
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", why)).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "active" });
   const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
-  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again hourly); ${REPO}#24: 403`));
+  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again, at most hourly); ${REPO}#24: 403`));
   // Within the hour nothing is asked, however often it is rounded; after it, the merge is asked again through the full round.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [24] })), "pr_merge")).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
   expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(24, "h1")]);
   // Refused again for another reason: the fleet hears GitHub's latest words; never held, so no cap is reached.
   for (let i = 0; i < 4; i++) {
     expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected")).toEqual([]);
-    await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+    await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
     expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
   }
   expect(await health()).toEqual(expect.stringContaining("405 Required status check"));
-  // GitHub takes it: it merges, and Ship is healthy again.
+  // GitHub takes it: it merges, and Ship is healthy again, told with that evidence.
   await h.facts({ task: "t1", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 24, merged: true }));
-  expect(await health()).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("the fleet hears the latest refusal, whichever PR it is on", async () => {
@@ -1054,6 +1179,8 @@ test("the fleet hears the latest refusal, whichever PR it is on", async () => {
   expect(await health()).toEqual(expect.stringContaining(`${REPO}#30: 405 newer rule`));
   // And a new refusal on the first PR becomes the latest again, with its new words.
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '1 hour' where number = 30");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '3 hours', next_at = now() where number = 24");
+  expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(24, "h1")]);
   expect(await refuse(24, "403 changed permission")).toEqual([]);
   expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 changed permission`));
   expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 2 }]);
@@ -1069,10 +1196,10 @@ test("a refusal ends when the repo's settings leave the merge to a person", asyn
   expect(await health()).toEqual(expect.stringContaining("403 missing workflows permission"));
   // The owner leaves merges to a person: the retry hour comes, Ship asks nothing, and the refusal and its health row end.
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { preset: "cautious", by_tier: { standard: { merge: "off" } } } } });
-  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 24"))[0]).toEqual({ refused: null, refused_at: null });
-  expect(await health()).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("a refusal's note that failed to post is sent again by a later round", async () => {
@@ -1088,7 +1215,7 @@ test("a refusal's note that failed to post is sent again by a later round", asyn
   await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' where number = 224");
   const retry = await feed(h, event("status", { head: "h1", prs: [224] }));
   expect(calls(retry, "pr_merge")).toEqual([]);
-  expect(calls(retry, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  expect(calls(retry, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again soon, then less often (at most hourly).") })]);
   // Delivered this time, so another round says nothing.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [224] })), "pr_note")).toEqual([]);
 });
@@ -1098,10 +1225,10 @@ test("a member's PR is told GitHub's refusal once, and a new head clears it", as
   await h.setting("ship", ship);
   await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
   const refuse = () => outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
-  expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again soon, then less often (at most hourly).") })]);
   expect(calls(await refuse(), "pr_note")).toEqual([]);
   // The hourly ask says nothing of its own, and the same refusal again is not said twice.
-  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 224");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 224");
   const retry = await delivered(h, await tick(h));
   expect(calls(retry, "pr_merge")).toHaveLength(1);
   expect(calls(retry, "pr_note")).toEqual([]);
@@ -1121,36 +1248,42 @@ test("a closed PR's refusal does not come back when it is reopened", async () =>
   expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "closed", refused: null, refused_at: null });
   await feed(h, event("pull_request.reopened", { number: 224, head: "h1" }));
   expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "active", refused: null, refused_at: null });
-  expect((await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
-test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {
+test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes are asked again with a wait that doubles, and none holds the PR", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", behind: true });
   expect(calls(await feed(h, event("pull_request.opened", { number: 25, head: "h1" }, { author: "aidenhq" })), "pr_update_branch")).toHaveLength(1);
   expect(calls(await feed(h, event("status", { head: "h1", prs: [25] })), "pr_update_branch")).toEqual([]);
+  // Its deadline is the update's own wait: due then with no event, and asked again.
+  expect((await rows(h, "select next_at between now() + interval '9 minutes' and now() + interval '11 minutes' as due from mod_ship.adoptions"))[0]).toEqual({ due: true });
   await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'update'");
-  expect(await feed(h, event("status", { head: "h1", prs: [25] }))).toContainEqual(expect.objectContaining({ kind: "comment", body: expect.stringContaining("branch update did not bring the base in") }));
-  // A new head resumes it; its checks stay running 20 minutes after the stuck jobs were re-run: held.
+  await dueNow(h, 25);
+  const update = await tick(h);
+  expect(calls(update, "pr_update_branch")).toHaveLength(1);
+  expect(update.filter((e) => e.kind === "comment")).toEqual([]);
+  // A new head; its checks stay running 20 minutes after the stuck jobs were re-run: they are re-run again.
   await h.facts({ task: "t1", head: "h2", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.synchronize", { number: 25, head: "h2" }));
   await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '21 minutes'");
   const unwedge = await feed(h, event("status", { head: "h2", prs: [25] }));
-  expect(calls(unwedge, "pr_rerun")).toHaveLength(1);
   expect(unwedge).toContainEqual(expect.objectContaining({ tool: "pr_rerun", ref: `unwedge:${REPO}#25@h2` }));
   await said(h, `unwedge:${REPO}#25@h2`, "pr_rerun", "delivered");
   await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '21 minutes' where kind = 'unwedge'");
-  expect(await feed(h, event("status", { head: "h2", prs: [25] }))).toContainEqual(expect.objectContaining({ kind: "comment", body: expect.stringContaining("still had not finished") }));
-  // A retarget asked three times that never takes: held.
+  const again = await feed(h, event("status", { head: "h2", prs: [25] }));
+  expect(again).toContainEqual(expect.objectContaining({ tool: "pr_rerun", ref: `unwedge:${REPO}#25@h2~2` }));
+  expect(again.filter((e) => e.kind === "comment")).toEqual([]);
+  // A retarget that never takes is asked again: after ten minutes, then twenty, then forty.
   await h.facts({ task: "t1", head: "h3", retarget: true });
   await feed(h, event("pull_request.synchronize", { number: 25, head: "h3" }));
-  for (let i = 0; i < 2; i++) {
-    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'retarget'");
+  for (const ago of [11, 21, 41]) {
+    await h.db.owner.pool.query(`update mod_ship.asks set at = now() - interval '${ago} minutes' where kind = 'retarget'`);
     expect(calls(await feed(h, event("status", { head: "h3", prs: [25] })), "pr_retarget")).toHaveLength(1);
   }
-  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'retarget'");
-  expect(await feed(h, event("status", { head: "h3", prs: [25] }))).toContainEqual(expect.objectContaining({ kind: "comment", body: expect.stringContaining("did not land after 3 asks") }));
+  await feed(h, event("status", { head: "h3", prs: [25] }));
+  expect(await waitRow(h, 25)).toMatchObject({ state: "active", wait_code: "retarget" });
 });
 
 test("the tick nudges a quiet person's PR in fixed words, closes it bound to its head and quiet spell, and sweeps branches daily", async () => {
@@ -1209,7 +1342,7 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
   await pastGrace(h);
   const held = await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toMatchObject({ state: "held", held_why: expect.stringContaining("cap") });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "capped", wait_why: expect.stringContaining("cap") });
   // A bot author is never assigned.
   expect(calls(held, "pr_assign")).toEqual([]);
 });
@@ -1231,7 +1364,7 @@ test("caps judge new fix requests only, and a new hand-off resets the CI rounds"
   await taskEvent(h, "task.done", "t23");
   await pastGrace(h);
   await feed(h, event("check_run.completed", { head: "h2", prs: [23] }));
-  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("held");
+  expect(await waitRow(h)).toMatchObject({ wait_code: "capped" });
   const again = await feed(h, event("issue_comment.created", { number: 23, pr: true }, { author: "maya", text: "/ship" }));
   expect(tasks(again)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#23:h2:g2:ci`] })]);
 });
@@ -1297,11 +1430,13 @@ test("the push gate asks codehost:facts: an adopted branch answers as Ship's ado
   expect(await ask("agent/1/x")).toMatchObject({ ship: { task: "t1", filedOn: ["t1"] } });
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x" })).toMatchObject({ ship: { hold: { kind: "no-task" } } });
   expect(await ask("agent/9/other")).toEqual({});
-  // A stall reports its real state beside its kind, so the push gate can admit the push that resumes it.
-  await h.db.owner.pool.query("update mod_ship.adoptions set state = 'held', held_kind = 'stall', held_why = 'GitHub refused the merge' where number = 7");
-  expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "held", heldKind: "stall", reason: "GitHub refused the merge" } } });
-  await h.db.owner.pool.query("update mod_ship.adoptions set held_for = 'reapprove' where number = 7");
-  expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "held", heldKind: "stall", heldFor: "reapprove" } } });
+  // A wait for a person (here the code host's refusal) is no hold: the push gate reads the one decision, and the fix tasks push.
+  await h.db.owner.pool.query("update mod_ship.adoptions set wait_code = 'verdict_fail', wait_why = 'GitHub refused the merge' where number = 7");
+  expect(await ask("agent/1/x")).not.toMatchObject({ ship: { hold: expect.anything() } });
+  // A fork's PR that needs a fresh hand-off refuses every push, with its reason.
+  await h.db.owner.pool.query("update mod_ship.adoptions set needs_handoff = 'a new commit came from the fork, so it needs a new hand-off' where number = 7");
+  expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "fork", reason: expect.stringContaining("new hand-off") } } });
+  await h.db.owner.pool.query("update mod_ship.adoptions set needs_handoff = null where number = 7");
   await feed(h, event("pull_request.labeled", { number: 7, label: "ship:stop", actor: "maya" }));
   expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "stopped" } } });
 });
@@ -1367,6 +1502,10 @@ test("ship_configure's owner-only forms: the owner's page proposes add, remove, 
   };
   const added = await page({ repo: "acme/new", add: true, change: "full" });
   expect(added).toMatchObject({ changes: ["acme/new: added to Ship"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/new": "full" } } }] } });
+  // The repository as people paste it: the setting keeps owner/name; another host is refused with an example.
+  expect(await page({ repo: " https://github.com/acme/new/ ", add: true, change: "full" })).toEqual(added);
+  expect(await page({ edits: { repos: { "https://github.com/acme/web.git": "full" } } })).toMatchObject({ changes: ["acme/web changed"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/web": "full" } } }] } });
+  expect(await page({ repo: "https://gitlab.com/acme/new", add: true })).toContain("for example acme/api or https://github.com/acme/api");
   const removed = await page({ repo: "acme/web", remove: true });
   expect(Object.keys((removed as { _aidenhq: { settings_change: { value: { repos: object } }[] } })._aidenhq.settings_change[0]?.value.repos ?? {})).toEqual([REPO]);
   const edited = await page({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] }, "acme/web": "full" }, paused: true } });
@@ -1404,6 +1543,7 @@ test("a hand-off is judged on the PR GitHub reads now: a fork found there is dec
   expect((await rows(h, "select author from mod_ship.adoptions where number = 61"))[0]?.author).toBe("zed");
   expect((await h.asked()).at(-1)).toMatchObject({ number: 61, comments: { author: "zed" } });
   await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  await h.facts({ mergeFail: "GitHub won't merge it (blocked by a branch rule)" });
   expect(calls(await feed(h, event("status", { head: "h1", prs: [61] })), "pr_assign")).toEqual([{ repo: REPO, number: 61, login: "zed" }]);
 });
 
@@ -1418,13 +1558,14 @@ test("the merge a pass asks keeps its ref, so its outcome reaches Ship, and a re
   expect(await feed(h, opened)).toEqual([]);
 });
 
-test("a resync marks every adoption due for the tick and starts quiet watches for the people's PRs open at the baseline", async () => {
+test("the baseline snapshot rounds every adoption and starts quiet watches for the people's PRs open then", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
   await h.facts({ checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.labeled", { number: 70, label: "ship", actor: "maya" }));
-  expect(await feed(h, event("github.resync", { open: [{ number: 70, author: "zed", draft: false }, { number: 71, author: "Ann", draft: true }, { number: 72, author: "renovate[bot]", draft: false }, { number: 73, author: "aidenhq", draft: false }] }))).toEqual([]);
-  expect(await rows(h, "select rounded_at is null as due from mod_ship.adoptions")).toEqual([{ due: true }]);
+  expect(await snapshot(h, [entry(70, "h1", { author: "zed" }), entry(71, "h7", { author: "Ann", draft: true }), entry(72, "h8", { author: "renovate[bot]" }), entry(73, "h9", { author: "aidenhq" })], { reason: "baseline" })).toEqual([]);
+  // The snapshot makes the adoption due, and the pass it wakes rounds it at once.
+  expect(await rows(h, "select next_at > now() as rounded, wait_code from mod_ship.adoptions")).toEqual([{ rounded: true, wait_code: "checks_running" }]);
   expect(await rows(h, "select number, author, draft from mod_ship.watched order by number")).toEqual([
     { number: 70, author: "zed", draft: false },
     { number: 71, author: "ann", draft: true },
@@ -1434,8 +1575,9 @@ test("a resync marks every adoption due for the tick and starts quiet watches fo
   await h.facts({ task: "t9", checks: { state: "red", failing: 1 } });
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '20 days' where number = 73");
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() where number <> 73");
+  await h.db.owner.pool.query("update mod_ship.adoptions set next_at = now()");
   await tick(h);
-  expect(await rows(h, "select rounded_at is not null as rounded from mod_ship.adoptions")).toEqual([{ rounded: true }]);
+  expect(await rows(h, "select next_at > now() as rounded from mod_ship.adoptions")).toEqual([{ rounded: true }]);
   expect(await rows(h, "select number from mod_ship.watched order by number")).toEqual([{ number: 70 }, { number: 71 }]);
 });
 
@@ -1493,13 +1635,13 @@ test("a retargeted PR does not merge at its old head: the update's new head, or 
   expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [82] })), "pr_merge")).toEqual([]);
   // GitHub: nothing new to bring in. The normal path runs, and it merges.
   expect(calls(await said(h, `update:${REPO}#82@h1`, "pr_update_branch", "failed", "the vendor refused the write: 422 {\"message\":\"There are no new commits on the base branch.\"}"), "pr_merge")).toHaveLength(1);
-  // Another PR: GitHub refuses the update for another reason, so a person is told.
+  // Another PR: GitHub refuses the update for another reason, so a person is told (until a new head or hand-off).
   await h.facts({ task: "t2", retarget: true });
   await feed(h, event("pull_request.opened", { number: 83, head: "h1" }, { author: "aidenhq" }));
   await h.facts({ task: "t2" });
   await feed(h, event("pull_request.edited", { number: 83 }));
   await said(h, `update:${REPO}#83@h1`, "pr_update_branch", "failed", "the vendor refused the write: 403 Resource not accessible");
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions where number = 83"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("after its retarget") });
+  expect(await waitRow(h, 83)).toMatchObject({ state: "active", wait_code: "update_refused", wait_why: expect.stringContaining("403 Resource not accessible") });
   // A third: the update lands, and the new head (with the base in) merges.
   await h.facts({ task: "t3", retarget: true });
   await feed(h, event("pull_request.opened", { number: 84, head: "h1" }, { author: "aidenhq" }));
@@ -1509,7 +1651,7 @@ test("a retargeted PR does not merge at its old head: the update's new head, or 
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 84 })), "pr_merge")).toEqual([{ repo: REPO, number: 84, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
 });
 
-test("a PR GitHub won't queue as part of a stack is asked again through the stack API, and held for a person only if that is refused too", async () => {
+test("a PR GitHub won't queue as part of a stack is asked again through the stack API, and a refusal of that too is asked again hourly", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", queue: true });
@@ -1520,10 +1662,10 @@ test("a PR GitHub won't queue as part of a stack is asked again through the stac
   expect(calls(again, "pr_merge")).toEqual([{ repo: REPO, number: 85, head: "h1", stack: "merge_queue", ask: expect.stringMatching(/^ship:/) }]);
   expect(calls(again, "pr_note")).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]).toEqual({ state: "active" });
-  // GitHub refused that too: a person queues it, in GitHub's words.
+  // GitHub refused that too: like any refused merge it may lift with no new commit, so it is asked again hourly and the fleet hears of it.
   const held = await said(h, `merge-stack:${REPO}#85@h1`, "pr_merge", "failed", 'the vendor refused the write: 403 {"message":"Enqueuer is not authorized to merge"}');
   expect(calls(held, "pr_merge")).toEqual([]);
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("Enqueuer is not authorized") });
+  expect((await rows(h, "select state, refused from mod_ship.adoptions"))[0]).toEqual({ state: "active", refused: expect.stringContaining("Enqueuer is not authorized") });
 });
 
 // Approval carry-forward: Ship's side. The approval-carry module is a stand-in that answers the verdict reads and records the dismissal.
@@ -1565,12 +1707,23 @@ test("a failing approval check is no CI work: one smaller retry, then the dismis
   expect(tasks(second)).toEqual([]);
   expect(calls(second, "approval_carry_dismiss")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
   expect(second).toContainEqual(dismiss(72, "h2"));
-  expect((await rows(h, "select state, held_for from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_for: "reapprove" });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "reapprove" });
+  // A person's approval is all that is left and nobody is asked: Ship asks GitHub for a relevant review itself, once at this head.
+  expect(calls(second, "pr_request_review")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
+  // The dismissal did not land: it is asked again once its wait (ten minutes, doubling) is over, never taken as done.
+  await said(h, `dismiss:${REPO}#72@h2`, "approval_carry_dismiss", "failed", "the vendor refused the write: 502");
+  expect(calls(await tick(h), "approval_carry_dismiss")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 72 and kind = 'dismiss'");
+  await dueNow(h, 72);
+  expect(calls(await tick(h), "approval_carry_dismiss")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
+  await said(h, `dismiss:${REPO}#72@h2~2`, "approval_carry_dismiss", "delivered");
+  await dueNow(h, 72);
+  expect(calls(await tick(h), "approval_carry_dismiss")).toEqual([]);
   // A fresh approval lands at the same head, and the check passes: the PR resumes with no new hand-off and merges (verified).
   await h.carry({ status: { reason: "ok" } });
   await h.facts({ approved: true, holds: "pass", head: "h2" });
   const resumed = await feed(h, event("pull_request_review.submitted", { number: 72, state: "APPROVED", head: "h2" }));
-  expect((await rows(h, "select state, held_for from mod_ship.adoptions"))[0]).toEqual({ state: "active", held_for: null });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: null });
   expect(without(resumed, "pr_note")).toEqual([merge(72, "h2")]);
   expect((await h.carried()).verifies.at(-1)).toEqual({ repo: REPO, number: 72, head: "h2" });
 });
@@ -1624,8 +1777,12 @@ test("open review threads: one fix names them, and after its push Ship resolves 
   const meanwhile = await feed(h, event("pull_request.synchronize", { number: 76, head: "h2" }));
   expect(tasks(meanwhile)).toEqual([]);
   expect(calls(meanwhile, "pr_resolve_thread")).toEqual([]);
-  // Once the task ended, its threads are resolved.
+  // A task that ended with no push of its own answered nothing: no thread is resolved (they stay its, should it reopen).
   await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
+  // Once the task ended with its push landed (the kernel's receipt), its threads are resolved.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = false, at = now()");
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true, pushed = 'h2'");
   const pushed = await feed(h, event("pull_request_review_comment.created", { number: 76 }));
   expect(tasks(pushed)).toEqual([]);
   expect(await h.resolved()).toEqual([]);
@@ -1638,10 +1795,10 @@ test("open review threads: one fix names them, and after its push Ship resolves 
   expect(calls(added, "pr_resolve_thread")).toEqual([]);
   expect(tasks(added)).toEqual([expect.objectContaining({ body: expect.stringContaining("104") })]);
   // One the token can't resolve, once its fix landed, is a person's.
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true, pushed = 'h4'");
   await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104, canResolve: false }], head: "h4" });
   await feed(h, event("pull_request.synchronize", { number: 76, head: "h4" }));
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toMatchObject({ state: "held", held_why: expect.stringContaining("resolve") });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "threads_unresolvable", wait_why: expect.stringContaining("resolve") });
 });
 
 test("without the approval check an open thread is no work: a ready PR merges as it always did", async () => {
@@ -1723,16 +1880,14 @@ test("a status note that failed is not posted again every round: it waits out th
 test("a hold's status note whose post failed is sent again while the PR is still held, and never once it is delivered", async () => {
   h = await fresh();
   await h.setting("ship", ship);
-  await h.facts({ task: "t1" });
-  await feed(h, event("pull_request.opened", { number: 26, head: "h1" }, { author: "aidenhq" }));
-  // GitHub's no through the stack API holds it (a direct merge's no is asked again instead).
-  await rows(h, "update mod_ship.adoptions set stack_head = 'h1' where number = 26");
-  const held = await said(h, `merge-stack:${REPO}#26@h1`, "pr_merge", "failed", "the vendor refused the write: 405 Required status check is expected");
+  // The code host refuses the merge for a reason only a person clears: held, said on the PR (quietly: the task is not woken).
+  await h.facts({ task: "t1", mergeFail: "Required status check is expected" });
+  const held = await feedRaw(h, event("pull_request.opened", { number: 26, head: "h1" }, { author: "aidenhq" }));
   const ref = String(held.find((e) => e.tool === "pr_note")?.ref);
   await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
   await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' returning 1");
   const again = await feedRaw(h, event("status", { head: "h1", prs: [26] }));
-  expect(calls(again, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: 405 Required status check") })]);
+  expect(calls(again, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("the code host won't merge it: Required status check is expected") })]);
   // The assignment and the task comment a hold makes are not repeated with it.
   expect(again.filter((e) => e.kind !== "call" || e.tool === "pr_assign")).toEqual([]);
   await delivered(h, again);
@@ -1763,7 +1918,8 @@ test("approve is per tier: observe and off leave the approval to a person, and t
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "standard" });
-  expect(without(await feed(h, event("pull_request.labeled", { number: 41, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
+  // A person's approval is all that is left: Ship asks GitHub for a relevant review itself, once at the head, and contacts nobody else.
+  expect(without(await feed(h, event("pull_request.labeled", { number: 41, label: "ship", actor: "maya" })), "pr_note")).toEqual([expect.objectContaining({ tool: "pr_request_review", args: { repo: REPO, number: 41, head: "h1" }, ref: `review:${REPO}#41@h1` })]);
   await h.facts({ needsApproval: true, tier: "sensitive" });
   expect(without(await feed(h, event("status", { head: "h1", prs: [41] })), "pr_note")).toEqual([]);
   // No tier (a repo code review doesn't watch): nothing to approve on.
@@ -1773,29 +1929,29 @@ test("approve is per tier: observe and off leave the approval to a person, and t
   await h.facts({ needsApproval: true, tier: "sensitive" });
   expect(without(await feed(h, event("status", { head: "h1", prs: [41] })), "pr_note")).toEqual([approval(41, "h1")]);
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { by_tier: { sensitive: { approve: "off" } }, preset: "full" } } });
-  await h.facts({ needsApproval: true, tier: "sensitive", head: "h3" });
+  await h.facts({ needsApproval: true, tier: "sensitive", head: "h3", reviewRequested: true });
   expect(without(await feed(h, event("status", { head: "h3", prs: [41] })), "pr_note")).toEqual([]);
 });
 
-test("an approval is asked again after ten minutes, a few times, then the PR is held; the App that can't approve holds it at once, said once", async () => {
+test("an approval is asked again with a wait that doubles, never held; the App that can't approve leaves it to a person at once, said once", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "trivial" });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 42, label: "ship", actor: "maya" })), "pr_approve")).toHaveLength(1);
-  for (let i = 0; i < 2; i++) {
-    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'approve'");
+  for (const ago of [11, 21, 41]) {
+    await h.db.owner.pool.query(`update mod_ship.asks set at = now() - interval '${ago} minutes' where kind = 'approve'`);
     expect(calls(await feed(h, event("status", { head: "h1", prs: [42] })), "pr_approve")).toHaveLength(1);
   }
-  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'approve'");
-  expect(await feed(h, event("status", { head: "h1", prs: [42] }))).toContainEqual(expect.objectContaining({ kind: "call", tool: "pr_note" }));
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
-  // The App isn't installed on the repo (or opened the PR): a person approves it, and the PR is held at once with that said.
+  await feed(h, event("status", { head: "h1", prs: [42] }));
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "approving" });
+  // The App isn't installed on the repo (or opened the PR): a person approves it, said at once, and Ship asks a relevant review.
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "trivial", head: "h5" });
   await feed(h, event("pull_request.labeled", { number: 43, label: "ship", actor: "maya" }));
   const held = await said(h, `approve:${REPO.toLowerCase()}#43@h5`, "pr_approve", "refused", "refused (refused): acme/api#43: approval needs a person (the GitHub App isn't installed on this repo with pull requests write)");
   expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("the GitHub App can't approve it (the GitHub App isn't installed on this repo with pull requests write): a person approves it") })]);
+  expect(calls(held, "pr_request_review")).toEqual([{ repo: REPO, number: 43, head: "h5" }]);
   // The App-only connection's own refusal (it can't send as the App) reads the same: a person approves it.
   h = await fresh();
   await h.setting("ship", ship);
@@ -1803,7 +1959,7 @@ test("an approval is asked again after ten minutes, a few times, then the PR is 
   await feed(h, event("pull_request.labeled", { number: 44, label: "ship", actor: "maya" }));
   const noApp = await said(h, `approve:${REPO.toLowerCase()}#44@h6`, "pr_approve", "refused", "refused (app_required): the install App is not installed on acme/api, or has not accepted what this write needs, so nothing was filed");
   expect(calls(noApp, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("a person approves it") })]);
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "app_cannot_approve" });
 });
 
 test("the App's approve setting is checked, defaults per preset, and raising it is the owner's", async () => {
@@ -1849,7 +2005,8 @@ test("the App's own approval on this head is not asked again: the rules need ano
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, appApproved: true, tier: "trivial" });
-  expect(without(await feed(h, event("pull_request.labeled", { number: 46, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
+  // Nothing is approved again; a person's review is asked instead.
+  expect(without(await feed(h, event("pull_request.labeled", { number: 46, label: "ship", actor: "maya" })), "pr_note").map((e) => e.tool)).toEqual(["pr_request_review"]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]).toEqual({ state: "active" });
 });
 
@@ -1899,8 +2056,8 @@ test("a batch starts no round once too little of its call is left: those PRs, he
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const prs = [150, 151, 152];
   for (const n of prs) await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));
-  // 152 is held by a cap; a new head resumes it.
-  await rows(h, "update mod_ship.adoptions set state = 'held', held_kind = 'cap', held_why = 'the round cap (5) is reached' where number = 152");
+  // 152 waits on a person (no wait is stored as a hold): a new head is read like any other.
+  await rows(h, "update mod_ship.adoptions set wait_code = 'capped', wait_why = 'the round cap (5) is reached' where number = 152");
   await h.facts({ head: "h2" });
   const before = (await h.asked()).length;
   // A call that starts with less room than one round needs.
@@ -1920,3 +2077,256 @@ test("Ship loads and merges with no approval-carry module installed", async () =
   await h.facts({ approved: true });
   expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
 }, 60_000);
+
+// Ship stopped cancelling fixes on their own pushes (12-10): the push's receipt (`code.pushed`) marks the fix, and the run's end
+// closes it at once, whatever the round saw of the new head before.
+test("a fix's own push never cancels it: the push is marked, and the run's end closes it and goes on at the new head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#95:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 95, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t95", [marker]);
+  await taskEvent(h, "attempt.started", "t95");
+  // Its push lands while the run still works: the new head's round closes nothing and files nothing.
+  await taskEventWith(h, "code.pushed", "t95", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  expect((await rows(h, "select pushed, ended from mod_ship.fixes where task = 't95'"))[0]).toEqual({ pushed: "h2", ended: false });
+  await h.facts({ head: "h2" });
+  const pushed = await feed(h, event("pull_request.synchronize", { number: 95, head: "h2" }));
+  expect(pushed.filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+  expect(await waitRow(h, 95)).toMatchObject({ wait_code: "fix_working" });
+  // The run ends: the fix is closed as done by its push, and the PR merges at its new head in the same pass.
+  const ended = await taskEvent(h, "attempt.done", "t95");
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(95, "h2")]));
+});
+
+// The runtime may drop a stale wake before it writes any attempt row: a fix that never hears an attempt event still ends.
+test("a queued fix that gets no attempt event at all ends after an hour and is asked afresh after its backoff", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#96:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 96, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t96", [marker]);
+  expect(await waitRow(h, 96)).toMatchObject({ wait_code: "fix_queued" });
+  // The round's own deadline is the bound: no event comes, the hour passes.
+  expect((await rows(h, "select next_at <= now() + interval '1 hour' as bounded from mod_ship.adoptions where number = 96"))[0]).toEqual({ bounded: true });
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '61 minutes' where number = 96");
+  await dueNow(h, 96);
+  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("did not start within an hour") })]));
+  expect(await waitRow(h, 96)).toMatchObject({ wait_code: "fix_backoff" });
+  await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '11 minutes' where number = 96");
+  await dueNow(h, 96);
+  expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r2`] })]);
+});
+
+// Owner, 11-22 and 12-10: no caps, convergence rules or attempt limits on findings; the caps bound CI and conflict work only.
+test("review findings are never capped: a fix that keeps pushing nothing is asked again after each backoff, under the tightest caps", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { rounds: 1, wakes_per_head: 1, ci_rounds: 1 } } } });
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#97:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 97, label: "ship", actor: "maya" })))).toHaveLength(1);
+  for (const n of [1, 2, 3, 4]) {
+    const mine = n === 1 ? marker : `${marker}:r${n}`;
+    await taskEvent(h, "task.created", `t97-${n}`, [mine]);
+    await taskEvent(h, "task.done", `t97-${n}`);
+    expect(await waitRow(h, 97)).toMatchObject({ wait_code: "fix_backoff" });
+    await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '3 hours' where number = 97");
+    await dueNow(h, 97);
+    expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r${n + 1}`] })]);
+  }
+  expect((await waitRow(h, 97))?.wait_code).not.toBe("capped");
+});
+
+// Live 12-10: ~20 adoptions stayed held long after their PRs merged. A PR's close ends its adoption whatever its state and whatever
+// the repo's settings now; the rows a migration made active are read from GitHub on the first pass (legacy-import.test.ts).
+test("a PR's close ends its adoption whatever its state: a stopped one, and one on a repo Ship is now off for", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 98, 'stopped', 'label', 'h1'), ($1, 99, 'active', 'label', 'h1')", [REPO]);
+  await feed(h, event("pull_request.closed", { number: 98, merged: true }));
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
+  await feed(h, event("pull_request.closed", { number: 99, merged: false }));
+  expect(await rows(h, "select number, state, next_at from mod_ship.adoptions where number in (98, 99) order by number")).toEqual([
+    { number: 98, state: "closed", next_at: null },
+    { number: 99, state: "closed", next_at: null },
+  ]);
+});
+
+// Live 12-10: a conflict fix merged the base in and restored code the PR deliberately deletes; CI stayed green. A conflict
+// fix's merge is checked against the PR's own change when it was asked: one that undid it is asked again with what it undid.
+test("a conflict fix whose merge brings back a file the PR deletes is no repair: it is asked again, naming the file", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const B1 = "1".repeat(40);
+  await h.facts({ dirty: true, changes: { base: B1, files: [{ path: "src/old.ts", status: "removed" }, { path: "src/new.ts", status: "added" }, { path: "src/kept.ts", status: "modified" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 120, label: "ship", actor: "maya" })));
+  expect(fix).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
+  const marker = String(fix[0]?.markers && (fix[0].markers as string[])[0]);
+  await taskEvent(h, "task.created", "t120", [marker]);
+  await taskEvent(h, "attempt.started", "t120");
+  await taskEventWith(h, "code.pushed", "t120", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  // Its merge brought src/old.ts back (the PR's diff no longer deletes it, and the base never touched it).
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [{ path: "src/new.ts", status: "added" }, { path: "src/kept.ts", status: "modified" }], base_changed: ["src/other.ts"] } });
+  const ended = await taskEvent(h, "attempt.done", "t120");
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("undid the pull request's own change (src/old.ts") })]));
+  expect(tasks(ended)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("src/old.ts (the PR deletes it; the merge brought it back)") })]);
+  expect(calls(ended, "pr_merge")).toEqual([]);
+});
+
+test("a conflict fix that closes its own task before its run's end is still checked against the PR's own change", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true, changes: { base: "1".repeat(40), files: [{ path: "src/old.ts", status: "removed" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 121, label: "ship", actor: "maya" })));
+  const marker = String(fix[0]?.markers && (fix[0].markers as string[])[0]);
+  await taskEvent(h, "task.created", "t121", [marker]);
+  await taskEvent(h, "attempt.started", "t121");
+  await taskEventWith(h, "code.pushed", "t121", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [] } });
+  // The kernel says the task is done before its run's end: the round still checks the merge, and asks the fix again.
+  const done = await taskEvent(h, "task.done", "t121");
+  expect(tasks(done)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("src/old.ts") })]);
+  expect(calls(done, "pr_merge")).toEqual([]);
+});
+
+test("a conflict fix whose merge keeps the PR's change, or loses a file only because the base itself changed it, lands as is", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true, changes: { base: "1".repeat(40), files: [{ path: "src/old.ts", status: "removed" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 121, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t121", [marker]);
+  await taskEvent(h, "attempt.started", "t121");
+  await taskEventWith(h, "code.pushed", "t121", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  // The base deleted src/old.ts too, so the PR's diff no longer shows it: that is the base's change, not the merge undoing the PR's.
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [], base_changed: ["src/old.ts"] } });
+  const ended = await taskEvent(h, "attempt.done", "t121");
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(121, "h2")]));
+  expect(tasks(ended)).toEqual([]);
+});
+
+// Live 12-10: Ship's conflict fix and the PR author's own merge of the base raced on one branch. One pusher at a time.
+test("a push by someone else while a fix is queued ends that fix, and Ship takes the PR on from the new head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 122, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t122", [marker]);
+  // The author merges the base in themselves: a new head no receipt of the fix's names.
+  await h.facts({ head: "h2", dirty: false });
+  const raced = await feed(h, event("pull_request.synchronize", { number: 122, head: "h2" }));
+  // Within the few minutes a fix's own receipt may take, the fix still holds the PR.
+  expect(raced.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
+  // The round comes back when that grace ends, not at the fix's own deadline.
+  expect(await dueIn(h, 122)).toBeLessThanOrEqual(125);
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 122");
+  await dueNow(h, 122);
+  const after = await tick(h);
+  expect(after).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") }), merge(122, "h2")]));
+});
+
+// 12-10: fix work thrown away when only the base was merged into the PR under it. A base merge (any fix kind) keeps the fix; a
+// person's own push ends it.
+test("a head moved only by a base merge keeps the fix at work; a push of someone's own commit ends it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#123:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 123, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t123", [marker]);
+  await taskEvent(h, "attempt.started", "t123");
+  // GitHub's "Update branch": h2 merges the base into h1.
+  await h.facts({ head: "h2", mergesOnly: true, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 123, head: "h2" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 123");
+  await dueNow(h, 123);
+  const kept = await tick(h);
+  expect(kept.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
+  expect((await h.asked()).filter((a) => "moved" in a)).toEqual([{ moved: { repo: REPO.toLowerCase(), number: 123, from: "h1", to: "h2" } }]);
+  expect(await rows(h, "select ended, moved_to from mod_ship.fixes where number = 123")).toEqual([{ ended: false, moved_to: "h2" }]);
+  // Next, someone pushes a commit of their own (h3): the fix's work is on a head that is gone, and it ends.
+  await h.facts({ head: "h3", mergesOnly: false, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 123, head: "h3" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 123");
+  await dueNow(h, 123);
+  const ended = await tick(h);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") })]));
+  expect((await h.asked()).filter((a) => "moved" in a).at(-1)).toEqual({ moved: { repo: REPO.toLowerCase(), number: 123, from: "h2", to: "h3" } });
+});
+
+// Merge races (12-10): GitHub's merge state is advisory, and a refused or unsent merge is asked again within minutes on a doubling
+// backoff (from a minute, at most an hour), never held; a move of the default branch brings the longest-waiting PR forward.
+const dueIn = async (x: ShipWorld, n: number) => Number((await rows(x, `select extract(epoch from next_at - now())::float8 as s from mod_ship.adoptions where number = ${n}`))[0]?.s);
+
+test("a merge refused at its head is asked again within minutes, never held: a recheck before sending, a merge that collided", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 30, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(30, "h1")]);
+  // The code host's recheck right before sending found the PR not ready: nothing was sent, and it is read again a minute later.
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: wait: GitHub has not said it can merge it yet (it reads UNKNOWN)")).toEqual([]);
+  expect(await dueIn(h, 30)).toBeGreaterThan(0);
+  expect(await dueIn(h, 30)).toBeLessThanOrEqual(60);
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await dueNow(h, 30);
+  expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(30, "h1")]);
+  // GitHub refused it (two merges landed at once): asked again on a doubling wait from a minute.
+  await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Base branch was modified. Review and try the merge again.");
+  expect(await dueIn(h, 30)).toBeGreaterThan(60);
+  expect(await dueIn(h, 30)).toBeLessThanOrEqual(120);
+  expect(await waitRow(h, 30)).toMatchObject({ state: "active" });
+  // The default branch moving (the feed's push) makes the longest-refused PR due now, not after its wait.
+  expect((await feed(h, event("push", { ref: "refs/heads/main" }))).filter((e) => e.tool === "pr_merge")).toEqual([merge(30, "h1")]);
+  // A refusal of a head the PR has since moved off is no word on the new head.
+  await h.facts({ task: "t1", head: "h2" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 30, head: "h2" })), "pr_merge")).toEqual([{ repo: REPO, number: 30, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: the vendor refused the write: 409 Head branch was modified.")).toEqual([]);
+  expect((await rows(h, "select head, merge_asked, refused from mod_ship.adoptions where number = 30"))[0]).toEqual({ head: "h2", merge_asked: "h2", refused: null });
+});
+
+test("a green PR GitHub has not yet said it can merge is read again within minutes on a doubling wait, never held, and merges once it can", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", settling: true });
+  expect(calls(await feed(h, event("pull_request.opened", { number: 50, head: "h1" }, { author: "aidenhq" })), "pr_merge")).toEqual([]);
+  expect(await waitRow(h, 50)).toMatchObject({ state: "active", wait_code: "settling" });
+  expect(await dueIn(h, 50)).toBeLessThanOrEqual(60);
+  for (const tries of [2, 3, 4]) {
+    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '2 hours' where kind = 'settle'");
+    await dueNow(h, 50);
+    expect(calls(await tick(h), "pr_merge")).toEqual([]);
+    expect((await rows(h, "select tries from mod_ship.asks where kind = 'settle'"))[0]).toEqual({ tries });
+    expect(await waitRow(h, 50)).toMatchObject({ state: "active", wait_code: "settling" });
+  }
+  // A settle's read is no merge ask: a read that finds the PR ready merges at once. A push to the default branch brings it forward.
+  await h.facts({ task: "t1" });
+  expect((await feed(h, event("push", { ref: "refs/heads/main" }))).filter((e) => e.tool === "pr_merge")).toEqual([merge(50, "h1")]);
+});
+
+test("a PR moved onto another base by a person brings that base in before it merges, so CI runs against it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 }, base: "main" });
+  await feed(h, event("pull_request.opened", { number: 51, head: "h1" }, { author: "aidenhq" }));
+  await h.facts({ task: "t1", base: "release" });
+  const round = await feed(h, event("status", { head: "h1", prs: [51] }));
+  expect(calls(round, "pr_merge")).toEqual([]);
+  expect(calls(round, "pr_update_branch")).toEqual([{ repo: REPO, number: 51, head: "h1" }]);
+});
+
+test("each move of the default branch makes the repo's longest-refused PR due: one PR a move, never one whose ask is in flight", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  for (const n of [41, 42, 43]) expect(await feed(h, event("pull_request.opened", { number: n, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(n, "h1")]);
+  for (const n of [42, 43]) await outcome(h, "pr_merge", { repo: REPO, number: n, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check \"ci-required\" is expected.");
+  await rows(h, "update mod_ship.adoptions set refused_at = refused_at - interval '1 second' where number = 42");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await said(h, `merge:${REPO.toLowerCase()}#41@h1`, "pr_merge", "delivered");
+  expect(calls(await feed(h, event("push", { ref: "refs/heads/main" })), "pr_merge")).toEqual([{ repo: REPO, number: 42, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  // 42's ask is in flight: the next move skips it and takes 43.
+  expect(calls(await feed(h, event("push", { ref: "refs/heads/main" })), "pr_merge")).toEqual([{ repo: REPO, number: 43, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+});

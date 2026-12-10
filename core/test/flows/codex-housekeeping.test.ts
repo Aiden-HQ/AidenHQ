@@ -109,7 +109,7 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
     return volume;
   };
   const closed = await mk("closed", { status: "done", closed: 2, boxes: [{ state: "collected", ended: 2 }] });
-  const justClosed = await mk("just-closed", { status: "done", closed: 0.5, boxes: [{ state: "collected", ended: 0.5 }] });
+  const justClosed = await mk("just-closed", { status: "done", closed: 0.02, boxes: [{ state: "collected", ended: 0.02 }] });
   const idle = await mk("idle", { boxes: [{ state: "collected", ended: 4 }] });
   const recent = await mk("recent", { boxes: [{ state: "collected", ended: 1 }] });
   // A run started after the task closed: the closed rule no longer applies, and the box's end is recent.
@@ -205,6 +205,41 @@ test("the shared package cache is capped only while no session runs", async () =
   expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
 });
 
+test("a closed task's volume goes 1 hour after it closed; a reopen or a run started since keeps it", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const closedAt = new Date();
+  const MIN = 60_000;
+  const mk = async (name: string, c: { status: "done" | "open"; started: number }) => {
+    const task: TaskId = await x.task(a, { title: name });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    await x.db.owner.tx(async (t) => {
+      await t.query("update core.tasks set status = $3, updated_at = $4 where workspace_id = $1 and id = $2", [x.ws, task, c.status, closedAt]);
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-${name}`, a, task]);
+      const at = new Date(closedAt.getTime() + c.started * MIN);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, 'collected', '{}', $6, $6, $6, $7, 1)",
+        [x.ws, `sbx-${name}`, `wi-${name}`, a, task, at, volume],
+      );
+    });
+    return volume;
+  };
+  const closed = await mk("closed", { status: "done", started: -5 });
+  const reopened = await mk("reopened", { status: "open", started: -5 });
+  const reran = await mk("reran", { status: "done", started: 1 });
+  const removed = () => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+
+  await reclaimVolumes(x.core.store, client, new Date(closedAt.getTime() + 59 * MIN));
+  expect(removed()).toEqual([]);
+  await reclaimVolumes(x.core.store, client, new Date(closedAt.getTime() + 61 * MIN));
+  expect(removed()).toEqual([closed]);
+  expect(removed()).not.toContain(reopened);
+  expect(removed()).not.toContain(reran);
+});
+
 test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, early; never a live one; and stops once there is room", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
@@ -227,8 +262,8 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
     return volume;
   };
   // Every one of these is inside its days: with room, none would go.
-  const closedNew = await mk("closed-new", { status: "done", closed: 0.1, state: "collected", ended: 0.1 });
-  const closedOld = await mk("closed-old", { status: "done", closed: 0.5, state: "collected", ended: 0.5 });
+  const closedNew = await mk("closed-new", { status: "done", closed: 0.01, state: "collected", ended: 0.01 });
+  const closedOld = await mk("closed-old", { status: "done", closed: 0.02, state: "collected", ended: 0.02 });
   const idleLong = await mk("idle-long", { state: "collected", ended: 2 });
   const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
   const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
@@ -362,23 +397,13 @@ test("a box committed while retention holds the launcher lock is reached when re
   const launcher = stubLauncher();
   const x = await setup(launcher);
   const commit = await tracked(x, 1);
-  // A volume retention reclaims: its task closed two days ago.
-  const [wi] = await x.q("select agent_id, task_id from core.work_items where id = 'wi-new'");
-  const old = await x.task(AgentId.parse(wi?.agent_id), { title: "old" });
-  await x.settled(old);
-  await x.db.owner.tx(async (t) => {
-    await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 days' where workspace_id = $1 and id = $2", [x.ws, old]);
-    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-old', $2, $3, 0, 1, 'wi-old', 'open')", [x.ws, wi?.agent_id, old]);
-    await t.query(
-      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen, removed_at) values ($1, 'sbx-old', 'session', 'wi-old', $2, $3, 'collected', '{}', now() - interval '2 days', now() - interval '2 days', now() - interval '2 days', 'vol-old', 1, now())",
-      [x.ws, wi?.agent_id, old],
-    );
-  });
+  // A check record retention deletes: it ended 15 days ago.
+  await x.db.owner.tx((t) => t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at) values ($1, 'chk-old', 'check', 'exited', '{}', 1, now() - interval '15 days')", [x.ws]));
   const release = Promise.withResolvers<void>();
-  launcher.gate.volumes = release.promise;
+  launcher.gate.purge = release.promise;
   launcher.calls.length = 0;
   const retained = x.core.sandbox?.retain();
-  await until("retention holds the lock", async () => launcher.calls.some((c) => c.call.startsWith("DELETE /volumes/")));
+  await until("retention holds the lock", async () => launcher.calls.some((c) => c.call.startsWith("DELETE /runs/chk-old")));
   await commit();
   // The box's own pass finds the lock held and does nothing.
   await x.core.sandbox?.pass();
@@ -388,6 +413,43 @@ test("a box committed while retention holds the launcher lock is reached when re
   await until("the new box is looked at", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/sbx-new")));
 });
 
+// The EX44 backlog (2026-12-10): ~640 volumes a day against 25 an hour left ~1,280 finished tasks' volumes on disk. One retention
+// takes every due volume, outside the launcher lock, so a box's pass is never held behind a slow removal.
+test("retention reclaims every due volume at once, and a box's pass never waits on a removal", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const commit = await tracked(x, 1);
+  const [wi] = await x.q("select agent_id from core.work_items where id = 'wi-new'");
+  const a = AgentId.parse(wi?.agent_id);
+  const N = 30;
+  const volumes: string[] = [];
+  for (let i = 0; i < N; i++) {
+    const task: TaskId = await x.task(a, { title: `old-${i}` });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    volumes.push(volume);
+    await x.db.owner.tx(async (t) => {
+      await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 days' where workspace_id = $1 and id = $2", [x.ws, task]);
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-old-${i}`, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen, removed_at) values ($1, $2, 'session', $3, $4, $5, 'collected', '{}', now() - interval '3 days', now() - interval '3 days', now() - interval '3 days', $6, 1, now())",
+        [x.ws, `sbx-old-${i}`, `wi-old-${i}`, a, task, volume],
+      );
+    });
+  }
+  const release = Promise.withResolvers<void>();
+  launcher.gate.volumes = release.promise;
+  launcher.calls.length = 0;
+  await x.core.sandbox?.retain();
+  await until("a removal is under way", async () => launcher.calls.some((c) => c.call.startsWith("DELETE /volumes/")));
+  // Held on its first removal, the reclaim keeps no lock a box's pass needs.
+  await commit();
+  await until("the new box is looked at", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/sbx-new")));
+  release.resolve();
+  await until("every due volume is gone", async () => (await x.q("select 1 from core.sandboxes where id like 'sbx-old-%' and volume is not null")).length === 0);
+  expect(new Set(launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", "")))).toEqual(new Set(volumes));
+});
+
 test("retention drains every volume that is due, a batch at a time, not one batch an hour", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
@@ -395,9 +457,16 @@ test("retention drains every volume that is due, a batch at a time, not one batc
   const [wi] = await x.q("select agent_id from core.work_items where id = 'wi-new'");
   const agent = AgentId.parse(wi?.agent_id);
   const N = 60;
+  // Each task settled first: the engine's own write to a new task would move its close time past the backdated one.
+  const tasks: TaskId[] = [];
+  for (let i = 0; i < N; i++) {
+    const task: TaskId = await x.task(agent, { title: `old ${i}` });
+    await x.settled(task);
+    tasks.push(task);
+  }
   await x.db.owner.tx(async (t) => {
     for (let i = 0; i < N; i++) {
-      const task = await x.task(agent, { title: `old ${i}` });
+      const task = tasks[i];
       await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 days' where workspace_id = $1 and id = $2", [x.ws, task]);
       await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-old-${i}`, agent, task]);
       await t.query(
