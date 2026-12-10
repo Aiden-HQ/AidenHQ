@@ -13,8 +13,9 @@ import type { OwnerNotice } from "./review.ts";
 // comment on the issue carrying its fingerprint. What goes public is built here from a closed vocabulary: fixed text, the
 // names of official modules, connections, settings and routines, and an official module's own load error. An enabled official
 // module refused at load is filed; a local or third-party one (or one using an official name) is the install's own code, the
-// fleet's incident (module-compat.ts), never filed. A local or third-party agent or routine is counted, never named. Nobody filed a problem within a few minutes (GitHub not connected,
-// no product repo set, the github module off): the owner is told once, with a prefilled new-issue link for each.
+// fleet's incident or the owner's news (module-compat.ts), never filed. A local or third-party agent or routine is counted,
+// never named. Nobody filed a problem within a few minutes (GitHub not connected, no product repo set, the github module off):
+// the owner is told once, with a prefilled new-issue link for each.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 

@@ -27,7 +27,7 @@ const git = async (cwd: string, ...args: string[]) => {
   return out.trim();
 };
 
-async function rig() {
+async function rig(files: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "lcp-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const remotes = join(dir, "codehost-local");
@@ -35,6 +35,7 @@ async function rig() {
   const seed = join(dir, "seed");
   await git(dir, "init", "-q", "-b", "main", seed);
   await Bun.write(join(seed, "VERSION"), "v0\n");
+  for (const [path, text] of Object.entries(files)) await Bun.write(join(seed, path), text);
   await git(seed, "add", "-A");
   await git(seed, "commit", "-q", "-m", "base");
   await git(dir, "clone", "-q", "--bare", seed, join(remotes, "instance.git"));
@@ -94,6 +95,30 @@ test("a library change already landed is pinned when executed again or read by s
   const failed = await bad.execute({ ws: r.x.ws, writeId: row.id, connection: "code", tool: row.tool, args: row.args, effectKey: `${row.effect_key}-bad` });
   expect(failed).toMatchObject({ outcome: "delivered", result: { not_applied: expect.stringContaining("the module did not load") } });
   expect(await bad.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered", result: { not_applied: expect.stringContaining("the module did not load") } });
+}, 60_000);
+
+// 2026-12-10: the library an older kernel wrote said `core: ^1.0.0`, so after module API 2 every library_change was refused
+// with it and only the owner could fix it. The kernel writes the library's header, so the settler's next change fixes it.
+test("a library an older kernel wrote is fixed by the next library change, which lands with this kernel's header", async () => {
+  const skill = "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n";
+  const r = await rig({ "modules/library/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n", "modules/library/skills/owner-taste/SKILL.md": skill });
+  const a = await r.x.agent("fleet-steward");
+  await r.x.tx((x) => grant(x, a, "code", "library_change"));
+  const own = Promise.withResolvers<TaskId>();
+  const got: { r?: { kind: string } } = {};
+  r.x.bodies.set(a, async (ctx: AttemptCtx) => {
+    if (ctx.task !== (await own.promise)) return {};
+    got.r = await ctx.tool("lib", { connection: "code", tool: "library_change", args: { changes: [{ kind: "skills", add: ["library.owner-taste"] }], why: "the library is refused at load: refresh its header" } });
+    return {};
+  });
+  const task = await r.x.task(a);
+  own.resolve(task);
+  await r.x.settled(task);
+  await r.x.tx((x) => comment(x, task, { body: "push", by: r.x.owner }));
+  await until("the library change", async () => (got.r ? true : undefined), 30_000);
+  expect(got.r?.kind).toBe("ok");
+  const manifest = Bun.YAML.parse(await git(r.dir, "--git-dir", r.inst, "show", "main:modules/library/manifest.yaml")) as Record<string, unknown>;
+  expect(manifest).toMatchObject({ core: "^2.0.0", agent_skills: { "fleet-steward": ["library.owner-taste"] } });
 }, 60_000);
 
 test("two git caches over one directory never fetch the same repository together", async () => {

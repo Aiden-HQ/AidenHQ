@@ -55,7 +55,7 @@ test("a problem is filed once on the repository the release came from; before an
   await check.run(RELEASE, PRODUCT);
   expect(await notices()).toBe(1);
   // Once a release from upstream-org/product settles, the next official problem is filed there, on the same subscription; the
-  // local module beside it, and the official name a local folder claims, are the fleet's incidents (module-compat.ts), never filed.
+  // local module beside it, and the official name a local folder claims, are told by module-compat.ts, never filed.
   await fileDeploySettled(h.core.store, h.ws, { release: RELEASE, product: PRODUCT, previous: null, at: new Date(), repo: "upstream-org/product" });
   await refused("kit2");
   await refused("acme-ledger", "local");
@@ -124,8 +124,8 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
     "product-bug:upgrade-setting-undeclared",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
-  // The local module's refusal, and the official name a third-party folder claims, are the install's own: the fleet's incidents
-  // (module-compat.ts), never filed and never an owner notice here. The lost chat sign-in is paged at once. Within the wait no
+  // The local module's refusal, and the official name a third-party folder claims, are the install's own: told by module-compat.ts,
+  // never filed and never an owner notice here. The lost chat sign-in is paged at once. Within the wait no
   // link is sent; past it, the notices hold every link, each ending with its fingerprint; then never again.
   const info = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info' order by position";
   expect((await w.q("select body->>'subject' as s from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).map((r) => r.s)).toEqual(["connection:chat"]);

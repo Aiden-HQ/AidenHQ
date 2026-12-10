@@ -111,7 +111,7 @@ test("a waiting release's module API is checked against the install's own module
   const x = loop(p, { order });
   await x.l.tick();
   await p.api.idle();
-  expect(order.slice(0, 3)).toEqual([`modules:${TARGET.release}:3.0.0`, `modules:${TARGET.release}:3.0.0`, "review"]);
+  expect(order).toEqual([`modules:${TARGET.release}:3.0.0`, "review"]);
   expect(started).toEqual([TARGET.release]);
 });
 

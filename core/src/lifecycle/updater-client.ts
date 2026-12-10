@@ -295,7 +295,6 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async tick(): Promise<void> {
       let s = await d.client.state();
       await alerts(s);
-      await nextRelease(s);
       // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
       if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
         await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
@@ -306,7 +305,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
-        // A release the check just found is checked before the night can take it.
+        // Only a check's answer names the waiting release for sure (the updater keeps it in memory, so a state read after its
+        // restart says none): checked here, before the night can take it.
         await nextRelease(s);
         await consider(s, false).catch(defer);
       }
