@@ -584,6 +584,9 @@ test("an answer is found with prose around it, a fence in the middle, or text af
   assert.deepEqual(answer(`Quoting { x } then my answer:\n${J}`, shape), f, "quoted non-JSON prose before the answer is skipped");
   assert.deepEqual(answer(`${J}\nsee [1`, shape), f, "a stray unclosed bracket after the answer is prose");
   assert.deepEqual(answer(`${J}\nFor example {"example":true}`, shape), f, "a trailing unrelated object is prose");
+  assert.deepEqual(answer(`${J}\nNote: use {foo} for the path`, shape), f, "a malformed prose brace after the answer is prose");
+  assert.deepEqual(answer(`${J}\nuse {foo`, shape), f, "an unclosed prose brace after the answer is prose");
+  assert.equal(answer(`${J}\nAnother: {"findings": [`, shape), undefined, "a cut-off JSON answer after an answer is not prose");
   assert.equal(answer(`prose only {not json}`, shape), undefined);
   assert.equal(answer(`{"other": 1}`, shape), undefined, "the shape is not loosened");
   assert.match(fault("prose only", "\"findings\" list", shape), /no JSON object/);

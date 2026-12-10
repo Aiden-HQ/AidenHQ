@@ -105,6 +105,9 @@ export function downgrade<T extends { severity: Severity; why?: unknown | undefi
 
 export type Placed = Cleaned & { id: string; anchor: string; alt: string; option?: string | undefined; lens?: string | undefined; place?: "line" | "file" | undefined };
 
+/** An object that opens like JSON (a quoted key, as in {"findings": ...}): an answer attempt, where a bare {foo} or { x } is prose. */
+const jsonStart = (t: string) => /^\{\s*"/.test(t);
+
 /** The balanced `{...}` or `[...]` starting at `from` (strings and escapes aware), or undefined when it never closes. */
 function balanced(text: string, from: number) {
   const open = text[from], close = open === "{" ? "}" : "]";
@@ -130,11 +133,11 @@ export function answer(message: unknown, ok: (j: Record<string, unknown>) => boo
   let found: Record<string, unknown> | undefined;
   for (let at = text.search(/[{[]/); at >= 0 && at < text.length;) {
     const t = balanced(text, at);
-    // A cut-off object after an answer is its malformed final version (`[` is never the answer, so a stray one is prose).
-    if (!t) { if (text[at] === "{") return undefined; break; }
+    // A cut-off object after an answer is its malformed final version (`[` is never the answer, and a brace that doesn't open like JSON is prose).
+    if (!t) { if (text[at] === "{" && jsonStart(text.slice(at))) return undefined; break; }
     const j = plain(parse(t));
-    // A malformed object is a cut-off final answer only once an answer-shaped object precedes it (else it is quoted prose).
-    if (text[at] === "{" && !j) { if (found) return undefined; }
+    // A malformed object is a cut-off final answer only once an answer-shaped object precedes it (else it is quoted prose), and only when it opens like JSON (`{foo}` is prose).
+    if (text[at] === "{" && !j) { if (found && jsonStart(t)) return undefined; }
     else if (j && ok(j)) found = j;
     at += t.length;
     const next = text.slice(at).search(/[{[]/);
