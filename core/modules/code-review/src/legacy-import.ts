@@ -32,7 +32,8 @@ type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" 
  * run still to do at the PR's head is queued again under a new id (the core posts only a review it recorded from a verified receipt,
  * as its migration 0003 does for its own), so the findings of a review legacy never posted never gate through its replacement. A
  * finished push review whose post legacy had not made at an older head stands as refused there: it holds nothing, the head's own
- * review replaces it, and a push round it spent stays spent. Any other review still to run or post at an older head is not carried.
+ * review replaces it, and like any review that never posted it spends no push round. Any other review still to run or post at an older
+ * head is not carried.
  */
 function runOf(r: Record<string, unknown>, head: string): Run | { skip: string } {
   const id = str(r.id);
@@ -81,8 +82,8 @@ export default legacyImport("code-review", async (run) => {
       await q.query("insert into due (repo, number) values ($1, $2) on conflict do nothing", [repo, number]);
       t.carried("prs");
       const carried = new Set<string>();
-      // Legacy spent a push round only on an automatic push batch whose runs all finished, one with a review stored. Its other push
-      // runs are carried as `carried` (standing reviews that spent no round), so the core's round count stays legacy's.
+      // Legacy spent a push round only on an automatic push batch whose runs all finished. Its other push runs are carried as
+      // `carried` (standing reviews that spent no round); a batch's review that never posted spends none in the core either.
       const spent = new Set(src.rows(
         `select r.id from runs r join reviews v on v.run = r.id where r.repo = ? and r.number = ? and r.kind = 'auto' and r.moment = 'push' and r.status in ('done', 'failed')
          and not exists (select 1 from runs q where q.repo = r.repo and q.number = r.number and q.batch = r.batch and q.status not in ('done', 'failed'))`,

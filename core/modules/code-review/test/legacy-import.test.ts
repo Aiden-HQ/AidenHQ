@@ -41,7 +41,7 @@ function legacy(): LegacyMini {
   run("cr-old", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: "high", status: "queued", moment: "push", created: 4, batch: "b-old" });
   run("cr-half", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: PUSH!.effort, status: "done", posted: "posted", moment: "push", created: 5, batch: "b-old" });
   m.insert(CODE_REVIEW_DB, "reviews", { run: "cr-half", json: JSON.stringify({ findings: [] }) });
-  // A finished push review legacy had not posted, at an older head: it stands as refused, its round spent.
+  // A finished push review legacy had not posted, at an older head: it stands as refused, and spends no round (never shown).
   run("cr-unposted", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: "medium", status: "done", posted: "pending", moment: "push", created: 6 });
   m.insert(CODE_REVIEW_DB, "reviews", { run: "cr-unposted", json: JSON.stringify({ findings: [] }) });
   // A review running at the head when legacy stopped: it runs again under a new id, and what it had filed is not carried.

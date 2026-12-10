@@ -60,10 +60,19 @@ function slotOf(moment: Moment, combo: Combo, at: Run[], auto: boolean): Slot {
  */
 export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Need {
   const at = runs.filter((r) => r.head === head && r.status !== "skipped");
-  // A head spends a round when a push review posted there, under whatever setting it ran (a settings change never gives rounds
-  // back); a carried review (a bare rebase) spends none. Advisory push reviews count only in a tier with no mandatory one.
-  const counts = (r: Run) => r.mandatory !== false || !cfg.on_push.some((c) => c.mandatory);
-  const rounds = new Set(runs.filter((r) => r.head !== head && r.moment === "push" && r.kind !== "carried" && counts(r) && good(r)).map((r) => r.head)).size;
+  // A head spends a round when its push batch ended with a review posted, under whatever setting it ran (a settings change never
+  // gives rounds back): its mandatory reviews if it had any, else all, each one's newest run done (posted, or refused once the head
+  // moved). A batch a newer head cut short spends none, nor a carried review (a bare rebase); a skipped run of a reviewer the tier
+  // no longer names is not part of it.
+  const batches = new Map<string, Run[]>();
+  const retired = (r: Run) => r.status === "skipped" && !cfg.on_push.some((c) => sameCombo(c, r));
+  for (const r of runs) if (r.head !== head && r.moment === "push" && r.kind !== "carried" && !retired(r)) batches.set(r.head, [...(batches.get(r.head) ?? []), r]);
+  const latest = (list: Run[]) => list.filter((r) => !list.some((x) => x !== r && sameCombo(x, r) && x.created > r.created));
+  const spent = (list: Run[]) => {
+    const batch = latest(list.some((r) => r.mandatory !== false) ? list.filter((r) => r.mandatory !== false) : list);
+    return batch.some(good) && batch.every((r) => r.status === "done" && (r.posted === "posted" || r.posted === "refused"));
+  };
+  const rounds = [...batches.values()].filter(spent).length;
   const holds = runs.filter((r) => r.mandatory !== false && r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");
   // The PR has an opening combo when one of its opening reviews was posted at any head, or one is under way at this head.
   const had = (c: Combo) => runs.some((r) => r.moment === "open" && sameCombo(r, c) && (good(r) || (r.head === head && live(r))));

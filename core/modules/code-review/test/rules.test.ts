@@ -62,6 +62,18 @@ test("a pushed head owes its push review until its rounds are used up, and then 
   expect(codes(at(C, { runs: [run(), terra({ head: B, posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_started"]);
 });
 
+test("a push round is spent by a batch that ended posted, under whatever setting it ran", () => {
+  const sol = (over: Partial<Run> = {}) => terra({ engine: "codex-native", model: "~openai/gpt-sol-latest", ...over });
+  // A batch a newer head cut short spends no round, even with one of its reviewers posted.
+  const two = { ...entry.tiers.standard, on_push: [...entry.tiers.standard.on_push, { ...entry.tiers.standard.on_push[0]!, model: "~openai/gpt-sol-latest" }] };
+  const cut = [run(), terra({ head: B, created: 2 }), sol({ head: B, status: "skipped", posted: null, why: "superseded: a newer head is being reviewed", created: 2 })];
+  expect(need(two, cut, C, true).rounds).toBe(0);
+  // A reviewer the tier no longer names still spent the round it posted: a settings change never gives rounds back.
+  expect(need(entry.tiers.standard, [run(), sol({ head: B, created: 2 })], C, true).rounds).toBe(1);
+  // A skipped run of a reviewer the tier no longer names is not part of its batch.
+  expect(need(entry.tiers.standard, [run(), terra({ head: B, created: 2 }), sol({ head: B, status: "skipped", posted: null, why: "superseded: a newer push", created: 2 })], C, true).rounds).toBe(1);
+});
+
 test("one head gets one review: a PR lacking its opening review gets it at the new head, not a push review", () => {
   const n = need(entry.tiers.standard, [run({ status: "failed", posted: null })], B, true);
   expect(n).toMatchObject({ moment: "open", slots: [{ moment: "open", state: "missing" }] });
