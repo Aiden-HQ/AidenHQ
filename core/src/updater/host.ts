@@ -675,33 +675,36 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     rmSync(heldFile, { force: true });
   }
 
-  function heldApps(): string[] {
-    if (!existsSync(heldFile)) return [];
+  // The marker, when it is fresh: an update that died mid-run must not hide a real outage forever.
+  function heldMarker(): HeldApps | undefined {
+    if (!existsSync(heldFile)) return undefined;
     try {
       const m = HeldApps.safeParse(JSON.parse(readFileSync(heldFile, "utf8")));
-      return m.success && Date.now() - m.data.at <= HELD_APPS_MAX_AGE_MS ? m.data.apps : [];
+      return m.success && Date.now() - m.data.at <= HELD_APPS_MAX_AGE_MS ? m.data : undefined;
     } catch {
-      return [];
+      return undefined;
     }
   }
   // Added to any an earlier attempt still holds, before anything stops: dropping them here would let the new kernel judge apps
-  // that are still down.
+  // that are still down. A box about to stop again is no longer one this update started: it is down, not starting up.
   function rememberHeldApps(names: string[]): void {
-    setHeldApps([...heldApps(), ...names]);
+    const m = heldMarker();
+    const started = m?.started?.apps.filter((n) => !names.includes(n)) ?? [];
+    setHeldApps([...(m?.apps ?? []), ...names], started.length && m?.started ? { at: m.started.at, apps: started } : undefined);
   }
-  function setHeldApps(names: string[]): void {
+  function setHeldApps(names: string[], started?: { at: number; apps: string[] }): void {
     const all = [...new Set(names)];
-    if (all.length) writeHeldApps(all);
+    if (all.length || started?.apps.length) writeHeldApps(all, started);
     else rmSync(heldFile, { force: true });
   }
   // The kernel's own user owns this folder, so a fixed temp name could be a symlink this root process then follows: create a
   // fresh exclusive one instead.
-  function writeHeldApps(apps: string[]): void {
+  function writeHeldApps(apps: string[], started?: { at: number; apps: string[] }): void {
     mkdirSync(dirname(heldFile), { recursive: true });
     const tmp = `${heldFile}.${randomBytes(6).toString("hex")}.tmp`;
     const fd = openSync(tmp, "wx", 0o644);
     try {
-      writeFileSync(fd, `${JSON.stringify({ at: Date.now(), apps })}\n`);
+      writeFileSync(fd, `${JSON.stringify({ at: Date.now(), apps, ...(started ? { started } : {}) })}\n`);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -709,13 +712,17 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     renameSync(tmp, heldFile);
     fsyncPath(dirname(heldFile));
   }
-  // The names of the boxes that did not start, read back from their labels; undefined when Docker could not say (the marker
-  // they were already in then stays as it was).
-  async function heldNamesOf(ids: string[]): Promise<string[] | undefined> {
-    if (!ids.length) return [];
-    const r = await run(["docker", "inspect", "--format", '{{index .Config.Labels "aidenhq.sandbox"}}', ...ids]);
+  // Every app box's name by its id, read before any of them starts: a redeploy can remove a stopped box mid-start, and one
+  // that no longer exists cannot be inspected afterwards. Undefined when Docker could not say (the marker then stays as it was).
+  async function appNamesById(): Promise<Map<string, string> | undefined> {
+    const r = await run(["docker", "ps", "-a", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}}|{{.Label "aidenhq.order"}}|{{.Label "aidenhq.sandbox"}}']);
     if (r.code !== 0) return undefined;
-    return r.out.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("app-")).map((l) => l.slice(4));
+    const names = new Map<string, string>();
+    for (const line of r.out.split("\n")) {
+      const [id = "", , sandbox = ""] = line.trim().split("|");
+      if (id && sandbox.startsWith("app-")) names.set(id, sandbox.slice(4));
+    }
+    return names;
   }
 
   // The app boxes to start once a restore ends. When the database was restored they start now, saved and new together, and
@@ -724,14 +731,26 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   async function restoreApps(ids: string[], dbRestored: boolean): Promise<string[]> {
     const all = await rememberApps(ids);
     if (!dbRestored) return [];
+    // The names before the starts: a redeploy can remove a stopped box between the record and this pass, so its start and a
+    // later inspect both fail. Knowing them now still lets the marker name only the boxes that really failed.
+    const names = await appNamesById();
     const started = await startAppBoxes(all);
     if (!started.failed.length) {
-      await forgetApps();
+      rmSync(pendingFile, { force: true });
+      // The boxes come back, but stay held through their own startup grace: a health path slower to open than the old
+      // deploy's grace must not be judged as an outage on the next tick.
+      const back = all.map((id) => names?.get(id)).filter((n): n is string => n !== undefined);
+      if (back.length) setHeldApps([], { at: Date.now(), apps: back });
+      else rmSync(heldFile, { force: true });
       return [];
     }
-    // Only the boxes that did not start stay held: the others are running again and must be judged as before.
-    const names = await heldNamesOf(started.ids);
-    if (names !== undefined) setHeldApps(names);
+    if (names === undefined) return started.failed;
+    const failed = new Set(started.ids);
+    // Only the boxes that did not start stay held until the marker ages out: the others are running again and are held only
+    // through their startup grace.
+    const back = all.filter((id) => !failed.has(id)).map((id) => names.get(id)).filter((n): n is string => n !== undefined);
+    const down = started.ids.map((id) => names.get(id)).filter((n): n is string => n !== undefined);
+    setHeldApps(down, back.length ? { at: Date.now(), apps: back } : undefined);
     return started.failed;
   }
 

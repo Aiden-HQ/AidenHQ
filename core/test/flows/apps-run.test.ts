@@ -1020,6 +1020,25 @@ test("an app an update holds down is not judged while an exited app it does not 
   expect(await a.events("app.incident")).toHaveLength(before + 2);
 }, 60_000);
 
+test("an app the update started back is held through its own startup grace, then judged once it passes", async () => {
+  const a = await runWorld();
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
+  const tick = await healthTicks(a);
+  await tick();
+  const before = (await a.events("app.incident")).length;
+  // The updater brought dash back and recorded when: its old deploy's grace has expired, but it is still starting up.
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: [], started: { at: Date.now(), apps: ["dash"] } }));
+  a.fake.now.delete("dash");
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(before);
+  // Past its startup grace the box is judged again: a real outage is not hidden.
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: [], started: { at: Date.now() - 61_000, apps: ["dash"] } }));
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(before + 1);
+  expect(await mod(a, "select app, kind from <m>.incidents order by id")).toEqual([{ app: "dash", kind: "exited" }]);
+}, 60_000);
+
 test("after a refused deploy the generation still in service is the one judged", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });

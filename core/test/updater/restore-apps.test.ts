@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dockerHost, Paths, type DockerHostOpts, type Exec } from "../../src/updater/index.ts";
@@ -141,7 +141,7 @@ test("an update's quiesce stops the services and only the app boxes; checks, bui
   }
 });
 
-test("an update's quiesce records the app names it stops before the stop, and a successful resume removes the marker", async () => {
+test("an update's quiesce records the app names it stops before the stop, and a successful resume holds them through their startup grace", async () => {
   const data = mkdtempSync(join(tmpdir(), "aidenhq-held-apps-"));
   const calls: string[][] = [];
   const exec: Exec = async (argv) => {
@@ -164,22 +164,27 @@ test("an update's quiesce records the app names it stops before the stop, and a 
     const stopped = calls.findIndex((c) => c[1] === "stop");
     expect(written).toBeGreaterThan(-1);
     expect(stopped).toBeGreaterThan(written);
-    // Every held app started: the marker goes with the pending record.
+    // Every held app started: the pending record goes, but the marker keeps them held through their startup grace.
     expect(await h.resumeApps()).toEqual([]);
-    expect(existsSync(marker)).toBe(false);
+    expect(h.pendingApps()).toEqual([]);
+    const resolved = JSON.parse(readFileSync(marker, "utf8")) as { apps: string[]; started?: { at: number; apps: string[] } };
+    expect(resolved.apps).toEqual([]);
+    expect(resolved.started?.apps.sort()).toEqual(["roadmap-keeper", "velocity"]);
+    expect(Number.isFinite(resolved.started?.at)).toBe(true);
   } finally {
     rmSync(data, { recursive: true, force: true });
   }
 });
 
-test("an app that does not start keeps the held marker, so the kernel still knows it was an update", async () => {
+test("an app that does not start stays held, while one that did is held only through its startup grace, even when the failed box cannot be inspected", async () => {
   const data = mkdtempSync(join(tmpdir(), "aidenhq-held-apps-"));
   const exec: Exec = async (argv) => {
     if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
     if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
     if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app2|1|app-roadmap-keeper\napp1|0|app-velocity\n", err: "" };
     if (argv[1] === "ps") return { code: 0, out: "app1\napp2\n", err: "" };
-    if (argv[1] === "inspect") return { code: 0, out: "app-roadmap-keeper\n", err: "" };
+    // The failed box was removed by a redeploy: inspecting it now answers nothing. The names were read before the starts.
+    if (argv[1] === "inspect") return { code: 1, out: "", err: "Error: No such object: app2" };
     if (argv[1] === "start" && argv[2] === "app2") return { code: 1, out: "", err: "No such container: app2" };
     return { code: 0, out: "", err: "" };
   };
@@ -188,8 +193,10 @@ test("an app that does not start keeps the held marker, so the kernel still know
     const h = host(exec, data);
     await h.quiesce();
     expect(await h.resumeApps()).toEqual(["app2 (No such container: app2)"]);
-    // The box that did start is judged again; only the one that did not stays held.
-    expect((JSON.parse(readFileSync(marker, "utf8")) as { apps: string[] }).apps).toEqual(["roadmap-keeper"]);
+    // The box that did start is held only through its grace; the one that did not stays held until the marker ages out.
+    const held = JSON.parse(readFileSync(marker, "utf8")) as { apps: string[]; started?: { at: number; apps: string[] } };
+    expect(held.apps).toEqual(["roadmap-keeper"]);
+    expect(held.started?.apps).toEqual(["velocity"]);
   } finally {
     rmSync(data, { recursive: true, force: true });
   }

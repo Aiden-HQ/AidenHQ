@@ -209,15 +209,23 @@ async function doorCheck(origin: string, board?: string): Promise<{ ok: boolean;
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
 const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
 
+type HeldAppsRead = { down: Set<string>; started: Map<string, number> };
+
 /** The apps the updater recorded as held down, from the marker it writes before stopping them. An absent, unreadable or stale
- *  marker holds nothing: an update that died mid-run must not hide a real outage forever. */
-export function readHeldApps(dataDir: string | undefined, now = Date.now()): Set<string> {
-  if (!dataDir) return new Set();
+ *  marker holds nothing: an update that died mid-run must not hide a real outage forever. `started` maps a box the update
+ *  brought back to when it did: the health tick holds each only through its own startup grace. */
+export function readHeldApps(dataDir: string | undefined, now = Date.now()): HeldAppsRead {
+  const none: HeldAppsRead = { down: new Set(), started: new Map() };
+  if (!dataDir) return none;
   try {
     const m = HeldApps.safeParse(JSON.parse(readFileSync(join(dataDir, HELD_APPS_FILE), "utf8")));
-    return m.success && now - m.data.at <= HELD_APPS_MAX_AGE_MS ? new Set(m.data.apps) : new Set();
+    if (!m.success || now - m.data.at > HELD_APPS_MAX_AGE_MS) return none;
+    const started = new Map<string, number>();
+    const back = m.data.started;
+    if (back) for (const name of back.apps) started.set(name, back.at);
+    return { down: new Set(m.data.apps), started };
   } catch {
-    return new Set();
+    return none;
   }
 }
 
@@ -336,11 +344,17 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     // decide no outage).
     const stats = withTimeout(d.port.stats?.() ?? Promise.resolve({}), "the launcher's stats").catch((err: unknown) => (console.error("apps: reading the apps' CPU and memory failed", err), {}));
     const held = readHeldApps(d.dataDir);
+    const now = Date.now();
     const looks = await Promise.all(
       rows.map(async (r) => {
         const decl = Decl.safeParse(r.decl);
         const name = String(r.name);
-        const probe = { name, grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true, ...(held.has(name) ? { held: true } : {}) };
+        const grace = (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S;
+        // A box the update brought back is held only through its startup grace: a health path still opening must not be
+        // judged with the old deploy's expired grace.
+        const since = held.started.get(name);
+        const isHeld = held.down.has(name) || (since !== undefined && now - since < grace * 1000);
+        const probe = { name, grace_sec: grace, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true, ...(isHeld ? { held: true } : {}) };
         try {
           return { ...probe, status: await withTimeout(d.port.status(probe.name), "the launcher") };
         } catch (err) {
