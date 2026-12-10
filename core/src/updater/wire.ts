@@ -14,9 +14,9 @@ import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
-import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
+import { composeServices, createHealth, publicPing } from "./health.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
@@ -412,12 +412,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
-    // The kernel's model canary: its report on the release it runs, behind the probe key like the route check's.
-    canary: async () => {
-      const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-      const r = await probe().get("http://127.0.0.1:3121/v1/canary", key ? { "x-aidenhq-probe": key } : undefined);
-      return "status" in r && r.status === 200 ? CanaryReport.parse(JSON.parse(r.body)) : undefined;
-    },
     // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
     // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
     networks: () =>
@@ -491,6 +485,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // on its own slower loop so a large Docker store never holds the round.
   const dockerDf: DockerDfState = {};
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
+    cutover: () => readSecretsCutover(secretsCutoverFile(paths)),
     // The kernel's route timings, behind the probe key like the canary.
     timings: async () => {
       const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");

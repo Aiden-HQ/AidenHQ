@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { z } from "zod";
-import { DiskView, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { DiskView, ProgressFact, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 
 // The kernel's typed client of the launcher's control API (`core/launcher/api.ts`). Every answer is parsed with the
 // shared protocol; a launcher that cannot be reached throws, and the reconciler tries again on its next tick.
@@ -19,6 +19,8 @@ export type LauncherClient = {
   result(id: string, gen?: number): Promise<RunResult | undefined>;
   // At most `max` bytes: a larger file reads as absent, and is never buffered whole.
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
+  // At most `max` bytes from `from` of a file, with the file's whole size: a bounded read, never buffered whole.
+  read(id: string, path: string, from: number, max: number): Promise<{ data: Uint8Array; size: number } | undefined>;
   // Removes a tagged image; false when Docker keeps it because a container still uses it.
   removeImage(ref: string): Promise<boolean>;
   // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
@@ -31,12 +33,17 @@ export type LauncherClient = {
   disk(): Promise<DiskView>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
-  // The runner's progress lines from byte `after` (whole lines; `next` is where to read on). A box not running reads as none.
-  progress(id: string, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
+  // Generation `gen`'s progress lines from byte `after` (whole lines; `next` is where to read on). A generation whose folder is gone
+  // is an error, never an empty file: no verdict is read from missing evidence.
+  progress(id: string, gen: number, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
+  // One bounded file written into a running session's own workspace at `.aidenhq/exports/<name>`.
+  workspace(id: string, gen: number, name: string, data: Uint8Array<ArrayBuffer>): Promise<{ file: string; bytes: number }>;
+  // Removes a file written there (`workspace`); a file already gone counts as removed.
+  workspaceRemove(id: string, gen: number, name: string): Promise<void>;
 };
-/** One line of a runner's progress file; `step` marks a harness step (a command, an edit, a tool call), not the runner's own words. */
+/** One line of a runner's progress file: its time and the liveness fact it records (`ProgressFact`), or the runner's own words. */
 type ProgressLine = z.infer<typeof ProgressLine>;
-const ProgressLine = z.object({ at: z.string(), line: z.string(), step: z.literal(true).optional() });
+const ProgressLine = ProgressFact.extend({ at: z.string() });
 const Progress = z.object({ lines: z.array(z.string()), next: z.number().int().nonnegative() });
 
 const TIMEOUT_MS = 60_000;
@@ -97,9 +104,8 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
     },
-    async progress(id, after) {
-      const res = await call("GET", `${path(id)}/progress?after=${after}`);
-      if (res.status === 404) return { lines: [], next: after };
+    async progress(id, gen, after) {
+      const res = await call("GET", `${path(id)}/progress?gen=${gen}&after=${after}`);
       if (!res.ok) return fail(`GET /runs/${id}/progress`, res);
       const p = Progress.parse(await res.json());
       const lines = p.lines.flatMap((l) => {
@@ -112,6 +118,15 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
         }
       });
       return { lines, next: p.next };
+    },
+    async workspace(id, gen, name, data) {
+      const res = await call("POST", `${path(id)}/workspace?gen=${gen}&name=${encodeURIComponent(name)}`, data, "application/x-ndjson", 120_000);
+      if (!res.ok) return fail(`POST /runs/${id}/workspace`, res);
+      return z.object({ file: z.string(), bytes: z.number().int().nonnegative() }).parse(await res.json());
+    },
+    async workspaceRemove(id, gen, name) {
+      const res = await call("DELETE", `${path(id)}/workspace?gen=${gen}&name=${encodeURIComponent(name)}`);
+      if (!res.ok && res.status !== 404) await fail(`DELETE /runs/${id}/workspace`, res);
     },
     async removeImage(ref) {
       const res = await call("DELETE", `/images/${encodeURIComponent(ref)}`);
@@ -177,6 +192,17 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
         parts.push(c);
       }
       return new Uint8Array(Buffer.concat(parts));
+    },
+    async read(id, rel, from, max) {
+      const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}?from=${from}&max=${max}`);
+      if (res.status === 404) return undefined;
+      if (!res.ok) return fail(`GET /runs/${id}/files`, res);
+      // The launcher answers a ranged file with its whole size and at most `max` bytes; refuse a misbehaving one here. A
+      // missing header is not a 0-byte file (`Number(null)` is 0): it fails the parse, as a malformed one does.
+      const size = z.coerce.number().int().nonnegative().parse(res.headers.get("x-file-size") ?? undefined);
+      const data = new Uint8Array(await res.arrayBuffer());
+      if (data.byteLength > max) throw new Error(`launcher: ${rel} answered ${data.byteLength} bytes for a ${max}-byte read`);
+      return { data, size };
     },
   };
 }

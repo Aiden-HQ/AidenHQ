@@ -441,7 +441,15 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (!row) return refuse("lost", "the session's record is gone");
       if (row.code_result) return CodeResult.parse(row.code_result);
       if (row.state === "exited" && first.state !== "exited") return EXITED_MEANWHILE;
-      const spec = CodeSessionSpec.parse(row.spec);
+      // A record its box refused ended as a fault (reconcile.ts): that is the result, never a second failure to read it.
+      const read = CodeSessionSpec.safeParse(row.spec);
+      if (!read.success) {
+        if (row.envelope) await closeEnvelope(tx, { ws: a.ws, id: row.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
+        // Collected like any ended session, so its folder is purged once its task closes.
+        await tx.query("update core.sandboxes set state = 'collected', status = 'failed', updated_at = now() where workspace_id = $1 and id = $2 and state = 'exited'", [a.ws, id]);
+        return refuse("invalid_spec", `the session's record is one its computer refuses: ${read.error.issues.map((i) => `${i.path.join(".") || "spec"}: ${i.message}`).join("; ").slice(0, 300)}`);
+      }
+      const spec = read.data;
       let result: SessionResult | Synthesized;
       if (row.state === "exited") result = completionOf(row.result);
       else {
@@ -528,7 +536,7 @@ function completionOf(raw: unknown): SessionResult | Synthesized {
   if (r.success) return r.data;
   const s = z
     .union([
-      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out", "untrusted"]), checkpoint: z.number().nullable() }),
+      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out", "untrusted", "invalid_spec"]), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable(), top: z.array(z.string()).optional() }),
       z.object({ exit: z.literal("stopped"), checkpoint: z.number().nullable() }),
     ])

@@ -3,7 +3,7 @@ import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionRow, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, patchedSpec, redactTokens, SessionResult, SessionRow, sessionRowError, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId, checkInputKey, reserveBytes } from "../kinds/index.ts";
@@ -55,6 +55,7 @@ type ReconcileDeps = {
 };
 
 const AgentBox = z.looseObject({ mode: z.literal("agent") });
+const PlanOf = z.looseObject({ plan: z.object({ budgetUsd: z.number(), billedUsd: z.number().optional() }).loose().optional() });
 const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const WAIT_LOCK = "select pg_advisory_lock(hashtext('sandbox-reconciler'))";
@@ -73,6 +74,8 @@ const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
   or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
     or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
 const DAY = 86_400_000;
+// Pages of a box's progress file one pass reads before it moves on to the next box.
+const PROGRESS_PAGES = 16;
 
 const Row = z.object({
   workspace_id: WorkspaceId,
@@ -81,7 +84,7 @@ const Row = z.object({
   state: z.enum(["launching", "running", "stopping"]),
   gen: z.number(),
   relaunches: z.number(),
-  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed", "progress"]).nullable(),
+  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed", "progress", "fault"]).nullable(),
   queued_at: z.date(),
   deadline_at: z.date().nullable(),
   spec: z.unknown(),
@@ -194,18 +197,27 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await removeFinished();
   }
 
-  // An agent box that shows no progress (stall.ts, legacy's dispatch judge) is stopped: the row's stop reason says so and keeps the
-  // reason's words for the notice its task gets. An earlier stop (the owner's, a reassignment) stands, and a restart judges afresh.
+  // An agent box that makes no substantive progress (stall.ts) is stopped: the row's stop reason says so and keeps the reason's
+  // words for the notice its task gets. An earlier stop (the owner's, a reassignment) stands. The judge is anchored to the
+  // generation's start and fed the generation's whole progress file before it judges, so a kernel restart reaches the same verdict.
   const judges = new Map<string, { judge: ReturnType<typeof stallJudge>; after: number }>();
   async function watch(r: Row, view: RunView | undefined) {
-    if (r.kind !== "session" || r.state !== "running" || r.stop_reason || view?.state !== "running" || !AgentBox.safeParse(r.spec).success) return;
+    if (r.kind !== "session" || r.state !== "running" || r.stop_reason || view?.state !== "running" || view.gen !== r.gen || !AgentBox.safeParse(r.spec).success) return;
+    const begun = Date.parse(view.startedAt ?? "");
+    if (!Number.isFinite(begun)) throw new Error(`the launcher gave no start time for ${r.id} generation ${r.gen}`);
     const key = `${r.id}:${r.gen}`;
     const now = d.now().getTime();
-    const had = judges.get(key) ?? { judge: stallJudge({ start: now, windowMs: d.stallMs ?? WINDOW_MS }), after: 0 };
+    const had = judges.get(key) ?? { judge: stallJudge({ start: begun, windowMs: d.stallMs ?? WINDOW_MS }), after: 0 };
     judges.set(key, had);
-    const got = await d.launcher.progress(r.id, had.after);
-    had.after = got.next;
-    had.judge.add(got.lines.filter((l) => l.step).map((l) => ({ at: l.at, text: l.line })));
+    // The judge reads the generation's file to its end before it judges (a new judge, after a kernel restart too, from its first
+    // byte), a few pages a pass: a backlog longer than that is judged on a later pass, never on what was read so far.
+    for (let page = 0; ; page++) {
+      if (page === PROGRESS_PAGES) return;
+      const got = await d.launcher.progress(r.id, r.gen, had.after);
+      had.judge.add(got.lines.map(({ line, ...fact }) => ({ ...fact, text: line })));
+      if (got.next === had.after) break;
+      had.after = got.next;
+    }
     const why = had.judge.check(now);
     if (!why) return;
     const stopped = await store.pool.query(
@@ -240,6 +252,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const exit = effects.find((e) => e.kind === "exited");
     if (exit?.kind === "exited") return exited(r, kept(r, exit.result), s.stopReason);
     const relaunch = effects.find((e) => e.kind === "relaunch");
+    // A session whose record its box would refuse is never relaunched: it ends here, once, as a fault.
+    const broken = relaunch && r.kind === "session" ? sessionRowError(r.spec) : undefined;
+    if (broken !== undefined) return fault(r, r.gen, `its session record no longer parses (${broken})`, read?.checkpoint?.n ?? null);
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
       // An agent run keeps no checkpoint (its volume is its state): its relaunch starts from the same spec.
@@ -247,6 +262,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // A code session's replacement resumes from its checkpoint; an agent's resumes the thread its volume holds, which a `fresh` spec
       // would forget (`fresh` itself stays: it marks where the thread began). Merged into the row's spec, so its texts are never read.
       const spec = parsed?.mode === "agent" ? { replaced: true } : parsed && checkpoint !== null ? { resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      // Typed: the patch and the row it makes are read back as the row's reader reads them before anything is written.
+      if (spec) patchedSpec(r.spec, spec);
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
@@ -275,6 +292,18 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
+  // A session the kernel proved can never be served (its record or launch spec is one its box would refuse) ends once, as a `fault`
+  // whose words its task is told: the same stop the box listener makes when such a box calls.
+  async function fault(r: Row, gen: number, why: string, checkpoint: number | null) {
+    console.error(`sandbox: ${r.id} generation ${gen} stopped: ${why}`);
+    await store.pool.query(
+      `update core.sandboxes set stop_reason = coalesce(stop_reason, 'fault'), run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $4::text), updated_at = now()
+       where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping')`,
+      [r.workspace_id, r.id, gen, why.slice(0, 500)],
+    );
+    await exited({ ...r, gen }, { exit: "lost", why: "invalid_spec", checkpoint }, "fault");
+  }
+
   // The context first (skills; a checkpoint is copied by the launcher from the session it resumes), then the run.
   async function ensure(r: Row, gen: number): Promise<boolean | "refused"> {
     if (r.kind === "check") return ensureCheck(r, gen);
@@ -282,7 +311,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if (r.kind !== "session") return false;
     const { rows } = await store.pool.query("select spec || coalesce(texts, '{}'::jsonb) as spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
-    const spec = SessionSpec.parse(rows[0].spec);
+    // The assembled spec (row and texts) as the box will read it: one it would refuse ends the run here, once and loudly.
+    const parsed = SessionSpec.safeParse(rows[0].spec);
+    if (!parsed.success) {
+      await fault(r, gen, `its launch spec would be refused by its box (${parsed.error.issues.map((i) => `${i.path.join(".") || "spec"}: ${i.message}`).join("; ")})`, null);
+      return "refused";
+    }
+    const spec = parsed.data;
     // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
     // relaunch included): it ends instead.
     if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
@@ -418,7 +453,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // An agent run that met the plan's limit or a lost sign-in waits it out, as a gateway refusal pauses a Codex run (its run state).
       const pause = plan?.exit === "harness_failed" && plan.harnessError && SessionRow.safeParse(r.spec).data?.mode === "agent" ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
       if (pause) await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, r.gen, JSON.stringify(pause)]);
-      if (r.envelope && plan) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd ?? 0, plan.resumed !== false), SessionRow.safeParse(r.spec).data?.model ?? "claude", { outcome: plan.exit === "done" ? "ok" : plan.exit === "harness_failed" && plan.harnessError ? claudeErrorKind(redactTokens(plan.harnessError)) : "ambiguous" });
+      if (r.envelope && plan) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd ?? 0, plan.resumed !== false), z.looseObject({ model: z.string() }).safeParse(r.spec).data?.model ?? "claude", { outcome: plan.exit === "done" ? "ok" : plan.exit === "harness_failed" && plan.harnessError ? claudeErrorKind(redactTokens(plan.harnessError)) : "ambiguous" });
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -451,7 +486,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // its continuation's spec says was billed before comes off (a relaunch keeps the spec), unless the run began a new
   // conversation after all (`resumed`); a box can't claim past its budget.
   function planCost(r: Row, total: number, resumed: boolean): number {
-    const plan = SessionRow.safeParse(r.spec).data?.plan;
+    // The plan's own fields, read even from a row whose other fields its box refused (a fault still bills what it spent).
+    const plan = PlanOf.safeParse(r.spec).data?.plan;
     return Math.min(Math.max(0, total - (resumed ? (plan?.billedUsd ?? 0) : 0)), plan?.budgetUsd ?? 0);
   }
 

@@ -8,6 +8,7 @@ import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
+import { RateLimitedRead } from "./rate.ts";
 import { sweepable, sweepView } from "./sweep.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -392,6 +393,24 @@ const SWEEP_BYTES = 8_000;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 const Permission = z.looseObject({ permission: z.string(), role_name: z.string().optional() });
 
+const RUN = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
+const FINDING = /<!-- aidenhq-finding: ([\w-]{1,80}) -->/;
+const MAX_PAGES = 30;
+
+const Posted = z.looseObject({ user: z.looseObject({ login: z.string().nullish() }).nullish(), body: z.string().nullish(), commit_id: z.string().nullish() });
+type Posted = z.infer<typeof Posted>;
+
+/** Every item of a REST list (100 a page); more than MAX_PAGES pages throws, so a caller never takes a partial list for the whole. */
+async function allPages(gh: GitHub, path: string): Promise<Posted[]> {
+  const all: Posted[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const got = z.array(Posted).parse(await gh.get(path, { per_page: 100, page }));
+    all.push(...got);
+    if (got.length < 100) return all;
+  }
+  throw new Error(`${path} has more than ${MAX_PAGES} pages; not read in part`);
+}
+
 export const codehostReads: Record<string, Read> = {
   repo_permission: read(
     "What one GitHub login may do in a repository: `permission` (admin, write, read or none) and `member` (true for write access or more), from the repository's own collaborator record.",
@@ -467,6 +486,57 @@ export const codehostReads: Record<string, Read> = {
       const parents = merge ? z.looseObject({ parents: z.array(z.looseObject({ sha: z.string() })).optional() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${merge}`)).parents : undefined;
       const parent = parents?.[0]?.sha;
       return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
+    },
+  ),
+  pr_review_runs: read(
+    "Which of code review's posts landed on a pull request, by evidence: `reviews` (each review of this install's own identities that carries a review-run marker: `run` and the `commit` it was left on) and `comments` (each line comment of theirs carrying a run and a finding marker: `run` and `finding`). Anyone else's review or comment is ignored, marker or not. Every page is read; a pull request with more than 30 pages of either fails the read rather than answer partly.",
+    z.object({ repo: repoArg, number }),
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const ours = new Set<string>();
+      const app = z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}));
+      if (app) ours.add(app.login.toLowerCase());
+      // An App installation token has no user: GitHub answers 403 "Resource not accessible by integration", the one answer
+      // that means "no sign-in login", and the read goes on with the App's own. Any other failure (a 5xx, a 401, a timeout)
+      // leaves the marker read unsettled: an absent-looking answer would make reconciliation send a posted review again.
+      try {
+        ours.add((await gh.get<{ login: string }>("/user")).login.toLowerCase());
+      } catch (err) {
+        if (err instanceof RateLimitedRead) throw err;
+        if (!(err instanceof HttpError && err.status === 403 && /resource not accessible by integration/i.test(err.message))) throw err;
+      }
+      const mine = (u: Posted["user"]) => typeof u?.login === "string" && ours.has(u.login.toLowerCase());
+      const base = `/repos/${owner}/${name}/pulls/${a.number}`;
+      const reviews = (await allPages(gh, `${base}/reviews`)).flatMap((r) => {
+        const run = mine(r.user) ? RUN.exec(r.body ?? "")?.[1] : undefined;
+        return run && r.commit_id ? [{ run, commit: r.commit_id }] : [];
+      });
+      const comments = (await allPages(gh, `${base}/comments`)).flatMap((c) => {
+        const run = mine(c.user) ? RUN.exec(c.body ?? "")?.[1] : undefined;
+        const finding = run ? FINDING.exec(c.body ?? "")?.[1] : undefined;
+        return run && finding ? [{ run, finding }] : [];
+      });
+      return { reviews, comments };
+    },
+  ),
+  pr_changes: read(
+    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed), with its base branch's tip; `since_base` (an earlier tip) adds `base_changed`: the paths the base branch itself changed since then. `cut` when GitHub's 3,000-file list ran out.",
+    z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
+      const files: { path: string; status: string }[] = [];
+      let page = 1;
+      for (; page <= FILE_PAGES; page++) {
+        const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}/files`, { per_page: 100, page }));
+        files.push(...got.map((f) => ({ path: f.filename, status: f.status })));
+        if (got.length < 100) break;
+      }
+      const cut = page > FILE_PAGES;
+      if (a.since_base === undefined || a.since_base === base) return { base, files, cut, ...(a.since_base === undefined ? {} : { base_changed: [] }) };
+      const c = z.looseObject({ files: PrFile.default([]) }).parse(await gh.get(`/repos/${owner}/${name}/compare/${a.since_base}...${base}`, { per_page: 100 }));
+      return { base, files, cut, base_changed: c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]) };
     },
   ),
   pr_state: read(
@@ -757,6 +827,62 @@ export const codehostWrites: Record<string, Write> = {
       const d = decide(state, pr.headRefOid, "unchecked", await pathOf(gh, owner, name, state));
       if (d.do !== "wait" || !d.retarget) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: ${d.do === "merge" ? "it is on the default branch" : d.why}`);
       return { ...a, repo: `${owner}/${name}`, base: d.retarget };
+    },
+  ),
+  pr_request_review: write(
+    "Ask the people best placed to review a pull request for their review, at its head: GitHub's own suggested reviewers for it, then the people who approved the repository's recent merged pull requests; at most two, each with write access, never its author or its head commit's author, never a bot. Refused when the PR closed or moved, a review is already asked of anyone (code owners included), or nobody fits. Reversible, no text.",
+    z.object({ repo: repoArg, number, head: z.string().min(1).max(64) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const Login = z.object({ login: z.string() }).nullish();
+      const d = z.object({
+        repository: z.object({
+          pullRequest: z.object({
+            state: z.string(),
+            headRefOid: z.string(),
+            author: Login,
+            reviewRequests: z.object({ totalCount: z.number() }),
+            commits: z.object({ nodes: z.array(z.object({ commit: z.object({ author: z.object({ user: Login }).nullish() }) })) }),
+            suggestedReviewers: z.array(z.object({ reviewer: Login })).default([]),
+          }).nullable(),
+          pullRequests: z.object({ nodes: z.array(z.object({ reviews: z.object({ nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string().optional() }).nullish() })) }).nullish() })) }),
+        }).nullable(),
+      }).parse(await gh.graphql("review_candidates", { owner, name, number: a.number }));
+      const pr = d.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      if (pr.state !== "OPEN") throw new Refused(`${owner}/${name}#${a.number} is ${pr.state.toLowerCase()}: no review to ask`);
+      if (pr.headRefOid !== a.head) throw new Refused(`${owner}/${name}#${a.number} moved past \`${a.head.slice(0, 12)}\`: asked again at its new head`);
+      if (pr.reviewRequests.totalCount > 0) throw new Refused(`a review is already asked on ${owner}/${name}#${a.number}`);
+      const not = new Set([pr.author?.login, pr.commits.nodes[0]?.commit.author?.user?.login].filter((x): x is string => Boolean(x)).map((x) => x.toLowerCase()));
+      // Suggested first (GitHub ranks them by the PR's own files), then recent approvers, newest first; the first two with write access.
+      const recent = [...(d.repository?.pullRequests.nodes ?? [])].reverse().flatMap((p) => (p.reviews?.nodes ?? []).filter((r) => r.author?.__typename !== "Bot").map((r) => r.author?.login));
+      const seen = new Set<string>();
+      const candidates = [...pr.suggestedReviewers.map((s) => s.reviewer?.login), ...recent].filter((l): l is string => {
+        if (!l || l.endsWith("[bot]") || not.has(l.toLowerCase()) || seen.has(l.toLowerCase())) return false;
+        seen.add(l.toLowerCase());
+        return true;
+      });
+      const reviewers: string[] = [];
+      for (const login of candidates.slice(0, 8)) {
+        if (reviewers.length >= 2) break;
+        try {
+          const p = Permission.parse(await gh.get(`/repos/${owner}/${name}/collaborators/${encodeURIComponent(login)}/permission`));
+          if (p.permission === "admin" || p.permission === "write") reviewers.push(login);
+        } catch (err) {
+          if (!(err instanceof HttpError && err.status === 404)) throw err;
+        }
+      }
+      if (!reviewers.length) throw new Refused(`nobody fits on ${owner}/${name}: no suggested or recent reviewer with write access other than its author`);
+      return { requests: [request("POST", `/repos/${owner}/${name}/pulls/${a.number}/requested_reviewers`, { reviewers })] };
+    },
+    // Right before sending: still open at the head it was decided on, and still nobody asked (the endpoint is not head-bound).
+    async (a, { gh }, recheck) => {
+      if (!recheck) return a;
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ state: z.string(), head: z.looseObject({ sha: z.string() }), requested_reviewers: z.array(z.unknown()).default([]), requested_teams: z.array(z.unknown()).default([]) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      if (pr.state !== "open" || pr.head.sha !== a.head) throw new Refused(`${owner}/${name}#${a.number} closed or moved since the review was decided: nothing was sent`);
+      if (pr.requested_reviewers.length + pr.requested_teams.length > 0) throw new Refused(`a review was asked on ${owner}/${name}#${a.number} since: nothing was sent`);
+      return a;
     },
   ),
   pr_resolve_thread: write(

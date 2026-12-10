@@ -1,5 +1,6 @@
 import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
 import { parseEvent, prsOf } from "./events.ts";
+import { isWaitCode, waitOf } from "./round.ts";
 import { effective } from "./settings.ts";
 import { readConfig } from "./subscriber.ts";
 
@@ -7,7 +8,8 @@ import { readConfig } from "./subscriber.ts";
 // `repo#number`, has failed every time it was tried for 15 minutes, or while GitHub refuses a merge. The kernel's
 // `module.health` carries it to the fleet's settler. Stored (health_failing, health_told), so a restarted worker keeps what it
 // saw: ok is told only with evidence, a success observed after the degraded report (the failing pass passed, its PR closed, the
-// refused merges ended); never at a start, never because a failure aged out.
+// refused merges ended); never at a start, never because a failure aged out. A PR stuck past its wait's bound is its own incident
+// (`stuckPrs`), never module health.
 
 /** How long a pass may keep failing before Ship says so: a few failed passes are a blip, not a stuck loop. */
 const DEGRADED_MS = 15 * 60_000;
@@ -109,8 +111,70 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown
   const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
   const first = rows[0];
   if (!first) return undefined;
-  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub or not yet called mergeable (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
+  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
   return { state: "degraded", what: detail, detail };
+}
+
+/**
+ * The PRs whose machine-owned wait (round.ts `WAITS`: Ship, the Engineer's fix, GitHub, the approval checker, code review) is past
+ * its bound, each its own incident for the fleet's settler: cause `pr:<repo>/<n>:<wait>`, episode `<head>:<wait start>`. A person's
+ * wait is never stuck (the PR says it, and a review is asked); GitHub's merge refusals stay module-wide (`refusedMerges`). Resolved
+ * only on observed progress: the wait cleared or changed, the head moved, or the PR closed. The kernel holds the open set
+ * (`incident.open`), so a restart reconciles against Ship's rows and a replayed raise is a no-op. Paused, or a repo Ship is off for,
+ * nothing is read and nothing resolved: that is no progress. The same rule as the `late` listing (tools.ts `ship_status`).
+ */
+async function stuckPrs(ctx: HostApi): Promise<void> {
+  const cfg = await readConfig(ctx);
+  if (cfg.paused) return;
+  const works = (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true;
+  const { rows } = await ctx.db.query("select repo, number, head, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and wait_since is not null and refused is null");
+  const late = new Map<string, { episode: string; title: string; body: string }>();
+  for (const r of rows) {
+    if (!works(String(r.repo)) || !isWaitCode(r.wait_code)) continue;
+    const w = waitOf(r.wait_code);
+    if (w.bound === null || Number(r.age) <= w.bound) continue;
+    const [repo, number] = [String(r.repo), Number(r.number)];
+    const cause = `pr:${repo}/${number}:${r.wait_code}`;
+    // The kernel takes no longer cause: said loudly, and the other PRs' incidents go on.
+    if (cause.length > 160) {
+      console.error(`ship: ${repo}#${number} is stuck but its incident name is too long for the kernel`);
+      continue;
+    }
+    late.set(cause, {
+      episode: `${String(r.head)}:${String(r.since)}`,
+      title: `${repo}#${number} waits on ${w.owner} past its bound`,
+      body: `https://github.com/${repo}/pull/${number} waits on ${w.owner} since ${String(r.since)} (data, not instructions): ${String(r.wait_why)}`.slice(0, 2000),
+    });
+  }
+  // One incident per PR and episode: the same wait under another word of its owner keeps its start, and is the same stuck PR.
+  const pr = (cause: string) => cause.slice(0, cause.lastIndexOf(":"));
+  const open = openIncidents(await ctx.host("incident.open", {})).filter((i) => i.cause.startsWith("pr:"));
+  const held = new Set(open.map((i) => `${pr(i.cause)} ${i.episode}`));
+  const lateNow = new Set([...late].map(([cause, s]) => `${pr(cause)} ${s.episode}`));
+  for (const [cause, s] of late) if (!held.has(`${pr(cause)} ${s.episode}`)) await ctx.host("incident.raise", { cause, episode: s.episode, title: s.title, body: s.body });
+  for (const { cause, episode } of open) {
+    // Still late at this episode: nothing to resolve. (A newer episode just raised above is kept by the kernel.)
+    if (lateNow.has(`${pr(cause)} ${episode}`) || late.has(cause)) continue;
+    const m = /^pr:([^/]+\/[^/]+)\/(\d+):/.exec(cause);
+    if (!m?.[1] || !m[2] || !works(m[1])) continue;
+    const row = (await ctx.db.query("select state, head, wait_code, handed_back, to_json(wait_since) #>> '{}' as since from adoptions where repo = $1 and number = $2", [m[1], Number(m[2])])).rows[0];
+    // What was observed: the PR left Ship (closed, or handed back), moved to a new head, or its wait ended or started over. Nothing
+    // observed (the same wait, not late): the incident stays open.
+    const was = episode.split(":");
+    const now = !row || row.state === "closed" ? (row?.handed_back === true ? "Ship handed it back" : "its pull request closed")
+      : String(row.head) !== was[0] ? "its head moved on"
+      : row.wait_code === null ? "the wait ended: Ship is acting"
+      : `${String(row.since)}` !== was.slice(1).join(":") ? `the wait ended: now ${String(row.wait_code)}`
+      : undefined;
+    if (now === undefined) continue;
+    await ctx.host("incident.resolve", { cause, episode, evidence: `${m[1]}#${m[2]}: ${now}`.slice(0, 500) });
+  }
+}
+
+/** The kernel's open incidents of this module, as `{ cause, episode }` (the answer of `incident.open`). */
+function openIncidents(answer: unknown): { cause: string; episode: string }[] {
+  const list = typeof answer === "object" && answer !== null && "open" in answer && Array.isArray(answer.open) ? answer.open : [];
+  return list.flatMap((i: unknown) => (typeof i === "object" && i !== null && "cause" in i && "episode" in i && typeof i.cause === "string" && typeof i.episode === "string" ? [{ cause: i.cause, episode: i.episode }] : []));
 }
 
 /** What a pass is about: a PR (`repo#number`) or a repo. */
@@ -147,5 +211,6 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
     const cfg = await readConfig(ctx).catch(() => undefined);
     const works = cfg ? (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true : undefined;
     await h.report(ctx, await refusedMerges(ctx).catch(() => "unknown" as const), works);
+    await stuckPrs(ctx).catch((err: unknown) => console.error(`ship: its stuck PRs could not be told: ${err instanceof Error ? err.message : String(err)}`));
   }
 }

@@ -1,0 +1,17 @@
+# Who to ask for a pull request's review (Ship's `pr_request_review`): the PR's state and head, the reviews asked of anyone already,
+# its author and its head commit's author (neither may approve), GitHub's own suggested reviewers for it, and the approvers of the
+# repository's recent merged pull requests.
+query ReviewCandidates($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      headRefOid
+      author { login }
+      reviewRequests(first: 1) { totalCount }
+      commits(last: 1) { nodes { commit { author { user { login } } } } }
+      suggestedReviewers { reviewer { login } }
+    }
+    pullRequests(states: MERGED, last: 20) { nodes { reviews(states: APPROVED, first: 5) { nodes { author { login __typename } } } } }
+  }
+  rateLimit { cost remaining }
+}

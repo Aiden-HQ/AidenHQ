@@ -17,8 +17,6 @@ const Data = z
     merged: z.boolean().optional(),
     // The code host's own `codehost.pr_changed`: merged, closed, retargeted, or opened (a PR the kernel opened for the owner's app code).
     change: z.string().optional(),
-    // A resync's baseline: the PRs open when the feed first read the repo (none of them announced as opened).
-    open: z.array(z.object({ number: z.number().int(), author: z.string(), draft: z.boolean() }).loose()).optional(),
   })
   .loose();
 const Body = z.object({ resource: z.string(), author: z.string().optional(), text: z.string().optional(), bot: z.boolean().optional(), data: Data.optional() }).loose();
@@ -35,10 +33,10 @@ export function parseEvent(v: unknown): Ev | undefined {
   return { position, kind, repo: body.resource, author, text: body.text ?? "", bot: body.bot === true || /\[bot\]$/i.test(author), data: body.data ?? {} };
 }
 
-/** The PRs an event is about: its own number (the code host's own PR change too), or the PRs at a head (checks and statuses). Pushes and resyncs name none. */
+/** The PRs an event is about: its own number (the code host's own PR change too), or the PRs at a head (checks and statuses). Pushes name none. */
 export function prsOf(e: Ev): number[] {
   if (e.kind === "check_run.completed" || e.kind === "status") return e.data.prs ?? [];
-  if (e.kind === "push" || e.kind === "github.resync") return [];
+  if (e.kind === "push") return [];
   if (e.kind === "issue_comment.created" && e.data.pr !== true) return [];
   return e.data.number === undefined ? [] : [e.data.number];
 }

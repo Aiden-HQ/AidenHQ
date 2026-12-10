@@ -6,6 +6,7 @@ import { AgentNotice, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, inputSchema, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices, recordBoardPage } from "../notify/index.ts";
+import type { RunLogPage, RunLogView } from "../sandbox/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
@@ -50,12 +51,28 @@ const LIST_LIMIT_MAX = 200;
 const LIST_PAGE_CHARS = 4_000;
 // `task_get`'s runs: the latest few, newest first, each one line (a run's reason cut short).
 const TASK_RUNS = 5;
-const RunRow = z.object({ started_at: z.date(), ended_at: z.date().nullable(), state: z.string(), why: z.string().nullable(), key: z.string() });
+const RunRow = z.object({ id: z.string(), started_at: z.date(), ended_at: z.date().nullable(), state: z.string(), why: z.string().nullable(), key: z.string() });
 const instant = (d: Date) => `${d.toISOString().slice(0, 19)}Z`;
 function runsLine(runs: z.infer<typeof RunRow>[]): string {
   if (!runs.length) return "\nRuns: none yet";
-  const line = (r: z.infer<typeof RunRow>) => `${instant(r.started_at)} to ${r.ended_at ? instant(r.ended_at) : "now"} by ${r.key}: ${r.state}${r.why ? ` (${head(r.why.replace(/\s+/g, " "), 160)})` : ""}`;
+  const line = (r: z.infer<typeof RunRow>) => `${r.id}: ${instant(r.started_at)} to ${r.ended_at ? instant(r.ended_at) : "now"} by ${r.key}: ${r.state}${r.why ? ` (${head(r.why.replace(/\s+/g, " "), 160)})` : ""}`;
   return `\nRuns, newest first:\n${runs.map((r) => `- ${line(r)}`).join("\n")}`;
+}
+
+// `run_log`: one page per file in a reply, each masked and capped at 8,000 characters; both first pages share one reply.
+const RUN_LOG_PAGE = 8_000;
+const RUN_LOG_BOTH = 7_500;
+function runLogText(v: RunLogView, asked: "events" | "harness" | undefined, from: number): string {
+  const part = (label: "Events" | "Harness", page: RunLogPage | undefined) => {
+    if (!page) return `${label}: none this run wrote`;
+    const more = page.more ? `\n(…more: call again with file "${label.toLowerCase()}" and from ${page.from})` : "";
+    return `${label}: ${page.name}, ${page.size} bytes${from ? `, from ${from}` : ""}\n${page.text}${more}`;
+  };
+  const head = `Run ${v.run} (task #${v.task})`;
+  if (asked === "events") return `${head}\n\n${part("Events", v.files.events)}`;
+  if (asked === "harness") return `${head}\n\n${part("Harness", v.files.harness)}`;
+  const harness = v.withheld ? `Harness: withheld — ${v.withheld}` : part("Harness", v.files.harness);
+  return `${head}\n\n${part("Events", v.files.events)}\n\n${harness}`;
 }
 
 // `task_get`'s markers line: whole markers only (each is an exact `task_search` key), at most this many characters, then how many more there are.
@@ -516,7 +533,7 @@ ${fence(r.reply, "answer")}`);
         );
         // Its latest runs as the core recorded them: a wake that ran shows here whether or not it posted anything.
         const runs = await tx.query(
-          `select x.started_at, x.ended_at, x.state, x.why, g.key from core.attempts x join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
+          `select x.id, x.started_at, x.ended_at, x.state, x.why, g.key from core.attempts x join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
            where x.workspace_id = $1 and x.task_id = $2 order by x.started_at desc, x.id desc limit ${TASK_RUNS}`,
           [ws, rows[0].id],
         );
@@ -576,6 +593,19 @@ ${fence(r.reply, "answer")}`);
         kept.push(shown(c));
       }
       return ok([t.head, t.body, ...kept.reverse().map((c) => `---\n${c}`)].join("\n\n"));
+    },
+  }),
+  run_log: coreTool({
+    access: "read", fenced: true,
+    text: "Read another run's session log by the run id `task_get` shows. Without `file`, both logs' first pages: `events` (the run's events.jsonl, or progress.jsonl when it has none) and `harness` (harness.log). With `file`, page that one from `from`, the offset the last page named. Only runs of tasks in your workspace, and the harness only when you hold every read grant the run's agent held. Every page is masked against the install's secrets and known token shapes and capped at 8,000 characters; a run whose session folder was removed no longer keeps its logs.",
+    schema: z.object({ run: z.string().min(1).max(200), file: z.enum(["events", "harness"]).optional(), from: z.number().int().min(0).optional() }),
+    run: async ({ e, a }, p) => {
+      const log = e.runLog;
+      if (!log) return error("unavailable", "this install reads no run logs");
+      const view = await log(a, p.run, p.file, p.file ? (p.from ?? 0) : 0, p.file ? RUN_LOG_PAGE : RUN_LOG_BOTH);
+      if ("kind" in view) return error(view.code, view.why);
+      if (p.file && !view.files[p.file]) return p.file === "harness" && view.withheld ? error("not_allowed", view.withheld) : error("unknown_file", `run ${p.run} has no ${p.file} log`);
+      return ok(runLogText(view, p.file, p.file ? (p.from ?? 0) : 0));
     },
   }),
   task_search: coreTool({

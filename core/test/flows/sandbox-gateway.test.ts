@@ -13,7 +13,7 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { createChatGPT, createMemory, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/code/index.ts";
-import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, launcherClient, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
@@ -491,7 +491,9 @@ test("stale or foreign tokens get nothing", async () => {
   const agent = w.id.mintAgentToken(AttemptId.parse("run-1"), 1);
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
   for (const [method, path] of routes) {
-    for (const t of [w.token, other, agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
+    // A verified token whose generation is not the row's, or whose box is gone, is told its session is over; one that doesn't verify, 401.
+    for (const t of [w.token, other]) expect((await call(method, path, w.headers(t))).status).toBe(410);
+    for (const t of [agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
     // Without the launcher's key, nothing is even looked at.
     expect((await call(method, path, { authorization: `Bearer ${w.id.mintSandboxToken(w.sbx, 2)}` })).status).toBe(403);
   }
@@ -839,12 +841,12 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
   // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
   expect((await w.post("/v1/jobtools/module/design/login", {}, { authorization: `Bearer ${w.token}` })).status).toBe(403);
-  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(401);
+  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(410);
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
   await w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"));
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
-  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(401);
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(410);
   expect(w.asked).toHaveLength(1);
   // A session marked untrusted while the module answered gets nothing of the answer.
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'running'"));
@@ -1360,7 +1362,7 @@ test("an agent box's gateway allows the code-review models the module names, bil
   const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
   const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
   const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "A", provider: "openrouter" as const };
-  const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
+  const runs = agentRuns({ store: w.db.store, limits: async () => limits, launcher: launcherClient({ url: "http://10.0.0.1:8200", key: () => "launcher-key" }), boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
   const launched = await runs.launch(at, ask, "codex:1");
   if ("kind" in launched) throw new Error(launched.why);
   const spec = (await w.db.store.pool.query("select spec, envelope from core.sandboxes where workspace_id = $1 and id = $2", [w.ws, launched.id])).rows[0];

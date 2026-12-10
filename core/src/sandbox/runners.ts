@@ -29,8 +29,14 @@ export type RunnerDeps = {
   mint(org: string): Promise<Mint>;
   /** Raises (or clears, with null) the GitHub card's line for one org's runners, told to the owner once. `since` is the outage's start, kept on the line so a restarted kernel files the same alert. */
   need(org: string, need: RunnerNeed, since?: number): Promise<void>;
-  /** Tells the fleet's operator (the `host.alert` event monitoring files a task from) that an org's runners are down or cannot register: legacy's CiRunnerBackoff and CiRunnersDown. `id` is per episode, so a repeat is a no-op. */
-  alert(id: string, text: string): Promise<void>;
+  /** Raises the fleet's incident that an org's runners are down or cannot register (legacy's CiRunnerBackoff and CiRunnersDown), one per
+   * outage (`since`), so a repeat is a no-op; `recovered` resolves it once the org's runners stayed up. */
+  alert(org: string, since: number, text: string): Promise<void>;
+  /** False while the incident cannot close yet (a delivery the owner settles first): the outage is kept and offered again.
+   *  `evidence` says what was observed, for an outage that ended another way (the org left the plan). */
+  recovered(org: string, since: number, evidence?: string): Promise<boolean>;
+  /** The orgs whose runner incident is open, and its outage start: read once at the first pass. */
+  outages(): Promise<{ org: string; since: number }[]>;
   /** The orgs whose line is up now and the outage start each carries (an earlier kernel's included), read once at the first pass so a stale line is cleared and an ongoing outage keeps its alert id. */
   raisedOrgs(): Promise<{ org: string; since?: number }[]>;
   whenOpen(): Promise<void>;
@@ -109,14 +115,14 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
 
   // One alert per org per outage (its slots fail together), filed again until the append lands; cleared when the org's runners are healthy.
   // Its id carries when the outage began (kept on the org's line, so a restart resumes it), so a later outage is a new alert.
-  const alerts = new Map<string, { id: string; filed: boolean }>();
+  const alerts = new Map<string, { since: number; filed: boolean }>();
   const alertOrg = async (org: string, since: number, detail: string) => {
     const key = org.toLowerCase();
-    const a = alerts.get(key) ?? { id: `ci-runners-${key}-${since}`, filed: false };
+    const a = alerts.get(key) ?? { since, filed: false };
     alerts.set(key, a);
     if (a.filed) return;
     try {
-      await d.alert(a.id, `CI runners for ${org} are down or cannot register: ${detail}.`);
+      await d.alert(org, a.since, `CI runners for ${org} are down or cannot register: ${detail}.`);
       a.filed = true;
     } catch (e) {
       console.error("runners: filing the alert failed", e instanceof Error ? e.message : e);
@@ -137,24 +143,29 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     // A line an earlier kernel left carries this outage's start: the same episode, so the alert keeps its id.
     const orgKey = org.toLowerCase();
-    const episode = startedAt.get(orgKey) ?? b.since;
-    const ongoing = startedAt.has(orgKey);
+    // An outage an earlier kernel raised continues as the same episode rather than opening a new one.
+    const episode = startedAt.get(orgKey) ?? outages.get(orgKey) ?? b.since;
+    const ongoing = startedAt.has(orgKey) || outages.has(orgKey);
     if (kind === "scope" || ongoing || now - b.since >= TELL_AFTER_MS || alerts.has(orgKey)) await alertOrg(org, episode, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
-    if (kind === "scope" || ongoing || (!b.told && now - b.since >= TELL_AFTER_MS)) {
+    // Only a missing permission is the owner's to act on (their GitHub card's line); any other outage is the fleet's incident alone.
+    if (kind === "scope") {
       b.told = true;
-      await raise(org, kind === "scope" ? { label: `CI runners for ${org}`, value: `Reconnect GitHub and allow it to manage ${org}'s runners (admin:org); you must be an owner of ${org}.` } : { label: `CI runners for ${org}`, value: `No runner has stayed up for ten minutes: ${why.slice(0, 150)}` }, episode);
+      await raise(org, { label: `CI runners for ${org}`, value: `Reconnect GitHub and allow it to manage ${org}'s runners (admin:org); you must be an owner of ${org}.` }, episode);
     }
   }
 
   // When this kernel last started each slot's runner: one gone again within QUICK_MS never took a job (GitHub refused its registration).
   const started = new Map<string, number>();
   let seeded = false;
+  const outages = new Map<string, number>();
   async function tick() {
     if (!seeded) {
       for (const l of await d.raisedOrgs()) {
         raised.set(l.org.toLowerCase(), "");
         if (l.since !== undefined) startedAt.set(l.org.toLowerCase(), l.since);
       }
+      // The outages an earlier kernel raised as incidents (no owner line carries an ordinary one), so their recovery still closes them.
+      for (const o of await d.outages()) if (!startedAt.has(o.org.toLowerCase())) outages.set(o.org.toLowerCase(), o.since);
       seeded = true;
     }
     let plan: RunnerPlan | undefined;
@@ -171,10 +182,16 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     const byId = new Map(want.map((w) => [w.id, w]));
     const live = (await d.launcher.runs()).filter((v) => v.id.startsWith(RUNNER_PREFIX));
     const running = new Map<string, RunView>();
+    // The slots running the plan's own config: an old-config runner kept for its job is no evidence the plan's runner registers.
+    const current = new Set<string>();
     for (const v of live) {
       const w = byId.get(v.id);
       // A runner no longer asked for, or started under an older plan, goes while idle; one running a job keeps it.
-      if (v.state === "running" && w && v.config === w.spec.config) running.set(v.id, v);
+      if (v.state === "running" && w && v.config === w.spec.config) {
+        running.set(v.id, v);
+        // Up past the quick window by its own start time, whichever kernel started it.
+        if (v.startedAt && d.now() - Date.parse(v.startedAt) >= QUICK_MS) current.add(v.id);
+      }
       else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (console.error(`runners: removing ${v.id} failed`, e instanceof Error ? e.message : e), true)))) running.set(v.id, v);
     }
     const now = d.now();
@@ -186,10 +203,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
           started.delete(w.id);
           backoff.delete(w.id);
           // The org's line goes once none of its slots is failing.
-          if (!want.some((x) => x.org === w.org && backoff.has(x.id))) {
-            alerts.delete(w.org.toLowerCase());
-            await raise(w.org, null);
-          }
+          if (!want.some((x) => x.org === w.org && backoff.has(x.id))) await raise(w.org, null);
         }
         continue;
       }
@@ -212,9 +226,38 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       else if ("busy" in r) await failed(w.id, w.org, "other", "the launcher is busy (pulling the runner image, or the CI firewall is not in place)");
       else started.set(w.id, d.now());
     }
+    // An org's outage (the one this kernel filed, or the one an earlier kernel's line carries) is over only once every slot it asks
+    // for is running its current config past the quick window: one runner up says nothing about a sibling that is missing.
+    for (const org of new Set(want.map((w) => w.org))) {
+      const key = org.toLowerCase();
+      const since = alerts.get(key)?.since ?? startedAt.get(key) ?? outages.get(key);
+      const slots = want.filter((w) => w.org === org);
+      if (since === undefined || !slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
+      try {
+        if (!(await d.recovered(org, since))) continue;
+        alerts.delete(key);
+        startedAt.delete(key);
+        outages.delete(key);
+      } catch (e) {
+        console.error("runners: resolving the alert failed", e instanceof Error ? e.message : e);
+      }
+    }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));
-    for (const key of [...alerts.keys()]) if (!asked.has(key)) alerts.delete(key);
-    for (const key of [...startedAt.keys()]) if (!asked.has(key)) startedAt.delete(key);
+    // An org the plan no longer asks for has no runners left to recover: that observation ends its outage and closes its
+    // incident, rather than dropping the record and leaving the incident with no way to close.
+    for (const key of new Set([...alerts.keys(), ...startedAt.keys(), ...outages.keys()])) {
+      if (asked.has(key)) continue;
+      const since = alerts.get(key)?.since ?? startedAt.get(key) ?? outages.get(key);
+      try {
+        if (since !== undefined && !(await d.recovered(key, since, `the plan no longer asks for ${key}'s runners, so its outage no longer applies.`))) continue;
+      } catch (e) {
+        console.error("runners: resolving a dropped org's outage failed", e instanceof Error ? e.message : e);
+        continue;
+      }
+      alerts.delete(key);
+      startedAt.delete(key);
+      outages.delete(key);
+    }
     // A slot no longer in the plan keeps no failure state: the org coming back starts clean.
     for (const id of [...backoff.keys(), ...started.keys()]) if (!byId.has(id)) (backoff.delete(id), started.delete(id));
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);

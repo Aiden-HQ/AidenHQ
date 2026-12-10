@@ -51,9 +51,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         setTimeout(finish, hold);
         break;
       }
-      send({ method: "item/started", params: { item: { type: "commandExecution", command: "bun test src/a.test.ts" } } });
-      send({ method: "item/started", params: { item: { type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 7" } } } });
-      send({ method: "item/completed", params: { item: { type: "fileChange", changes: [{ path: "src/a.ts" }] } } });
+      // Codex 0.166.0's items: started, then completed with a status. Only what finished is progress (a failed MCP call is not),
+      // and a command's output while it runs is a sign of life.
+      send({ method: "item/started", params: { item: { id: "c1", type: "commandExecution", command: "bun test src/a.test.ts", status: "inProgress" } } });
+      send({ method: "item/commandExecution/outputDelta", params: { itemId: "c1", delta: "1 pass" } });
+      send({ method: "item/commandExecution/outputDelta", params: { itemId: "c1", delta: "2 pass" } });
+      send({ method: "item/completed", params: { item: { id: "c1", type: "commandExecution", command: "bun test src/a.test.ts", status: "completed" } } });
+      send({ method: "item/started", params: { item: { id: "m1", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 7" }, status: "inProgress" } } });
+      send({ method: "item/completed", params: { item: { id: "m1", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 7" }, status: "completed" } } });
+      send({ method: "item/started", params: { item: { id: "m2", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 8" }, status: "inProgress" } } });
+      send({ method: "item/completed", params: { item: { id: "m2", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 8" }, status: "failed" } } });
+      send({ method: "item/started", params: { item: { id: "c2", type: "commandExecution", command: "sleep 3600", status: "inProgress" } } });
+      send({ method: "item/completed", params: { item: { id: "f1", type: "fileChange", changes: [{ path: "src/a.ts" }], status: "completed" } } });
       setTimeout(finish, hold);
       break;
     case "turn/steer":

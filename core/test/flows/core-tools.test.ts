@@ -992,8 +992,11 @@ test("task_get shows a task's latest runs: a silent run that ran, and one that f
   await w.settled(chat, 2);
   const [out] = outputs(w, agent, before);
   const lines = (out ?? "").split("\n").filter((l) => l.startsWith("- "));
+  const ids = (await w.q("select id from core.attempts where task_id = $1 order by started_at desc, id desc", [task])).map((r) => String(r.id));
   expect(lines).toHaveLength(2);
-  expect(lines[0]).toMatch(/^- \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[0]).toMatch(/^- [\w.-]+: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[0]).toStartWith(`- ${ids[0]}: `);
+  expect(lines[1]).toStartWith(`- ${ids[1]}: `);
   expect(lines[1]).toEndWith("by worker: failed (stopped for making no progress)");
 });
 

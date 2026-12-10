@@ -93,7 +93,9 @@ connections:
         - github_job_log
         - github_pr_files
         - pr_state
+        - pr_changes
         - pr_facts
+        - pr_review_runs
         - repo_permission
         - repo_head
         - workflow_run
@@ -133,6 +135,8 @@ connections:
         - pr_assign
         # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
         - pr_resolve_thread
+        # A review asked of the people best placed to give it (Ship's, where a person's approval is all that is left): reversible, no text.
+        - pr_request_review
       destructive:
         # A new app's repository from the owner's Claude (propose_module), and its opt-in to deleting merged branches: the owner's
         # own. Destructive only so no `github: write` grant reaches them; an explicit grant naming one does.
@@ -422,6 +426,14 @@ connections:
             - PATCH /repos/[^/]+/[^/]+/issues/comments/\d+
           content: { arg: body, at: /body }
           only: { body: [body] }
+      pr_request_review:
+        none: asks people to review a pull request; it carries no text
+        recheck: true
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls/\d+/requested_reviewers
+          only: { body: [reviewers] }
       pr_assign:
         none: assigns a person to a pull request; it carries no text
         verify:

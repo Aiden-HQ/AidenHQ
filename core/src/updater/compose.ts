@@ -318,6 +318,9 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       // Parallel queries share memory through /dev/shm; Docker's 64 MB default fails them once work_mem grows.
       shm_size: "1g",
       restart: "unless-stopped",
+      // A fast shutdown writes a checkpoint first: with large shared buffers it can outlast Docker's 10 s default, and a SIGKILL then
+      // costs a crash recovery on every recreate (seen at 28 s on a 62 GB host).
+      stop_grace_period: "120s",
       env_file: [`${paths.opt}/postgres.env`],
       volumes: [`${paths.data}/postgres:/var/lib/postgresql`],
       healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
