@@ -57,7 +57,8 @@ test("the kept port is the board's origin: Caddy serves it there, 443 and 8446 r
   }
   expect(caddy).toContain(`https://${NAME}:8447 {`);
   const doc = JSON.parse(renderCompose(manifest(), e, { launcher: false, moduleDoor: true }).slice(HEADER.length)) as { services: Record<string, { ports?: string[]; environment?: Record<string, string> }> };
-  expect(doc.services["caddy"]?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443", "100.64.0.7:8447:8447", "100.64.0.7:8443:8443", "100.64.0.7:8446:8446"]);
+  // The apps' door (one http host per app on the tailnet address) beside the board's ports.
+  expect(doc.services["caddy"]?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:3130:3132", "100.64.0.7:443:443", "100.64.0.7:8447:8447", "100.64.0.7:8443:8443", "100.64.0.7:8446:8446"]);
   expect(doc.services["kernel"]?.environment?.["AIDENHQ_BOARD_ORIGIN"]).toBe(`https://${NAME}:8443`);
   // A new install has no record: the board on 443, nothing else.
   expect(renderCaddy(withKept(ts, null))).not.toContain("redir https");

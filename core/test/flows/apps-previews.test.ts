@@ -3,10 +3,10 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
+import { keptPort } from "../fakes/app-port.ts";
 import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
-import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { z } from "zod";
@@ -21,13 +21,16 @@ const sha = (c: string) => c.repeat(40);
 const Effects = z.array(z.object({ position: z.string(), tool: z.string(), args: z.object({ repo: z.string(), number: z.number(), marker: z.string(), body: z.string(), comment: z.number().optional() }), ref: z.string().optional() }));
 const digest = (s: string) => `example.test/dash@sha256:${s.slice(0, 1).repeat(64)}`;
 
-// The deploy port: every start answers healthy at once, unless its image is in `bad`; `held` keeps a build waiting.
+// The deploy port: every start answers healthy at once, unless its image is in `bad`; `held` keeps a build waiting. `door`: what the
+// app's identity middleware answers a request without a valid identity (a throw: no answer), each recorded in `doors`.
 function fakePort() {
+  const doors: { name: string; gen: number }[] = [];
+  const gate = { door: (_name: string, _gen: number, _path: string, _forged: boolean): number => 401 };
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
   const stops: { name: string; gen: number; remove: boolean }[] = [];
   const bad = new Set<string>();
   const now = new Map<string, AppStatus>();
-  const port: AppPort = {
+  const port: AppPort = keptPort({
     async start(name, gen, spec) {
       starts.push({ name, gen, spec });
       const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.${starts.length + 1}:${spec.port}`, startedAt: new Date().toISOString() };
@@ -44,8 +47,13 @@ function fakePort() {
     async logs() {
       return "";
     },
-  };
-  return { port, starts, stops, bad };
+  }, now, {
+    answer: (name, gen, path, forged) => {
+      doors.push({ name, gen });
+      return gate.door(name, gen, path, forged);
+    },
+  });
+  return { port, starts, stops, bad, doors, gate };
 }
 
 let h: HostWorld | undefined;
@@ -54,21 +62,7 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-// The renderer, for the identity gate: `answer` is what a page check's probes got (by default every one refused).
-function fakeJobs() {
-  const runs: JobRun[] = [];
-  let answer: (job: JobRun, input: Record<string, unknown>) => unknown = (_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [] });
-  const jobs: JobPort = {
-    async run(job): Promise<JobOutcome> {
-      runs.push(job);
-      const out = await answer(job, JSON.parse(job.input));
-      return { exitCode: out === undefined ? 1 : 0, timedOut: false, output: out === undefined ? null : JSON.stringify(out), log: "" };
-    },
-  };
-  return { jobs, runs, answer: (f: typeof answer) => (answer = f) };
-}
-
-async function previewWorld(o: { render?: boolean } = {}) {
+async function previewWorld() {
   const official = mkdtempSync(join(tmpdir(), "ahq-previews-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
@@ -84,9 +78,7 @@ async function previewWorld(o: { render?: boolean } = {}) {
       return { image: digest(at ?? "a"), sha: at ?? sha("a") };
     },
   };
-  const jobs = fakeJobs();
-  const render = o.render ? { jobs: jobs.jobs, renderImage: `example.test/computer@sha256:${"c".repeat(64)}` } : {};
-  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, parts: { apps: appsPart }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1", ...render } });
+  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, parts: { apps: appsPart }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1" } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -118,7 +110,7 @@ async function previewWorld(o: { render?: boolean } = {}) {
     return names.every((x) => r.some((p) => p.name === x && (p.state === "healthy" || p.state === "failed"))) && r;
   });
   const gate = (settings: Record<string, unknown>): GateDeps => ({ store: w.core.store, ws: w.ws, vault: w.vault.vault, signin: () => "https://board.example.com", setting: (k) => settings[k], session: async () => undefined });
-  return { ...w, fake, jobs, built, held, setting, share, event, pr, resync, tick, take, invoke, rows, upNow, gate };
+  return { ...w, fake, built, held, setting, share, event, pr, resync, tick, take, invoke, rows, upNow, gate };
 }
 
 test("a shared app's newest three same-repository PRs into its branch preview at their heads, as the parent with the overrides", async () => {
@@ -285,31 +277,23 @@ test("a note carried from legacy waits for its repository's baseline, then rewri
 }, 60_000);
 
 test("a preview is routed only once it passes the identity gate: one serving without sign-in fails, one the platform couldn't check goes again", async () => {
-  const a = await previewWorld({ render: true });
+  const a = await previewWorld();
   h = a;
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
   await a.setting("github_repos", ["example-org/dash"]);
   await a.resync();
-  // What each check saw: the preview's own generation, reached directly while the gate held no address for it.
-  const seen: { app: unknown; url: unknown; network: unknown; address: unknown }[] = [];
-  // dash-pr-23: the launcher refuses the first check's job, and the second exits without an answer.
-  let faults = 0;
-  a.jobs.answer(async (job, input) => {
-    const [row] = await a.q("select address from core.app_previews where workspace_id = $1 and name = $2", [a.ws, input.app]);
-    seen.push({ app: input.app, url: input.url, network: job.network, address: row?.address });
-    if (input.app === "dash-pr-23" && faults++ === 0) throw new Error("the launcher refused the job");
-    if (input.app === "dash-pr-23" && faults === 2) return undefined;
-    return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: input.app === "dash-pr-22" && i === 0 ? 200 : 401 })), quality: null, pages: [] };
-  });
+  // dash-pr-22 serves a forged identity; dash-pr-23's first two generations never answer the gate.
+  a.fake.gate.door = (name, gen, path, forged) => {
+    if (name === "dash-pr-23" && gen < 3) throw new Error("timed out");
+    return name === "dash-pr-22" && path === "/" && forged ? 200 : 401;
+  };
   await a.invoke("on_github", [21, 22, 23].map((x) => a.event("pull_request.opened", x, sha(String(x - 20)))));
   const r = await a.upNow(["dash-pr-21", "dash-pr-22"]);
 
-  // Passed: routed at the address it was checked at.
-  const passed = seen.find((x) => x.app === "dash-pr-21");
-  expect(passed).toMatchObject({ network: { app: "dash-pr-21" }, address: null });
-  expect(r.find((x) => x.name === "dash-pr-21")).toMatchObject({ state: "healthy" });
-  expect(String(passed?.url)).toStartWith(`http://${r.find((x) => x.name === "dash-pr-21")?.address}`);
+  // Passed: probed at its own generation, then routed.
+  expect(a.fake.doors).toContainEqual({ name: "dash-pr-21", gen: 1 });
+  expect(r.find((x) => x.name === "dash-pr-21")).toMatchObject({ state: "healthy", address: expect.any(String) });
 
   // Serves without the platform's sign-in: stopped, never routed, failed for this head.
   expect(r.find((x) => x.name === "dash-pr-22")).toMatchObject({ state: "failed", address: null, reason: expect.stringContaining("answers without the platform's sign-in") });

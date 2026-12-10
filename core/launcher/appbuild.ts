@@ -58,10 +58,15 @@ function build(args: string[], timeoutMs: number, buildxConfig: string): Promise
       }
     };
     const t = setTimeout(() => ((timedOut = true), kill()), timeoutMs);
-    c.on("error", (e) => (clearTimeout(t), resolve({ exitCode: 1, timedOut: false, stdout: "", stderr: e.message })));
+    // A process that never ran answers no exit code: its failure is the host's, not the build's.
+    c.on("error", (e) => (clearTimeout(t), resolve({ exitCode: null, timedOut: false, stdout: "", stderr: e.message })));
     c.on("close", (code) => (clearTimeout(t), kill(), resolve({ exitCode: timedOut ? null : code, timedOut, stdout: "", stderr: out })));
   });
 }
+
+// A failure the commit itself causes, the same on every try: a Dockerfile that doesn't parse, or one that copies a file the commit lacks.
+// A step that exits non-zero is not one (a registry timing out fails `npm ci` the same way a bad lockfile does): it is tried again.
+const OWN_FAILURE = /failed to compute cache key|dockerfile parse error/i;
 
 export function appBuilds(o: { state: string; docker?: Docker; build?: typeof build; now?: () => number; log?: (m: string, e?: unknown) => void }) {
   const docker = o.docker ?? dockerCli;
@@ -94,13 +99,14 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
     const image = await ready(app, id);
     if (image) return { state: "ready", image };
     const failed = join(dir(id), "failed.log");
-    return existsSync(failed) ? { state: "failed", log: readFileSync(failed, "utf8") } : { state: "missing" };
+    return existsSync(failed) ? { state: "failed", log: readFileSync(failed, "utf8"), deterministic: existsSync(join(dir(id), "failed.exit")) } : { state: "missing" };
   }
 
   // Starts the build of the context already in `context(id)` (the caller unpacked it). Its outcome is the tag (ready) or the log.
   function start(app: string, id: string, o: AppBuildOptions): AppBuildView {
     const at = dir(id);
     rmSync(join(at, "failed.log"), { force: true });
+    rmSync(join(at, "failed.exit"), { force: true });
     const since = now();
     const done = (async () => {
       let r: Result;
@@ -113,6 +119,9 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
       if (r.exitCode === 0 && (await ready(app, id))) return;
       const why = r.timedOut ? `the build didn't finish within ${APP_BUILD_MS / 60_000} minutes\n` : r.exitCode === 0 ? "the build named no image\n" : "";
       writeFileSync(join(at, "failed.log"), `${why}${out}`);
+      // BuildKit says a step of the commit's own build failed (a RUN step's exit, a COPY of a file the commit lacks, a Dockerfile
+      // that doesn't parse): the same on every try. A registry, daemon or disk failure says none of these, and is tried again.
+      if (!r.timedOut && typeof r.exitCode === "number" && r.exitCode !== 0 && OWN_FAILURE.test(out)) writeFileSync(join(at, "failed.exit"), String(r.exitCode));
     })()
       .catch((e: unknown) => {
         log(`launcher: app build ${id} failed to run`, e);
