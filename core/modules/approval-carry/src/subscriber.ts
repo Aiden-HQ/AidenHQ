@@ -143,7 +143,7 @@ async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
     if (!(err instanceof AppRequired) || !err.repo) throw err;
     await needApp(ctx.db.query, err.repo);
     await ctx.db.query(
-      "insert into pending_dismissals (repo, number, head, review_ids) values ($1, $2, $3, $4) on conflict (repo, number, head) do update set review_ids = excluded.review_ids, at = now()",
+      "insert into pending_dismissals (repo, number, head, review_ids) values ($1, $2, $3, $4) on conflict (repo, number, head) do update set review_ids = array(select distinct unnest(pending_dismissals.review_ids || excluded.review_ids) order by 1), at = now()",
       [err.repo, number, head, review_ids],
     );
     return [];
@@ -154,8 +154,12 @@ async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
 async function dismissPending(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
   const waiting = (await ctx.db.query("select number, head, review_ids from pending_dismissals where repo = $1 order by at", [repo])).rows;
   const out: CallEffect[] = [];
-  for (const r of waiting) out.push(...(await dismissNow(ctx, repo, Number(r.number), text(r.head), z.array(z.coerce.number()).parse(r.review_ids), position)));
-  if (waiting.length) await ctx.db.query("delete from pending_dismissals where repo = $1 and head = any($2::text[])", [repo, waiting.map((r) => text(r.head))]);
+  for (const r of waiting) {
+    const number = Number(r.number);
+    const head = text(r.head);
+    out.push(...(await dismissNow(ctx, repo, number, head, z.array(z.coerce.number()).parse(r.review_ids), position)));
+    await ctx.db.query("delete from pending_dismissals where repo = $1 and number = $2 and head = $3", [repo, number, head]);
+  }
   return out;
 }
 

@@ -356,25 +356,28 @@ test("approval_carry_dismiss refuses in observe and while the check passes, and 
   await expect(x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H })).rejects.toThrow(/observe/);
 });
 
-test("a dismissal asked for while the checker App is gone is kept, not retried, and applied once the App is back", async () => {
+test("dismissals asked for while the checker App is gone are kept together, not retried, and applied once the App is back", async () => {
   const x = await open("enforce", A);
+  await x.reviews([{ id: 1, commit: A }, { id: 2, reviewer: "raj", commit: A }]);
   await x.compare({ [`${A}>${H}`]: { status: "diverged", merge_base: M }, [`main>${H}`]: { status: "ahead", merge_base: B1 } });
   await x.pr({ head: H });
   await push(x, H);
-  await x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H });
-  const [asked] = await events(x, "approval_carry.dismiss_requested");
-  // The App is removed: the dismissal event finishes instead of stalling, and the ask is kept.
+  // The App is removed: each dismissal finishes instead of stalling, and both asks are kept on the one row.
   await x.db.owner.pool.query(`insert into mod_github.answers (k, v) values ('pr:7', '"app_required"') on conflict (k) do update set v = excluded.v`);
-  expect(await x.deliver("on_own", "approval_carry.dismiss_requested", asked)).toEqual([]);
+  for (const id of [1, 2]) {
+    const asked = { resource: REPO, data: { repo: REPO, number: 7, head: H, review_ids: [id] } };
+    expect(await x.deliver("on_own", "approval_carry.dismiss_requested", asked, `dismiss-${id}`)).toEqual([]);
+  }
   expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([{ repo: REPO }]);
-  expect(await rows(x, `select repo, number, head from "mod_approval_carry".pending_dismissals`)).toEqual([{ repo: REPO, number: 7, head: H }]);
-  // The App is back: the hourly settings pass applies the kept dismissal and asks the reviewer again.
+  expect(await rows(x, `select repo, number, head, review_ids::text[] as review_ids from "mod_approval_carry".pending_dismissals`)).toEqual([{ repo: REPO, number: 7, head: H, review_ids: ["1", "2"] }]);
+  // The App is back: the hourly settings pass applies both kept dismissals and asks their reviewers again.
   await x.pr({ head: H });
   await x.openPrs([{ number: 7, head: H }]);
   await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
   const applied = await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
   expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 1, head: H }) }));
-  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya"] } }));
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 2, head: H }) }));
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya", "raj"] } }));
   expect(await rows(x, `select repo from "mod_approval_carry".pending_dismissals`)).toEqual([]);
   expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([]);
 });
