@@ -12,6 +12,11 @@ on:
 
 permissions: {}
 
+# One triage at a time per head commit, so two runs never both miss the marker and post twice or overwrite a newer checklist.
+concurrency:
+  group: community-triage-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 jobs:
   triage:
     # Only runs of a pull_request (not a cancelled, superseded one); exempt (maintainer, bot) PRs exit inside the script.

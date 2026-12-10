@@ -7,7 +7,7 @@ const LABEL = "community";
 const TITLE = /^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: \S/;
 const GATE = [/^services\/runner\/src\/(tiers|review)\./, /^kernel\//, /^modules\/apps-platform\/gate\//, /^ops\//, /^scripts\/paperclip-setup\.ts$/, /^\.github\//];
 
-interface Pr { title: string; body?: string | null; user?: { type?: string }; head: { repo?: { full_name?: string } | null } }
+interface Pr { number: number; title: string; body?: string | null; user?: { type?: string }; head: { repo?: { full_name?: string } | null } }
 
 const strip = (body?: string | null) => (body ?? "").replace(/<!--[\s\S]*?-->/g, "");
 
@@ -48,26 +48,35 @@ async function gh(path: string, token: string | undefined, init: RequestInit = {
 }
 const json = (body: unknown) => ({ body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
-// workflow_run.pull_requests is empty for forks, so find the PR by the head sha the run tested, and re-fetch it: the event
-// payload is never the source of the PR's fields. Only an open PR of this repo whose current head is that sha qualifies.
-async function findPr(event: { workflow_run?: { head_sha?: string } }, repo: string, token?: string): Promise<Pr & { number: number } | undefined> {
+// workflow_run.pull_requests is empty for forks, so find the PRs by the head sha the run tested, and re-fetch each: the event
+// payload is never the source of a PR's fields. Only open PRs of this repo whose current head is that sha qualify; two PRs
+// can share one (a branch aimed at two bases), so all of them are triaged.
+async function findPrs(event: { workflow_run?: { head_sha?: string } }, repo: string, token?: string): Promise<Pr[]> {
   const sha = event.workflow_run?.head_sha;
   if (!sha || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("workflow_run.head_sha missing or malformed");
   const found = await gh(`/repos/${repo}/commits/${sha}/pulls?per_page=100`, token);
-  if (found.status === 404) return undefined;
-  for (const c of (await found.json()) as { number: unknown }[]) {
-    if (!Number.isSafeInteger(c.number) || (c.number as number) <= 0) continue;
-    const fresh = await (await gh(`/repos/${repo}/pulls/${c.number}`, token)).json();
-    if (fresh.state === "open" && fresh.head?.sha === sha && fresh.base?.repo?.full_name === repo) return fresh;
+  if (found.status === 404) return [];
+  const prs: Pr[] = [];
+  for (const c of await found.json()) {
+    const n = Number(c?.number);
+    if (!Number.isSafeInteger(n) || n <= 0) continue;
+    const fresh = await (await gh(`/repos/${repo}/pulls/${n}`, token)).json();
+    if (fresh.state === "open" && fresh.head?.sha === sha && fresh.base?.repo?.full_name === repo) prs.push(fresh);
   }
+  return prs;
 }
 
 async function main(mode?: string) {
   const token = process.env.GITHUB_TOKEN;
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, "utf8"));
   const repo = event.repository.full_name;
-  const pr = mode === "triage" ? await findPr(event, repo, token) : event.pull_request;
-  if (!pr) return console.log("no open pull request at this commit: nothing to do");
+  if (mode === "triage") {
+    const prs = await findPrs(event, repo, token);
+    if (!prs.length) return console.log("no open pull request at this commit: nothing to do");
+    for (const pr of prs) await triage(pr, repo, token);
+    return;
+  }
+  const pr = event.pull_request;
   if (exempt(pr, repo)) return console.log("maintainer or bot PR: nothing to do");
 
   if (mode === "cla") {
@@ -75,7 +84,10 @@ async function main(mode?: string) {
     console.log("::error::Tick the CLA box in the PR description (you agree to CLA.md), then this check re-runs.");
     process.exit(1);
   }
+}
 
+async function triage(pr: Pr, repo: string, token?: string) {
+  if (exempt(pr, repo)) return console.log("maintainer or bot PR: nothing to do");
   const files: string[] = [];
   for (let page = 1; ; page++) {
     const batch = await (await gh(`/repos/${repo}/pulls/${pr.number}/files?per_page=100&page=${page}`, token)).json();
