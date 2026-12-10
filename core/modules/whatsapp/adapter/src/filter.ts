@@ -33,7 +33,7 @@ export function aliases(store: Pick<Store, "db" | "tx">): Aliases {
   const put = store.db.prepare(`INSERT OR REPLACE INTO alias (lid, phone) VALUES (?, ?)`);
   // Rows written under the LID before the pair was known: reads canonicalise to the phone JID, so they move to it (a row that would
   // collide with one already under the phone JID stays behind, unread).
-  const keyed = [["message", "chat"], ["message", "sender"], ["chat", "jid"], ["contact", "jid"]];
+  const keyed = [["message", "chat"], ["message", "sender"], ["chat", "jid"], ["contact", "jid"], ["pending_edit", "chat"]];
   const rekey = keyed.map(([t, c]) => store.db.prepare(`UPDATE OR IGNORE ${t} SET ${c} = ? WHERE ${c} = ?`));
   const learnPair = (lid: string, phone: string) => {
     if ((get.get(lid) as { phone: string } | undefined)?.phone === phone) return; // as: the row is the alias table

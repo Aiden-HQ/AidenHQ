@@ -174,6 +174,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     if (d.is_revoke && d.revoke_target) {
       return store.tx(() => {
         q.tombstone.run(chat, d.revoke_target!, secs(d.ts));
+        q.unpend.run(chat, d.revoke_target!); // a held edit's text goes with the message
         const had = Number(q.revoke.run(chat, d.revoke_target!).changes) > 0;
         const at = factsOf(chat, d.revoke_target!);
         if (had) feed.push({ kind: "revoke", chat: at, message_id: d.revoke_target!, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) });
@@ -199,15 +200,14 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
       if (!q.msg.run(chat, d.id, sender, d.from_me ? 1 : 0, secs(d.ts), text, quoted, d.media_kind || null).changes) return false;
       q.upChat.run(chat, null, kind);
       queue(chat, { id: d.id, sender, from_me: d.from_me, ts: secs(d.ts), text, quoted, media_kind: d.media_kind || null, mentions: d.mentions ?? [], forwarded: !!d.forwarded }, history, store.sends.take(chat, d.id));
-      return true;
-    });
-    if (kept)
-      store.tx(() => {
-        const p = q.pending.get(chat, d.id) as { ts: number; text: string | null } | undefined; // as: the columns selected
-        if (!p) return;
+      // An edit that came first follows its message in the same transaction, so a crash between them strands neither.
+      const p = q.pending.get(chat, d.id) as { ts: number; text: string | null } | undefined; // as: the columns selected
+      if (p) {
         q.unpend.run(chat, d.id);
         applyEdit(chat, d.id, p.text, p.ts);
-      });
+      }
+      return true;
+    });
     if (kept && kind === "group") fetchGroup(chat);
     return kept;
   }

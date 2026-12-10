@@ -124,7 +124,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
   type Seen = Extract<Update, { kind: "message" }>;
   const remember = (up: Seen) => void q.put.run(Number(up.chat.id), Number(up.message_id), Number(up.thread_root_id ?? up.message_id), up.outgoing ? 1 : 0, Math.floor(Date.parse(up.at) / 1000), up.edit_date, up.agent_sent ? 1 : 0);
   /** A live message: remembered and queued in one transaction, so a crash between them loses neither. */
-  const emit = (up: Update | undefined) => up && store.tx(() => (up.kind === "message" && (remember(up), store.sends.consume(Number(up.chat.id), Number(up.message_id))), feed.push(up)));
+  const emit = (up: Update | undefined) => up && store.tx(() => (up.kind === "message" && (remember(up), store.sends.consume(Number(up.chat.id), Number(up.message_id), up.text)), feed.push(up)));
 
   async function chatUpdate(c: ChatState): Promise<void> {
     if (stored(c) && member(c)) feed.push({ kind: "chat", chat: await facts(c) });
@@ -242,6 +242,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       chats.set(c.id, c);
       if (!c.last || c.last.id <= last) return void states.advance(chat_id, last, 0);
       const missed: Td.message[] = [];
+      let reached = false;
       // TDLib answers a page from its local copy first, often only the newest message: an empty page is asked once more before it counts as the end.
       for (let from = 0, stalled = false; ; ) {
         const page = await readPage(td, chat_id, from);
@@ -253,11 +254,15 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
         stalled = false;
         missed.push(...page.filter((m) => m.id > last && m.id <= upTo && m.date >= floor));
         from = Math.min(...page.map((m) => m.id));
-        if (from <= last || page.some((m) => m.date < floor)) break;
+        if (from <= last || page.some((m) => m.date < floor)) {
+          reached = true;
+          break;
+        }
       }
       for (const m of missed.sort((a, b) => a.id - b.id)) if (!known(m.chat_id, m.id)) await enqueue(m);
-      // Complete: only now is everything up to the newest message proven (an upTo read, a failed live update's, proves nothing past it).
-      if (upTo === Infinity) states.advance(chat_id, c.last.id, c.last.date);
+      // Complete: only now is everything up to the newest message proven (an upTo read, a failed live update's, proves nothing past it),
+      // and only when the walk reached the floor: an empty answer is not the end of history.
+      if (upTo === Infinity && reached) states.advance(chat_id, c.last.id, c.last.date);
     } catch (err) {
       states.fail(chat_id, now(), err instanceof TdError ? err.retryAfterS : undefined);
       o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; its checkpoint stays where it was");

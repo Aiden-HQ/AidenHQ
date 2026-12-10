@@ -148,7 +148,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
             return { outcome: "delivered", result: {} };
         }
         // The intent is durable before Telegram is called, so an echo after a crash is never taken for the owner's words.
-        intent = d.sends?.begin(chatId, effectKey);
+        intent = d.sends?.begin(chatId, effectKey, text!.text);
         const temp = await td.invoke<Td.message>({
           _: "sendMessage",
           chat_id: chatId,

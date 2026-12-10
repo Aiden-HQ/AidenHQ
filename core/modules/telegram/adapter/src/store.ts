@@ -2,12 +2,13 @@
 // reads (`updates`) and what ingest needs to know of the messages it has seen (`msg`). TDLib keeps its own state in /data/tdlib, and the
 // effect ledger (@aidenhq/core-sdk/adapter) is its own file.
 import { UPDATES_TABLE } from "@aidenhq/core-sdk/adapter";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 /** The agent's own sends, kept in the adapter's file so a restart does not forget which outgoing message is the agent's. */
 export type AgentSends = {
   /** An intent row, before `sendMessage` is called: the effect key the kernel will settle it by. */
-  begin(chat: number, effectKey: string): number;
+  begin(chat: number, effectKey: string, text: string): number;
   /** The temporary id `sendMessage` answered with. */
   sent(id: number, temp: number): void;
   /** A send the vendor provably refused: nothing to attribute. */
@@ -17,7 +18,8 @@ export type AgentSends = {
   /** How an outgoing message is attributed: the agent's (a matched final id), unresolved (an open intent in its chat) or the owner's. */
   attribute(chat: number, messageId: number): "agent" | "unresolved" | "owner";
   /** The message is queued: its row is no longer needed. */
-  consume(chat: number, messageId: number): void;
+  /** An open intent whose text equals the message's is closed too: the message is not attested as the owner's, but the intent stops marking the chat's later messages. */
+  consume(chat: number, messageId: number, text: string | null): void;
   /** The kernel settled this effect key: an intent that never got a final id is closed. */
   settle(effectKey: string): void;
 };
@@ -31,6 +33,8 @@ export type Store = {
   setKv(key: string, value: string): void;
 };
 
+const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+
 export function openStore(path: string): Store {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -40,7 +44,7 @@ export function openStore(path: string): Store {
     -- a message ingest has seen: its reply chain's root, and whether it is the owner's (a reply to it replies to the owner)
     create table if not exists msg (chat_id integer not null, message_id integer not null, root_id integer not null, outgoing integer not null, primary key (chat_id, message_id));
     -- the agent's own sends: intent before dispatch, the temporary id once sent, the final id once TDLib confirms
-    create table if not exists agent_send (id integer primary key autoincrement, chat_id integer not null, effect_key text not null, temp_id integer, final_id integer);
+    create table if not exists agent_send (id integer primary key autoincrement, chat_id integer not null, effect_key text not null, text_hash text not null default '', temp_id integer, final_id integer);
     -- per-chat progress of a read-back: every message up to checkpoint_id was read from TDLib and queued; walk_from is a walk's position
     create table if not exists chat_state (chat_id integer primary key, checkpoint_id integer not null, checkpoint_date integer not null, walk_from integer not null default 0, fails integer not null default 0, next_at integer not null default 0);
   `);
@@ -56,7 +60,8 @@ export function openStore(path: string): Store {
   const get = db.prepare("select v from kv where k = ?");
   const set = db.prepare("insert into kv (k, v) values (?, ?) on conflict (k) do update set v = excluded.v");
   const q = {
-    begin: db.prepare("insert into agent_send (chat_id, effect_key) values (?, ?)"),
+    begin: db.prepare("insert into agent_send (chat_id, effect_key, text_hash) values (?, ?, ?)"),
+    byText: db.prepare("delete from agent_send where id = (select min(id) from agent_send where chat_id = ? and final_id is null and text_hash = ?)"),
     sent: db.prepare("update agent_send set temp_id = ? where id = ?"),
     drop: db.prepare("delete from agent_send where id = ?"),
     final: db.prepare("update agent_send set final_id = ? where chat_id = ? and temp_id = ?"),
@@ -66,12 +71,15 @@ export function openStore(path: string): Store {
     settle: db.prepare("delete from agent_send where effect_key = ? and final_id is null"),
   };
   const sends: AgentSends = {
-    begin: (chat, key) => Number(q.begin.run(chat, key).lastInsertRowid),
+    begin: (chat, key, text) => Number(q.begin.run(chat, key, hash(text)).lastInsertRowid),
     sent: (id, temp) => void q.sent.run(temp, id),
     failed: (id) => void q.drop.run(id),
     final: (chat, temp, finalId) => void q.final.run(finalId, chat, temp),
     attribute: (chat, id) => (q.isFinal.get(chat, id) ? "agent" : q.open.get(chat) ? "unresolved" : "owner"),
-    consume: (chat, id) => void q.consume.run(chat, id),
+    consume: (chat, id, text) => {
+      q.consume.run(chat, id);
+      if (text !== null) q.byText.run(chat, hash(text));
+    },
     settle: (key) => void q.settle.run(key),
   };
   return {

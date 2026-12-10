@@ -30,7 +30,7 @@ function boot(path: string) {
 test("an agent send whose confirmation arrives after a restart is still the agent's, and is never an owner message", async () => {
   const path = tmp("a.sqlite");
   const first = boot(path);
-  const id = first.store.sends.begin(7, "k1");
+  const id = first.store.sends.begin(7, "k1", "hi -- Aiden");
   first.store.sends.sent(id, 900); // sendMessage answered, then the adapter went down before TDLib confirmed
   first.store.db.close();
 
@@ -44,7 +44,7 @@ test("an agent send whose confirmation arrives after a restart is still the agen
 
 test("an agent send still open marks the chat's unmatched outgoing messages unresolved, never the owner's words, until the kernel settles it", async () => {
   const w = boot(tmp("b.sqlite"));
-  w.store.sends.begin(7, "k2"); // crashed before the temporary id was kept: only the intent exists
+  w.store.sends.begin(7, "k2", "the agent text"); // crashed before the temporary id was kept: only the intent exists
   await w.emit({ _: "updateNewMessage", message: out(5, "an echo or the owner, nobody can tell") });
   expect(w.updates()[0]).toMatchObject({ from_owner: false, attribution: "unresolved", agent_sent: false });
   w.store.sends.settle("k2");
@@ -148,4 +148,14 @@ test("a failed read-back leaves the checkpoint where it was, so a later live mes
   await w.ingest.reconcile();
   expect(w.updates().flatMap((u) => (u.kind === "message" ? [u.message_id] : []))).toEqual(["5", "9", "6", "7", "8"]);
   expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 9, fails: 0 });
+});
+
+test("an open intent whose text the next outgoing message repeats is closed with it: that message is never attested, and the owner's later ones are again theirs", async () => {
+  const w = boot(tmp("i.sqlite"));
+  w.store.sends.begin(7, "k5", "agent text -- Aiden"); // cut off before any id was kept
+  await w.emit({ _: "updateNewMessage", message: out(5, "agent text -- Aiden") });
+  await w.emit({ _: "updateNewMessage", message: out(6, "the owner") });
+  const u = w.updates();
+  expect(u[0]).toMatchObject({ from_owner: false, attribution: "unresolved" });
+  expect(u[1]).toMatchObject({ from_owner: true });
 });
