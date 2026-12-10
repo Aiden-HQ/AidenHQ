@@ -58,21 +58,15 @@ export class Health {
     try {
       const mine = await this.state(ctx.db, works);
       const s = mine.state === "ok" && refused && refused !== "unknown" ? refused : mine;
-      const told = (await ctx.db.query("select said, evidence from health_told")).rows[0];
+      const told = (await ctx.db.query("select said, evidence, sent from health_told")).rows[0];
       if (s.state === "degraded") {
         const said = s === refused ? REFUSED : `degraded ${s.what}`;
-        if (said === told?.said && s !== refused) return;
-        if (s === refused && told?.said === REFUSED && told.evidence === s.detail) return;
-        // Recorded before it is told (a stop between leaves a record an ok can clear), and put back if the kernel refuses it.
+        if (told?.sent === true && said === told.said && (s !== refused || told.evidence === s.detail)) return;
+        // Recorded before it is told and marked sent once the kernel took it: an unsent one is told again by the next pass.
         // Evidence counts only from after this report (a refusal's words are kept, so a change of words is told again).
-        await ctx.db.query("insert into health_told (said, evidence) values ($1, $2) on conflict (one) do update set said = $1, evidence = $2", [said, s === refused ? s.detail : null]);
-        try {
-          await ctx.host("module.health", { state: "degraded", detail: s.detail });
-        } catch (err) {
-          if (told) await ctx.db.query("update health_told set said = $1, evidence = $2", [told.said, told.evidence]);
-          else await ctx.db.query("delete from health_told");
-          throw err;
-        }
+        await ctx.db.query("insert into health_told (said, evidence, sent) values ($1, $2, false) on conflict (one) do update set said = $1, evidence = $2, sent = false", [said, s === refused ? s.detail : null]);
+        await ctx.host("module.health", { state: "degraded", detail: s.detail });
+        await ctx.db.query("update health_told set sent = true");
         return;
       }
       if (!told || told.said === "ok") return;
@@ -82,7 +76,7 @@ export class Health {
       const evidence = told.said === REFUSED ? "no merge GitHub refused is left: each merged, moved to a new head or left Ship" : told.evidence;
       if (typeof evidence !== "string") return;
       await ctx.host("module.health", { state: "ok", evidence });
-      await ctx.db.query("update health_told set said = 'ok', evidence = null");
+      await ctx.db.query("update health_told set said = 'ok', evidence = null, sent = true");
     } catch (err) {
       // Never out of the pass it follows (a kernel that refuses the report included); said once per reason.
       const why = err instanceof Error ? err.message : String(err);

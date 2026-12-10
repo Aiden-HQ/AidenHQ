@@ -123,7 +123,16 @@ test("refused merges are degraded while any is left; their end is told as ok wit
 
 test("a kernel that refuses Ship's health report never breaks the round it follows: the batch's effects come back, said once", async () => {
   const { ctx, q } = await hostOf();
-  const refusing = { ...ctx, host: async (fn: string) => { if (fn === "module.health") throw new Error('bad arguments for module.health: Unrecognized key: "evidence"'); return undefined; } } as unknown as HostApi;
+  // Today's kernel: a degraded report is taken, an ok carrying evidence is refused.
+  const asked: unknown[] = [];
+  const refusing = {
+    ...ctx,
+    host: async (fn: string, args: { state?: string }) => {
+      if (fn !== "module.health") return undefined;
+      asked.push(args);
+      if (args.state === "ok") throw new Error('bad arguments for module.health: Unrecognized key: "evidence"');
+    },
+  } as unknown as HostApi;
   const health = new Health();
   const said: string[] = [];
   const log = console.error;
@@ -139,5 +148,7 @@ test("a kernel that refuses Ship's health report never breaks the round it follo
   } finally {
     console.error = log;
   }
+  // The recovery was told (and refused) on each batch after it, said once; the batches went on.
+  expect(asked).toEqual([{ state: "degraded", detail: expect.stringContaining("acme/api#7") }, { state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) }, { state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) }]);
   expect(said.filter((m) => m.includes("could not be reported"))).toHaveLength(1);
 });
