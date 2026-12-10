@@ -194,12 +194,14 @@ const quietAttempt = (which: string) => `exists (
     and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
 
 type PageRest = Omit<AgentPage, "settings">;
-/** Every need attributed to one agent: the board's pages until `total` is reached, so the count and the list agree. */
+/** Every need attributed to one agent: the board's SQL pages until `total` is reached, so the count and the list agree.
+ * The offset moves by the page size, not by the rows returned: the board drops rows it cannot render (a card whose
+ * decision is gone), and those must not shift the next window. */
 async function agentNeeds(tx: Tx, who: { ws: WorkspaceId; user: UserId; now: Date }, key: string): Promise<AgentPage["needs"]> {
-  const all = await needs(tx, who.ws, who.user, who.now, { offset: 0, limit: 100 }, key);
-  while (all.rows.length < all.total) {
-    const page = await needs(tx, who.ws, who.user, who.now, { offset: all.rows.length, limit: 100 }, key);
-    if (!page.rows.length) break;
+  const limit = 100;
+  const all = await needs(tx, who.ws, who.user, who.now, { offset: 0, limit }, key);
+  for (let offset = limit; offset < all.total; offset += limit) {
+    const page = await needs(tx, who.ws, who.user, who.now, { offset, limit }, key);
     all.rows.push(...page.rows);
   }
   return all;
