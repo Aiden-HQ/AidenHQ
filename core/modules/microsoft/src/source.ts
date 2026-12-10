@@ -140,8 +140,9 @@ function microsoftFns(http: Http, { now }: Deps) {
     const thread = short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`;
     const e: SourceEvent = {
       resource: email, id: `msg:${hash(email, m.id)}`, kind: "message", bot: false,
-      // Sent Items are the owner's own words: the kernel attests them from this flag.
-      ...(owner ? { from_owner: true } : {}),
+      // The kernel attests this flag as the owner's own words: only a Sent Items message the mailbox itself sent (a delegate's
+      // send shows in the folder too).
+      ...(owner && from === email ? { from_owner: true } : {}),
       ...(from ? { author: from } : {}),
       ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
       // A clipped text says so: the reader opens the whole message with outlook_read_thread.
