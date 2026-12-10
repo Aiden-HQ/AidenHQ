@@ -187,17 +187,18 @@ test("a parent blocked on a batch runs once, at the last close, with every resul
 
 test("input owed when a run failed is kept: the next run reads both the failed range and the new input, and the requester hears once", async () => {
   w = await world({ attempts: 1 });
-  const f = await family();
-  const [kid] = f.kids;
-  if (!kid) throw new Error("no kid");
   const read: string[][] = [];
   let n = 0;
-  w.bodies.set(f.child, async (ctx) => {
-    read.push(kinds(ctx));
-    n++;
-    if (n <= 2) throw new Error("poison");
-    return {};
+  const f = await family({
+    childBody: async (ctx) => {
+      read.push(kinds(ctx));
+      n++;
+      if (n <= 2) throw new Error("poison");
+      return {};
+    },
   });
+  const [kid] = f.kids;
+  if (!kid) throw new Error("no kid");
   await w.settled(kid);
   // Parked: nothing runs on its own, however often the scheduler passes or the kernel restarts its loops.
   for (let i = 0; i < 3; i++) await w.core.pass();
@@ -250,20 +251,21 @@ test("a run the machinery lost resumes the same item on a fresh execution, and i
 
 test("a Stop stays stopped: its run's input is acked, newer input runs once, and no result is delivered", async () => {
   w = await world();
-  const f = await family();
-  const [kid] = f.kids;
-  if (!kid) throw new Error("no kid");
   const hold = latch();
   const inside = latch();
   const read: string[][] = [];
-  w.bodies.set(f.child, async (ctx) => {
-    read.push(kinds(ctx));
-    if (read.length === 1) {
-      inside.resolve();
-      await hold.promise;
-    }
-    return {};
+  const f = await family({
+    childBody: async (ctx) => {
+      read.push(kinds(ctx));
+      if (read.length === 1) {
+        inside.resolve();
+        await hold.promise;
+      }
+      return {};
+    },
   });
+  const [kid] = f.kids;
+  if (!kid) throw new Error("no kid");
   await inside.promise;
   await w.tx((x) => comment(x, kid, { body: "and this", by: w.owner }));
   const run = String((await w.attempts(kid))[0]?.id);
