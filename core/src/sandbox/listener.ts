@@ -253,7 +253,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }
     const out = await scopeRefusal(repo, d);
     if (out && !out.gap) {
-      if (out.code === "out_of_scope") await d.scopeNeed?.(repo, true).catch((err: unknown) => console.error("sandbox: the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+      // The instance repository is never on the list (it changes only through apply): naming it as addable would be a dead end.
+      const instance = d.instanceRepo?.();
+      if (out.code === "out_of_scope" && !(instance && instance.toLowerCase() === repo.toLowerCase()))
+        await d.scopeNeed?.(repo, true).catch((err: unknown) => console.error("sandbox: the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }
     const refused = await d.tokenRefusal(who.c);
@@ -269,6 +272,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return status(502, `GitHub could not give a token for ${repo} just now: try again shortly`);
     }
     await d.appNeed?.(repo, null).catch(() => undefined);
+    await d.scopeNeed?.(repo, false).catch(() => undefined);
     const again = await caller(req);
     if (!again || again.c.untrusted) return status(403, "forbidden");
     // Autonomy turned off or the repo left the scope while the mint was in flight: the credential is not released. The
@@ -276,7 +280,6 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // answered. [R:core.box-no-credentials]
     if (!(await repoScope(repo, d))) return status(403, "forbidden");
     if (await d.tokenRefusal(again.c)) return status(403, "forbidden");
-    await d.scopeNeed?.(repo, false).catch(() => undefined);
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 

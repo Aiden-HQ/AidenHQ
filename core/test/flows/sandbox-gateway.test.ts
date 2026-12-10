@@ -747,7 +747,7 @@ test("a box's token ask for a repository outside the list is a line on the githu
     remote: (r) => r,
     openPulls: async () => [],
   };
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), scopeNeed: true });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
     await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{\"kind\":\"http\"}', 'connected')", [w.ws]);
@@ -762,6 +762,9 @@ test("a box's token ask for a repository outside the list is a line on the githu
   expect(refused.status).toBe(403);
   expect(refused.text).toContain("other/lib is not one of the repositories agents work on: the owner adds it in the GitHub module's settings");
   expect(await lines()).toEqual([{ key: "repos:other/lib", value: "other/lib is not one of the repositories agents work on: add it in the GitHub module's settings", hint: "#/agents/modules/github" }]);
+  // The instance repository can never be added to the list: its refusal raises no line naming that setting.
+  expect((await ask("acme/instance")).status).toBe(403);
+  expect(await lines()).toHaveLength(1);
   // The owner adds it to the list: the next ask works, and the line goes.
   scope = ["acme/app", "other/lib"];
   expect((await ask("other/lib")).status).toBe(200);
