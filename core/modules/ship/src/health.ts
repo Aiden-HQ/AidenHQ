@@ -66,7 +66,7 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
   const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
   const first = rows[0];
   if (!first) return undefined;
-  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
+  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub or not yet called mergeable (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
   return { state: "degraded", what: detail, detail };
 }
 

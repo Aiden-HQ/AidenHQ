@@ -9,3 +9,7 @@ where state = 'held' and held_kind = 'stall'
 -- The base each adopted PR was last seen on: a change (a retarget by anyone) brings the new base in before the PR merges, so CI
 -- runs against it (ci.yml no longer runs on a PR's `edited`). Null until the next round records it.
 alter table adoptions add column base text;
+
+-- Since when GitHub's merge state has read stale at the head with every gate green (a settle: nothing sent, so a ready read merges at
+-- once); past a quarter of an hour it is said on the PR and to the fleet.
+alter table adoptions add column settling_since timestamptz;

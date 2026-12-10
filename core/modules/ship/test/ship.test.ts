@@ -941,10 +941,24 @@ test("a green PR GitHub has not yet said it can merge (its merge state stale aft
     expect(calls(await tick(h), "pr_merge")).toEqual([]);
     expect(await row()).toEqual({ state: "active", held_kind: null, merge_asked: "h1", waiting: true });
   }
+  expect((await rows(h, "select refused from mod_ship.adoptions where number = 50"))[0]?.refused).toBeNull();
+  // Still not mergeable a quarter of an hour on: the fleet hears of it (the health row) while Ship keeps reading it.
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes', settling_since = now() - interval '16 minutes' where number = 50");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  expect((await rows(h, "select refused from mod_ship.adoptions where number = 50"))[0]?.refused).toEqual(expect.stringContaining("for over a quarter of an hour"));
   // GitHub caught up: the next read merges it. A push to the default branch brings that read forward to the next tick.
   await h.facts({ task: "t1" });
   await feed(h, event("push", { ref: "refs/heads/main" }));
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 50, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+});
+
+test("a settle's wait is no merge ask: a read that finds the PR ready inside it merges at once", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", settling: true });
+  expect(calls(await feed(h, event("pull_request.opened", { number: 52, head: "h1" }, { author: "aidenhq" })), "pr_merge")).toEqual([]);
+  await h.facts({ task: "t1" });
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [52] })), "pr_merge")).toEqual([{ repo: REPO, number: 52, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
 });
 
 test("a PR moved onto another base by a person brings that base in before it merges, so CI runs against it", async () => {
@@ -1095,7 +1109,7 @@ test("a merge GitHub refused is asked again on a backoff, said on the PR once pe
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", why)).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "active" });
   const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
-  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again, at most hourly); ${REPO}#24: 403`));
+  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub or not yet called mergeable (asked again, at most hourly); ${REPO}#24: 403`));
   // Within its wait nothing is asked, however often it is rounded; after it, the merge is asked again through the full round.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [24] })), "pr_merge")).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);

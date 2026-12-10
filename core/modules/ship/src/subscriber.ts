@@ -69,6 +69,7 @@ const RowSchema = z.object({
   stack_head: z.string().nullable(),
   merge_asks: z.number(),
   merge_recent: z.boolean(),
+  settling: z.boolean(),
   fork: z.boolean(),
   can_modify: z.boolean(),
   task: z.string().nullable(),
@@ -93,11 +94,13 @@ export const MERGE_WAIT = "10 minutes";
 /** How long after a merge at a head was refused (by GitHub, or by its own recheck before sending) it is asked again: doubling
  *  with each ask at that head from a minute, at most an hour. A refusal is often GitHub's merge state catching up after the base
  *  moved, or two merges landing at once ("base branch was modified"): the next ask a minute later merges it. */
+/** How long GitHub may not call a PR Ship finds green mergeable before it is said loudly. */
+const SETTLE_LOUD = "15 minutes";
 const refusedWait = (asks: string) => `least(60, power(2, least(greatest(${asks} - 1, 0), 6)))::int * interval '1 minute'`;
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 const NOTE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, base, carry_head, held_for, held_why, regen, refused, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, settling_since is not null as settling, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, base, carry_head, held_for, held_why, regen, refused, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
@@ -137,7 +140,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo, task) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
-       wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
+       wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, settling_since = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author), task = coalesce(excluded.task, adoptions.task)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null, pr?.task ?? null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a landed fork review (the head has been reviewed).
@@ -344,7 +347,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // a fresh hand-off, so a held fork is checked here too (a fork hold itself already says it).
     if (r.fork && r.head !== "" && f.state === "open" && (r.state === "active" || (r.state === "held" && r.held_kind !== "fork"))) return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, settling_since = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // The PR moved onto another base (a retarget, by anyone): CI tested its old one, so the new base is brought in first (the branch
@@ -434,7 +437,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     head: f.head,
     wakes: r.wakes,
     rounds: r.rounds,
-    mergeAsked: r.merge_recent ? r.merge_asked : null,
+    // A settle's wait is no merge ask: a read that finds the PR ready merges it at once.
+    mergeAsked: r.merge_recent && !r.settling ? r.merge_asked : null,
+    settleWait: r.merge_recent && r.settling && r.merge_asked === f.head,
     ciRounds: z.number().catch(0).parse(ci?.n),
     asked: Object.fromEntries(asks.map((a) => [String(a.kind), Number(a.age)])),
     tries: Object.fromEntries(asks.map((a) => [String(a.kind), Number(a.tries)])),
@@ -481,7 +486,14 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // Kept as an ask at this head on the merge's backoff (a minute, doubling, at most an hour), so the tick reads it again then, and
     // sooner when the default branch moves (`refused_at`, `baseMoved`); nothing is sent and nothing is held.
     const asks = "(case when merge_asked = $3 then merge_asks + 1 else 1 end)";
-    await q(`update adoptions set merge_asks = ${asks}, merge_asked = $3, merge_asked_at = now() + ${refusedWait(asks)} - interval '${MERGE_WAIT}', refused_at = now() where repo = $1 and number = $2`, [repo, n, f.head]);
+    const { rows } = await q(`update adoptions set merge_asks = ${asks}, merge_asked = $3, merge_asked_at = now() + ${refusedWait(asks)} - interval '${MERGE_WAIT}', refused_at = now(), settling_since = coalesce(settling_since, now()) where repo = $1 and number = $2 returning settling_since < now() - interval '${SETTLE_LOUD}' and refused is null as loud`, [repo, n, f.head]);
+    // Still not mergeable a quarter of an hour on: said on the PR, and the fleet hears of it while it lasts (health.ts); Ship keeps
+    // reading it, hourly at most.
+    if (rows[0]?.loud === true) {
+      const why = `${d.why}, for over a quarter of an hour`.slice(0, 300);
+      await q("update adoptions set refused = $3 where repo = $1 and number = $2", [repo, n, why]);
+      return [...out, ...(await note(q, e, n, { ...r, refused: why, settling: true }, { kind: "stale", why }))];
+    }
   }
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
@@ -491,7 +503,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     // A refusal's words stay (its note, the fleet's health row) while the ask is in flight; its time ends (`baseMoved`).
-    await q("update adoptions set merge_asks = case when merge_asked = $3 then merge_asks + 1 else 1 end, merge_asked = $3, merge_asked_at = now(), refused_at = null where repo = $1 and number = $2", [repo, n, f.head]);
+    await q("update adoptions set merge_asks = case when merge_asked = $3 then merge_asks + 1 else 1 end, merge_asked = $3, merge_asked_at = now(), refused_at = null, refused = case when settling_since is null then refused end, settling_since = null where repo = $1 and number = $2", [repo, n, f.head]);
     // `ref` names the merge, so how it ended comes back to Ship as its own `call.outcome`.
     // A head GitHub refused to queue as part of a stack is asked through its stack API (the code host sends it as the owner's sign-in),
     // while the verdict still says the merge goes through a queue.
@@ -555,14 +567,14 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
 /** The status note: a member's PR shows what Ship is doing, a new comment each time it changes (the last one said is remembered
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only a hold. A note counts as said only once
  *  its post is delivered (`onOutcome`): one that failed is sent again by the next round, one still in flight is not sent twice. */
-async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" } | { kind: "refused"; why: string }): Promise<Effect[]> {
+async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" } | { kind: "refused" | "stale"; why: string }): Promise<Effect[]> {
   // A PR still held says why, again if the post of that note failed (the hold itself is decided once).
   const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
   const heldLine = r.held_for === "reapprove" ? statusLine({ kind: "reapprove" }) : r.held_kind !== null ? statusLine({ kind: "hold", hold: r.held_kind, why: r.held_why ?? "" }) : undefined;
   if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
   // A retried ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one
   // whose post failed is sent again by a later round (a retry's own "asked to merge" line would say the wrong thing).
-  const refusal = r.refused === null ? undefined : statusLine({ kind: "refused", why: r.refused });
+  const refusal = r.refused === null ? undefined : statusLine({ kind: r.settling ? "stale" : "refused", why: r.refused });
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
   const decided = d.kind === "merge" && r.refused !== null ? undefined : statusLine(d);
