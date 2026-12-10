@@ -15,6 +15,12 @@ import { POST_CONFIRM_MS, prRuns } from "./state.ts";
 const MIN = 60_000;
 /** The work pass runs after this one on the same tick (the kernel gives it 30 s): incidents take at most this long of it, so they never starve reviews. */
 const STUCK_BUDGET_MS = 5_000;
+
+/** A list started at a different place each minute, so a budget that runs out part way still reaches every entry over the ticks. */
+const rotated = <T>(list: T[]): T[] => {
+  const at = list.length ? Math.floor(Date.now() / MIN) % list.length : 0;
+  return [...list.slice(at), ...list.slice(0, at)];
+};
 /** Past anything the module's own steps take: a start at the next pass, the check's 180-minute timeout, then the post's
  *  confirmation bound. A review still owed after that is stuck, whatever it is doing now. */
 export const BOUND_MS = 10 * MIN + 180 * MIN + POST_CONFIRM_MS;
@@ -64,13 +70,13 @@ export async function stuckReviews(ctx: HostApi): Promise<void> {
     const m = CAUSE.exec(i.cause);
     return m?.[1] && m[2] && m[3] ? [{ ...i, repo: m[1], number: Number(m[2]), moment: m[3] }] : [];
   });
-  for (const i of open) {
+  for (const i of rotated(open)) {
     if (!room()) return;
     const entry = entryOf(cfg, i.repo);
     if (!entry) continue;
     const row = (await ctx.db.query("select * from prs where repo = $1 and number = $2", [i.repo, i.number])).rows[0];
-    const [head, ...since] = i.episode.split(":");
-    // What was observed: the PR closed, moved to a new head, or the wait ended or started over. Nothing observed (a head whose
+    const head = i.episode.split(":")[0];
+    // What was observed: the PR closed, moved to a new head, or its reviews of the moment posted or no longer owed. Nothing observed (a head whose
     // tier is not read yet): the incident stays open.
     const closed = !row || row.open !== true;
     const moved = !closed && text(row.head) !== head;
@@ -79,7 +85,6 @@ export async function stuckReviews(ctx: HostApi): Promise<void> {
       : moved ? "its head moved on"
       : wait === undefined ? undefined
       : !wait || wait.moment !== i.moment ? `its ${i.moment} reviews are posted or no longer owed`
-      : wait.since.toISOString() !== since.join(":") ? "its review wait started over"
       : undefined;
     if (progress) await ctx.host("incident.resolve", { cause: i.cause, episode: i.episode, evidence: `${i.repo}#${i.number}: ${progress}`.slice(0, 500) });
   }
@@ -95,7 +100,7 @@ export async function stuckReviews(ctx: HostApi): Promise<void> {
     [BOUND_MS / 1000, open.map((i) => `${i.repo}#${i.number}`)],
   );
   const now = Date.now();
-  for (const pr of rows) {
+  for (const pr of rotated(rows)) {
     if (!room()) return;
     const [repo, number] = [text(pr.repo), Number(pr.number)];
     const entry = entryOf(cfg, repo);

@@ -73,3 +73,18 @@ test("a review one reviewer posted does not hide the wait of another mandatory r
   await tick(h);
   expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
 });
+
+test("the incident stays open while another mandatory review is still owed after the oldest one posts", async () => {
+  const two = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE, { ...GATE, model: "m/second" }] } } }] };
+  h = await fresh({ code_review: two }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliverPr(h, [event("pull_request.opened", pr(7, A))]);
+  await newRuns(h);
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'running', started_at = now() - interval '6 hours', created_at = now() - interval '5 hours'`);
+  await h.db.owner.pool.query(`update ${T}.runs set created_at = now() - interval '6 hours' where model = 'm/gate'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+  // The older review posts; the other is still owed from a later start: the same stuck PR, the incident stays.
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted' where model = 'm/gate'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+});
