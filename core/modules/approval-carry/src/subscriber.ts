@@ -39,9 +39,9 @@ async function pausing(ctx: HostApi, work: () => Promise<Effect[]>): Promise<Eff
   }
 }
 
-async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>): Promise<Effect[]> {
+async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>, pause = true): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const e of events(input)) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => pausing(ctx, () => work(e)))));
+  for (const e of events(input)) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => (pause ? pausing(ctx, () => work(e)) : work(e)))));
   return out;
 }
 
@@ -137,10 +137,10 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
     if (e.kind === "approval_carry.dismiss_requested") return dismiss(ctx, e);
     if (e.kind === "approval_carry.reevaluate_requested") {
       const r = Reeval.safeParse(e.body.data);
-      return r.success ? evaluate(ctx, r.data.repo.toLowerCase(), r.data.number, e.position) : [];
+      return r.success ? pausing(ctx, () => evaluate(ctx, r.data.repo.toLowerCase(), r.data.number, e.position)) : [];
     }
     return [];
-  });
+  }, false); // a dismissal an owner asked for is never dropped: with the App gone it fails loudly and is delivered again
 
 // One transaction per event: the verdict, the due row and the effects it owes commit together. A judging that fails rolls all
 // of that back; the PR is then backed off on its own and the event records only the ask for the next pass, so one failing PR
