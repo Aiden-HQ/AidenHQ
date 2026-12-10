@@ -308,3 +308,29 @@ test("a repo the feed does not watch is refused, and a late close from before th
   const [e] = await deliver(w, [closed("7", "issues.closed", { number: 5, closed_at: "2999-01-01T00:00:00Z", state_reason: "not_planned" }, "acme/api")]);
   expect(e?.body).toBe("GitHub: acme/api#5 closed (not_planned).");
 }, 120_000);
+
+test("a commit already on the default branch arms the deployed wait without a feed lookup; one that has not consults it", async () => {
+  g = await pool("fleet");
+  const w = g;
+  await w.setting("github_fleet_org", "acme-agents");
+  const LANDED = "abc1234def5678abc1234def5678abc1234def56";
+  const AHEAD = "d".repeat(40);
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/users/acme-agents") return { status: 200, body: { type: "Organization" } };
+    if (p === "/orgs/acme-agents/repos") return { status: 200, body: [{ full_name: "acme-agents/app", fork: false, archived: false, disabled: false, owner: { login: "acme-agents" } }] };
+    if (p === "/repos/acme-agents/app") return { status: 200, body: { default_branch: "main" } };
+    if (p.startsWith("/repos/acme-agents/app/compare/")) return { status: 200, body: { status: p.endsWith("...main") && p.includes(LANDED) ? "ahead" : "diverged" } };
+    return { status: 404, body: {} };
+  };
+  await settled(w, "1", "core-1", "1".repeat(40), "acme-agents/app");
+  const feedReads = () => w.vendor.seen.filter((r) => path(r) === "/users/acme-agents" || path(r) === "/orgs/acme-agents/repos");
+  // Already on the default branch: ready for the next deploy, and the feed was never asked.
+  expect(await w.call("github_wait", { repo: "acme-agents/app", sha: LANDED, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  expect((await w.h.db.owner.pool.query('select ready from "mod_github".task_deploy_waits where ref = $1', [LANDED])).rows).toEqual([{ ready: true }]);
+  expect(feedReads()).toEqual([]);
+  // Not landed: the feed says whether a push or merge wakes the wait, so its answer is read.
+  expect(await w.call("github_wait", { repo: "acme-agents/app", sha: AHEAD, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  expect((await w.h.db.owner.pool.query('select ready from "mod_github".task_deploy_waits where ref = $1', [AHEAD])).rows).toEqual([{ ready: false }]);
+  expect(feedReads().length).toBeGreaterThan(0);
+}, 120_000);
