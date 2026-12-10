@@ -46,7 +46,7 @@ test("run_log returns both logs' first pages, masks a secret, and pages from the
   files.set(`${target.sandbox}/events.jsonl`, Buffer.from(`${"e".repeat(7_994)}\nghp_${"a".repeat(40)} after-token\n`));
   files.set(`${target.sandbox}/harness.log`, Buffer.from(`Authorization: Bearer ${"b".repeat(30)}\n${"h".repeat(9_000)} HARNESS-END`));
   const progress = await seed(l, reader);
-  files.set(`${progress.sandbox}/progress.jsonl`, Buffer.from("progress-event\n"));
+  files.set(`${progress.sandbox}/progress.jsonl`, Buffer.from(`{"output":"{\\"password\\":\\"hunter2\\"}"}\nprogress-event\n`));
 
   l.replyAs(
     reader,
@@ -81,9 +81,30 @@ test("run_log returns both logs' first pages, masks a secret, and pages from the
   // The events half prefers events.jsonl, and reads progress.jsonl when a run has no events.
   expect(out[5]).toContain("Events: progress.jsonl");
   expect(out[5]).toContain("progress-event");
+  // A JSON document serialized inside a string escapes its quotes; the credential inside is masked too.
+  expect(out[5]).toContain("[secret masked]");
+  expect(out[5]).not.toContain("hunter2");
   // Every read asked the launcher for a bounded range, never the whole file.
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every((q) => q.includes("from=") && q.includes("max="))).toBe(true);
+});
+
+test("run_log's cursor moves only over the text a mask-expanded page showed", async () => {
+  const l = await fresh();
+  const reader = await l.agent("reader");
+  const target = await seed(l, reader);
+  // A short JSON secret near the page end expands under masking: the reply shows fewer raw bytes than its 8,000-byte window,
+  // and the cursor must stay with what it showed, so the marker on page two is not skipped.
+  files.set(`${target.sandbox}/harness.log`, Buffer.from(`${"x".repeat(7_970)}{"password":"a"}MARKER${"y".repeat(1_000)}`));
+  l.replyAs(reader, { events: calls(call("c1", "core__run_log", { run: target.run, file: "harness" })) }, { events: answer("Done.") });
+  const asker = await l.task(reader, { title: "read a capped log" });
+  await l.settled(asker);
+  const [out] = l.calls(reader).map((c) => c.text);
+  expect(out).toContain("[secret masked]");
+  const body = /Harness: harness\.log, \d+ bytes\n([\s\S]*?)\n\(…more/.exec(out ?? "")?.[1];
+  expect(body).toHaveLength(8_000);
+  // The page ended before the marker (it sits just after the secret); the next page must start before it, not at 8,000.
+  expect(Number(/and from (\d+)\)/.exec(out ?? "")?.[1])).toBeLessThan(8_000);
 });
 
 test("run_log refuses an unknown run, a run with no agent session, a check box and another workspace", async () => {

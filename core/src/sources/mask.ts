@@ -29,6 +29,8 @@ const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-crede
 const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
 const KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
 const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
+// A JSON document serialized inside a log line's string escapes its members' quotes: `\"password\":\"...\"` is a member too.
+const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")`, "gi");
 
 // `found`, when given, hears each original value masked (a tape uses it to mask the same value wherever it comes back).
 export function maskSecrets(text: string, found?: (original: string) => void): string {
@@ -47,6 +49,7 @@ export function maskSecrets(text: string, found?: (original: string) => void): s
   });
   return out
     .replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`)
+    .replace(ESCAPED_JSON_SECRET, (_m, name: string, value: string, close: string) => `${name}${hide(value)}${close}`)
     .replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
 }
 

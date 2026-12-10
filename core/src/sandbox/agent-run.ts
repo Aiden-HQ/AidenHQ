@@ -221,21 +221,31 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         let bodyStart = Math.min(from - start, buf.length);
         // A page starts and ends on a UTF-8 character: a cut inside one moves to its edge, never decodes a replacement letter.
         while (bodyStart > 0 && (buf[bodyStart] ?? 0) >= 0x80 && (buf[bodyStart] ?? 0) <= 0xbf) bodyStart--;
-        let bodyEnd = Math.min(buf.length, bodyStart + max);
-        while (bodyEnd < buf.length && (buf[bodyEnd] ?? 0) >= 0x80 && (buf[bodyEnd] ?? 0) <= 0xbf) bodyEnd++;
         const before = buf.subarray(0, bodyStart).toString("utf8");
-        const page = buf.subarray(bodyStart, bodyEnd).toString("utf8");
-        const after = buf.subarray(bodyEnd).toString("utf8");
-        // Mask the whole window first: a credential split at either page edge is replaced before anything is cut for the reply.
-        const masked = maskSecrets(before + page + after), maskedBefore = maskSecrets(before);
-        let at = 0;
-        while (at < masked.length && at < maskedBefore.length && masked[at] === maskedBefore[at]) at++;
-        if (at < maskedBefore.length) {
-          const end = masked.indexOf(MASK, at);
-          at = end < 0 ? at : end + MASK.length;
+        const maskedBefore = maskSecrets(before);
+        let bodyEnd = Math.min(buf.length, bodyStart + max);
+        for (let tries = 0; ; tries++) {
+          while (bodyEnd < buf.length && (buf[bodyEnd] ?? 0) >= 0x80 && (buf[bodyEnd] ?? 0) <= 0xbf) bodyEnd++;
+          const page = buf.subarray(bodyStart, bodyEnd).toString("utf8");
+          const after = buf.subarray(bodyEnd).toString("utf8");
+          // Mask the whole window first: a credential split at either page edge is replaced before anything is cut for the reply.
+          const masked = maskSecrets(before + page + after), pageMask = maskSecrets(before + page);
+          let at = 0;
+          while (at < masked.length && at < maskedBefore.length && masked[at] === maskedBefore[at]) at++;
+          if (at < maskedBefore.length) {
+            const end = masked.indexOf(MASK, at);
+            at = end < 0 ? at : end + MASK.length;
+          }
+          // A page ended inside a secret: the full window masks its head too, so leave room for the marker the page-only mask misses.
+          const edge = pageMask.length <= masked.length && pageMask.slice(at) !== masked.slice(at, pageMask.length);
+          const need = pageMask.length - at + (edge ? MASK.length : 0);
+          const text = masked.slice(at, at + max);
+          // A mask can be longer than the value it hides; if it pushed the page past the cap, read less and move the cursor only
+          // over what the reply shows, so no raw text between pages is skipped.
+          if (need <= text.length || tries === 20 || bodyEnd - bodyStart <= 1) return { name, size: got.size, text, from: start + bodyEnd, more: start + bodyEnd < got.size };
+          const room = bodyEnd - bodyStart;
+          bodyEnd -= tries < 8 ? Math.max(1, Math.min(need - text.length, Math.floor(room / 2))) : Math.floor(room / 2);
         }
-        const next = from + Math.max(0, bodyEnd - (from - start));
-        return { name, size: got.size, text: masked.slice(at, at + max), from: next, more: next < got.size };
       };
       const pick = async (which: RunLogFile) => (which === "harness" ? readPage("harness.log") : ((await readPage("events.jsonl")) ?? readPage("progress.jsonl")));
       const files: RunLogView["files"] = {};
