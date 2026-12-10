@@ -210,15 +210,17 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - A release the updater reports running, settled and healthy reaches the kernel's update loop poll as the `deploy.settled` event (`{ release, product, previous, at, repo }`; source id `deploy.settled:<release>`, so a repeat is a no-op; `PRODUCT_REPO` names the repository). The github module subscribes to it: `github_wait` with `until: "deployed"` (`modules/github/src/deploys.ts`) answers at arming whether the live product already carries a commit or a merged PR, and otherwise a settled deploy wakes the wait once so the agent asks again. A subscriber has no credentialed read, which is why the carry check runs at arming.
 - Diagnosis on a host: every compose service logs to journald, so a recreated kernel's log stays (`journalctl CONTAINER_NAME=aidenhq-kernel-1`; `docker logs` reads the current container). The updater sets Postgres's memory from the host's RAM (`postgresArgs` in `src/updater/compose.ts`, pgtune's mixed profile), its WAL and checkpoint limits from the size of the data disk (never free space), turns JIT off, compresses WAL with lz4, times I/O and preloads `pg_stat_statements`. The pre-upgrade dump is zstd level 1 and verified by one full `pg_restore` decode. Model outputs go 30 days after their work item ends (the rest of its record at 62); the engine's cleanup logs when finished runs outlive their TTL by hours (rank slow queries with `select query, calls, mean_exec_time from pg_stat_statements order by total_exec_time desc`). `core.wake_overhead` gives each attempt's wake (`input_at`: the newest input it answers, `core.attempts.woke_at`), start and first model call; filter it by `input_at`. A fired wake's `wake.fired` event carries its `due` time. Only `src/engine` names the engine's `absurd.*` schema (lint `aidenhq/no-engine-sql`, ADR 0025).
 - Upgrade problems (`src/lifecycle/problems.ts`): for a day after a release opens, the update loop runs the kernel's own check every
-  10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled module refused at load, a connection
+  10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled official module refused at load, a connection
   connected under the release before and not after, half an hour in (`core.upgrade_baseline`, kept by every pass; on the first
   release with the check, the last status events), a schedule that should run two hours past its slot, five or more failed or refused
   runs of one kind in one module (a refusal for changed authority is not one), and on the release a cutover opened, the import
   report's rows legacy ran differently) is one
   `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
   `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
-  by name, an official module's load error with quoted text taken out, and an import row's reason only as a class; a local or
-  third-party module is counted, never named. The github module files it on the repository the release came from
+  by name, an official module's load error with quoted text taken out, and an import row's reason only as a class. An enabled
+  official module refused at load is filed; a local or third-party one is the install's own code, so the owner is told on their
+  board (one info notice naming it and its refusal), never filed. A local or third-party agent or routine is counted, never
+  named. The github module files it on the repository the release came from
   (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
   comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
   an info notice holding a prefilled new-issue link on the repository the release came from. A connection connected before and
