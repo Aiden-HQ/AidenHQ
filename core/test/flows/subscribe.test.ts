@@ -31,10 +31,10 @@ async function setup() {
       callsOf: () => ref.calls,
     },
   });
-  type Post = { id: string; text?: string; owner?: boolean; connection?: string; thread?: string; resource?: string; url?: string; account?: string };
+  type Post = { id: string; text?: string; owner?: boolean; connection?: string; thread?: string; resource?: string; url?: string; account?: string; day0?: boolean };
   const one = (tx: Tx, ws: WorkspaceId, m: Post) => {
     const connection = m.connection ?? CONN;
-    const body = { id: m.id, kind: "message", resource: m.resource ?? "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.account ? { account: m.account } : {}), ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.url ? { url: m.url } : {}) };
+    const body = { id: m.id, kind: "message", resource: m.resource ?? "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.account ? { account: m.account } : {}), ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.url ? { url: m.url } : {}), ...(m.day0 ? { recovered: true, day0: true } : {}) };
     return append(tx, ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && connection === CONN }, body });
   };
   const post = (m: Post) => w.tx((x) => one(x.tx, x.ws, m));
@@ -583,6 +583,20 @@ test("an event routine wakes its agent with the matching events", () =>
     const pending = await s.w.pending(later.agent, batched);
     expect(new Date(pending.due_at).getTime()).toBeGreaterThanOrEqual(slot.getTime() - 1000);
     expect(await s.w.attempts(batched)).toEqual([]);
+  }));
+
+test("Day 0 history never wakes an event routine, while a live event does and a module subscription still hears both", () =>
+  run(async (s) => {
+    const r = await routine(s, "calendar", "aria.calendar-replies");
+    await s.sub();
+    s.ref.handle = async () => [];
+    await s.post({ id: "old", text: "invoice from last week", day0: true });
+    await s.w.core.pass();
+    expect(await r.task()).toBeNull();
+    await s.post({ id: "new", text: "invoice reply" });
+    await s.w.core.pass();
+    expect(await routineIds(s, await r.task())).toEqual(["new"]);
+    expect(s.handled.flat().map((e) => e.sourceId)).toEqual(["old", "new"]);
   }));
 
 test("a paused third-party event routine delivers nothing", () =>
