@@ -27,7 +27,8 @@ cite them) for any change under `core/`.
 - **[R:core.pending-work]** Pending work is one row per agent and task. It records only independent new input (a
   comment, an event, an assignment, a child's need); owner replies, decisions, deliveries and timers are suspensions of
   the attempt that asked. An attempt acks exactly the snapshot it read, so input that arrives during a run is the next
-  work item. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
+  work item. A module's news whose subject (module, body, authority, tools) matches news still unclaimed on the row merges
+  into it; once a run claims it, later news is owed again. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
 - **[R:core.transitions]** Every lifecycle move is a row of the phase-1 transition table, applied under the task lock as
   a conditional update on run, fence, state and current assignee; a move that loses changes nothing else. Authority is
   rechecked at entry, before every local write and at finish, never frozen at admission. Enforced by:
@@ -130,12 +131,13 @@ cite them) for any change under `core/`.
   `core/test/flows/context.test.ts`.
 - **[R:core.loop-steps]** The agent loop is phase 1's attempt body. Its step names are positional: `context`, `m<i>`
   for a model call, `fix<k>` for a corrective one, `t<i>.<j>` for a tool call, and `pause:<call>:<n>` for a plan-limit
-  timer. Every effect sits in a step or behind an effect-key claim. The reply, the requester's input and the own-task
-  close are committed by `finish`. A child wakes its requester only when it closes (`child.done`), fails (`child.failed`)
-  or asks it something (`child.needs`). A reply (or silent note) from a child that stays open wakes no one: a later
-  close or failure carries what it said before (`earlier`; `child.done` also carries the answer that closed it).
-  Streamed text is an in-memory preview, never a record.
-  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`.
+  timer. Every effect sits in a step or behind an effect-key claim. The reply and the own-task close are committed by
+  `finish`. A child wakes its requester when it really closes, whoever closes it (`child.done`, once per close, from `close`;
+  a requester still blocked on other open tasks keeps it owed until its last blocker closes), when its work parks
+  (`child.failed`, once per parked item) or when it asks something (`child.needs`). A reply (or silent note) from a child
+  that stays open wakes no one: a later close or failure carries what it said before (`earlier`; `child.done` also carries
+  the answer that closed it). Streamed text is an in-memory preview, never a record.
+  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/work-lifecycle.test.ts`.
 - **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
   tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
@@ -191,8 +193,11 @@ cite them) for any change under `core/`.
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
-  reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
-  by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
+  reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. A token that
+  does not verify is a 401. A verified token whose session is over (an old generation, a stopped box, a record the box would
+  refuse) is a terminal 410 `sandbox_ended`; one whose work item has no live run now is a 503 (the reconciler decides). A record the box would refuse also stops the current generation as a `fault`,
+  fenced by the token's id and generation. Enforced by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`,
+  `core/test/flows/codex-steer.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
   through granted read tools, and writes go through write tools (`code.push`; `code.publish` for a branch an agent run
   uploaded as a bundle), where the kernel pushes what the session left. The exceptions. A box's `gh` (legacy parity): per call it is handed the code

@@ -17,13 +17,14 @@ import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDec
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
+import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -41,7 +42,7 @@ export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
 export { consumerGate } from "./routing.ts";
-export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
 export { mountHttpTimings } from "./timings.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -163,6 +164,7 @@ export async function startCore(
 ): Promise<{
   store: Store;
   identity: Identity;
+  incidents: IncidentPort;
   engine: Engine;
   writes: Writes;
   billing: Billing;
@@ -340,7 +342,9 @@ export async function startCore(
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
-  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  // A run log is masked against the install's own secrets, as well as the token shapes maskSecrets knows.
+  const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
@@ -398,6 +402,8 @@ export async function startCore(
   const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
+  const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
+  if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
@@ -422,7 +428,7 @@ export async function startCore(
       return filing;
     };
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
-    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
+    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
     const bound = appsPart.bindAppHostFns(host, appsHost);
     bindDeployBranches(host, bound.deployBranches);
     appsPart.bindPreviewHostFns(host, appsHost);
@@ -647,7 +653,7 @@ export async function startCore(
         )
       : undefined;
   // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
-  const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
+  const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, incidents, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
   const prebuilder =
     sb && launcher && git
@@ -913,6 +919,8 @@ export async function startCore(
   return {
     store,
     identity,
+    // Raise and resolve incidents from core producers (the updater's alerts, the CI runners): `work/incidents.ts`.
+    incidents,
     // An agent box's MCP calls (ADR 0024); absent when the core runs scripted bodies.
     agentCalls,
     agentInbox: loop?.agentInbox,

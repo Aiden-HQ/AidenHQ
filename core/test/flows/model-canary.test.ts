@@ -2,13 +2,11 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { startHttp } from "../../src/http/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { createOpenRouter, type CatalogModel } from "../../src/models/index.ts";
-import { configuredModels, mountCanary } from "../../src/runtime/index.ts";
+import { configuredModels, mountBusy, mountDrain } from "../../src/runtime/index.ts";
 import { runCanary } from "../../src/code/index.ts";
 import type { GatewayDeps } from "../../src/sandbox/index.ts";
-import { createHealth, fileStore } from "../../src/updater/index.ts";
 import { fakeServer } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
-import { memFs } from "../updater/world.ts";
 
 const GOOD = "vendor/good";
 const BROKEN = "vendor/broken";
@@ -62,7 +60,7 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
     classify: o.classify ?? ((_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text)),
   };
   const logs: string[] = [];
-  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", log: (m: string) => void logs.push(m) };
+  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", confirmMs: 0, log: (m: string) => void logs.push(m) };
   return { db, ws, or, deps, logs };
 }
 
@@ -70,7 +68,7 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   const w = await world();
   const report = await runCanary(w.deps, [on(GOOD), on(BROKEN), on(BUSY), on(GOOD)]);
   expect(report.release).toBe("core-2026.12.20");
-  expect(report.problems).toEqual([{ model: BROKEN, route: "responses", status: 400, error: "Provider returned error: tool format not supported for this model" }]);
+  expect(report.problems).toEqual([{ model: BROKEN, provider: "openrouter", route: "responses", status: 400, error: "Provider returned error: tool format not supported for this model" }]);
   // One request per distinct model, a second only for the refused one, each as an agent's call: a Responses stream with one small tool, ZDR on.
   expect(w.or.requests).toHaveLength(4);
   expect(w.or.requests.filter((r) => r.body["model"] === BROKEN)).toHaveLength(2);
@@ -86,18 +84,8 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   const open = await w.db.owner.tx((tx) => tx.query("select 1 from core.spend where workspace_id = $1 and status = 'reserved'", [w.ws]));
   expect(open.rows).toHaveLength(0);
 
-  // The updater's health loop turns the report into one alert naming the model and its error, once.
-  const store = fileStore("/var/lib/aidenhq/updater", memFs([]));
-  const clock = { t: 1_000_000 };
-  const health = createHealth({ store, now: () => clock.t, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, canary: async () => report });
-  await health.tick();
-  clock.t += 60_000;
-  await health.tick();
-  const alerts = await store.alerts();
-  expect(alerts).toHaveLength(1);
-  expect(alerts[0]?.id).toBe(`model:core-2026.12.20:responses:${BROKEN}`);
-  expect(alerts[0]?.text).toContain(BROKEN);
-  expect(alerts[0]?.text).toContain("tool format not supported for this model");
+  // GOOD answered with output and is listed ok; BUSY's rate limit proves nothing and is not.
+  expect(report.ok.map((k) => k.model)).toEqual([GOOD]);
 });
 
 test("a probe refused once is asked again: a transient routing 404 that clears is not a problem and raises no alert", async () => {
@@ -111,20 +99,14 @@ test("a probe refused once is asked again: a transient routing 404 that clears i
   const open = await w.db.owner.tx((tx) => tx.query("select 1 from core.spend where workspace_id = $1 and status = 'reserved'", [w.ws]));
   expect(open.rows).toHaveLength(0);
 
-  // No problem in the report means the updater's health loop raises nothing.
-  const store = fileStore("/var/lib/aidenhq/updater", memFs([]));
-  const clock = { t: 1_000_000 };
-  const health = createHealth({ store, now: () => clock.t, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, canary: async () => report });
-  await health.tick();
-  clock.t += 60_000;
-  await health.tick();
-  expect(await store.alerts()).toHaveLength(0);
+  // It answered the second time: listed ok, the evidence that resolves an earlier incident for it.
+  expect(report.ok).toEqual([{ model: FLAKY, provider: "openrouter", route: "responses" }]);
 });
 
 test("a stream that fails before any output is a refusal, one that fails after output is not", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [on("vendor/early"), on("vendor/late")]);
-  expect(report.problems).toEqual([{ model: "vendor/early", route: "responses", status: 200, error: "stream refused" }]);
+  expect(report.problems).toEqual([{ model: "vendor/early", provider: "openrouter", route: "responses", status: 200, error: "stream refused" }]);
 });
 
 test("a code-review target is probed on its engine's route: a Messages-only refusal is named and the same model's Responses call stays quiet", async () => {
@@ -135,7 +117,7 @@ test("a code-review target is probed on its engine's route: a Messages-only refu
     { model: MESSAGES_BROKEN, provider: "openrouter", engine: "codex", route: "responses" },
     { model: GOOD, provider: "openrouter", engine: "claude-code", route: "messages" },
   ]);
-  expect(report.problems).toEqual([{ model: MESSAGES_BROKEN, route: "messages", status: 400, error: "Provider returned error: messages not supported for this model" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_BROKEN, provider: "openrouter", route: "messages", status: 400, error: "Provider returned error: messages not supported for this model" }]);
   // The duplicate is one probe, asked again after its refusal; the same model on the other engine's route is its own.
   expect(w.or.requests.map((r) => r.path).sort()).toEqual(["/messages", "/messages", "/messages", "/responses"]);
   for (const r of w.or.requests.filter((x) => x.path === "/messages")) {
@@ -157,13 +139,13 @@ test("a Chat Completions engine is probed on its own route with an OpenAI-comple
 test("an empty Messages block before a stream failure is not output", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_EARLY, provider: "openrouter", engine: "claude-code", route: "messages" }]);
-  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, route: "messages", status: 200, error: "stream refused" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, provider: "openrouter", route: "messages", status: 200, error: "stream refused" }]);
 });
 
 test("a Messages stream refusal carrying the Anthropic error type is named", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_REFUSED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
-  expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, route: "messages", status: 200, error: "stream refused: messages not supported" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, provider: "openrouter", route: "messages", status: 200, error: "stream refused: messages not supported" }]);
   // A refusal is probed once more.
   expect(w.or.requests.map((r) => r.path)).toEqual(["/messages", "/messages"]);
   // The vendor ran nothing, so neither probe's reservation is spend.
@@ -173,7 +155,7 @@ test("a Messages stream refusal carrying the Anthropic error type is named", asy
 test("a Messages refusal after message_start keeps the input it reported", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_STARTED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
-  expect(report.problems).toEqual([{ model: MESSAGES_STARTED, route: "messages", status: 200, error: "stream refused after start" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_STARTED, provider: "openrouter", route: "messages", status: 200, error: "stream refused after start" }]);
   // The call started and reported its input: the refusal does not erase what it spent.
   expect(report.costUsd).toBeGreaterThan(0);
 });
@@ -253,18 +235,20 @@ test("configured models carry each code-review target's engine and its engine's 
   expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "codex", route: "responses" });
 });
 
-test("the report is served to the updater alone, once the canary has run", async () => {
+test("the busy count and the drain are the updater's alone: nothing running reads 0, and a drain pauses the kernel", async () => {
   const key = "k".repeat(40);
   const http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
-  let report: { release: string; problems: []; checked: number; costUsd: number } | undefined;
-  mountCanary(http, { probeKey: key, report: () => report });
-  const get = (headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${http.port}/v1/canary`, { headers });
-  expect((await get({ "x-aidenhq-probe": key })).status).toBe(404);
-  report = { release: "core-2026.12.20", problems: [], checked: 2, costUsd: 0.001 };
-  expect((await get()).status).toBe(404);
-  const res = await get({ "x-aidenhq-probe": key });
-  expect(res.status).toBe(200);
-  expect(await res.json()).toEqual(report);
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  let paused = 0;
+  mountBusy(http, { probeKey: key, store: db.store, ws });
+  mountDrain(http, { probeKey: key, pause: () => void paused++ });
+  const call = (path: string, method: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${http.port}${path}`, { method, headers });
+  expect((await call("/v1/busy", "GET")).status).toBe(404);
+  expect((await call("/v1/drain", "POST")).status).toBe(404);
+  expect(paused).toBe(0);
+  const busy = await call("/v1/busy", "GET", { "x-aidenhq-probe": key });
+  expect(await busy.json()).toEqual({ busy: 0, attempts: 0, sandboxes: 0 });
+  expect((await call("/v1/drain", "POST", { "x-aidenhq-probe": key })).status).toBe(200);
+  expect(paused).toBe(1);
 });
-

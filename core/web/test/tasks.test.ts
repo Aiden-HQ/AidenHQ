@@ -341,9 +341,10 @@ describe("the task drawer", () => {
   });
 
   it("stops a working agent task from its page", async () => {
-    const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lane: "working", assignee: "agent-1", assigneeName: "Iris" })) : undefined));
+    const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lane: "working", assignee: "agent-1", assigneeName: "Iris", attempts: [{ id: "run-1", agent: "Iris", state: "running", startedAt: "2026-12-06T08:00:00Z", endedAt: null, why: null }] })) : undefined));
     await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Stop"));
-    expect(posts(sent).find((p) => p.path.endsWith("/stop"))?.path).toBe(`/api/tasks/${uuid(1)}/stop`);
+    // The Stop names the run the page showed, so a newer run is never stopped by it.
+    expect(posts(sent).find((p) => p.path.endsWith("/stop"))).toEqual({ path: `/api/tasks/${uuid(1)}/stop`, body: { run: "run-1" } });
   });
 
   it("grows the comment box with its text and shrinks it back, and sends a comment", async () => {

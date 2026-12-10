@@ -16,16 +16,16 @@ export type AppIdentity = { id: string; login: string };
 export type AppMint = {
   token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(target: string): void;
-  /** A write GitHub refused for a permission the App's installation claims but the token lacked: remembered per target and permissions, so the next one is refused when filed (`lacks`) instead of sent again. */
-  refused?(target: string, permissions: Record<string, Level>): void;
-  lacks?(target: string, permissions: Record<string, Level>): boolean;
+  /** A write GitHub refused for a permission the App's installation claims but the token lacked: remembered per target, operation and permissions, so the next same operation is refused when filed (`lacks`) instead of sent again. */
+  refused?(target: string, permissions: Record<string, Level>, operation?: string): void;
+  lacks?(target: string, permissions: Record<string, Level>, operation?: string): boolean;
   /** The App's id and bot login, read once and cached; undefined when it is not set up, a throw when the read fails. */
   identity?(): Promise<AppIdentity | undefined>;
 };
 /** Which of the install's Apps signs: its code host's own, or the second (the checker's). */
 export type GithubAppId = "install" | "checker";
 export type AppMints = Partial<Record<GithubAppId, AppMint>>;
-type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId };
+type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId; operation?: string };
 
 /** GitHub's refusal of a token that was short of a permission for the request. */
 export const LACKED = /^403 [\s\S]*Resource not accessible by integration/;
@@ -57,7 +57,24 @@ const narrowed = (route: Record<string, Level>, asked: unknown): Record<string, 
   return Object.keys(kept).length ? kept : route;
 };
 
-/** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined. */
+/** An App write's identity for a cached refusal: its method and path, so a refusal on one operation never changes the
+ *  actor of another that declares the same permissions (a pull request's assignee write and an issue create both ask
+ *  `issues: write`, and only the first was refused). */
+function operationOf(method: string, path: string): string {
+  let p = path;
+  if (/^https?:\/\//i.test(p)) {
+    try {
+      p = new URL(p).pathname;
+    } catch {
+      // A path that doesn't parse stays as written, so it matches only itself.
+    }
+  }
+  return `${method} ${p}`;
+}
+
+/** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined.
+ *  `operation`: the first request's identity, which is the one a refusal is remembered by. A `$ref` path can't be read
+ *  before its earlier answer, so it names no operation and no cached refusal is presumed to match it. */
 export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed | undefined {
   let need: AppNeed | undefined;
   for (const q of requests) {
@@ -67,6 +84,10 @@ export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed |
     const permissions: Record<string, Level> = { ...need?.permissions };
     for (const [p, l] of Object.entries(narrowed(one.permissions, "permissions" in q ? q.permissions : undefined))) if (permissions[p] !== "write") permissions[p] = l;
     need = { target: one.target, permissions, identity: one.identity };
+  }
+  const first = requests[0];
+  if (need && typeof first === "object" && first !== null && "method" in first && "path" in first && typeof first.method === "string" && typeof first.path === "string") {
+    need = { ...need, operation: operationOf(first.method, first.path) };
   }
   return need;
 }

@@ -24,6 +24,17 @@ export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
 export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
 /** An app's own database login: `app_`, a tag of the database's name (so two installs on one server never share a role), and its name with `_` for `-`. */
+/** The limits every app login runs under (no per-app override): one app's query never holds the shared database. An app that hits one
+ * fails that query in its own log, and the apps platform's health look raises it for the app's agent. */
+export const ROLE_LIMITS: Readonly<Record<string, string>> = {
+  statement_timeout: "60s",
+  transaction_timeout: "120s",
+  idle_in_transaction_session_timeout: "60s",
+  temp_file_limit: "1GB",
+  work_mem: "16MB",
+  max_parallel_workers_per_gather: "0",
+  jit: "off",
+};
 export const appLogin = (db: string, app: string) => `app_${sha256(db).slice(0, 8)}_${app.replaceAll("-", "_")}`;
 /** Where the app's caller credential is written for the launcher, in place. */
 export const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
@@ -110,6 +121,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
         await tx.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
         await tx.query(`revoke all on schema ${ident(schema)} from public`);
         await tx.query(`alter role ${ident(role)} set search_path = ${ident(schema)}`);
+        for (const [k, v] of Object.entries(ROLE_LIMITS)) await tx.query(`alter role ${ident(role)} set ${k} = ${pg.escapeLiteral(v)}`);
       });
     } finally {
       await admin.close();

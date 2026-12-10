@@ -3,8 +3,9 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { spawnSync } from "node:child_process";
+import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { hostname, release } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
@@ -14,17 +15,19 @@ import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
-import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
+import { composeServices, createHealth, publicPing } from "./health.ts";
+import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
+import { routeWatch } from "./overdue.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
-import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, unfinished, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -125,10 +128,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
-    },
-    exposeLocal: async () => {
-      const r = await switchExposure(ops, verifyExposure, expo, expo.read(), LOCAL);
-      if (!r.ok) throw new Error(r.hop);
     },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
   });
@@ -268,7 +267,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       new Promise((resolveLock) => {
         let free!: () => void;
         const held = new Promise<void>((r) => (free = r));
-        withLock(dir, async () => {
+        withSettled(dir, store, async () => {
           resolveLock(free);
           await held;
         }).catch(() => resolveLock(null));
@@ -354,9 +353,166 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
   };
 
-  const health = createHealth({
+  const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
+  const kernelCall = (path: string, method: "GET" | "POST") => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(10_000), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  const bootId = (): string => {
+    try {
+      return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const kernelTried = join(dir, "reboot-kernel");
+  let triedKernel: { running: string; newest: string } | null = null;
+  // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
+  const kernelSince = (): number | null => {
+    let names: string[];
+    try {
+      names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
+    } catch {
+      return null;
+    }
+    const installed = names.map((name) => {
+      const version = name.slice("vmlinuz-".length);
+      let since = Date.now();
+      try {
+        since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
+      } catch {
+        try {
+          since = statSync(join("/boot", name)).mtimeMs;
+        } catch {
+          // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
+        }
+      }
+      return { version, since };
+    });
+    // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
+    const compare = (a: string, b: string): number => {
+      for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
+        const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
+        if (r.status === 0) return result;
+      }
+      return -1;
+    };
+    const running = release();
+    const newer = newerKernel(running, installed, compare);
+    triedKernel = newer === null ? null : { running, newest: newer.version };
+    if (triedKernel !== null) {
+      try {
+        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) {
+          // Stop the nightly reboot without going silent: the fleet must hear that the fix is installed but not running.
+          void store
+            .alert(
+              `reboot:kernel:${triedKernel.running}:${triedKernel.newest}`,
+              `The host rebooted to apply kernel ${triedKernel.newest} but came back running ${triedKernel.running}: the bootloader still selects the older kernel, which may carry the security holes the update fixed. Select the new kernel (update-grub / GRUB_DEFAULT) and reboot, or install it again; the updater will not reboot for it again until the running or installed kernel changes.`,
+            )
+            .catch((e: unknown) => console.error(`updater: reporting the kernel that did not take failed: ${String(e)}`));
+          return null;
+        }
+      } catch {
+        // No record yet: this is the first reboot for this kernel pair.
+      }
+    }
+    return newer?.since ?? null;
+  };
+  const reboot = createReboot({
     store,
     now: () => Date.now(),
+    zone: () => cfg.read().timezone,
+    needed: () => {
+      const flag = flagSince();
+      const kernel = kernelSince();
+      if (flag === null) return kernel;
+      if (kernel === null) return flag;
+      return Math.min(flag, kernel);
+    },
+    // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
+    // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
+    busy: async () => {
+      const r = await kernelCall("/v1/busy", "GET").catch(() => undefined);
+      if (r?.status !== 200) return undefined;
+      const work = z.object({ busy: z.number() }).parse(await r.json()).busy;
+      const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"], { timeoutMs: 15_000 });
+      if (ps.code !== 0) return undefined;
+      let jobs = 0;
+      for (const id of ps.out.split("\n").filter(Boolean)) {
+        const top = await exec(["docker", "top", id], { timeoutMs: 15_000 });
+        if (top.code !== 0 || /Runner\.Worker/.test(top.out)) jobs++;
+      }
+      return work + jobs;
+    },
+    packages: async () => {
+      for (const unit of ["apt-daily.service", "apt-daily-upgrade.service", "aidenhq-kernel-updates.service"]) {
+        const r = await exec(["systemctl", "is-active", unit], { timeoutMs: 15_000 });
+        if (r.out.trim() === "active" || r.out.trim() === "activating") return true;
+      }
+      // apt and dpkg take POSIX record locks, which `flock` cannot see: lslocks reads every lock's path from /proc/locks.
+      const locks = await exec(["lslocks", "--noheadings", "--output", "PATH"], { timeoutMs: 15_000 });
+      if (locks.code === 0) return packageLocked(locks.out);
+      // Without lslocks, the old flock probe still catches a holder that used flock.
+      return (await exec(["flock", "-n", "/var/lib/dpkg/lock-frontend", "true"], { timeoutMs: 15_000 })).code !== 0;
+    },
+    stopPackageTimers: async () => {
+      // Timers, not services, are what start a transaction; stopping them is temporary and the reboot starts them again.
+      const r = await exec(["systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer", "aidenhq-kernel-updates.timer"], { timeoutMs: 15_000 });
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+    },
+    // A reboot that does not go ahead (a package run started, or `systemctl reboot` failed) must not leave the timers off.
+    startPackageTimers: async () => {
+      const r = await exec(["systemctl", "start", "apt-daily.timer", "apt-daily-upgrade.timer", "aidenhq-kernel-updates.timer"], { timeoutMs: 15_000 });
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+    },
+    mark: {
+      read: () => {
+        const file = join(dir, "reboot-drain");
+        const text = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+        const [at, boot = ""] = text.split(/\s+/);
+        return at !== undefined && /^\d+$/.test(at) ? { at: Number(at), boot } : null;
+      },
+      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, 0o600)),
+    },
+    // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
+    hold: () => Bun.sleep(5 * 60_000),
+    drain: async () => {
+      const r = await kernelCall("/v1/drain", "POST");
+      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+    },
+    // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
+    locked: async (fn) => {
+      try {
+        await withSettled(dir, store, fn);
+        return "ran";
+      } catch (e) {
+        if (e instanceof Busy) return "busy";
+        throw e;
+      }
+    },
+    reboot: async () => {
+      // Remember which kernel this reboot was for: if the machine comes back on the same one, the bootloader is not selecting
+      // the newer image, and another reboot would not apply it. A failed reboot clears the note so it is tried again.
+      if (triedKernel !== null) {
+        try {
+          writeWhole(kernelTried, `${triedKernel.running} ${triedKernel.newest}\n`, 0o600);
+        } catch (e) {
+          console.error(`updater: recording the kernel reboot failed: ${String(e)}`);
+        }
+      }
+      const r = await exec(["systemctl", "reboot"]);
+      if (r.code !== 0) {
+        if (triedKernel !== null) rmSync(kernelTried, { force: true });
+        throw new Error((r.err || r.out).trim().slice(0, 300));
+      }
+    },
+    resume: () => apiDeps.restart("kernel"),
+    boot: () => bootId(),
+    log: (m) => console.error(`updater: ${m}`),
+  });
+
+  const health = createHealth({
+    reboot: () => reboot.step(),
+    store,
+    now: () => Date.now(),
+    route: routeWatch(store, () => host.verifyRoute()),
     disk: apiDeps.disk,
     usage: () => {
       const s = statfsSync(paths.data);
@@ -365,12 +521,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     prune: async () => {
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await withLock(dir, () => host.prune(releases())).catch((e: unknown) => {
+      await withSettled(dir, store, () => host.prune(releases())).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
     cache: async (tight?: boolean) => {
-      await withLock(dir, () => host.capBuildCache(tight)).catch((e: unknown) => {
+      await withSettled(dir, store, () => host.capBuildCache(tight)).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
@@ -379,7 +535,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls. Written
     // beside state.json for the reclaim textfile.
     reclaim: async (tight?: boolean) => {
-      await withLock(dir, async () => {
+      await withSettled(dir, store, async () => {
         // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
         // than the rollback targets going (reclaimDocker reports it).
         let keep: string[] | undefined;
@@ -412,16 +568,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
-    // The kernel's model canary: its report on the release it runs, behind the probe key like the route check's.
-    canary: async () => {
-      const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-      const r = await probe().get("http://127.0.0.1:3121/v1/canary", key ? { "x-aidenhq-probe": key } : undefined);
-      return "status" in r && r.status === 200 ? CanaryReport.parse(JSON.parse(r.body)) : undefined;
-    },
     // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
     // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
     networks: () =>
-      withLock(dir, async () => {
+      withSettled(dir, store, async () => {
         // A placement that failed does not keep the kernel from its networks; it is still told.
         let failed: unknown;
         await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
@@ -491,6 +641,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // on its own slower loop so a large Docker store never holds the round.
   const dockerDf: DockerDfState = {};
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
+    cutover: () => readSecretsCutover(secretsCutoverFile(paths)),
     // The kernel's route timings, behind the probe key like the canary.
     timings: async () => {
       const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");

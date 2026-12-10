@@ -73,6 +73,8 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
       return { ...answer };
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await held.promise; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
+    restore: async () => Promise.reject(new Error("nothing kept")),
+    release: async () => undefined,
   };
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();
@@ -907,12 +909,23 @@ test("a deploy port that cannot run commands answers plainly", async () => {
   expect(await a.direct("app_run_request", { name: "ledger", script: "seed", gen: 3, reason: "x", task: "WOR-1" }, a.as("ledger-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("cannot run commands inside an app yet") } });
 }, 120_000);
 
+test("a changed look with no seen is a call the declared tool schema allows", async () => {
+  const a = await dataWorld();
+  const before = (await a.events("app.changed")).length;
+  expect(await a.write("app_incident", { app: "tracker", kind: "changed" }, a.as("app-maintainer", "apps-platform"))).toEqual({ ok: true });
+  expect(await a.write("app_incident", { app: "tracker", kind: "changed" }, a.as("app-maintainer", "apps-platform"))).toEqual({ ok: true });
+  expect(await a.events("app.changed")).toHaveLength(before + 2);
+}, 120_000);
+
 test("the Studio's build records merge, keep one builder and one active build per name, and are written by their own", async () => {
   const a = await dataWorld();
   const as = (agent: string, module = "apps-platform") => a.as(agent, module);
   const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
+  const changed = async () => (await a.events("app.changed")).length;
   const start = { name: "velocity", title: "Velocity tracker", task: "WOR-7", builder: "fleet" };
+  const startChanges = await changed();
   expect(await upd(start)).toMatchObject({ stage: "plan", kind: "app" });
+  expect(await changed()).toBe(startChanges + 1);
   await upd({ name: "velocity", plan_url: "https://primer.example/d/1" });
   const designs = [{ name: "Board", does: "Columns by stage", image: "a.png" }, { name: "List", does: "One dense list", image: "b.png" }];
   await upd({ name: "velocity", stage: "design", designs, design_task: "WOR-8" });
@@ -927,7 +940,9 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(await upd({ name: "tracker", title: "Tracker", task: "WOR-3", builder: "fleet" }, a.as("tracker-bot"))).toMatchObject({ stage: "plan" });
   expect(await upd({ name: "ledger", title: "Ledger", task: "WOR-4", builder: "fleet" }, a.as("tracker-bot"))).toMatchObject({ ok: false, error: expect.stringContaining("can't change ledger's build record") });
   expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" })).toMatchObject({ ok: false, error: expect.stringContaining("the Agent Architect writes a teammate's") });
+  const beforeTeammate = await changed();
   expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" }, a.as("architect"))).toMatchObject({ kind: "teammate", stage: "plan" });
+  expect(await changed()).toBe(beforeTeammate);
   // A finished build is history once a week has passed; a request for the same app under another task then starts a fresh record.
   await upd({ name: "velocity", stage: "live" });
   await a.mod("update <m>.builds set body = jsonb_set(body, '{updated_at}', to_jsonb(updated_at - 8 * 24 * 3600 * 1000)), updated_at = updated_at - 8 * 24 * 3600 * 1000 where key = 'velocity'");

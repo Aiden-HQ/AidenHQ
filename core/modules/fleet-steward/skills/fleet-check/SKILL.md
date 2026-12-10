@@ -82,8 +82,7 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   the connection, since reconnecting is the owner's); with `connected` true the scheduler is not starting it, a product bug.
 - `dead_events` (events no reader acts on, one row per `subject` and `outcome`, with the `reader` and a `count`): `poison`
   (a handler failed three times on an event and its subscription moved past it), `refused` (an effect the kernel refused),
-  `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope),
-  `abandoned` (failed work a newer input dropped, with its events). Each is a product bug in the reader or source named: one
+  `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope). Each is a product bug in the reader or source named: one
   incident, key `<subject>:<outcome>`, the `why` as data. A fixed bug's poisoned events go again through the Board's Replay
   on that subscription (they then leave this list); a gap through its Resync.
 - `routine_lag` (a routine subscription stopped `behind` a retention gap): the routine is not reading. One incident, key
@@ -105,9 +104,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   stayed up: the fleet stalled with the kernel wedged. It recovers when a finished pass lands; a closed gap stays listed up to
   two hours so the hourly check reads it, then the row leaves.
 - `degraded_modules` (a module that is up but whose own work keeps failing, e.g. every PR pass of Ship failing for 15
-  minutes; `detail` names the latest error): one incident, key `module:<name>`. It explains that module's stale items (Ship's
-  unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)
-  or a product bug; it recovers once the module reports a pass that works (the row leaves the list). Ship's "PR merge refused
+  minutes; `detail` names the latest error): the core already filed its incident task ("<module> keeps failing"), so it is not
+  one of your memory's open items; work it there. It explains that module's stale items (Ship's unmerged PRs), so settle those
+  under it. Find the failing call in `detail` and route the fix to the Engineer (module code) or a product bug; its task closes
+  itself once the module reports a pass that works. Ship's "PR merge refused
   by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
   on a backoff (at most hourly, sooner when the default branch moves) and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
   connection row stays connected through its secret map, so the owner is never asked to connect it, and the agent's own
@@ -124,10 +124,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   one incident, key `connection:<name>`. The owner is never asked to connect an extra, so this is yours: tell the affected
   agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the
   connection reads connected again (the row leaves the list).
-- An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
+- An incident task (an alert, a stopped service, a model the canary found refusing, CI runners down): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   A disk alert: `fleet_status`'s `deploy.disk_used_by` breaks down the data disk (/var/lib/aidenhq) only; another mount's cause is read on that mount (its `mountpoint`, `du -x`), never on timings.
-  An Alertmanager alert task closes itself when the alert resolves (no reminder or check-back needed); a host alert (`host.alert`: a service, the updater's disk) has no resolve signal, so close it yourself once the repair is filed. A critical alert already told the owner: say nothing more to them.
+  Every incident task closes itself when its source sees it recovered (no reminder or check-back needed); filing the repair does not end it. A critical one already told the owner: say nothing more to them.
 - A security report or fix task: skill `route-security-fix`.
 
 ## Owning an incident

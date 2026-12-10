@@ -25,6 +25,7 @@ test("every image is pinned by digest and postgres binds no host port", () => {
     const { services } = render(e, true);
     for (const [name, s] of Object.entries(services)) expect([name, s.image]).toEqual([name, expect.stringMatching(/@sha256:[0-9a-f]{64}$/)]);
     expect(services.postgres?.ports).toBeUndefined();
+    expect(services.postgres?.stop_grace_period).toBe("120s");
     expect(services.postgres?.network_mode).toBeUndefined();
   }
 });
@@ -128,6 +129,22 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
   for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!, true)).not.toContain("8447");
   // No door, no 8447 site.
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
+});
+
+test("every app has a host of its own in every mode: on a LAN or tailnet address, one http name per app on port 3130 through the gate", () => {
+  const origin = (e: Exposure) => render(e).services.kernel?.environment?.AIDENHQ_APP_ORIGIN;
+  expect(Object.fromEntries(Object.keys(exposures).map((k) => [k, origin(exposures[k]!)]))).toEqual({
+    local: "http://{app}.localhost:3130",
+    lan: "http://{app}.192-168-1-20.sslip.io:3130",
+    public: "https://{app}.203-0-113-7.sslip.io",
+    tailscale: "http://{app}.100-64-0-7.sslip.io:3130",
+    cloudflare: "https://{app}.example.test",
+  });
+  // Published on the private address only, into Caddy's outside gate listener (the loopback 3130 stays the gate's own).
+  expect(render(exposures.lan!).services.caddy?.ports).toContain("192.168.1.20:3130:3132");
+  expect(render(exposures.tailscale!).services.caddy?.ports).toContain("100.64.0.7:3130:3132");
+  expect(render(exposures.local!).services.caddy?.ports?.some((p) => p.endsWith(":3132"))).toBe(false);
+  for (const k of ["lan", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).toMatch(/http:\/\/:3132 \{\n\timport gate_outside/);
 });
 
 test("postgres follows the host's RAM (pgtune's mixed profile) and keeps its query statistics; logs outlive a recreate", () => {

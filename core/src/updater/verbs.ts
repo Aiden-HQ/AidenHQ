@@ -60,6 +60,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         let restart = "";
         await withLock(w.dir, async () => {
           const s = await w.store.read();
+          // An unfinished update resumes on its own (it may itself restore this dump): never dropped under it.
+          if (s && !settled(s)) throw new Error(`the update to ${s.to.release} is unfinished (${s.phase}): it resumes by itself; restore once it has settled`);
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
           const file = join(w.paths.dumps, "pre-upgrade.dump.release");
           const rec = existsSync(file) ? DumpRecord.parse(JSON.parse(readFileSync(file, "utf8"))) : null;

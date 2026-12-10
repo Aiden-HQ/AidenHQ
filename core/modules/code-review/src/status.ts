@@ -50,7 +50,7 @@ export function causeBody(c: FailureCause): string {
 /** A pending status for a head whose verdict is being read again (a retarget's new tier): an earlier success no longer stands. */
 export function pendingStatus(entry: Entry | undefined, at: Ref & { head: string }, position: string, description: string): CallEffect[] {
   if (!(entry && gatesAny(entry))) return [];
-  return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: "pending", description } }];
+  return [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${at.repo}#${at.number}`, args: { repo: at.repo, sha: at.head, context: CONTEXT, state: "pending", description } }];
 }
 
 /** The status call a head's verdict owes now: none when the repo is not gated or nothing is known. Every state change asks again, so a write GitHub refused is repaired by the next one. */
@@ -59,7 +59,7 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
   const v = verdict(await factsFor(tx, entry, at, at.head));
   const status = statusOf(v);
   if (!status) return [];
-  const out: CallEffect[] = [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
+  const out: CallEffect[] = [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${at.repo}#${at.number}`, args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
   // The status carries 140 characters, so each failed run's whole cause is posted once, whatever number of status writes follow.
   for (const cause of v.causes ?? []) {
     const claimed = (await tx.query("update runs set cause_position = $2 where id = $1 and cause_position is null returning cause_position", [cause.run, position])).rows[0]?.cause_position;

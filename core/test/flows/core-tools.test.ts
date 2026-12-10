@@ -125,7 +125,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
 }, 20_000);
 
-test("a reminder on a closed task is dropped", async () => {
+test("a reminder on a closed task is dropped with the close, and never fires", async () => {
   w = await fresh();
   const agent = await w.agent("aria");
   const at = new Date(Date.now() + 3_600_000);
@@ -980,8 +980,11 @@ test("task_get shows a task's latest runs: a silent run that ran, and one that f
   await w.settled(chat, 2);
   const [out] = outputs(w, agent, before);
   const lines = (out ?? "").split("\n").filter((l) => l.startsWith("- "));
+  const ids = (await w.q("select id from core.attempts where task_id = $1 order by started_at desc, id desc", [task])).map((r) => String(r.id));
   expect(lines).toHaveLength(2);
-  expect(lines[0]).toMatch(/^- \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[0]).toMatch(/^- [\w.-]+: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[0]).toStartWith(`- ${ids[0]}: `);
+  expect(lines[1]).toStartWith(`- ${ids[1]}: `);
   expect(lines[1]).toEndWith("by worker: failed (stopped for making no progress)");
 });
 

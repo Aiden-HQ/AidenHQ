@@ -10,7 +10,7 @@ type Principals = {
 export function admit(i: AdmitInput): { kind: "admit" } | Refusal {
   if (i.assignee !== i.agent) return refuse("stale_authority", "the task is assigned to someone else");
   if (i.taskStatus === "done" || i.taskStatus === "cancelled") return refuse("stale_authority", "the task is closed");
-  if (!i.enabled) return refuse("stale_authority", "the agent is disabled");
+  if (!i.enabled) return refuse("agent_off", "the agent is turned off");
   return { kind: "admit" };
 }
 
