@@ -8,7 +8,7 @@
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, ownFilings, type Base } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
@@ -162,7 +162,7 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
   let owed = false;
   const cv = conv(ev, c);
   await q("insert into processed (object, action, rule, missed) values ($1, $2, $3, $4) on conflict (object) do nothing", [objectOf(ev), s.action === "note" && s.judge ? "note+judge" : s.action, s.rule ?? null, s.missed ? JSON.stringify(s.missed) : null]);
-  if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [`${ev.connection}:${ev.id}`, cv, JSON.stringify(ev)]);
+  if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [itemId(ev), cv, JSON.stringify(ev)]);
   const judge = s.action === "judge" || s.judge === true;
   if (s.action === "route") {
     // Rules decided the task (a teammate's, or the owner's: the Aiden label, the task emoji, an owner rule): code files it
@@ -185,7 +185,7 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     // Who wrote and where, never the words: a note lands before anyone judges it, only on a task still open; a closed one is
     // told back (`comment.outcome`) and the item is judged then.
     out.push({ kind: "comment", task: s.task, body: `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.`, open_only: true });
-    if (!judge) await q("insert into items (id, conv, ev, state, outcome, decided_at, position) values ($1, $2, $3, 'decided', 'note', now(), $4) on conflict (id) do nothing", [`${ev.connection}:${ev.id}`, cv, JSON.stringify(ev), it.position]);
+    if (!judge) await q("insert into items (id, conv, ev, state, outcome, decided_at, position) values ($1, $2, $3, 'decided', 'note', now(), $4) on conflict (id) do nothing", [itemId(ev), cv, JSON.stringify(ev), it.position]);
   }
   // Labelled again while its close is owed: the label back supersedes the close.
   if (s.action === "leave" && s.keys?.length) await dropCloses(q, s.keys);
@@ -198,7 +198,7 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     owed ||= ops.length > 0;
   }
   if (judge) {
-    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : s.closedTask ? { action: "judge", closed_task: s.closedTask } : null, owner, position: it.position });
+    await queueItem(q, { id: itemId(ev), ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : s.closedTask ? { action: "judge", closed_task: s.closedTask } : null, owner, position: it.position });
     queued = true;
   }
   return { out, queued, owed };
@@ -227,6 +227,15 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   }
   if (e.released === true) await q("delete from processed where object = $1 and action = 'held'", [object]);
   if ((await q("select 1 from processed where object = $1", [object])).rowCount) return out;
+  // A message's later revision or its deletion retires what still waits on its earlier ones: an edit is judged in their place,
+  // a deletion leaves nothing to judge.
+  if (ev.object && (ev.revision || ev.deleted)) {
+    await q("update items set state = 'dropped', claim = null, claim_until = null, reader = null, next_at = null where state = 'queued' and id <> $1 and ev->>'connection' = $2 and ev->>'object' = $3", [itemId(ev), ev.connection, ev.object]);
+  }
+  if (ev.deleted) {
+    await q("insert into processed (object, action) values ($1, 'deleted') on conflict do nothing", [object]);
+    return out;
+  }
   const c = await contextFor(host, b, ev);
   // The kernel gives an event the owner's authority only when it attests its sender as the owner.
   const owner = isMap(e.actor) && e.actor.attestedOwner === true;

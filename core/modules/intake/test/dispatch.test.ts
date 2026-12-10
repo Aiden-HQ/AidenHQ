@@ -126,3 +126,34 @@ test("a Day 0 message keeps its vendor time: the owner's later reply in its hist
   const read = (await call(x, "intake_items", {}, ref)) as { items: Record<string, unknown>[] };
   expect(read.items.find((i) => i.item === item("d1"))).toMatchObject({ at: "2026-12-01T09:00:00.000Z", day0: true, answered: true, answered_at: "2026-12-01T10:00:00.000Z" });
 }, 120_000);
+
+test("each revision of a message is settled once: an edit is judged in its place, a deletion retires it, a pin is its own", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const slack = (sourceId: string, body: Record<string, unknown>) =>
+    x.tx((w) => append(w.tx, w.ws, { source: "slack", sourceId, kind: String(body.kind ?? "message"), actor: { kind: "connector", connection: "slack", externalId: "U_DANA", attestedOwner: false }, body: { connection: "slack", ns: "T1", resource: "D2", author: "U_DANA", ...body } }));
+  const msg = { id: "D2:1765000000.000100", object: "D2:1765000000.000100", text: "Can you review the deck?" };
+  await slack("T1:D2:1765000000.000100", msg);
+  await settledOn(x, "the message waits", async () => (await rows(x, "select 1 from intake.items where state = 'queued'")).length === 1);
+  // The edit keeps the message's id with a revision: a new item, and the message's undecided one goes.
+  await slack("T1:D2:1765000000.000100#1765000100.000000", { ...msg, revision: "1765000100.000000", text: "Can you review the deck by Friday?" });
+  await settledOn(x, "the edit replaces it", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000100:rev:1765000100.000000' and state = 'queued'")).length === 1);
+  expect(await rows(x, "select id, state from intake.items order by id")).toEqual([
+    { id: "slack:D2:1765000000.000100", state: "dropped" },
+    { id: "slack:D2:1765000000.000100:rev:1765000100.000000", state: "queued" },
+  ]);
+  // The same revision again settles nothing new.
+  await slack("T1:D2:1765000000.000100#1765000100.000000:again", { ...msg, revision: "1765000100.000000", text: "Can you review the deck by Friday?" });
+  // The owner's task emoji names no object: its own item, however its message settled.
+  await slack("T1:D2:1765000000.000100:reaction_added:1765000200", { id: "D2:1765000000.000100:reaction_added:1765000200", kind: "reaction_added", text: ":eyes: added to the message", data: { target: { channel: "D2", ts: "1765000000.000100" } } });
+  // The deletion leaves nothing of the message to judge.
+  await slack("T1:D2:1765000000.000100:deleted", { id: "D2:1765000000.000100:deleted", object: msg.object, deleted: true });
+  await settledOn(x, "the deletion retires the edit", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000100:rev:1765000100.000000' and state = 'dropped'")).length === 1);
+  expect((await rows(x, "select object from intake.processed order by object")).map((r) => r.object)).toEqual([
+    "slack:D2:1765000000.000100",
+    "slack:D2:1765000000.000100:deleted",
+    "slack:D2:1765000000.000100:reaction_added:1765000200",
+    "slack:D2:1765000000.000100:rev:1765000100.000000",
+  ]);
+  expect(await rows(x, "select count(*)::int as n from intake.items where ev->>'deleted' = 'true'")).toEqual([{ n: 0 }]);
+}, 120_000);

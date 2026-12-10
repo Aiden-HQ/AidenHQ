@@ -49,6 +49,9 @@ export function asEv(v: unknown): Ev | undefined {
   if (v.from_owner === true) ev.from_owner = true;
   if (v.held === true) ev.held = true;
   if (v.day0 === true) ev.day0 = true;
+  if (v.deleted === true) ev.deleted = true;
+  const revision = s(v.revision);
+  if (revision !== undefined) ev.revision = revision;
   if (isMap(v.data)) ev.data = v.data;
   return ev;
 }

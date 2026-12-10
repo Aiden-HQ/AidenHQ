@@ -35,6 +35,9 @@ export type Ev = {
   parties?: string[];
   // A message of the source's history before its account was connected (its Day 0 look back).
   day0?: true;
+  // The vendor's revision of `object` (an edit), and a deletion of it: both are that message's, never a new object.
+  revision?: string;
+  deleted?: true;
 };
 type SelectorValue = string | number | boolean | null;
 export type Match = {
@@ -252,7 +255,11 @@ export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title
 }
 
 // A label change is its own item (every change on one thread shares the thread's object); anything else is its object.
-export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}`;
+// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it; an event that names
+// no object (a pin) is its own.
+export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
+/** An item's id: its event's, with its revision (a vendor's edit keeps the message's id). */
+export const itemId = (ev: Ev) => `${ev.connection}:${ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}`;
 
 /**
  * A message's own time when its source carries it: a Slack event id ends in the message's `ts`, Outlook carries
