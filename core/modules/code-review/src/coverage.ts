@@ -63,7 +63,9 @@ export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Ne
   // A head spends a round when every push reviewer's newest run there posted: a batch a newer head cut short spends none, nor
   // a carried review (a bare rebase).
   const pushed = new Map<string, Run[]>();
-  for (const r of runs) if (r.head !== head && r.moment === "push" && r.kind !== "carried" && (r.mandatory !== false || !cfg.on_push.some((c) => c.mandatory))) pushed.set(r.head, [...(pushed.get(r.head) ?? []), r]);
+  // Only the push reviewers the tier names now count (a retired combo's run left over says nothing about the round).
+  const reviewers = cfg.on_push.some((c) => c.mandatory) ? cfg.on_push.filter((c) => c.mandatory) : cfg.on_push;
+  for (const r of runs) if (r.head !== head && r.moment === "push" && r.kind !== "carried" && (r.mandatory !== false || !cfg.on_push.some((c) => c.mandatory)) && reviewers.some((c) => sameCombo(c, r))) pushed.set(r.head, [...(pushed.get(r.head) ?? []), r]);
   const latest = (list: Run[]) => list.filter((r) => !list.some((x) => x !== r && sameCombo(x, r) && x.created > r.created));
   const rounds = [...pushed.values()].filter((list) => latest(list).every(good)).length;
   const holds = runs.filter((r) => r.mandatory !== false && r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");

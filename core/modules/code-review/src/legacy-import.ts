@@ -77,6 +77,8 @@ export default legacyImport("code-review", async (run) => {
          values ($1, $2, $3, $4, $5, $6, $7, $8, false, true, false, $9, $10, $11, $12, $13, $14, $15, coalesce($16::timestamptz, now())) on conflict (repo, number) do nothing`,
         [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, head, tier ? config && `${config}:${kind}` : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
       );
+      // Every imported open PR is reconciled once by the work pass (its tier read, what it owes queued).
+      await q.query("insert into due (repo, number) values ($1, $2) on conflict do nothing", [repo, number]);
       t.carried("prs");
       const carried = new Set<string>();
       // Legacy spent a push round only on an automatic push batch whose runs all finished, one with a review stored. Its other push
