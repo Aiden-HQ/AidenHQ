@@ -184,7 +184,7 @@ async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; sou
   return { sentence: `Pause ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` };
 }
 
-export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void>; sources?: () => SourcesDeps | undefined; resync?: (ws: WorkspaceId, source: string, account: string, scope: string) => Promise<void | Refusal>; replay?: (ws: WorkspaceId, subscription: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => Promise<void | Refusal> }) {
+export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void>; sources?: () => SourcesDeps | undefined; resync?: (ws: WorkspaceId, source: string, account: string, scope: string, claim: (tx: Tx) => Promise<void | Refusal>) => Promise<void | Refusal>; replay?: (ws: WorkspaceId, subscription: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => Promise<void | Refusal> }) {
   const ports: Pick<ToolPorts, "prepare"> = {
     // The reviewer's card, from the live state: only the settler gets this far, and the runs a stop is bound to are the ones live now.
     async prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) {
@@ -365,7 +365,10 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
         if ("failed" in who) return { outcome: "failed", error: who.failed };
         if (!d.resync) return { outcome: "failed", error: "not_wired: the source runner is not up yet: file it again" };
         // The vendor calls run outside a transaction, as the Board route commits its owner check before sources.resync.
-        const r = await d.resync(who.ws, a.source, a.account, a.scope);
+        const r = await d.resync(who.ws, a.source, a.account, a.scope, async (tx) => {
+          const held = await claimant(tx, x.writeId);
+          return "failed" in held ? refusalOf(held.failed) : undefined;
+        });
         if (r) return { outcome: "failed", error: `${r.code}: ${r.why}` };
         await d.store.tx((tx) => done({ ...work, tx, ws: who.ws }, x.effectKey, { op: a.op, target: place(a) }));
         return { outcome: "delivered", result: { text: `Resynced ${place(a)}: its authorization wait is cleared, or its uncovered range is owed and read back, or it rebuilds silently from its live cursor.` } };

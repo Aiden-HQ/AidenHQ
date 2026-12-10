@@ -588,6 +588,21 @@ test("a fleet resync_source re-baselines one scope: the settler's card names it,
   );
 }, 30_000);
 
+test("a fleet resync_source rechecks the settler's authority in the transaction that rebuilds the scope", () =>
+  run({ historyDays: 7, review: async () => ({ decision: "approve" as const, reason: "checked" }) }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    const steward = await stewardOf(s);
+    const start = v.calls.start;
+    // The grant goes while the vendor answers the rebuild's cursor call: the transaction that applies it must see that.
+    v.calls.start = async (...args) => {
+      await s.w.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = 'fleet_operate'", [s.w.ws, steward]);
+      return start(...args);
+    };
+    expect(await fleetOp(s, steward, { op: "resync_source", source: "test", account: "acct", scope: "c1", reason: "the writer fix is live" })).toMatchObject({ kind: "failed", error: expect.stringContaining("not_granted") });
+    expect((await s.scope()).state).toBe("live");
+  }), 30_000);
+
 // The claim honours the bound: with the vendor holding every read open, no more passes of the account are in flight than its
 // `max_passes`, however many of its scopes are due.
 test("after a limit the account's passes in flight stay within its bound", () =>

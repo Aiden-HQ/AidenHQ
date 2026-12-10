@@ -375,7 +375,7 @@ export async function startCore(
     ...(deps.fleetHost ? { host: deps.fleetHost } : {}),
     owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined),
     sources: () => sourcesDeps,
-    resync: async (ws, source, account, scope) => (sourcesDeps ? resync(sourcesDeps, ws, source, account, scope) : refuse("not_wired", "the source runner is not up yet: file it again")),
+    resync: async (ws, source, account, scope, claim) => (sourcesDeps ? resync(sourcesDeps, ws, source, account, scope, undefined, { claim }) : refuse("not_wired", "the source runner is not up yet: file it again")),
   });
   const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
