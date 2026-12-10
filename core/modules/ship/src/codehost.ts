@@ -22,6 +22,32 @@ export const RERUN = githubTool("pr_rerun");
 export const RETITLE = githubTool("pr_update");
 export const NOTE = githubTool("pr_note");
 export const ASSIGN = githubTool("pr_assign");
+/** A review asked of the people best placed to give it (the code host picks them), where a person's approval is all that is left. */
+export const REQUEST_REVIEW = githubTool("pr_request_review");
+const PR_CHANGES = githubTool("pr_changes");
+
+/** A PR's own change as a conflict merge must keep it: the files it adds and deletes, and its base's tip when read. */
+export const IntentSchema = z.object({ base: z.string(), files: z.record(z.string(), z.enum(["added", "removed"])) });
+type Intent = z.infer<typeof IntentSchema>;
+const Changes = z.object({ base: z.string(), cut: z.boolean(), files: z.array(z.object({ path: z.string(), status: z.string() })), base_changed: z.array(z.string()).optional() });
+
+export async function intentOf(ctx: HostApi, repo: string, number: number): Promise<Intent> {
+  const c = Changes.parse(await readTool(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number }));
+  return { base: c.base, files: Object.fromEntries(c.files.flatMap((f) => (f.status === "added" || f.status === "removed" ? [[f.path, f.status]] : []))) };
+}
+
+/** What a merge of the base undid of the PR's own change: a file it deletes brought back, or a file it adds dropped. A path the
+ *  base itself changed since is the base's (it may have deleted or added the same file), so it never counts. */
+export async function intentBroken(ctx: HostApi, repo: string, number: number, was: Intent): Promise<string[]> {
+  const c = Changes.parse(await readTool(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base }));
+  if (c.cut) return [];
+  const now = new Map(c.files.map((f) => [f.path, f.status]));
+  const theirs = new Set(c.base_changed ?? []);
+  return Object.entries(was.files).flatMap(([path, status]) => {
+    if (now.get(path) === status || theirs.has(path)) return [];
+    return [status === "removed" ? `${path} (the PR deletes it; the merge brought it back)` : `${path} (the PR adds it; the merge dropped it)`];
+  });
+}
 /** Resolves a review thread by its root comment: reversible, carries no text. */
 export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
 /** Code review's one-off review of a pull request link: the review Ship asks of a fork before touching it. */
@@ -246,12 +272,13 @@ export async function workflowRun(ctx: HostApi, repo: string, head: string, work
 }
 
 /** The approval check's verdict reason for a failing head, as Ship reads it. `null`: nothing to act on (judging, or no verdict). */
-export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "person" | "substantive" | null> {
+export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "approval" | "changes" | "substantive" | null> {
   const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await readTool(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
   // The newest verdict is for another head: it says nothing of this one yet.
   if (r.head !== undefined && r.head !== head) return null;
   if (r.reason === "substantive") return "substantive";
-  if (r.reason === "missing_approval" || r.reason === "changes_requested") return "person";
+  if (r.reason === "missing_approval") return "approval";
+  if (r.reason === "changes_requested") return "changes";
   return r.reason === "outage" ? "outage" : null;
 }
 

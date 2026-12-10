@@ -4,7 +4,7 @@ export { annotateClosedTasks, namedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, type AskRoute, boxAttempt, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget } from "./attempt.ts";
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, CATALOG_SECTIONS, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
-export { blockedCycles, normalizeError, pingPong, repeatedFailures, spendSpike } from "./fleet-detector.ts";
+export { blockedCycles, detectorLists, normalizeError, pingPong, repeatedFailures, spendSpike, type WorklistPorts } from "./fleet-detector.ts";
 export { coachDue, dueList, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, REF_ID, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
 export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";
@@ -12,7 +12,7 @@ export { RECORD_DAYS, runAfterSetup, retryTrial, runNow, runTrial, trialRuns, ty
 export { matches, Selector } from "./selector.ts";
 export { connectionOf, Effect, enqueueRoutineWork, resync, HandlerRetry, startConsumer, subscriptionDisposition, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleGate } from "./subscribe.ts";
 export { settleChat, sideChat, startChat, type Said } from "./chats.ts";
-export { applyPending, applyTask, assign, attach, attachOnce, authorityFor, chatTask, claimEffect, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, emit, enqueue, eventConversation, fireWake, grant, importHistory, lockNumbering, notice, onMainTimeline, onePart, filingKey, priorFiling, recordEffect, recur, remind, reopen, resumeWait, retry, startsWork, stop, stopRecurring, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+export { applyPending, applyTask, assign, attach, attachOnce, authorityFor, chatTask, claimEffect, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, emit, enqueue, eventConversation, fireWake, grant, importHistory, lockNumbering, notice, onMainTimeline, onePart, filingKey, filed, attachFiling, priorFiling, recordEffect, recur, remind, reopen, resumeWait, retry, startsWork, stop, stopRecurring, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type Filing, type FilingRef, type W, type WorkDeps } from "./tasks.ts";
 export { rebalance } from "./rebalance.ts";
 export { resumeCapped } from "./capped.ts";
 export { checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitNotice, subjectOf } from "./owner-call.ts";
