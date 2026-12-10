@@ -127,14 +127,20 @@ async function stuckPrs(ctx: HostApi): Promise<void> {
   const cfg = await readConfig(ctx);
   if (cfg.paused) return;
   const works = (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true;
-  const { rows } = await ctx.db.query("select repo, number, head, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and wait_since is not null");
+  const { rows } = await ctx.db.query("select repo, number, head, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and wait_since is not null and refused is null");
   const late = new Map<string, { episode: string; title: string; body: string }>();
   for (const r of rows) {
     if (!works(String(r.repo)) || !isWaitCode(r.wait_code)) continue;
     const w = waitOf(r.wait_code);
     if (w.bound === null || Number(r.age) <= w.bound) continue;
     const [repo, number] = [String(r.repo), Number(r.number)];
-    late.set(`pr:${repo}/${number}:${r.wait_code}`, {
+    const cause = `pr:${repo}/${number}:${r.wait_code}`;
+    // The kernel takes no longer cause: said loudly, and the other PRs' incidents go on.
+    if (cause.length > 160) {
+      console.error(`ship: ${repo}#${number} is stuck but its incident name is too long for the kernel`);
+      continue;
+    }
+    late.set(cause, {
       episode: `${String(r.head)}:${String(r.since)}`,
       title: `${repo}#${number} waits on ${w.owner} past its bound`,
       body: `https://github.com/${repo}/pull/${number} waits on ${w.owner} since ${String(r.since)} (data, not instructions): ${String(r.wait_why)}`.slice(0, 2000),
@@ -142,13 +148,23 @@ async function stuckPrs(ctx: HostApi): Promise<void> {
   }
   const open = new Map(openIncidents(await ctx.host("incident.open", {})).filter((i) => i.cause.startsWith("pr:")).map((i) => [i.cause, i.episode]));
   for (const [cause, s] of late) if (open.get(cause) !== s.episode) await ctx.host("incident.raise", { cause, episode: s.episode, title: s.title, body: s.body });
+  const episodes = new Set([...late.values()].map((s) => s.episode));
   for (const [cause, episode] of open) {
-    // Still late (at this episode, or at a newer one just raised above, which the kernel keeps): nothing to resolve.
-    if (late.has(cause)) continue;
+    // Still late (at this episode, or at a newer one just raised above, which the kernel keeps), or the same wait now under another
+    // word of its owner (it keeps its start): not progress.
+    if (late.has(cause) || episodes.has(episode)) continue;
     const m = /^pr:([^/]+\/[^/]+)\/(\d+):/.exec(cause);
     if (!m?.[1] || !m[2] || !works(m[1])) continue;
-    const row = (await ctx.db.query("select state, head, wait_code from adoptions where repo = $1 and number = $2", [m[1], Number(m[2])])).rows[0];
-    const now = !row || row.state === "closed" ? "its pull request closed" : String(row.head) !== episode.split(":")[0] ? "its head moved on" : `the wait ended: ${row.wait_code === null ? "Ship is acting" : `now ${String(row.wait_code)}`}`;
+    const row = (await ctx.db.query("select state, head, wait_code, handed_back, to_json(wait_since) #>> '{}' as since from adoptions where repo = $1 and number = $2", [m[1], Number(m[2])])).rows[0];
+    // What was observed: the PR left Ship (closed, or handed back), moved to a new head, or its wait ended or started over. Nothing
+    // observed (the same wait, not late): the incident stays open.
+    const was = episode.split(":");
+    const now = !row || row.state === "closed" ? (row?.handed_back === true ? "Ship handed it back" : "its pull request closed")
+      : String(row.head) !== was[0] ? "its head moved on"
+      : row.wait_code === null ? "the wait ended: Ship is acting"
+      : `${String(row.since)}` !== was.slice(1).join(":") ? `the wait ended: now ${String(row.wait_code)}`
+      : undefined;
+    if (now === undefined) continue;
     await ctx.host("incident.resolve", { cause, episode, evidence: `${m[1]}#${m[2]}: ${now}`.slice(0, 500) });
   }
 }
