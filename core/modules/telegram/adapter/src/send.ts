@@ -109,7 +109,12 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
             if (action === "summon_reply" && e instanceof TdError && e.code === 404) return undefined;
             throw e;
           });
-          if (!target) replyTo = undefined;
+          if (!target) {
+            // A forum's answer belongs in the summons' own topic, which only the message named: with it gone, nothing is posted in another topic.
+            if (chat.type._ === "chatTypeSupergroup" && (await td.invoke<{ is_forum?: boolean }>({ _: "getSupergroup", supergroup_id: chat.type.supergroup_id })).is_forum !== false)
+              return failed("the summoning message was deleted and this group's topic for it is unknown, so the answer is not posted in another topic");
+            replyTo = undefined;
+          }
           // In a forum the reply goes to the replied-to message's topic, never the default one.
           if (target?.topic_id?._ === "messageTopicForum") topic = { _: "messageTopicForum", forum_topic_id: target.topic_id.forum_topic_id };
         }

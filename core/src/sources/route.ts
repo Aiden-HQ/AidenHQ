@@ -78,15 +78,17 @@ export function isSummonReply(to: ReplyTarget | undefined, c: { connection: stri
 const blank = (f: Fields) => f.deleted === true || !(f.text ?? "").trim();
 
 // The message a claim's reply answers: the summoning message while it stands. One its author deleted is answered through their latest
-// line on the claim that still stands (the same ask, sent again), and the reply may name the summoning message or any line of theirs on
+// line on the claim in the same place (thread, topic) that still stands (the same ask, sent again), and the reply may name the summoning message or any line of theirs on
 // it (`lines`), so a deletion that lands between the reply and its check refuses nothing. With none left, the deleted one stays the target: the source
 // posts the answer in the conversation without a reply-to.
 async function liveTarget(tx: Tx, ws: WorkspaceId, events: string[], message: string): Promise<{ message: string; lines: string[] }> {
   const { rows } = await tx.query("select position, actor, body from events.log where workspace_id = $1 and position = any($2::bigint[]) order by position", [ws, events]);
+  // Where a line sits inside the conversation: its thread, and the thread its source names in its data (a Telegram forum topic).
+  const place = (b: Fields) => JSON.stringify([b.thread ?? null, b.data?.["thread"] ?? null]);
   const logged = rows.map((r) => ({ actor: JSON.stringify(r.actor), body: Fields.safeParse(r.body).data ?? {} }));
   const gone = new Set(logged.filter((e) => e.body.deleted === true).map((e) => e.body.object ?? e.body.id));
-  const author = logged.find((e) => e.body.id === message && e.body.deleted !== true)?.actor;
-  const theirs = logged.filter((e) => e.actor === author && !blank(e.body)).flatMap((e) => (e.body.id === undefined ? [] : [e.body.id]));
+  const original = logged.find((e) => e.body.id === message && e.body.deleted !== true);
+  const theirs = logged.filter((e) => original && e.actor === original.actor && place(e.body) === place(original.body) && !blank(e.body)).flatMap((e) => (e.body.id === undefined ? [] : [e.body.id]));
   const standing = theirs.filter((id) => !gone.has(id));
   const target = gone.has(message) ? (standing.at(-1) ?? message) : message;
   return { message: target, lines: [...new Set([message, ...theirs])].filter((id) => id !== target) };
@@ -187,6 +189,23 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const connection = e.actor.connection;
   const parsed = Fields.safeParse(e.body);
   const f: Fields = parsed.success ? parsed.data : {};
+  // A deletion names the message, not always its thread (Slack's carries none): it is held with every open claim that holds that
+  // message, so the claim's reply target follows it, and says nothing on any task.
+  if (e.kind === "message" && f.deleted === true && (f.object ?? f.id) !== undefined) {
+    const { rows } = await tx.query(
+      `update core.summon_claims c set events = array_append(c.events, $3::bigint)
+       where c.workspace_id = $1 and c.connection = $2 and c.state in ('pending', 'filed')
+         and (c.message = $4 or exists (select 1 from events.log l where l.workspace_id = c.workspace_id and l.position = any(c.events) and l.body->>'id' = $4))
+       returning c.task_id`,
+      [ws, connection, e.position.toString(), f.object ?? f.id],
+    );
+    if (rows.length) {
+      const task = rows.find((r) => r.task_id !== null)?.task_id;
+      await setRoute(tx, ws, e.position, task ? "held" : "pending", task ?? undefined);
+      await eventDisposition(tx, ws, e, "held", "held: a deletion of a summoned line", { claims: rows.length });
+      return;
+    }
+  }
   const attests = d.attests(connection);
   const owner = attests && e.actor.attestedOwner;
   const account = f.account ?? "";

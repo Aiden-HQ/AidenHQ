@@ -128,7 +128,7 @@ test("the kernel's 👀 takes no place in the chat's pace, so the summoned answe
 
 test("a summoned answer whose summoning message is gone goes to the chat without a reply-to; an agent's own reply to it fails", async () => {
   const { fake, send } = setup();
-  fake.on("getMessage", () => {
+  fake.on("getChat", { id: -1, type: { _: "chatTypeBasicGroup" } }).on("getMessage", () => {
     throw new TdError(404, "Not Found");
   });
   expect(await send.dispatch("reply", { chat_id: "-1", reply_to_message_id: "5", text: "hi" })).toEqual({ outcome: "failed", error: "Telegram refused: Not Found" });
@@ -137,4 +137,13 @@ test("a summoned answer whose summoning message is gone goes to the chat without
   const sent = fake.calls.find((c) => c._ === "sendMessage");
   expect(sent).toBeDefined();
   expect(sent && "reply_to" in sent).toBe(false);
+});
+
+test("in a forum, a summoned answer whose message is gone is not posted in another topic", async () => {
+  const { fake, send } = setup();
+  fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", supergroup_id: 7, is_channel: false } }).on("getSupergroup", { id: 7, is_forum: true }).on("getMessage", () => {
+    throw new TdError(404, "Not Found");
+  });
+  expect(await send.dispatch("summon_reply", { chat_id: "-1", reply_to_message_id: "5", text: "hi" })).toMatchObject({ outcome: "failed" });
+  expect(fake.calls.filter((c) => c._ === "sendMessage")).toEqual([]);
 });

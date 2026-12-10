@@ -597,3 +597,16 @@ test("a reply the conversation turns away is noted on the task and the owner is 
   expect(told).toHaveLength(1);
   expect(String(z.object({ text: z.string() }).parse(told[0]?.["body"]).text)).toContain("The reply was not posted in the conversation: Telegram refused: Not Found.");
 });
+
+test("Slack: a deletion that names no thread still moves the reply to the summoner's line that stands in that thread", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Green.") });
+  await s.post({ connection: "slack", id: "C0TEAM:300.1", resource: "C0TEAM", thread: "300.1", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
+  // Slack's deletion carries its own id and names the message as its object, with no thread.
+  await s.lw.tx((x) => append(x.tx, x.ws, { source: "slack", sourceId: "C0TEAM:300.1:deleted", kind: "message", actor: { kind: "connector", connection: "slack", externalId: "", attestedOwner: false }, body: { id: "C0TEAM:300.1:deleted", object: "C0TEAM:300.1", kind: "message", resource: "C0TEAM", deleted: true, connection: "slack", account: "acct" } }));
+  await s.post({ connection: "slack", id: "C0TEAM:300.2", resource: "C0TEAM", thread: "300.1", text: "can you check the build please?", owner: false, author: "U9" });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect(replyOf(await s.writes("summon_reply")).message).toBe("C0TEAM:300.2");
+  expect((await s.lw.comments(task)).some((c) => c.body.includes("``` ```") || c.body.includes("```\n\n```"))).toBe(false);
+});
