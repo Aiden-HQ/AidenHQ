@@ -168,6 +168,7 @@ export async function startCore(
   identity: Identity;
   incidents: IncidentPort;
   engine: Engine;
+  work: WorkDeps;
   writes: Writes;
   billing: Billing;
   settings: Settings;
@@ -945,6 +946,7 @@ export async function startCore(
     agentCalls,
     agentInbox: loop?.agentInbox,
     engine: started.engine,
+    work,
     writes,
     billing,
     settings,

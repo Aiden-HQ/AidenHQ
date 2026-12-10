@@ -13,6 +13,7 @@ import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, creat
 import type { SettingsView } from "../settings/index.ts";
 import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, mountHttpTimings, openCanaryTargets, proofResults, proveRelease, providerConnected, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
+import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -277,6 +278,9 @@ export async function runKernel(env: Env): Promise<void> {
   mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
   mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
   mountHttpTimings(core.http, { probeKey: env.AIDENHQ_PROBE_KEY });
+  // The operator API (`ops_key`) rides the board's listener; `/metrics` has its own (`metrics_key`, 9464) so no public route can reach it.
+  const metrics = startMetrics({ port: Number(env.AIDENHQ_METRICS_PORT ?? 9464), key: () => vault.get("metrics_key"), read: () => readAgents(core.store, ws) });
+  mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.ownerOf(c)?.manifest.connections?.[c]?.transport.kind, ...(updater ? { updater } : {}) });
   const gateway = core.gateway;
   if (gateway) {
     const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
@@ -386,6 +390,7 @@ export async function runKernel(env: Env): Promise<void> {
     canary?.stop();
     proofs?.stop();
     control?.stop();
+    void metrics?.stop();
     void cutoverOwner.close();
     models.close();
     void drain(core).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
