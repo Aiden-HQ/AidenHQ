@@ -755,7 +755,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   return more;
 }
 
-// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches
+// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it an hour after it closed): dependencies, package caches
 // and build output go, the checkouts and their changes stay. Each volume once per closing: a run started later (the task reopened)
 // leaves rows not yet trimmed, so the next closing trims again. Under the volume's lock, like a launch and a removal.
 export async function trimClosedVolumes(store: Store, launcher: LauncherClient, image: string, now: Date, batch = 5): Promise<void> {
