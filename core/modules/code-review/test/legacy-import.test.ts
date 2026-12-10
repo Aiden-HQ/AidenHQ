@@ -5,7 +5,7 @@ import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { readConfig } from "../src/config.ts";
 import { CODE_REVIEW_DB } from "../src/legacy-import.ts";
-import { newRuns, reviewWorld, tick } from "./world.ts";
+import { deliverPr, newRuns, reviewWorld, tick } from "./world.ts";
 
 let h: HostWorld | undefined;
 let mini: LegacyMini | undefined;
@@ -93,11 +93,11 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
   // The gate reads the carried rows at once: the opening review stands, and the open finding and the review to run again hold the head.
   expect((await gate(h, A)).reasons.map((r) => r.code).sort()).toEqual(["findings", "running"]);
   // A repo's resync (the feed's first read after the cutover) starts the carried review without a pull request event.
-  await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [{ position: "0", kind: "github.resync", body: { resource: REPO, data: { open: [] } } }] }, 20_000, {});
+  await deliverPr(h, [{ position: "0", kind: "github.resync", body: { resource: REPO, data: { open: [] } } }]);
   expect((await newRuns(h)).map((w) => w.markers[0])).toEqual(["review:cr-live-again"]);
   // The PR's opening review and its one push round are spent: a replayed opening and a new push queue no review.
   const event = (position: string, kind: string, head: string) => ({ position, kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false } } });
-  await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [event("1", "pull_request.opened", A), event("2", "pull_request.synchronize", C)] }, 20_000, {});
+  await deliverPr(h, [event("1", "pull_request.opened", A), event("2", "pull_request.synchronize", C)]);
   expect(await newRuns(h)).toEqual([]);
   // A second import changes nothing.
   expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });

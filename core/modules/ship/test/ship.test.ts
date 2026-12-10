@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { conventionalTitle } from "../src/round.ts";
 import { effective } from "../src/settings.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // One world for the file, with the approval-carry stand-in installed (a journey that never touches it is unaffected), reset before each
 // journey; journeys use their own PR numbers. The one journey that needs the module absent boots its own world, last.
@@ -16,7 +16,8 @@ let pos = 100;
 const REPO = "acme/api";
 type Out = Record<string, unknown>;
 const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data, ...extra } });
-const op = async (x: ShipWorld, name: string, input: unknown) => {
+const op = async (x: ShipWorld, name: string, input: unknown): Promise<unknown> => {
+  if (name.startsWith("subscriber:")) return handled(x, name, input);
   const r = await x.host.workers.invoke("ship", name, input, 20_000, {});
   if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
   return r.value;
@@ -29,6 +30,8 @@ const delivered = async (x: ShipWorld, out: Out[]) => {
 };
 const feed = async (x: ShipWorld, ...events: unknown[]) => delivered(x, await feedRaw(x, ...events));
 const taskEvent = async (x: ShipWorld, kind: string, taskId: string, markers: string[] = []) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body: { number: 5, markers } }] })) as Out[];
+// A lifecycle event as the kernel sends it: `task.reopened` carries no body at all.
+const taskEventWith = async (x: ShipWorld, kind: string, taskId: string, body: unknown) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body }] })) as Out[];
 const tick = async (x: ShipWorld) => (await op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as Out[];
 // Ship's conflict repair, played through the test world's checks: the event starts it, and its check ends with conflicts no
 // generator rewrites, so the Engineer's conflicts fix follows (both passes' effects, together).
@@ -66,23 +69,25 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   const fix = await feed(h, event("check_run.completed", { head: "h1", prs: [7] }));
   expect(calls(fix, "pr_rerun")).toEqual([]);
   expect(tasks(fix)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix ci"), markers: [`ship:fix:${REPO}#7:h1:g1:ci`], body: expect.stringContaining("aidenhq publish") })]);
+  await taskEvent(h, "task.created", "t7", [`ship:fix:${REPO}#7:h1:g1:ci`]);
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
-  // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
+  // The Engineer pushed h2 and its checks went green: the task is still at work, so Ship waits for its end, then merges.
   await h.facts({ head: "h2" });
   const greenEvent = event("check_run.completed", { head: "h2", prs: [7] });
-  const green = await feed(h, greenEvent);
+  expect(without(await feed(h, greenEvent), "pr_note")).toEqual([]);
+  const green = await taskEvent(h, "task.done", "t7");
   expect(without(green, "pr_note")).toEqual([merge(7, "h2")]);
   // Paused, a replay of that delivery no longer carries Ship's own writes.
   await h.setting("ship_paused", true);
   expect(await feed(h, greenEvent)).toEqual([]);
   await h.setting("ship_paused", false);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
-  // S45: a delivered position replays the effects it returned, and files no second task.
+  // S45: a delivered position replays what it returned (the event's own part: its round was the work pass's), and files no second task.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });
   await h.facts({ head: "h3", checks: { state: "red", failing: 1 } });
   await pastGrace(h);
-  const one = await feed(h, again);
-  expect(await feed(h, again)).toEqual(one);
+  expect(calls(await feed(h, again), "pr_rerun")).toHaveLength(1);
+  expect(await feed(h, again)).toEqual([]);
   expect(await rows(h, "select count(*)::int as n from mod_ship.asks where head = 'h3'")).toEqual([{ n: 1 }]);
   await h.facts({ head: "h3", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 7, merged: true }));
@@ -169,8 +174,10 @@ test("a member's PR gets a status note at hand-off and a new one only when Ship'
   const fixing = await feed(h, event("check_run.completed", { head: "h2", prs: [40] }));
   expect(tasks(fixing)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix ci") })]);
   expect(calls(fixing, "pr_note")).toEqual([]);
+  await taskEvent(h, "task.created", "t40", [`ship:fix:${REPO}#40:h2:g1:ci`]);
   await h.facts({ head: "h3" });
-  const again = await feed(h, event("check_run.completed", { head: "h3", prs: [40] }));
+  expect(without(await feed(h, event("check_run.completed", { head: "h3", prs: [40] })), "pr_note")).toEqual([]);
+  const again = await taskEvent(h, "task.done", "t40");
   expect(without(again, "pr_note")).toEqual([merge(40, "h3")]);
   expect(calls(again, "pr_note")).toEqual([]);
   // Paused, then resumed into a fix round: the note says Ship works it again, once.
@@ -237,17 +244,245 @@ test("members' comments and code review's findings file one review fix per head,
   await h.facts({ review: { passed: false, open_findings: 2 } });
   const out = await feed(h, event("pull_request.labeled", { number: 8, label: "ship", actor: "maya" }, { author: "zed" }));
   expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#8:h1:g1:review`] })]);
+  await taskEvent(h, "task.created", "t8a", [`ship:fix:${REPO}#8:h1:g1:review`]);
   // pr_state is asked for members' comments since the hand-off, leaving out the author and the repo's ignored logins.
   const asked = (await h.asked()).at(-1);
   expect(asked).toMatchObject({ repo: REPO, number: 8, comments: { since: expect.any(String), author: "zed", ignore: ["deploy-bot"] } });
   // The findings verdict at the same head files no second fix, and holds nobody: it waits for that fix.
   expect(await feed(h, event("pull_request_review.submitted", { number: 8 }))).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
-  // A conflict comes first; then members' comments at the next head.
+  // The fix's push moves the head to h2, where a conflict comes first; its repair is taken and its task ends there.
   await h.facts({ head: "h2", dirty: true, member_comments: 1, review: { passed: true, open_findings: 0 } });
-  expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
+  const started = await taskEvent(h, "task.done", "t8a");
+  expect(calls(started, "pr_apply_repair")).toEqual([]);
+  h.checks.view = LEFTOVERS;
+  const conflicts = tasks(await checkFinished(h));
+  h.checks.view = RUNNING;
+  expect(conflicts).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
+  await taskEvent(h, "task.created", "t8b", [String((await rows(h, "select marker from mod_ship.fixes where head = 'h2'"))[0]?.marker)]);
+  // Then members' comments at the next head.
   await h.facts({ head: "h3", member_comments: 1 });
-  expect(tasks(await feed(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review") })]);
+  expect(tasks(await taskEvent(h, "task.done", "t8b"))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review") })]);
+});
+
+test("one fix at a time per PR: a push while a fix task works files nothing and repairs nothing until that task ends", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // A fix the legacy import carried over keeps nothing waiting: its task may have closed before the import.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#21:old:g1:review', 'acme/api', 21, 'old', 1, 'legacy-task')");
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const first = await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya" }));
+  expect(tasks(first)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#21:h1:g1:review`] })]);
+  await taskEvent(h, "task.created", "t21", [`ship:fix:${REPO}#21:h1:g1:review`]);
+  // The task's own push (or anyone's) moves the head; code review's findings there and a conflict wait for it.
+  await h.facts({ head: "h2", dirty: true, review: { passed: false, open_findings: 1 } });
+  const meanwhile = await feed(h, event("pull_request.synchronize", { number: 21 }));
+  expect(tasks(meanwhile)).toEqual([]);
+  expect(h.checks.runs).toHaveLength(0);
+  expect((await rows(h, "select state from mod_ship.adoptions where number = 21"))[0]?.state).toBe("active");
+  // Its end rounds the PR again, at the head it left: what is still wanted goes out as the next task.
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 1 } });
+  const next = await taskEvent(h, "task.done", "t21");
+  expect(tasks(next)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#21:h2:g1:review`] })]);
+});
+
+test("a fix at work holds the PR across a re-hand-off, and a reopened task holds it again", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const first = await feed(h, event("pull_request.labeled", { number: 26, label: "ship", actor: "maya" }));
+  const marker = `ship:fix:${REPO}#26:h1:g1:review`;
+  expect(tasks(first)).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t26", [marker]);
+  // A fresh /ship hand-off bumps the generation; the task filed under the old one is still at work.
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
+  const handoff = await feed(h, event("issue_comment.created", { number: 26, pr: true }, { author: "maya", text: "/ship" }));
+  expect((await rows(h, "select generation from mod_ship.adoptions where number = 26"))[0]).toEqual({ generation: 2 });
+  expect(tasks(handoff)).toEqual([]);
+  expect(calls(handoff, "pr_merge")).toEqual([]);
+  // Its end rounds at the new head; the review fix it left is asked there.
+  const next = await taskEvent(h, "task.done", "t26");
+  expect(tasks(next)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#26:h2:g2:review`] })]);
+  await taskEvent(h, "task.created", "t27", [`ship:fix:${REPO}#26:h2:g2:review`]);
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
+  expect(tasks(await taskEvent(h, "task.done", "t27"))).toEqual([]);
+  expect((await rows(h, "select state from mod_ship.adoptions where number = 26"))[0]?.state).toBe("held");
+  // Reopened (the kernel sends no body), the fix is at work again and the held PR resumes: a new head files no second task.
+  await taskEventWith(h, "task.reopened", "t27", null);
+  expect((await rows(h, "select ended from mod_ship.fixes where task = 't27'"))[0]).toEqual({ ended: false });
+  expect((await rows(h, "select state from mod_ship.adoptions where number = 26"))[0]).toEqual({ state: "active" });
+  await h.facts({ head: "h3", review: { passed: false, open_findings: 2 } });
+  expect(tasks(await feed(h, event("pull_request.synchronize", { number: 26 })))).toEqual([]);
+  expect(calls(await feed(h, event("check_run.completed", { head: "h3", prs: [26] })), "pr_merge")).toEqual([]);
+});
+
+test("a fix task filed under an earlier hand-off can still push while it is at work", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const first = await feed(h, event("pull_request.labeled", { number: 36, label: "ship", actor: "maya" }));
+  const marker = `ship:fix:${REPO}#36:h1:g1:review`;
+  expect(tasks(first)).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t36", [marker]);
+  // A new hand-off bumps the generation; the earlier task is still working the same branch, so its push must land.
+  await feed(h, event("issue_comment.created", { number: 36, pr: true }, { author: "maya", text: "/ship" }));
+  expect((await rows(h, "select generation from mod_ship.adoptions where number = 36"))[0]).toEqual({ generation: 2 });
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t36" })).toMatchObject({ ship: { filedOn: expect.arrayContaining(["t36"]), generation: 2 } });
+});
+
+test("a fix row whose task never linked is dropped, and the cap counters its filing spent come back", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 34, label: "ship", actor: "maya" })))).toHaveLength(1);
+  expect((await rows(h, "select wakes, rounds from mod_ship.adoptions where number = 34"))[0]).toMatchObject({ wakes: 1, rounds: 1 });
+  // The kernel refused the create: after the window the row goes, and nothing is left wanted on a later round.
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '11 minutes' where number = 34");
+  await h.facts({});
+  await feed(h, event("status", { head: "h1", prs: [34] }));
+  expect((await rows(h, "select count(*)::int as n from mod_ship.fixes where number = 34"))[0]).toEqual({ n: 0 });
+  expect((await rows(h, "select wakes, rounds from mod_ship.adoptions where number = 34"))[0]).toMatchObject({ wakes: 0, rounds: 0 });
+});
+
+test("the cap counters a dropped row gives back are the ones its round decides with", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 } } } });
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 30, label: "ship", actor: "maya" })))).toHaveLength(1);
+  // The kernel refused the create: past the window the row goes, and the same round retries instead of holding at its cap.
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '11 minutes' where number = 30");
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("status", { head: "h1", prs: [30] })))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#30:h1:g1:review`] })]);
+});
+
+test("an imported fix row does not wait at this head, and a new fix re-files it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The import cannot know the task's status: its row is not Ship-filed, so it must not park the PR.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#31:h1:g1:review', 'acme/api', 31, 'h1', 1, 'legacy-task')");
+  await h.facts({ holds: "pass", review: { passed: false, open_findings: 1 }, threads: [{ id: "T1", comment: 101 }] });
+  const out = await feed(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" }));
+  expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#31:h1:g1:review`] })]);
+  expect((await rows(h, "select filed, task, ended, threads from mod_ship.fixes where number = 31"))[0]).toEqual({ filed: true, task: null, ended: false, threads: [101] });
+});
+
+test("an imported fix task at work can still push to its PR", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The import carries the task that was asked at this head; it is still at work, so its push must land.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#38:h1:g1:review', 'acme/api', 38, 'h1', 1, 'legacy-task')");
+  await h.facts({ review: { passed: true, open_findings: 0 } });
+  await feed(h, event("pull_request.labeled", { number: 38, label: "ship", actor: "maya" }));
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "legacy-task" })).toMatchObject({ ship: { filedOn: ["legacy-task"] } });
+});
+
+test("an imported row from an earlier hand-off never takes the opener's push", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The import cannot know its task ended: a row from the old hand-off must not outlive it.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#39:h1:g1:review', 'acme/api', 39, 'h1', 1, 'legacy-task')");
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.opened", { number: 39, head: "h1" }, { author: "aidenhq" }));
+  await feed(h, event("issue_comment.created", { number: 39, pr: true }, { author: "maya", text: "/ship" }));
+  expect((await rows(h, "select generation from mod_ship.adoptions where number = 39"))[0]).toEqual({ generation: 2 });
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { filedOn: ["t1"] } });
+});
+
+test("a reopened fix stays ended while a newer fix is at work", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 32, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t32a", [`ship:fix:${REPO}#32:h1:g1:review`]);
+  // Its end asks the next fix at the new head; that task is the one at work now.
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 1 } });
+  expect(tasks(await taskEvent(h, "task.done", "t32a"))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#32:h2:g1:review`] })]);
+  await taskEvent(h, "task.created", "t32b", [`ship:fix:${REPO}#32:h2:g1:review`]);
+  // Reopening the earlier task must not revive it beside the current one.
+  expect(await taskEventWith(h, "task.reopened", "t32a", null)).toEqual([]);
+  expect((await rows(h, "select ended from mod_ship.fixes where task = 't32a'"))[0]).toEqual({ ended: true });
+  expect((await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t32a" })) as { ship: { filedOn: string[] } }).toMatchObject({ ship: { filedOn: ["t32b"] } });
+});
+
+test("a reopened fix stays ended while a newer fix is filed but not yet linked", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 37, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t37a", [`ship:fix:${REPO}#37:h1:g1:review`]);
+  // Its end files the next fix at a new head; that row is filed before its task is linked.
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 1 } });
+  expect(tasks(await taskEvent(h, "task.done", "t37a"))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#37:h2:g1:review`] })]);
+  // Reopening the earlier task while the newer row has no task yet must not revive it.
+  expect(await taskEventWith(h, "task.reopened", "t37a", null)).toEqual([]);
+  expect((await rows(h, "select ended from mod_ship.fixes where task = 't37a'"))[0]).toEqual({ ended: true });
+  // Linked, the newer task is the only one the gate admits.
+  await taskEvent(h, "task.created", "t37b", [`ship:fix:${REPO}#37:h2:g1:review`]);
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t37a" })).toMatchObject({ ship: { filedOn: ["t37b"] } });
+});
+
+test("a retargeted PR waits for a fix at work instead of updating its branch under it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ retarget: true });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 35, label: "ship", actor: "maya" })), "pr_retarget")).toHaveLength(1);
+  // A fix is at work on the branch: the retarget's update must not move the head out from under it.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task) values ('ship:fix:acme/api#35:h1:g1:review', 'acme/api', 35, 'h1', 1, true, 't35')");
+  await h.facts({ head: "h1", retarget: false });
+  const out = await feed(h, event("pull_request.edited", { number: 35 }));
+  expect(calls(out, "pr_update_branch")).toEqual([]);
+  expect(calls(out, "pr_merge")).toEqual([]);
+});
+
+test("a Dependabot bump row is filed, so its task keeps the PR busy after the task link arrives", async () => {
+  h = await fresh();
+  const repo = "acme/api";
+  await h.setting("ship", { defaults: "cautious", repos: { [repo]: { dependabot: "all" } } });
+  await h.facts({ author: "dependabot[bot]", head: "h1" });
+  const opened = await feed(h, event("pull_request.opened", { number: 27, head: "h1" }, { author: "dependabot[bot]", bot: true }));
+  const marker = `ship:dependabot:${repo}#27`;
+  expect(tasks(opened)).toEqual([expect.objectContaining({ markers: expect.arrayContaining([marker]) })]);
+  expect((await rows(h, "select filed from mod_ship.fixes where number = 27"))[0]).toEqual({ filed: true });
+  await taskEvent(h, "task.created", "t27", [marker]);
+  // A red check at the next head does not file a fix while the bump task is still changing the branch.
+  await h.facts({ author: "dependabot[bot]", head: "h2", checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.synchronize", { number: 27 }));
+  await pastGrace(h);
+  expect(tasks(await feed(h, event("check_run.completed", { head: "h2", prs: [27] })))).toEqual([]);
+});
+
+test("a fix row whose task is not linked yet still keeps the PR busy", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const first = await feed(h, event("pull_request.labeled", { number: 28, label: "ship", actor: "maya" }));
+  expect(tasks(first)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#28:h1:g1:review`] })]);
+  // The author pushes before the task's create event arrives: the row has no task yet, and no second task is filed.
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 } });
+  expect(tasks(await feed(h, event("pull_request.synchronize", { number: 28 })))).toEqual([]);
+});
+
+test("a fix row whose task was never created stops holding the PR once the create window has passed", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, at) values ('ship:fix:acme/api#29:h1:g1:ci', 'acme/api', 29, 'h1', 1, true, now() - interval '11 minutes')");
+  await h.facts({ head: "h2" });
+  const out = await feed(h, event("pull_request.labeled", { number: 29, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_merge")).toEqual([{ repo: REPO, number: 29, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+  expect(await rows(h, "select marker from mod_ship.fixes where number = 29")).toEqual([]);
+});
+
+test("a fix at work holds the branch update as well as the merge", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const out = await feed(h, event("pull_request.labeled", { number: 30, label: "ship", actor: "maya" }));
+  expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#30:h1:g1:review`] })]);
+  await taskEvent(h, "task.created", "t30", [`ship:fix:${REPO}#30:h1:g1:review`]);
+  await h.facts({ head: "h2", behind: true });
+  const behind = await feed(h, event("pull_request.synchronize", { number: 30 }));
+  expect(calls(behind, "pr_update_branch")).toEqual([]);
+  expect(calls(behind, "pr_merge")).toEqual([]);
 });
 
 test("a conflict gets Ship's own repair with no agent, its merge commit through the gated write, and the new head merges", async () => {
@@ -404,16 +639,18 @@ test("a blocker outside the repo's fixes is a repair hold that admits the opener
   expect(opened).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("fixes don't cover") })]));
   expect((await rows(h, "select state, held_kind, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "held", held_kind: "stall", held_for: "repair" });
   // Ship already filed a fix at this generation: while it is active only its task pushes, but a repair hold admits the opener.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, 'fix15')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, true, 'fix15')");
   const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1", "fix15"], hold: { heldKind: "stall", heldFor: "repair" } } });
+  // A filed fix that is still at work keeps the PR waiting even once the blocker clears: end it, as a re-run that went
+  // green leaves nothing for it to push.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
   // The red check is re-run green at the same head, and no PR event comes: the tick rechecks the repair hold and Ship merges.
   await h.db.owner.pool.query("update mod_ship.adoptions set rounded_at = now() - interval '40 minutes' where number = 15");
   await h.facts({ task: "t1", checks: { state: "green", failing: 0 } });
   expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
   expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "active", held_for: null });
   // A fix task that ended no longer takes the opener's push: only an open one does.
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
 });
 
@@ -573,16 +810,20 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   await h.facts({ dirty: true });
   const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })));
   expect(String(fix[0]?.body)).toContain("regen.yml");
+  await taskEvent(h, "task.created", "t50", [`ship:fix:${REPO}#50:h1:g1:conflicts`]);
   // The fix's head is red while the workflow hasn't run: no re-run, no fix, it waits.
   await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, regenRun: "running" });
+  await taskEvent(h, "task.done", "t50");
   expect(without(await feed(h, event("pull_request.synchronize", { number: 50 })), "pr_note")).toEqual([]);
   // Done: the head is judged as usual (its red is re-run once).
   await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, regenRun: "done" });
   expect(calls(await feed(h, event("check_run.completed", { head: "h2", prs: [50] })), "pr_rerun")).toHaveLength(1);
   // Another conflict fix whose workflow never runs within 30 minutes holds the PR.
   await h.facts({ head: "h3", dirty: true, regenRun: "none" });
-  await throughRepair(h, event("pull_request.synchronize", { number: 50 }));
+  const conflict3 = tasks(await throughRepair(h, event("pull_request.synchronize", { number: 50 })));
+  await taskEvent(h, "task.created", "t50b", [`ship:fix:${REPO}#50:h3:g1:conflicts`]);
   await h.facts({ head: "h4", regenRun: "none" });
+  await taskEvent(h, "task.done", "t50b");
   await feed(h, event("pull_request.synchronize", { number: 50 }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
   await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '31 minutes'");
@@ -680,9 +921,12 @@ test("a re-run GitHub refused goes on to the CI fix at once, not after its grace
   const fallback = await said(h, `rerun:${REPO}#26@h1`, "pr_rerun", "failed", 'the vendor refused the write: 403 {"message":"This workflow run cannot be retried"}');
   expect(calls(fallback, "pr_rerun")).toEqual([]);
   expect(tasks(fallback)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#26:h1:g1:ci`] })]);
+  await taskEvent(h, "task.created", "t26", [`ship:fix:${REPO}#26:h1:g1:ci`]);
   // The red runs changed between the decision and the send, so nothing was sent: the re-run is asked again with the runs as they are.
+  // The fix task at work holds the new head until it ends.
   await h.facts({ task: "t1", head: "h2", checks: { state: "red", failing: 1 } });
-  expect(calls(await feed(h, event("pull_request.synchronize", { number: 26, head: "h2" })), "pr_rerun")).toHaveLength(1);
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 26, head: "h2" })), "pr_rerun")).toEqual([]);
+  expect(calls(await taskEvent(h, "task.done", "t26"), "pr_rerun")).toHaveLength(1);
   const retry = await said(h, `rerun:${REPO}#26@h2`, "pr_rerun", "refused", "acme/api#26's red runs or wedged jobs changed since the re-run was decided: nothing was sent");
   expect(calls(retry, "pr_rerun")).toEqual([{ repo: REPO, number: 26, head: "h2" }]);
   expect(tasks(retry)).toEqual([]);
@@ -957,9 +1201,11 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });
   await h.facts({ dirty: true, author: "dependabot[bot]" });
-  await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true }));
+  const conflicts = tasks(await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true })));
   expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
+  await taskEvent(h, "task.created", "t11", [`ship:fix:${REPO}#11:h1:g1:conflicts`]);
   await h.facts({ dirty: false, checks: { state: "red", failing: 1 }, author: "dependabot[bot]" });
+  await taskEvent(h, "task.done", "t11");
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
   await pastGrace(h);
   const held = await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
@@ -974,13 +1220,15 @@ test("caps judge new fix requests only, and a new hand-off resets the CI rounds"
   await h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.labeled", { number: 23, label: "ship", actor: "maya" }));
   await pastGrace(h);
-  expect(tasks(await feed(h, event("check_run.completed", { head: "h1", prs: [23] })))).toHaveLength(1);
+  const first = tasks(await feed(h, event("check_run.completed", { head: "h1", prs: [23] })));
+  expect(first).toHaveLength(1);
+  await taskEvent(h, "task.created", "t23", [`ship:fix:${REPO}#23:h1:g1:ci`]);
   // The fix for this head is already asked: a later event waits, and does not hold the PR on the cap.
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [23] }))).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
-  // Another head hits the CI cap; a fresh hand-off starts a new generation with room again.
+  // The fix's push moves the head: its end re-runs the red once, then the next fix hits the CI-round cap; a fresh hand-off has room again.
   await h.facts({ checks: { state: "red", failing: 1 }, head: "h2" });
-  await feed(h, event("check_run.completed", { head: "h2", prs: [23] }));
+  await taskEvent(h, "task.done", "t23");
   await pastGrace(h);
   await feed(h, event("check_run.completed", { head: "h2", prs: [23] }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("held");
@@ -1159,14 +1407,15 @@ test("a hand-off is judged on the PR GitHub reads now: a fork found there is dec
   expect(calls(await feed(h, event("status", { head: "h1", prs: [61] })), "pr_assign")).toEqual([{ repo: REPO, number: 61, login: "zed" }]);
 });
 
-test("a replayed delivery keeps its effects' refs, so the merge's outcome still reaches Ship", async () => {
+test("the merge a pass asks keeps its ref, so its outcome reaches Ship, and a replayed delivery asks nothing twice", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   const opened = event("pull_request.opened", { number: 62, head: "h1" }, { author: "aidenhq" });
   const first = await feed(h, opened);
-  expect(first).toEqual([merge(62, "h1")]);
-  expect(await feed(h, opened)).toEqual(first);
+  expect(first.map((x) => x.tool)).toEqual(["pr_merge"]);
+  expect(first[0]?.ref).toBe("merge:acme/api#62@h1");
+  expect(await feed(h, opened)).toEqual([]);
 });
 
 test("a resync marks every adoption due for the tick and starts quiet watches for the people's PRs open at the baseline", async () => {
@@ -1309,9 +1558,10 @@ test("a failing approval check is no CI work: one smaller retry, then the dismis
   const first = await feed(h, event("pull_request.labeled", { number: 72, label: "ship", actor: "maya" }));
   expect(calls(first, "pr_rerun")).toEqual([]);
   expect(tasks(first)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix carry"), markers: [`ship:fix:${REPO}#72:h1:g1:carry`], body: expect.stringContaining("as small as it can be") })]);
-  // The retry pushed h2 and the check still fails: the uncovered approvals are dismissed, once, and a person is asked.
+  await taskEvent(h, "task.created", "t72", [`ship:fix:${REPO}#72:h1:g1:carry`]);
+  // The retry pushed h2 and the check still fails: its task ends, and the uncovered approvals are dismissed, once, and a person is asked.
   await h.facts({ approved: true, holds: "fail", head: "h2" });
-  const second = await feed(h, event("pull_request.synchronize", { number: 72, head: "h2" }));
+  const second = await taskEvent(h, "task.done", "t72");
   expect(tasks(second)).toEqual([]);
   expect(calls(second, "approval_carry_dismiss")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
   expect(second).toContainEqual(dismiss(72, "h2"));
@@ -1617,13 +1867,10 @@ test("a batch of check events makes one round per adopted PR, at the PR as it is
   const asked = (await h.asked()).slice(before);
   expect(asked.map((a) => a.number).sort()).toEqual([7, 8, 9]);
   expect(asked.some((a) => a.number === 99)).toBe(false);
-  // The round ran on the last event of each PR: the batch's effects are not lost with the skipped rounds, and a replay is the same.
-  // The round's effects (a merge for each PR) name the PR's last event, and a replay returns them again without a read.
-  const lastOf = (n: number) => batch.filter((b) => (b.body.data.prs as number[]).includes(n)).at(-1)!.position;
+  // The batch puts each PR off once and the work pass rounds it once: a merge for each, and a replay of the batch asks nothing again.
   expect(calls(first, "pr_merge").length).toBe(3);
-  expect(first.filter((x) => x.tool === "pr_merge").map((x) => x.position).sort()).toEqual([7, 8, 9].map(lastOf).sort());
   const again = (await h.asked()).length;
-  expect(await feedRaw(h, ...batch)).toEqual(first);
+  expect(await feedRaw(h, ...batch)).toEqual([]);
   expect((await h.asked()).length).toBe(again);
 });
 

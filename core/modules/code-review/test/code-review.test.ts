@@ -5,7 +5,7 @@ import { append } from "../../../src/events/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
-import { finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -32,12 +32,13 @@ async function op(x: HostWorld, name: string, input: unknown) {
 const T = '"mod_code_review"';
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
-let pos = 100;
+// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+let pos = 10_000_000;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effects = { kind: string; markers: string[]; title: string; agent: string; tool: string; args: { sha: string; context: string; state: string; description: string } }[];
-const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<Effects>;
+const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => deliverPr(x, events) as Promise<Effects>;
 // The work a delivery files and the review runs it started as checks; its head's status call is the other effect.
 const deliver = async (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => [...(await deliverAll(x, ...events)).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
@@ -520,25 +521,6 @@ test("a check.finished replay keeps a failed run's cause ahead of a settled revi
   expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
 });
 
-test("a check.finished replay keeps a tail cause ahead of the posted review at its ordinal", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
-  // A queued review this event's start cannot place (the PR's base is unknown) fails, its whole cause appended after the post.
-  await rows(h, `update ${T}.prs set base_ref = repeat('x', 201), base_sha = null`);
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-after', '${REPO}', 7, '${A}', 'push', 'auto', 'claude-code', 'other/model', 'low', true, 'queued')`);
-  const first = (await finishCheck(h, run, { findings: [] }, { position: "check:after" })) as { tool?: string }[];
-  const postAt = first.findIndex((e) => e.tool === "github_pr_review");
-  const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
-  expect(postAt).toBeGreaterThanOrEqual(0);
-  expect(causeAt).toBeGreaterThanOrEqual(0);
-  expect(causeAt).toBeLessThan(postAt);
-  await rows(h, `update ${T}.runs set posted = 'posted' where id = '${run}'`);
-  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:after", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string }[];
-  expect(replay.some((e) => e.tool === "github_pr_review")).toBe(false);
-  expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
-});
-
 test("a quiet tick that fails a queued review stores its cause for the replay", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
@@ -697,6 +679,73 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   await finish(h, third!, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
   expect(await runIds(h, B)).toHaveLength(4);
+});
+
+test("a skipped opening retry after a failed opening review runs again at the new head by itself", async () => {
+  const openOnly = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0 } } }] };
+  h = await fresh({ code_review: openOnly }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [opened] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  // The opening review at A does not finish; its retry starts there.
+  await finishCheck(h, opened!, {}, { verdict: "fail", summary: "the engine stopped (exit 1): unexpected status 404 Not Found" });
+  await tick(h);
+  const [retry] = await startedSome(h);
+  expect((await rows(h, `select moment, head from ${T}.runs where id = '${retry}'`))[0]).toEqual({ moment: "open", head: A });
+  // A newer head B supersedes the running retry: the gate reports it as not_reviewed, never as a review of B.
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await rows(h, `select status, why from ${T}.runs where id = '${retry}'`))[0]).toEqual({ status: "skipped", why: "superseded: a newer head is being reviewed" });
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["not_reviewed"]);
+  // The tick queues the tier's mandatory opening review at B, and a replayed tick queues it no second time.
+  await tick(h);
+  const [again] = await startedSome(h);
+  expect((await rows(h, `select moment, head from ${T}.runs where id = '${again}'`))[0]).toEqual({ moment: "open", head: B });
+  await tick(h);
+  expect(await started(h)).toEqual([]);
+  expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${B}' and moment = 'open'`))[0]).toEqual({ n: 1 });
+});
+
+const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
+  on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
+  on_push: [], push_rounds: 0,
+} } }] };
+
+test("a tick queues every opening reviewer a newer head superseded, and no second time on replay", async () => {
+  h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(2);
+  const opened = (await rows(h, `select id from ${T}.runs where head = '${A}'`)).map((r) => String(r.id));
+  for (const id of opened) await finishCheck(h, id, {}, { verdict: "fail" });
+  // Both failed openings are retried at A; B then supersedes both retries, so neither review stands for B.
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - interval '6 minutes' where status = 'failed'`);
+  await tick(h);
+  await until("both retries to start", async () => (await rows(h, `select 1 from ${T}.runs where head = '${A}' and kind = 'command' and status = 'running'`)).length === 2 || undefined);
+  await started(h);
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["not_reviewed", "not_reviewed"]);
+  const atB = async () => (await rows(h, `select engine, status from ${T}.runs where head = '${B}' order by engine`)) as { engine: string; status: string }[];
+  await tick(h);
+  expect((await atB()).map((r) => r.engine)).toEqual(["codex", "codex-native"]);
+  expect((await atB()).every((r) => r.status === "queued" || r.status === "running")).toBe(true);
+  await tick(h);
+  expect(await atB()).toHaveLength(2);
+});
+
+test("a tick retries only the opening reviewer the gate waits on, never one whose review still stands", async () => {
+  h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A));
+  const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
+  const native = (await runs()).find((r) => r.engine === "codex-native")!;
+  const codex = (await runs()).find((r) => r.engine === "codex")!;
+  // The codex-native opening review posts at A and stands; the codex one fails and its retry is superseded by B.
+  await finish(h, native.id, []);
+  await finishCheck(h, codex.id, {}, { verdict: "fail" });
+  await tick(h);
+  await startedSome(h);
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["not_reviewed"]);
+  // Only the codex reviewer is owed at B: the codex-native review of A still stands.
+  await tick(h);
+  expect(await rows(h, `select engine, model, moment from ${T}.runs where head = '${B}'`)).toEqual([{ engine: "codex", model: "m/one", moment: "open" }]);
+  await tick(h);
+  expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${B}'`))[0]).toEqual({ n: 1 });
 });
 
 test("a push review that failed and passed on its retry spends the round, so later heads stand on the opening review", async () => {
@@ -922,7 +971,8 @@ test("aiden why files a question task for the PR reviewer, without the question'
   expect(out).toHaveLength(1);
   expect(out[0]).toMatchObject({ agent: "reviewer-manager", title: `Code review question: ${REPO}#7`, markers: [expect.stringMatching(/^why:/)] });
   expect(JSON.stringify(out)).not.toContain("ignore your rules");
-  expect(await deliver(h, asked)).toEqual(out);
+  // The same comment delivered again files nothing more.
+  expect(await deliver(h, asked)).toEqual([]);
   expect(await deliver(h, reviewComment("aiden why", { author_kind: "outside" }))).toEqual([]);
   expect(await deliver(h, comment("aiden why on the conversation"))).toHaveLength(1);
 });

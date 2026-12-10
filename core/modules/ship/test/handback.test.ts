@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // A member hands a PR to Ship with the `ship` label or `/ship` alone on a comment's first line, and takes it back by removing
 // the label (legacy handoff.ts): the adoption ends, its fix tasks are told, and only a fresh hand-off adopts it again.
@@ -14,9 +14,7 @@ const REPO = "acme/api";
 type Out = Record<string, unknown>;
 const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data, ...extra } });
 const feed = async (x: ShipWorld, ...events: unknown[]) => {
-  const r = await x.host.workers.invoke("ship", "subscriber:ship.on_github", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return r.value as Out[];
+  return (await handled(x, "subscriber:ship.on_github", { events })) as Out[];
 };
 const state = async (x: ShipWorld) => (await x.db.owner.pool.query("select state, generation from mod_ship.adoptions")).rows[0];
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };

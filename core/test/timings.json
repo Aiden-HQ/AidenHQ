@@ -270,7 +270,6 @@
     "test/flows/host-websocket.test.ts": 3601,
     "test/flows/identity.test.ts": 5026,
     "test/flows/instance-settings.test.ts": 1058,
-    "test/flows/kernel-watchdog.test.ts": 6795,
     "test/flows/launcher-build.test.ts": 59,
     "test/flows/launcher-docker.test.ts": 52,
     "test/flows/launcher-forward.test.ts": 190,

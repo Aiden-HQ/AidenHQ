@@ -970,6 +970,21 @@
                   "pattern": "^\\S+$"
                 }
               },
+              "owner_actions": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^\\S+$"
+                },
+                "additionalProperties": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
               "companions": {
                 "type": "object",
                 "propertyNames": {
@@ -3753,5 +3768,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 1.1.0)"
+  "title": "AidenHQ module manifest (module API 1.2.0)"
 }

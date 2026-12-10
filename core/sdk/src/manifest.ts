@@ -17,7 +17,7 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
-export const MODULE_API = "1.1.0";
+export const MODULE_API = "1.2.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any 1.x kernel can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^1.0.0" } as const;
 // semver.org's grammar.
@@ -238,6 +238,10 @@ const Tools = z.strictObject({
   // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
   // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
   gated: z.array(ToolName).optional(),
+  // Action values only the owner may set through a write or destructive tool (github's `agent-build` label), named as
+  // the `need` an owner call carries. The module still refuses those values to agents; owner routing reads this
+  // declaration so the owner is asked instead of the agents that hold the tool (product-only).
+  owner_actions: z.record(ToolName, z.array(text).min(1)).optional(),
   // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
   // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
   companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
@@ -342,6 +346,10 @@ const Connection = z
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+    for (const [t, actions] of Object.entries(c.tools.owner_actions ?? {})) {
+      if (!write.includes(t) && !destructive.includes(t)) fail(["tools", "owner_actions", t], `owner_actions.${t} names a tool that is not a write or destructive tool: remove it`);
+      if (new Set(actions).size !== actions.length) fail(["tools", "owner_actions", t], `owner_actions.${t} repeats an action: keep each once`);
+    }
     if (c.compute && c.transport.kind !== "worker") fail(["compute"], "compute is for a worker connection: its tools run in the module's own worker");
     // The kernel sends these on its own, unreviewed: only a plain write tool qualifies.
     for (const k of ["typing", "unpaired"] as const) {
@@ -1086,6 +1094,7 @@ export type Manifest = z.infer<typeof Manifest>;
 export const PRODUCT_ONLY = [
   "connections.<name>.tools.review: none | owner",
   "connections.<name>.tools.gated",
+  "connections.<name>.tools.owner_actions",
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
@@ -1119,6 +1128,7 @@ function productOnlyUses(m: Manifest): string[] {
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
     if (def.tools.gated?.length) out.push(`connections.${c}.tools.gated`);
+    if (def.tools.owner_actions !== undefined) out.push(`connections.${c}.tools.owner_actions`);
     if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
     if (def.channel) out.push(`connections.${c}.channel`);
     if (def.attests === true) out.push(`connections.${c}.attests: true`);

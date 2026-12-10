@@ -30,8 +30,11 @@ export type Book = {
   mergeAsks: number;
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
-  /** The fix asked at this head (whatever it covered): whether its task has ended (then it ended with nothing pushed). */
+  /** The fix asked at this head (whatever it covered), or one still at work from an earlier head: whether its task has ended
+   *  (then it ended with nothing pushed). */
   fixAsked: { ended: boolean } | null;
+  /** A Ship-filed fix task is still at work: the round waits for it even when nothing is wanted at this head. */
+  busy: boolean;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
@@ -138,6 +141,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // A branch update asked at this head that still leaves it behind after a while did not land: a person looks.
   const behind = (): Decision =>
     b.asked.update === undefined ? update("it is behind its base") : b.asked.update >= LAND_MS ? { kind: "hold", hold: "stall", why: "GitHub's branch update did not bring the base in" } : { kind: "idle", why: "the branch is being updated" };
+  // A fix task still at work holds every branch update until it ends: its push may still change this head (a retarget's included).
+  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // subscriber.ts `onOutcome`) ends the wait.
   if (b.retargeted) return b.asked.update === undefined ? update("it must take the default branch in") : behind();

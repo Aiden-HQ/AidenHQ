@@ -109,12 +109,12 @@ ticks:
     schedule: "* * * * *"
 subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
-  # A fix task that ended rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
+  # A fix task that ended or was reopened rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
   # A fix task's run that starts on a PR no longer open ends it.
   core:
     handler: on_task
     filter:
-      kind: [task.created, task.done, task.cancelled, check.finished, attempt.started]
+      kind: [task.created, task.done, task.cancelled, task.reopened, check.finished, attempt.started]
   github:
     handler: on_github
     filter:
@@ -138,11 +138,13 @@ subscribes:
         # The code host's own merge, close or retarget, said at once.
         - codehost.pr_changed
       resource: "*"
-  # Ship's own events: its tick (`ticks:` above), and the kernel's word on one of its writes that did not deliver.
+  # Ship's own events: its tick (`ticks:` above) and `ship.due` (the event handlers' ask for the work pass: the pending events that
+  # read GitHub and the rounds put off, src/subscriber.ts `drainPending`, duties.ts `onTick`), and the kernel's word on one of its
+  # writes that did not deliver.
   ship:
     handler: on_ship
     filter:
-      kind: [ship.tick, call.outcome]
+      kind: [ship.tick, ship.due, call.outcome]
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
 # lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
 # tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: 2 is the one retry
