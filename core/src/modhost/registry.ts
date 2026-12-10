@@ -36,7 +36,7 @@ const TierName = z.enum(["official", "local", "third-party"]);
 const sha256 = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 
 /** Why an official module's name is refused when a local or third-party folder uses it too. */
-export const reservedNameWhy = (name: string, tier: Tier, at: string) =>
+const reservedNameWhy = (name: string, tier: Tier, at: string) =>
   `${name} is an official module's name, and the ${tier} module at ${at} uses it too: official names are reserved, so rename that module`;
 
 /** The local or third-party tier in a reserved-name refusal, if `why` is one: the install's own problem, never a product bug. */

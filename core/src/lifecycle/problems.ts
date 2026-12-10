@@ -4,7 +4,7 @@ import { append, pagedSince } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
-import { reservedNameClaim } from "../modhost/registry.ts";
+import { reservedNameClaim } from "../modhost/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
