@@ -157,7 +157,8 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
  */
 async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   const out: Effect[] = [];
-  const prior = (await ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%`])).rows;
+  // Only the PRs' own receipts (`<pass>|<repo>#<n>`): a daily duty's is returned by its own `deliverOnce`.
+  const prior = (await ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%#%`])).rows;
   const done = new Set(prior.map((r) => String(r.position)));
   for (const r of prior) out.push(...storedEffects(r.effects));
   const { rows } = await ctx.db.query(
@@ -213,7 +214,9 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
   for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
     // So does one the PRs' rounds left too little of the reply for.
-    if (halt.at !== undefined || out.length >= EFFECTS_PER_PASS) continue;
+    // A duty this pass already ran (a retried pass) returns what it owed whatever is left now.
+    const ran = (await ctx.db.query("select 1 from deliveries where position = $1", [`${position}|${name}`])).rows.length > 0;
+    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS)) continue;
     out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
       if (!(await due(q, name))) return [];
       const mine = await duty(q, ctx, position, cfg, halt);

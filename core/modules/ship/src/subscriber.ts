@@ -396,11 +396,14 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   const open = (await q("select task is null as unlinked, ran, working, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rows;
   const ms = (x: Record<string, unknown>) => Number(x.age);
   const working = open.find((x) => x.working === true);
-  if (working) return { out, busy: { kind: "working" } };
+  // A push that is not yet known as the fix's own: the round comes back when its grace ends, to end the fix if it was someone else's.
+  const foreign = headAgeMs <= OWN_PUSH_MS && (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and pushed is distinct from $3 limit 1", [repo, n, head])).rows.length > 0;
+  const grace = foreign ? OWN_PUSH_MS - headAgeMs + 1_000 : Infinity;
+  if (working) return { out, busy: { kind: "working", ...(foreign ? { leftMs: grace } : {}) } };
   const queuedRow = open.find((x) => x.unlinked === true || x.ran !== true);
-  if (queuedRow) return { out, busy: { kind: "queued", leftMs: (queuedRow.unlinked === true ? GRACE_MS : QUEUED_MS) - ms(queuedRow) } };
+  if (queuedRow) return { out, busy: { kind: "queued", leftMs: Math.min(grace, (queuedRow.unlinked === true ? GRACE_MS : QUEUED_MS) - ms(queuedRow)) } };
   const settling = open[0];
-  if (settling) return { out, busy: { kind: "settling", leftMs: GRACE_MS - ms(settling) } };
+  if (settling) return { out, busy: { kind: "settling", leftMs: Math.min(grace, GRACE_MS - ms(settling)) } };
   return { out, busy: null };
 }
 
@@ -532,8 +535,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "reapprove") {
     // The retry did not carry the approval: dismiss what could not be carried (approval-carry asks those reviewers again), once at
     // this head, and wait for the person's fresh review. A new approval at this head passes the check and the PR goes on.
-    await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, 'dismiss') on conflict do nothing", [repo, n, f.head]);
-    out.push(call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head }));
+    const tries = await upsertAsk(q, repo, n, f.head, "dismiss");
+    out.push(call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head }, askRef("dismiss", e.repo, n, f.head, tries)));
     return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "reapprove", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked" }, book))];
   }
   if (d.kind === "resolve") {
@@ -754,7 +757,8 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     return dueAll(q, rows);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
-  const { rows } = await q("update fixes set ended = true, ended_at = now() where task = $1 and not ended returning repo, number", [id]);
+  // A fix whose push landed is ended by the PR's round (`settleFixes`), which first checks its merge kept the PR's own change.
+  const { rows } = await q("update fixes set ended = pushed is null, ended_at = case when pushed is null then now() end, working = false where task = $1 and not ended returning repo, number", [id]);
   return dueAll(q, rows);
 }
 
@@ -766,11 +770,11 @@ async function dueAll(q: Query, rows: Record<string, unknown>[]): Promise<Effect
 
 const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
 // Each asking of a write has its own ref (its try), so a late answer to an earlier one never settles a later one.
-const askRef = (kind: "update" | "rerun" | "unwedge" | "fork_review" | "approve" | "unapprove" | "review", repo: string, n: number, head: string, tries: number) => `${kind}:${repo.toLowerCase()}#${n}@${head}${tries > 1 ? `~${tries}` : ""}`;
+const askRef = (kind: "update" | "rerun" | "unwedge" | "fork_review" | "approve" | "unapprove" | "review" | "dismiss", repo: string, n: number, head: string, tries: number) => `${kind}:${repo.toLowerCase()}#${n}@${head}${tries > 1 ? `~${tries}` : ""}`;
 // One ref per send, so a receipt settles only the send it is for, whenever it arrives.
 const noteRef = (repo: string, n: number) => `note:${repo.toLowerCase()}#${n}@${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 const NoteRef = /^note:([\w.-]+\/[\w.-]+)#(\d+)@[0-9a-f]{16}$/;
-const AskRef = /^(update|rerun|unwedge|fork_review|approve|unapprove|review):([\w.-]+\/[\w.-]+)#(\d+)@([^\s~]+)(?:~(\d+))?$/;
+const AskRef = /^(update|rerun|unwedge|fork_review|approve|unapprove|review|dismiss):([\w.-]+\/[\w.-]+)#(\d+)@([^\s~]+)(?:~(\d+))?$/;
 const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
@@ -836,8 +840,9 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
       await due(q, repo, n);
       return [];
     }
-    // Ship's request for a person's review: its refusal (no eligible reviewer, a missing App permission) is said on the wait and asked again later.
-    if (kind === "review") {
+    // Ship's request for a person's review: its refusal (no eligible reviewer, a missing App permission) is said on the wait and asked
+    // again later. A dismissal that did not land is asked again later too.
+    if (kind === "review" || kind === "dismiss") {
       if (outcome !== "failed" && outcome !== "refused") return [];
       await q(`update asks set refused = $6 where ${mine}`, [...at, said.replace(refused, "").slice(0, 300) || "no reason given"]);
       await due(q, repo, n);

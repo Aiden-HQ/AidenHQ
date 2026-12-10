@@ -36,7 +36,7 @@ export type Book = {
   /** The fixes filed at this head (this hand-off) that cover what is wanted now, all ended with nothing pushed: how many, and how long ago the last ended. A covering one still open is `busy`. */
   fixEnded: { n: number; agoMs: number } | null;
   /** A Ship-filed fix task still open on the PR (one at a time, whatever head it was asked at): at work, not started yet, or its run ended and its grace runs (ms left). */
-  busy: { kind: "working" } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | null;
+  busy: { kind: "working"; leftMs?: number } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | null;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
@@ -220,7 +220,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   const update = (why: string): Decision =>
     b.fork ? wait("fork_behind", `${why}, and Ship doesn't push to a fork`) : b.refusedAsk.update ? wait("update_refused", b.refusedAsk.update) : again(b, "update", { kind: "ask", ask: "update" }, "updating", "the branch is being updated");
   // A fix task still open holds every branch update until it ends: its push may still change this head (a retarget's included).
-  if (b.busy?.kind === "working") return wait("fix_working", "a fix task is still at work");
+  if (b.busy?.kind === "working") return wait("fix_working", "a fix task is still at work", b.busy.leftMs);
   if (b.busy?.kind === "queued") return wait("fix_queued", "a fix task is waiting for its run to start", b.busy.leftMs);
   if (b.busy?.kind === "settling") return wait("fix_settling", "a fix task's run ended; it may still push", b.busy.leftMs);
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
@@ -235,7 +235,12 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   }
   // The retry did not carry the approval (a later head fails again): the approvals it could not carry are dismissed once and a
   // person's fresh review is awaited.
-  if (!fix && f.holds === "fail" && b.carry === "substantive" && b.carryHead !== null) return b.asked.dismiss === undefined ? { kind: "reapprove" } : wait("reapprove", "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked");
+  // A dismissal that did not land (refused, or never answered) is asked again after a wait that doubles.
+  if (!fix && f.holds === "fail" && b.carry === "substantive" && b.carryHead !== null) {
+    const ago = b.asked.dismiss;
+    const left = ago === undefined ? 0 : b.landed.dismiss ? Infinity : backoff(b.tries.dismiss ?? 1) - ago;
+    return left <= 0 ? { kind: "reapprove" } : wait("reapprove", "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked", Number.isFinite(left) ? left : undefined);
+  }
   // The approval check is the checker's or a person's to finish, not Ship's: no re-run, no fix.
   if (!fix && f.holds === "fail") return b.carry === "approval" ? wait("approval", "waiting for a person's approval") : b.carry === "changes" ? wait("carry_person", "a reviewer asked for changes: a person's approval is awaited") : wait("checker", "the approval checker is judging this head");
   if (fix === "ci") {

@@ -13,9 +13,22 @@ const REPO = "acme/api";
 const PRS = 10;
 const EVENTS_PER_PR = 5;
 
+// The world's kernel hands Ship the setting's own `settings.changed` in the background, and runs the pass that asks for: wait until
+// Ship's subscriptions are past every such event, so the reads counted after are the burst's alone.
+async function settled(x: ShipWorld): Promise<void> {
+  const behind = async () => (await x.db.owner.pool.query(
+    "select 1 from core.subscriptions s where s.module = 'ship' and s.position < (select coalesce(max(l.position), 0) from events.log l where l.kind in ('settings.changed', 'ship.due')) limit 1",
+  )).rows.length > 0;
+  for (let i = 0; await behind(); i++) {
+    if (i >= 800) throw new Error("Ship's subscriptions did not catch up with the setting's change within 20 s");
+    await Bun.sleep(25);
+  }
+}
+
 test("a burst of feed events across many PRs costs milliseconds each, and the work pass rounds each PR once", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const numbers = Array.from({ length: PRS }, (_, k) => 400 + k);
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by) select $1, n, 'active', 'label', 'h1', 'maya' from unnest($2::int[]) as n", [REPO, numbers]);

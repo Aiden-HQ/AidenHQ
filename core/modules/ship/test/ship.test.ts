@@ -1614,6 +1614,15 @@ test("a failing approval check is no CI work: one smaller retry, then the dismis
   expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "reapprove" });
   // A person's approval is all that is left and nobody is asked: Ship asks GitHub for a relevant review itself, once at this head.
   expect(calls(second, "pr_request_review")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
+  // The dismissal did not land: it is asked again once its wait (ten minutes, doubling) is over, never taken as done.
+  await said(h, `dismiss:${REPO}#72@h2`, "approval_carry_dismiss", "failed", "the vendor refused the write: 502");
+  expect(calls(await tick(h), "approval_carry_dismiss")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 72 and kind = 'dismiss'");
+  await dueNow(h, 72);
+  expect(calls(await tick(h), "approval_carry_dismiss")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
+  await said(h, `dismiss:${REPO}#72@h2~2`, "approval_carry_dismiss", "delivered");
+  await dueNow(h, 72);
+  expect(calls(await tick(h), "approval_carry_dismiss")).toEqual([]);
   // A fresh approval lands at the same head, and the check passes: the PR resumes with no new hand-off and merges (verified).
   await h.carry({ status: { reason: "ok" } });
   await h.facts({ approved: true, holds: "pass", head: "h2" });
@@ -2070,6 +2079,22 @@ test("a conflict fix whose merge brings back a file the PR deletes is no repair:
   expect(calls(ended, "pr_merge")).toEqual([]);
 });
 
+test("a conflict fix that closes its own task before its run's end is still checked against the PR's own change", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true, changes: { base: "1".repeat(40), files: [{ path: "src/old.ts", status: "removed" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 121, label: "ship", actor: "maya" })));
+  const marker = String(fix[0]?.markers && (fix[0].markers as string[])[0]);
+  await taskEvent(h, "task.created", "t121", [marker]);
+  await taskEvent(h, "attempt.started", "t121");
+  await taskEventWith(h, "code.pushed", "t121", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [] } });
+  // The kernel says the task is done before its run's end: the round still checks the merge, and asks the fix again.
+  const done = await taskEvent(h, "task.done", "t121");
+  expect(tasks(done)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("src/old.ts") })]);
+  expect(calls(done, "pr_merge")).toEqual([]);
+});
+
 test("a conflict fix whose merge keeps the PR's change, or loses a file only because the base itself changed it, lands as is", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -2099,6 +2124,8 @@ test("a push by someone else while a fix is queued ends that fix, and Ship takes
   const raced = await feed(h, event("pull_request.synchronize", { number: 122, head: "h2" }));
   // Within the few minutes a fix's own receipt may take, the fix still holds the PR.
   expect(raced.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
+  // The round comes back when that grace ends, not at the fix's own deadline.
+  expect(await dueIn(h, 122)).toBeLessThanOrEqual(125);
   await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 122");
   await dueNow(h, 122);
   const after = await tick(h);
