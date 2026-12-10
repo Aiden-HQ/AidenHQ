@@ -2,7 +2,6 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { mergeProfile, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { GATE_MARKER } from "./finish.ts";
 
 // Checkpoint code, like the rest of the cutover: an install that crossed before the import carried `owner/profile.md` (the owner's
 // standing decisions) is repaired at its next start. The instance repository's profile is merged into the core's `owner_profile`
@@ -23,8 +22,7 @@ export async function repairOwnerProfile(d: {
 }): Promise<ProfileRepair> {
   const q = (sql: string, params: unknown[]) => d.store.pool.query(sql, params);
   if ((await q("select 1 from cutover.report where workspace_id = $1 and kind = 'repair' and ref = 'owner_profile'", [d.ws])).rows.length) return "done";
-  // The cutover's gate (opened by the tail) is what an install that crossed keeps for good; the import's run records may be gone.
-  if (!(await q("select 1 from cutover.obligations where workspace_id = $1 and key = $2", [d.ws, GATE_MARKER])).rows.length) return "not_cutover";
+  if (!(await q("select 1 from cutover.runs where workspace_id = $1 and stage = 'tail' and ended_at is not null", [d.ws])).rows.length) return "not_cutover";
   const mark = () => q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'repair', 'owner_profile', 'the instance profile is merged', 'tail') on conflict do nothing", [d.ws]);
   // A refusal is a `setting` row of the report, which the upgrade check files as a product issue; a later success clears it.
   const refused = async (why: string): Promise<ProfileRepair> => {

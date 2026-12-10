@@ -69,7 +69,7 @@ const boardLink = (number: number) => (process.env.AIDENHQ_BOARD_ORIGIN ? `${pro
 
 // The cutover's end as state a task can wait on: this task is open from the import's tail until the report is posted (the post-good
 // step), and a task blocked on it resumes by itself when it closes. Agents wait on it instead of polling a chat for "done".
-export const GATE_MARKER = "import:cutover-gate";
+const GATE_MARKER = "import:cutover-gate";
 const GATE_TITLE = "The move to the new core is finishing";
 /** The gate's label: `task_list` with this label finds it, so an agent that must wait for the move finds the task to block on. */
 const GATE_LABEL = "cutover";
