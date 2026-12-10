@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SessionSpec } from "../../launcher/protocol.ts";
+import { SessionRow } from "../../launcher/protocol.ts";
 import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
@@ -84,7 +84,7 @@ async function box(l: LoopWorld, task: TaskId, n: number, servedNames?: string[]
   return {
     id,
     wait: String(r?.wait),
-    spec: Spec.parse((await l.q("select spec from core.sandboxes where id = $1", [id]))[0]?.spec),
+    spec: Spec.parse((await l.q("select spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where id = $1", [id]))[0]?.spec),
     volume: String(r?.volume),
     // A later tools/list on this box (a replacement thread starts and registers its own catalog).
     listed: async (names: string[]) => {
@@ -178,7 +178,7 @@ test("a thread resumes only under the catalog it registered: a run that would se
   // a record it can't parse answers every later call (the model gateway too) 401.
   const recorded = (await l.q("select spec from core.sandboxes where id = $1", [first.id]))[0]?.spec;
   expect(recorded).toHaveProperty("toolCatalogGen", 1);
-  expect(SessionSpec.safeParse(recorded).error?.issues ?? []).toEqual([]);
+  expect(SessionRow.safeParse(recorded).error?.issues ?? []).toEqual([]);
   await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
   await l.settled(task);
 
@@ -590,7 +590,7 @@ test("on the Claude plan a task holding code from outside its repositories never
   expect((await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason).toBe("stopped");
 }, 30_000);
 
-test("a launch that open reservations crowd out waits for them and tries again; the install's limit itself refuses the attempt", async () => {
+test("a launch that open reservations crowd out waits for them and tries again", async () => {
   const l = await codexWorld({ pauseMs: 300 });
   const agent = await l.agent("aiden");
   // Today's limit is all held by an open reservation (a burst of launches), none of it spent.
@@ -606,12 +606,6 @@ test("a launch that open reservations crowd out waits for them and tries again; 
   const b = await box(l, task, 1);
   await ends(l, b, { exit: "done", final: "Ran once there was room.", harnessSession: "t" });
   await l.settled(task);
-
-  // Spend that happened is the limit: the attempt is refused as the owned loop's is, and no box starts.
-  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1000000, 'sandbox')", [l.ws]);
-  const over = await l.task(agent, { title: "Over the limit" });
-  await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [over])).length > 0);
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [over])).toEqual([]);
 }, 30_000);
 
 test("a delegated task refused at the install's spend limit still pages the owner", async () => {

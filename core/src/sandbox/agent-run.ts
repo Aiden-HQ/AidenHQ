@@ -106,8 +106,8 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
 export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
 
-const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
-const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
+const Thread = z.object({ id: z.string(), spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
+const Frozen = z.looseObject({ fresh: z.boolean() });
 const ThreadSpec = z.looseObject({ toolSet: z.string().optional(), toolCatalog: ToolCatalog.optional() });
 
 /** What the model is offered, as one digest of the tool names: an untrusted task is offered only the core's. */
@@ -126,7 +126,7 @@ const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional()
  */
 async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string, catalog: z.infer<typeof ToolCatalog>): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
   const { rows } = await tx.query(
-    `select spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
+    `select id, spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
      order by created_at desc limit $4`,
     [a.ws, a.agent, a.task, THREAD_RUNS],
@@ -143,7 +143,8 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   // The runs since the thread began, the one that began it included.
   const began = runs.findIndex((r) => Frozen.safeParse(r.spec).data?.fresh === true);
   if (began < 0 || began + 1 >= THREAD_RUNS) return fresh;
-  const frozen = Frozen.safeParse(runs[began]?.spec).data?.handbook;
+  const { rows: frozenRows } = await tx.query("select coalesce(texts->>'handbook', spec->>'handbook') as handbook from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, runs[began]?.id]);
+  const frozen = typeof frozenRows[0]?.handbook === "string" ? frozenRows[0].handbook : undefined;
   if (frozen === undefined) return fresh;
   // A thread keeps the MCP catalog its harness registered at its first turn, whatever a later run would list: a different catalog
   // (a grant added or withdrawn, a connection back from the down, a different split) is a fresh thread. A replacement thread in
@@ -244,11 +245,14 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
           ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
+        // The long texts go beside the spec (the box reads both back as one); a first-turn prompt that is the prompt is not stored twice.
+        const { handbook, prompt, fullPrompt, ...row } = spec;
+        const texts = { handbook, prompt, ...(fullPrompt !== undefined && fullPrompt !== prompt ? { fullPrompt } : {}) };
         await tx.query(
-          `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)
-           values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9,
+          `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, texts, envelope, untrusted, deadline_at, provider, volume)
+           values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $14, $9,
                    $13, $10, $11, $12)`,
-          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, volume, untrusted],
+          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts)],
         );
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);
