@@ -495,10 +495,10 @@ export type Conversation = { key: string; channel?: string | undefined; thread?:
 // The conversation an event came in by: the router's key, from the connection and account the event carries and the body's
 // resource, thread and entry. Both the chat and the answer's notice take it from here, never re-deriving it apart.
 export function eventConversation(connection: string, body: unknown): Conversation | undefined {
-  const b = z.looseObject({ account: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), entry: z.unknown().optional(), url: z.string().optional() }).safeParse(body);
+  const b = z.looseObject({ account: z.string().optional(), ns: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), entry: z.unknown().optional(), url: z.string().optional() }).safeParse(body);
   if (!b.success || b.data.resource === undefined) return undefined;
   return {
-    key: conversationKey(connection, b.data.account ?? "", b.data.resource, b.data.thread, b.data.entry),
+    key: conversationKey(connection, b.data.ns ?? b.data.account ?? "", b.data.resource, b.data.thread, b.data.entry),
     channel: b.data.resource,
     ...(b.data.thread === undefined ? {} : { thread: b.data.thread }),
     ...(b.data.url === undefined ? {} : { url: b.data.url }),

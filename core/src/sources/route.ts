@@ -48,6 +48,9 @@ const Fields = z.looseObject({
   author: z.string().optional(),
   author_name: z.string().optional(),
   account: z.string().optional(),
+  // The vendor namespace the kernel stamped (the account, or a source's own shared namespace): a conversation is keyed by it,
+  // so the same thread read through another account of that namespace is the same conversation.
+  ns: z.string().optional(),
   data: z.looseObject({ agent_address: z.array(z.string()).optional() }).optional(),
 });
 type Fields = z.infer<typeof Fields>;
@@ -164,6 +167,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const attests = d.attests(connection);
   const owner = attests && e.actor.attestedOwner;
   const account = f.account ?? "";
+  const ns = f.ns ?? account;
   const message = e.kind === "message" && f.bot !== true;
   const roster = await rosterOf(tx, ws);
   const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
@@ -175,18 +179,18 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const entry = attests && typeof f.entry === "string" ? f.entry : undefined;
   // A claim this message opens is the message's own conversation (its thread), never the timeline claim whose context a reply
   // under it inherits: a later top-level DM message must not land on a thread summons stored under the timeline's key.
-  const own = conversationKey(connection, account, f.resource ?? "", f.thread, entry);
+  const own = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
   if (summonable && !echo) {
-    const flat = conversationKey(connection, account, f.resource ?? "", undefined, entry);
-    const threaded = conversationKey(connection, account, f.resource ?? "", f.thread, entry);
+    const flat = conversationKey(connection, ns, f.resource ?? "", undefined, entry);
+    const threaded = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
     // A follow-up that names a thread but no entry (Slack only sets the entry on a message that addresses a target) may be
     // continuing the claim a bot mention opened, keyed with `slack:bot` or an agent app's entry: those are looked up by the
     // thread's base too. A claim's attached lines let a thread root match a later top-level message on the DM timeline.
     // The entry follows a `|`, so the pattern can only match the thread's own key or that key plus an entry, never a longer
     // thread id that shares its prefix (`2` vs `20`).
-    const loose = f.thread !== undefined && entry === undefined ? [`${conversationBase(connection, account, f.resource ?? "", f.thread)}|%`] : [];
+    const loose = f.thread !== undefined && entry === undefined ? [`${conversationBase(connection, ns, f.resource ?? "", f.thread)}|%`] : [];
     const rows = await openClaims(tx, ws, connection, [flat, threaded], loose);
-    conversation = claimConversation(f, account, connection, entry, rows);
+    conversation = claimConversation(f, ns, connection, entry, rows);
     claims = rows.filter((c) => c.conversation === conversation);
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
@@ -329,18 +333,18 @@ const sameBase = (conversation: string, base: string) => conversation === base |
 // claim's stored conversation, so an entry-less follow-up continues the conversation that had an entry. A flat (timeline) key
 // ends in an empty thread segment, so only its exact key or a key with the entry after it is the timeline: a thread's own key is
 // never taken for it.
-const claimConversation = (f: Fields, account: string, connection: string, entry: string | undefined, rows: (OpenClaim & { conversation: string; lines: string[] })[]): string => {
+const claimConversation = (f: Fields, ns: string, connection: string, entry: string | undefined, rows: (OpenClaim & { conversation: string; lines: string[] })[]): string => {
   const resource = f.resource ?? "";
-  const flat = conversationBase(connection, account, resource, undefined);
-  if (f.thread === undefined) return conversationKey(connection, account, resource, undefined, entry);
-  const threadBase = conversationBase(connection, account, resource, f.thread);
-  const own = rows.find((c) => c.conversation === conversationKey(connection, account, resource, f.thread, entry) || (entry === undefined && sameBase(c.conversation, threadBase)));
+  const flat = conversationBase(connection, ns, resource, undefined);
+  if (f.thread === undefined) return conversationKey(connection, ns, resource, undefined, entry);
+  const threadBase = conversationBase(connection, ns, resource, f.thread);
+  const own = rows.find((c) => c.conversation === conversationKey(connection, ns, resource, f.thread, entry) || (entry === undefined && sameBase(c.conversation, threadBase)));
   if (own) return own.conversation;
   // A thread started under a top-level message is still that timeline claim's conversation. The claim's original message and
   // every line attached to it name the roots the thread may hang under: a later top-level message's thread matches the line.
   const roots = [f.thread, `${resource}:${f.thread}`];
   const under = rows.find((c) => (c.conversation === flat || c.conversation.startsWith(`${flat}|`)) && c.lines.some((id) => roots.includes(id)));
-  return under ? under.conversation : conversationKey(connection, account, resource, f.thread, entry);
+  return under ? under.conversation : conversationKey(connection, ns, resource, f.thread, entry);
 };
 
 export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
