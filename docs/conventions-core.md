@@ -151,8 +151,9 @@ cite them) for any change under `core/`.
   coverage or more; the report informs and does not block, and is re-run as tape days arrive; each task is scored against its recorded outcome, an owner correction in the capture overriding it. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
   `core/test/flows/evals.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
-  transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
-  order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
+  transaction (a page over 200 items in chunks, the cursor with the last). A page that can write a row or an event takes the workspace's
+  `events.heads` lock first, so warehouse `seq` and event positions follow commit order, and so does any scope transition that appends an event;
+  a page that can write neither (an empty live poll) leaves the head alone; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
   `core/test/flows/sources-commit.test.ts`.
 - **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
   baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is

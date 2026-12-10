@@ -658,11 +658,11 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
   const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
   for (;;) {
     const { rowCount } = await deps.store.pool.query(
-      `delete from src_meta.ingest_run where id in (
+      `delete from src_meta.ingest_run where id = any(array(
          select i.id from src_meta.ingest_run i where (i.finished_at < $1 or (i.finished_at is null and i.started_at < $1))
            and exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope
                          and n.finished_at > coalesce(i.finished_at, i.started_at))
-         limit $2)`,
+         limit $2))`,
       [cutoff, batch],
     );
     if ((rowCount ?? 0) < batch) return;
