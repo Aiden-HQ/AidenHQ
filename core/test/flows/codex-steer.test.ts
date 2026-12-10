@@ -373,7 +373,8 @@ test("a box is judged from its generation's start: a kernel that first sees it l
   // The generation began 3 min ago on a 1 min window: the last finished work 2 min ago, then only the runner's own words and a
   // command that started and never finished.
   const w = await runningBox({ stallMs: 60_000 }, 3 * 60_000);
-  await stoppedBefore(w.l, w.b, 5);
+  // The item's box before this one was stopped for no progress too: a second stop in a row parks, so its notice goes out.
+  await stoppedBefore(w.l, w.b, 1);
   w.fact(120_000, "Editing src/a.ts");
   w.fact(60_000, "waiting for the run's tools", "words");
   await until("the box is stopped", async () => (await w.row())?.stop_reason === "progress");
@@ -395,25 +396,21 @@ test("MCP-only work and a command that keeps printing are progress; a box doing 
   expect((await w.row())?.stop_reason).toBeNull();
 }, 40_000);
 
-test("a run the watchdog stopped comes back as a retry on legacy's backoff, saying nothing, until the sixth stop", async () => {
+test("a run the watchdog stopped for the first time resumes its item after a backoff, saying nothing", async () => {
   const w = await runningBox({ stallMs: 60_000 }, 2 * 60_000);
-  // Two stops before this one: its retry is the third, due in 8 minutes (2, 4, 8, 16, then 30).
-  await stoppedBefore(w.l, w.b, 2);
   await until("the box is stopped", async () => (await w.row())?.stop_reason === "progress");
   await w.l.settled(w.task);
-  const wakes = await w.l.q("select kind, extract(epoch from due_at - now()) as secs from core.wakes where task_id = $1", [w.task]);
-  expect(wakes).toHaveLength(1);
-  expect(wakes[0]?.kind).toBe("retry");
-  expect(Number(wakes[0]?.secs)).toBeGreaterThan(7 * 60);
-  expect(Number(wakes[0]?.secs)).toBeLessThanOrEqual(8 * 60);
-  // Nothing is said until the last try.
+  // The same item is due again, not parked, with no wake of its own.
+  const due = await w.l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [w.task]);
+  expect([due[0]?.failed_rev, due[0]?.item !== null]).toEqual([null, true]);
+  expect(Number(due[0]?.secs)).toBeGreaterThan(0);
+  expect(await w.l.q("select 1 from core.wakes where task_id = $1", [w.task])).toHaveLength(0);
+  // Nothing is said: the first stop is the machinery's.
   expect((await w.l.comments(w.task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
-  // Due, it runs again on the task as a retry, in legacy's words.
-  await w.l.q("update core.wakes set due_at = now() where task_id = $1", [w.task]);
+  // Due, the same item runs again on a new box.
+  await w.l.q("update core.pending set due_at = now() where task_id = $1", [w.task]);
   const again = await until("the retry runs", async () => (await w.l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 and id not like 'old%' limit 1", [w.task, w.b.id]))[0]);
   expect(again).toBeTruthy();
-  const input = await w.l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'retry'", [w.task]);
-  expect(input).toHaveLength(1);
 }, 60_000);
 
 test("a box that went away is replaced by one that resumes the thread its volume holds", async () => {

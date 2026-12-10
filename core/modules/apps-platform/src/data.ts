@@ -91,7 +91,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   },
   app_deploy: {
     description:
-      "Deploy a commit (default: head of the app's branch, only commits reachable from it). Rolls back automatically if unhealthy. A stateful app is deployed with app_deploy_stateful. A build still running after 100 s answers `building`, and the app deploys by itself once it is built.",
+      "Deploy a commit (default: head of the app's branch, only commits reachable from it). People reach the new version only once it is healthy and refuses requests without the platform's sign-in; otherwise the version it replaced serves again. A deploy that would run exactly what serves (same image, same settings and secrets) changes nothing: app_restart starts it again. A stateful app is deployed with app_deploy_stateful. A build still running after 100 s answers `building`, and the app deploys by itself once it is built.",
     input_schema: open({ name, sha: { type: "string", description: "a commit on the app's branch (default: its head)" } }, ["name"]),
   },
   app_restart: {
@@ -104,8 +104,8 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   },
   app_incident: {
     description:
-      "Open an app's incident (at most one is open per app; a repeat is coalesced) and wake the app builder's incident routine with its kind: the platform's own health tick raises it, and a deploy that proves healthy closes it. `kind`: unhealthy or exited (with `gen`, the generation you saw: an app redeployed since is not judged on that look), or build_failed.",
-    input_schema: objectSchema({ app: { type: "string", minLength: 1, maxLength: 64, description: "the app's name" }, kind: { enum: ["unhealthy", "exited", "build_failed"] }, detail: { type: "string", minLength: 1, maxLength: 200, description: "one line: what is wrong" }, gen: { type: "integer", description: "the generation seen (required for unhealthy and exited)" } }, ["app", "kind", "detail"]),
+      "Open an app's incident (at most one is open per app; a repeat is coalesced) and wake the app builder's incident routine with its kind: the platform's own health tick raises it, and a deploy that proves healthy closes it. `kind`: unhealthy or exited (with `gen`, the generation you saw: an app redeployed since is not judged on that look), build_failed, recovered (with `gen` and `healthy`: a healthy look at that generation, which closes the outage), or changed (with `seen`: the health tick saw the app differently, so the Apps page reads it again).",
+    input_schema: objectSchema({ app: { type: "string", minLength: 1, maxLength: 64, description: "the app's name" }, kind: { enum: ["unhealthy", "exited", "build_failed", "recovered", "changed"] }, detail: { type: "string", minLength: 1, maxLength: 200, description: "one line: what is wrong (not for recovered)" }, gen: { type: "integer", description: "the generation seen (required for unhealthy, exited and recovered)" }, healthy: { type: "boolean", description: "recovered: whether that generation is the app's newest (so a failed deploy's wait is over too)" }, seen: { type: "string", minLength: 1, maxLength: 80, description: "changed: the look it was seen in" } }, ["app", "kind"]),
   },
   app_query: {
     description:

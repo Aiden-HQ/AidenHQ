@@ -142,6 +142,8 @@ type UpdateLoopDeps = {
   owner: OwnerNotice;
   /** An updater incident (a stopped service, a full disk, a model a release broke) raised for the fleet, or resolved on the recovery the updater saw. */
   incidents: { raise(a: { cause: string; episode: string; text: string; severity?: "critical" }): Promise<void>; resolve(a: { cause: string; episode: string; evidence: string }): Promise<boolean> };
+  /** The host rebooted itself when idle: the fleet's `host.reboot` event, never the owner's notice. */
+  rebooted(id: string, text: string, at: Date): Promise<void>;
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
@@ -176,6 +178,13 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
+      // The host's own idle reboot (the updater's `reboot:<since>` id): the fleet's log, never the owner. A `reboot:kernel:`
+      // id is not that: the reboot happened but the bootloader still selected the old kernel, which the owner must hear.
+      if (a.id.startsWith("reboot:") && !a.id.startsWith("reboot:kernel:")) {
+        await d.rebooted(a.id, a.text, new Date(a.at));
+        await d.client.ack([a.id]);
+        continue;
+      }
       // Delivered once, then acknowledged so the updater stops listing it. An incident (`cause`) is the fleet's: a task for the agent
       // responsible that closes on the recovery the updater reports; it reaches the owner only when critical. Anything else (a
       // firewall that stopped the agents' computers, a host prerequisite) and news (`info`) are the owner's.

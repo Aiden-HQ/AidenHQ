@@ -24,7 +24,7 @@ const NAMED: Record<string, string[]> = {
 };
 // No board read lists these: the kernel's own bookkeeping, a sandbox's life, and the code host's progress (shown by the task's own stream).
 const NONE = new Set([
-  "check.started", "child.blocked", "child.done", "child.failed", "child.needs", "code.pushed", "delivery.resolved", "import.interrupted", "import.resume",
+  "check.started", "child.blocked", "child.done", "child.failed", "child.needs", "code.pushed", "delivery.resolved", "host.reboot", "import.interrupted", "import.resume",
   "import.review", "import.wake", "sandbox.collected", "sandbox.requested", "sandbox.stop_requested", "subscription.missed", "tool.args_lost", "tool.over_limit",
 ]);
 

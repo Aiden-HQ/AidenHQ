@@ -1,7 +1,10 @@
 import { z } from "zod";
+import type { Http } from "../http/index.ts";
 import type { Models, ProviderId } from "../models/index.ts";
+import { probeAuthorized } from "../modhost/index.ts";
 import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
 import { CANARY, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
+import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 
 // The post-update model canary's wiring (`sandbox/canary.ts` sends the requests): which models to probe, when, and how what it finds
@@ -30,6 +33,28 @@ export async function catalogsLoaded(models: Pick<Models, "catalog">, providers:
 const RECHECK_MS = 60 * 60_000;
 const causeOf = (t: { provider: string; route: string; model: string }) => `model:${t.provider}:${t.route}:${t.model}`;
 const Facts = z.object({ model: z.string(), provider: z.enum(["openrouter", "chatgpt", "claude"]), route: z.enum(["responses", "chat/completions", "messages"]) });
+
+/** `GET /v1/busy`: how much work is running now (agent attempts that are not parked, and live sandboxes), for the updater's idle reboot (the probe key). */
+export function mountBusy(http: Http, o: { probeKey: string | undefined; store: Store; ws: WorkspaceId }): void {
+  http.route("GET", "/v1/busy", async (req) => {
+    if (!probeAuthorized(req, o.probeKey)) return new Response("not found", { status: 404 });
+    const { rows } = await o.store.pool.query(
+      "select (select count(*) from core.attempts where workspace_id = $1 and state = 'running' and waiting is null)::int as attempts, (select count(*) from core.sandboxes where workspace_id = $1 and state in ('launching', 'running', 'stopping'))::int as sandboxes",
+      [o.ws],
+    );
+    const r = z.object({ attempts: z.number(), sandboxes: z.number() }).parse(rows[0]);
+    return Response.json({ busy: r.attempts + r.sandboxes, ...r }, { headers: { "cache-control": "no-store" } });
+  });
+}
+
+/** `POST /v1/drain`: the kernel stops starting new work (what runs goes on), for the updater's reboot of a host that stayed busy (the probe key). */
+export function mountDrain(http: Http, o: { probeKey: string | undefined; pause(): void }): void {
+  http.route("POST", "/v1/drain", (req) => {
+    if (!probeAuthorized(req, o.probeKey)) return new Response("not found", { status: 404 });
+    o.pause();
+    return Response.json({ draining: true });
+  });
+}
 
 /**
  * The canary's findings as the fleet's incidents (`core:canary`), raised and resolved by the kernel itself, so every install (with or

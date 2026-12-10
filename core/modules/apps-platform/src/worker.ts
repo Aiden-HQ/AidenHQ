@@ -24,16 +24,18 @@ const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unkn
   // The local code host's merges.
   on_push: async (input, ctx) => (await onPush(Events.parse(input).events, ctx), []),
   on_previews: async (input, ctx) => {
-    const owed = await onPreviews(input, ctx);
     const ticks = (name: string) =>
       Events.parse(input).events.flatMap((e) => {
         const t = Tick.safeParse(e);
         return t.success && t.data.body.name === name ? [t.data] : [];
       });
+    // The health look goes first, on its own: a slow preview or people pass never delays an outage look.
+    const last = ticks("health").at(-1);
+    const health = last ? await healthTick(ctx, last.position) : [];
+    const owed = await onPreviews(input, ctx);
     // A pass that fails (a source's users unreadable) is retried on the next tick, as legacy's was, without holding up the others.
     if (ticks("people").length) await proposeIdentities(ctx).catch((err: unknown) => console.error(`apps-platform: people proposal pass failed: ${String(err).slice(0, 300)}`));
-    const last = ticks("health").at(-1);
-    return last ? [...owed, ...(await healthTick(ctx, last.position))] : owed;
+    return [...health, ...owed];
   },
 };
 
