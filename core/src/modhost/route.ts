@@ -48,6 +48,27 @@ const loopbackHost = (h: string) => /^(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(
 
 export const callbackOrigin = (board: URL, namedHost?: boolean) => (namedHost ? signinOrigin(board) : board.origin);
 
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+// The vendor's reserved domain takes `https://<one label>.<domain><path>` only: no port, no deeper name.
+function boardUnder(board: URL | undefined, domain: unknown): boolean {
+  if (!board || board.protocol !== "https:" || board.port || typeof domain !== "string" || !domain) return false;
+  const host = board.hostname.toLowerCase();
+  const suffix = `.${domain.toLowerCase()}`;
+  return host.endsWith(suffix) && LABEL.test(host.slice(0, -suffix.length));
+}
+
+type RouteDecl = { https_only?: boolean | undefined; loopback_only?: boolean | undefined; callback_under?: string | undefined };
+/**
+ * What a sign-in's vendor accepts as a redirect, from its manifest `route` and client registration. `callback_under` lifts
+ * `loopback_only` while the board's https host is one label under the domain the named module setting holds.
+ */
+export function redirectOf(route: RouteDecl, register: "dynamic" | "preregistered" | undefined, board: URL | undefined, setting: (key: string) => unknown): Redirect {
+  const asRegistered = register === "dynamic" ? "register" : "preregistered";
+  if (route.https_only) return "https";
+  if (route.loopback_only) return route.callback_under && boardUnder(board, setting(route.callback_under)) ? asRegistered : "loopback";
+  return asRegistered;
+}
+
 export function resolveRoute(i: RouteInput): Route {
   const host = i.host.toLowerCase();
   const onBoard = !!i.board && host.replace(/:\d+$/, "") === i.board.hostname;

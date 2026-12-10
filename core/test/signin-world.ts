@@ -37,6 +37,7 @@ description: Connections that sign in to the test vendor.
 connections:
   sgn-dyn: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }", "many")}
   sgn-loop: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
+  sgn-plat: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
   sgn-bound: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: bound_id }, scopes: { always: [read] } } }")}
@@ -52,6 +53,7 @@ signins:
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-loop, label: Loop, connection: sgn-loop, route: { loopback_only: true }, callback_path: /loop/callback, missing: not connected, stopped: stopped }
+  - { id: sgn-plat, label: Platform, connection: sgn-plat, route: { loopback_only: true, callback_under: plat_domain }, callback_path: /plat/callback, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
   - { id: google, label: Google, connection: sgn-google, route: { named_host: true }, missing: not connected, stopped: stopped }
   - { id: sgn-bound, label: Bound, connection: sgn-bound, route: {}, missing: not connected, stopped: stopped }
@@ -61,6 +63,7 @@ signins:
 settings:
   public_client: { title: Public client, default: public-client }
   install_app: { title: App made here, default: "" }
+  plat_domain: { title: Platform domain, default: "" }
 secrets:
   bot_token: { header: authorization, prefix: "Bearer ", hosts: [127.0.0.1], shape: { pattern: "^xoxb-[a-z0-9-]{20,}$" } }
 `,
@@ -70,7 +73,7 @@ secrets:
 
 export const PROBE = "probe-key-0123456789-0123456789-0123456789";
 
-export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; refuseRegistration?: string; outageRegistration?: string } = {}) {
+export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean; refuseRegistration?: string; outageRegistration?: string } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({

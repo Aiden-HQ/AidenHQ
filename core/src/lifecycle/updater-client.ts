@@ -1,6 +1,7 @@
 // The kernel's side of the updater socket (plan p7 Task 5): the client the settings' host apply pushes through, and the loop that
 // finds updates, has the installed reviewer read each one and asks the updater to run only an approved one. The updater never calls
 // the kernel; the kernel never runs a host command.
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
@@ -37,6 +38,12 @@ export type FullClient = UpdaterClient & {
   check(): Promise<UpdaterStatus>;
   update(o: { release?: string; force?: boolean; nightly?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
+  /** The instance pause a platform's operator asks for: the host's `operator` hold (its private API), which stops the kernel once it answered. */
+  hold(reason: string): Promise<{ revision: number } | { refused: string }>;
+  /** Clears the `operator` hold; the host restarts what the pause stopped. */
+  resume(): Promise<{ resumed: true } | { refused: string }>;
+  /** The host's own `offboarded` mark (kept outside the database an upgrade might restore): no reopen or restart after it. */
+  offboard(): Promise<{ ok: true } | { refused: string }>;
 } & FleetHost;
 
 /** The live deploy for the agents' fleet read (`fleet_status`'s `deploy`), from the updater's own status: healthy only once an
@@ -61,6 +68,13 @@ export class CheckDeferred extends Error {
 const deferred = (body: unknown): never => {
   const b = z.object({ why: z.string(), retry_at: z.number() }).safeParse(body);
   throw new CheckDeferred(b.success ? b.data.why : "GitHub's rate limit is used up", b.success ? b.data.retry_at : Date.now() + 600_000);
+};
+
+// A refusal's own words, or `missing` for an updater that has no such route (404).
+const refusal = (r: { status: number; body: unknown }, missing: string) => {
+  if (r.status === 404) return missing;
+  const why = z.object({ why: z.string().optional(), error: z.string() }).safeParse(r.body);
+  return why.success ? (why.data.why ?? why.data.error) : `status ${r.status}`;
 };
 
 /** The client over the socket; `fetcher` is Bun's `fetch` with the socket path (tests pass a handler instead). */
@@ -104,6 +118,19 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     async ack(ids) {
       await must("POST", "/alerts/ack", { ids });
     },
+    async hold(reason) {
+      const r = await must("POST", "/hold", { owner: "operator", reason });
+      const ok = z.object({ revision: z.number().int() }).safeParse(r.body);
+      return ok.success && r.status < 300 ? ok.data : { refused: refusal(r, "this host's updater has no instance pause") };
+    },
+    async resume() {
+      const r = await must("POST", "/resume", { owner: "operator" });
+      return r.status < 300 ? { resumed: true as const } : { refused: refusal(r, "this host's updater has no instance pause") };
+    },
+    async offboard() {
+      const r = await must("POST", "/offboard", {});
+      return r.status < 300 ? { ok: true as const } : { refused: refusal(r, "this host's updater has no offboarding mark") };
+    },
     async services() {
       const r = await must("GET", "/services");
       return r.status === 404 ? null : z.object({ services: z.array(z.string()) }).parse(r.body).services;
@@ -123,6 +150,21 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
 /** The client for a real socket path. */
 export const socketCall = (path: string) => async (method: string, route: string, body?: unknown) => {
   const res = await fetch(`http://updater${route}`, { method, unix: path, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
+  return { status: res.status, body: (await res.json().catch(() => null)) as unknown };
+};
+
+/**
+ * The client over HTTP with a bearer key, where the updater is another machine's process (a hosted install's `host` pod): the key
+ * file is read on every call, so a rotated key needs no restart.
+ */
+export const httpCall = (url: string, keyFile: string, fetchImpl: typeof fetch = fetch) => async (method: string, route: string, body?: unknown) => {
+  const res = await fetchImpl(`${url.replace(/\/$/, "")}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${readFileSync(keyFile, "utf8").trim()}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (res.status === 401 || res.status === 403) throw new Error(`the updater refused the kernel's key (${res.status})`);
   return { status: res.status, body: (await res.json().catch(() => null)) as unknown };
 };
 
@@ -150,9 +192,13 @@ type UpdateLoopDeps = {
   problems?: { run(release: string, product: string): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
+  /** A platform picks this install's release (`exposure: gateway`): the loop finds and files nothing, and keeps the status, alerts and incidents. */
+  platform?(): boolean;
   timezone(): string;
   now(): Date;
 };
+
+export const PLATFORM_MANAGED = "this install is updated by its platform";
 
 /**
  * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour it looks for an update; in the
@@ -245,7 +291,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         void d.problems?.run(s.running, s.running_kernel);
       }
       const t = d.now().getTime();
-      if (t - lastCheck >= HOUR_MS) {
+      if (!d.platform?.() && t - lastCheck >= HOUR_MS) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
@@ -259,6 +305,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
      * downgrade, and would keep Update now stuck on it.
      */
     async updateNow(): Promise<string> {
+      if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
       return d.client.check().then((s) => consider(s, true, current(refusedUpdate, s))).catch(defer).catch(told);
@@ -269,6 +316,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
      * recorded since) is refused rather than silently retrying the newer release. A failed (not refused) update has no retry.
      */
     async retryRefused(manifestSha256?: string): Promise<string> {
+      if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const r = await d.refusals.latest();
       if (!r) return "nothing was refused";

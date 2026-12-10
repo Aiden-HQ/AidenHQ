@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
+import { FetchResult, HISTORY_ALL_DAYS, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
-import { accountLimit, emitsEvents, fetchFrom, gapFrom, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
+import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -20,7 +20,7 @@ export function reactTarget(connection: string, react: string): { connection: st
   const dot = react.indexOf(".");
   return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
 }
-export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
+export type Summon = { react?: string | undefined; check?: boolean | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
 // A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
 // entry), else the source's own.
 const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {
@@ -491,7 +491,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
       const live = await leased(ctx, () => startCursor(deps, src, key, "now", liveMs, liveSince), liveMs);
       if ("windowExpired" in live) return fail("the vendor refused a cursor from now");
       const historyMs = deadline();
-      const history = s.historyDays > 0 && s.liveSince === null && s.owedFrom === null ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), historyMs, liveSince), historyMs) : null;
+      const history = hasHistory(s.historyDays) && s.liveSince === null && s.owedFrom === null ? await leased(ctx, () => startCursor(deps, src, key, historyStart(s.historyDays, liveSince), historyMs, liveSince), historyMs) : null;
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
       const r = await passTx(deps, async (tx) => {
@@ -875,7 +875,9 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       // Day 0: a first connect owes its history window, read back announcing. A scope new on a live account owes from when the
       // vendor created it, if that was after activation (a DM opened during a gap); one merely kept starts at now.
       const created = d.created ? new Date(d.created) : null;
-      const owed = o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
+      // An all-history scope skips the Day-0 owed walk, but a scope the vendor created after activation still owes from
+      // its creation: those rows are news, not the silent baseline before activation.
+      const owed = historyDays !== HISTORY_ALL_DAYS && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
     // A stale listing applies what it declares and retires nothing.
@@ -1114,7 +1116,7 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const retired = s.state === "retired";
   const empty = !retired && (s.state === "live" || s.state === "history") ? (await sourceEmpty(deps.store.pool, ws, source)).empty : false;
   // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first.
-  let restoreBulk = empty && s.historyDays > 0;
+  let restoreBulk = empty && hasHistory(s.historyDays);
   // The bulk intent is restored in the same transaction as the resync, taking the connection row before the event head:
   // the order reportStatus and the ingest toggle take them, so a status write cannot deadlock it.
   const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
@@ -1156,9 +1158,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // kept cursor there, not here, means a pass that commits a page during the vendor calls is not overwritten by a stale one.
   const fresh = s.live === null ? await startCursor(deps, src, key, "now", CALL_MS, now) : null;
   if (fresh && "windowExpired" in fresh) return refuse("vendor_refused", "the vendor refused a cursor from now");
-  let from = new Date(now.getTime() - s.historyDays * DAY).toISOString();
+  let from = historyStart(s.historyDays, now).toISOString();
   let history: Cursor | null = null;
-  if (s.historyDays > 0) {
+  if (hasHistory(s.historyDays)) {
     let started = await startCursor(deps, src, key, new Date(from), CALL_MS, now);
     if ("windowExpired" in started) {
       from = started.windowExpired.earliest;

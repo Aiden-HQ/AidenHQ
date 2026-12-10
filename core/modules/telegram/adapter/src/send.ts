@@ -19,7 +19,8 @@ const DROPPED = "The adapter lost its connection to Telegram while sending. Chec
 export const ACTIONS = {
   telegram_send: "send",
   telegram_reply: "reply",
-  telegram_summon_reply: "reply",
+  telegram_summon_reply: "summon_reply",
+  telegram_summon_react: "ack",
   telegram_react: "react",
   telegram_edit_own: "edit",
   telegram_delete_own: "delete",
@@ -86,6 +87,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       // The checks only read: whatever goes wrong in them (a TDLib error, a dropped client) means nothing was sent, so it is `failed`.
       let chat: Td.chat;
       let topic: unknown;
+      let replyTo = action === "reply" || action === "summon_reply" ? a.reply_to_message_id : undefined;
       try {
         chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
         if (chat.type._ === "chatTypeSecret") return failed("secret chats aren't supported");
@@ -100,9 +102,19 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           // Fails closed: until the owner's id is known an ambiguous message is not treated as someone else's.
           if (isOwn(m, d.me()) !== false) return failed("that is your own message (or the account isn't identified yet): use telegram_delete_own");
         }
-        // TDLib sends a reply whose target is gone as a plain message: check the target first, so a reply never becomes a standalone statement.
-        if (action === "reply") {
-          const target = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
+        // TDLib sends a reply whose target is gone as a plain message: check the target first, so an agent's reply never becomes a
+        // standalone statement. A summoned answer whose summoning message was deleted is still the answer to that chat: it goes as a plain message.
+        if (action === "reply" || action === "summon_reply") {
+          const target = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) }).catch((e: unknown) => {
+            if (action === "summon_reply" && e instanceof TdError && e.code === 404) return undefined;
+            throw e;
+          });
+          if (!target) {
+            // A forum's answer belongs in the summons' own topic, which only the message named: with it gone, nothing is posted in another topic.
+            if (chat.type._ === "chatTypeSupergroup" && (await td.invoke<{ is_forum?: boolean }>({ _: "getSupergroup", supergroup_id: chat.type.supergroup_id })).is_forum !== false)
+              return failed("the summoning message was deleted and this group's topic for it is unknown, so the answer is not posted in another topic");
+            replyTo = undefined;
+          }
           // In a forum the reply goes to the replied-to message's topic, never the default one.
           if (target?.topic_id?._ === "messageTopicForum") topic = { _: "messageTopicForum", forum_topic_id: target.topic_id.forum_topic_id };
         }
@@ -113,12 +125,14 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       }
       // The one place an action is counted against the account's pace: after every check, right before Telegram is called, keyed by
       // the chat Telegram resolved (not the spelling given) and the account. A draft counts too: Telegram syncs it to the account's other devices.
-      const slow = d.pacer?.take(String(chat.id), d.me() ? `telegram:${d.me()!.user_id}` : "");
+      // The kernel's 👀 does not: it must land within a second, and the summoned answer that follows must not wait on it.
+      const slow = action === "ack" ? undefined : d.pacer?.take(String(chat.id), d.me() ? `telegram:${d.me()!.user_id}` : "");
       if (slow) return failed(slow);
       let intent: number | undefined;
       try {
         switch (action) {
           case "react":
+          case "ack":
             await td.invoke({ _: "addMessageReaction", chat_id: chatId, message_id: messageId, reaction_type: { _: "reactionTypeEmoji", emoji: a.emoji }, is_big: false, update_recent_reactions: true });
             return { outcome: "delivered", result: { message_id: messageId } };
           case "edit":
@@ -152,7 +166,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         const temp = await td.invoke<Td.message>({
           _: "sendMessage",
           chat_id: chatId,
-          ...(action === "reply" ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
+          ...(replyTo !== undefined ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(replyTo) } } : {}),
           ...(topic ? { topic_id: topic } : {}),
           input_message_content: content(text!),
         });

@@ -24,6 +24,8 @@ const SLOW = [
   { path: /^\/mcp$/, seconds: 90 },
   { path: /^\/api\/pages\//, seconds: 320 },
   { path: /^\/api\/search$/, seconds: 45 },
+  // An operator pause, resume or revoke-all waits on a vendor revoke (20 s each, in parallel) or a host call (60 s).
+  { path: /^\/v1\/ops\//, seconds: 90 },
   // A channel test waits for the channel's own send, which a push service may take 15 s to accept.
   { path: /^\/api\/notify\/test$/, seconds: 90 },
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },

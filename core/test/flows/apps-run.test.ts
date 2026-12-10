@@ -641,13 +641,20 @@ async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
     );
   };
 }
-// A push wakes the reconcile pass: it answers the deploys the pass filed at once (no wait for the minute's tick).
+// A handler's returned `apps-platform.due` is the ask for the work pass: it reaches `on_previews`, which reconciles and files the deploys.
+const workPass = async (a: Awaited<ReturnType<typeof runWorld>>, r: { ok?: unknown; value?: unknown }): Promise<unknown[]> => {
+  const emits = (Array.isArray(r.value) ? r.value : []).filter((e): e is { position: string; kind: string } => typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "emit");
+  for (const e of emits) await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: `due-${e.position}-${Math.random()}`, kind: "apps-platform.due", body: null }] }, 30_000);
+  return emits;
+};
+// A push records the ask and wakes the work pass one event later: that pass files the deploys owed (no wait for the minute's tick).
 const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number, sha: string, ref = "refs/heads/main") => {
   if (ref === "refs/heads/main") branch.head = sha;
   const ids = async () => (await a.q("select id from core.writes where workspace_id = $1 and connection = 'apps' and args ? 'auto'", [a.ws])).map((w) => String(w.id));
   const before = new Set(await ids());
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref, before: "0".repeat(40), after: sha } } }] }, 30_000);
   if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+  await workPass(a, r);
   await a.backgroundFilings();
   return (await ids()).filter((id) => !before.has(id)).map(() => ({ tool: "app_deploy", args: { name: "dash", auto: "token" } }));
 };
@@ -768,11 +775,16 @@ test("both code hosts' branch moves are subscribed, and a deploy under way never
     { handler: "on_github", filter: expect.objectContaining({ connection: "github", kind: expect.arrayContaining(["push"]) }) },
     { handler: "on_push", filter: expect.objectContaining({ connection: "codehost_local", kind: ["push"] }) },
   ]);
+  // The ask they emit is delivered to the work pass.
+  const [work] = await a.q("select filter from core.subscriptions where owner_kind = 'module' and module = 'apps-platform' and handler = 'on_previews'");
+  expect(work?.filter).toEqual(expect.objectContaining({ kind: expect.arrayContaining(["apps-platform.due"]) }));
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
   // Another operation holds the app: the push's ask waits (the pass files nothing for a busy app).
   await mod(a, "insert into <m>.ops (app) values ('dash')");
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_push", { events: [{ position: "7", kind: "push", body: { resource: "example-org/dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: "c".repeat(40) } } }] }, 30_000);
-  expect("ok" in r && r.value).toEqual([]);
+  // The handler only records the ask and emits the due event (no outbound call); the work pass files nothing for a busy app.
+  expect("ok" in r && r.value).toEqual([{ position: "7", kind: "emit", event: "apps-platform.due", body: {} }]);
+  expect("ok" in r && (await workPass(a, r))).toHaveLength(1);
   const ask = () => mod(a, "select sha from <m>.auto_deploys where app = 'dash'");
   expect(await ask()).toEqual([{ sha: "c".repeat(40) }]);
   // A generation of that commit still starting is a deploy under way: the ask stays for the deploy to mark as the pass's own.

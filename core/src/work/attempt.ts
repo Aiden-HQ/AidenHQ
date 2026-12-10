@@ -105,6 +105,8 @@ export type AttemptCtx = {
   // A summoned task's answer, posted into the conversation it was summoned in through its source's signed reply tool (a
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
+  // A summoned answer that did not go out: the note on the task, and the owner told once per task (the people who summoned saw nothing).
+  replyMissed(name: string, note: string): Promise<void>;
 };
 // `reply` is posted once by finish; it reaches an agent requester with the close (`child.done`, from `close`), or with the failure
 // (`child.failed`). `close` closes the attempt's own task at finish, the only point where that cannot refuse its own outcome.
@@ -142,7 +144,8 @@ type AttemptDeps = WorkDeps & {
 // `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
 // the source connection the owner's words come in on.
 // `first`: a write of the same words tried before this one, which answers only when it fails (the source's app, else the owner's account).
-export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), chat: z.string().optional(), first: z.object({ connection: z.string(), tool: z.string() }).optional() });
+// `lines`: the summoner's other messages on the claim, which the reply may name too (`message` moves to one when its own was deleted).
+export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), lines: z.array(z.string()).optional(), chat: z.string().optional(), first: z.object({ connection: z.string(), tool: z.string() }).optional() });
 export type ReplyTarget = z.infer<typeof ReplyTarget>;
 export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
 
@@ -517,12 +520,29 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const text = await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const send = (step: string, at: { connection: string; tool: string }) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text }, account: on.account, ...(on.chat ? { detachDelivery: true } : {}) });
       // The source's app answers where it can post; where the vendor turned it away (a `failed` write) or the app is not connected (refused
       // in preparation, before any write), nothing was posted and the owner's own account answers. Any other refusal, a held or an unknown
       // delivery stands: only these prove the words did not go out.
       let sent = to.first ? await send(name, to.first) : undefined;
-      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send(to.first ? `${name}:owner` : name, to);
+      let last = name;
+      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send((last = to.first ? `${name}:owner` : name), to);
+      // The vendor turned the reply away because its target went (deleted while the reply was on its way): the claim now answers
+      // through the summoner's line that stands, once.
+      // Compared with the message the failed write named (a replay may already read the new target), and journaled, so a replay
+      // resumes the write it made.
+      if (sent.kind === "failed") {
+        const moved = ReplyTarget.nullable().parse(
+          await ctx.step(`${name}:moved`, () =>
+            tx(async (w) => {
+              const was = z.string().safeParse((await w.tx.query("select args->>'message' as m from core.writes where workspace_id = $1 and effect_key = $2", [w.ws, effectKey(i.item, last)])).rows[0]?.m).data ?? to.message;
+              const m = await replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt);
+              return m && m.conversation === to.conversation && m.message !== was ? m : null;
+            }),
+          ),
+        );
+        if (moved) sent = await send(`${name}:retarget`, moved, moved);
+      }
       // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
       // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
       // still hears it.
@@ -578,6 +598,14 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await recordEffect(w, k.key, "act", out);
         return out;
       }),
+    async replyMissed(name, note) {
+      await tx(async (w) => {
+        if (!(await holds(w.tx, ref))) return;
+        await notice(w, i.task, { body: note, by: actor, effectKey: effectKey(i.item, `notice:${name}`), item: i.item });
+        const number = await numberOf(w, i.task);
+        await recordNotice(w.tx, w.ws, { source: "core", key: `summon-reply:${i.task}`, actor, task: i.task, notice: { kind: "alert", text: `Task #${number}: ${agentName.slice(0, 80)}'s answer to the conversation it was summoned in: ${note}`.slice(0, 4_000) } });
+      });
+    },
     async notice(name, text, on) {
       await tx(async (w) => {
         // A superseded attempt posts nothing.

@@ -24,8 +24,10 @@ const oidcSession = () => ({
 });
 
 // Tables are placed by schema-qualified model names (ADR 0011); the DDL is checked in, never generated at runtime.
-// Cookies are never `__Secure-` prefixed here: the HTTP layer adds `Secure` per request, so plain-http local exposure works.
-function options(pool: pg.Pool, secret: string) {
+// Over https every cookie is `__Host-` prefixed (Secure, Path=/, no Domain), so a cookie an app on a sibling host sets for the
+// parent domain is never the session; plain http (loopback) keeps `better-auth.` names. Never Better Auth's `__Secure-`, which allows a Domain.
+const cookiePrefix = (https: boolean) => (https ? "__Host-better-auth" : "better-auth");
+function options(pool: pg.Pool, secret: string, https: boolean) {
   return {
     database: pool,
     secret,
@@ -50,7 +52,7 @@ function options(pool: pg.Pool, secret: string) {
         role: { type: "string", input: false, required: true },
       },
     },
-    advanced: { database: { generateId: "uuid" }, useSecureCookies: false, defaultCookieAttributes: { sameSite: "strict", httpOnly: true, path: "/" } },
+    advanced: { database: { generateId: "uuid" }, useSecureCookies: false, cookiePrefix: cookiePrefix(https), defaultCookieAttributes: { sameSite: "strict", httpOnly: true, path: "/", secure: https } },
   } satisfies BetterAuthOptions;
 }
 
@@ -61,8 +63,8 @@ const twoFactorPlugin = () =>
     schema: { user: { fields: { twoFactorEnabled: "two_factor_enabled" } } },
   });
 
-export function makeAuth(pool: pg.Pool, secret: string) {
-  return betterAuth({ ...options(pool, secret), plugins: [twoFactorPlugin(), oidcSession()] });
+export function makeAuth(pool: pg.Pool, secret: string, https = false) {
+  return betterAuth({ ...options(pool, secret, https), plugins: [twoFactorPlugin(), oidcSession()] });
 }
 
 const OAUTH_SCHEMA = {
@@ -78,9 +80,9 @@ const OAUTH_SCHEMA = {
 // The owner MCP's authorization server, rooted at the board's own origin so its issuer and metadata are that origin's.
 // Opaque tokens bound to the one resource `<origin>/mcp` (an hour; refresh 30 days, rotated on use); clients by
 // metadata document (CIMD) or open registration.
-export function makeOauth(pool: pg.Pool, secret: string, origin: string) {
+export function makeOauth(pool: pg.Pool, secret: string, origin: string, https = false) {
   return betterAuth({
-    ...options(pool, secret),
+    ...options(pool, secret, https),
     baseURL: origin,
     basePath: "/",
     plugins: [

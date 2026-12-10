@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { statSync } from "node:fs";
-import { accountIdentityFns, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
+import { accountIdentityFns, redirectOf, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
 import { until } from "../until.ts";
 import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 
@@ -334,4 +334,38 @@ test("a loopback_only dynamic sign-in registers the loopback redirect on an http
   expect(s.v.stats.registered).toMatchObject([{ redirect_uris: ["http://localhost:3121/loop/callback"] }]);
   expect((await s.land(back)).status).toBe(200);
   expect(await s.status("sgn-loop")).toEqual({ status: "connected", problem: null });
+});
+
+// Primer's reserved platform domain (`callback_under`): a board one label under it registers its own https callback, alone.
+test("a callback_under sign-in on a board under the domain registers only the board's https callback", async () => {
+  const s = await setup({ board: "https://acme.platform.test", settings: { plat_domain: "platform.test" } });
+  const signin = s.w.core.modules?.signin;
+  if (!signin) throw new Error("no module host");
+  const r = await signin.start("sgn-plat", { host: "acme.platform.test" });
+  if (!("url" in r)) throw new Error(`start failed: ${JSON.stringify(r)}`);
+  const start = new URL(r.url);
+  expect(start.searchParams.get("redirect_uri")).toBe("https://acme.platform.test/plat/callback");
+  expect(s.v.stats.registered).toEqual([expect.objectContaining({ redirect_uris: ["https://acme.platform.test/plat/callback"] })]);
+  const back = new URL((await fetch(start, { redirect: "manual" })).headers.get("location") ?? "");
+  expect(back.origin + back.pathname).toBe("https://acme.platform.test/plat/callback");
+  expect((await s.land(back)).status).toBe(200);
+  expect(await s.status("sgn-plat")).toEqual({ status: "connected", problem: null });
+});
+
+test("a callback_under sign-in on a board outside the domain registers only the loopback callback", async () => {
+  const s = await setup({ board: "https://acme.example.test", settings: { plat_domain: "platform.test" } });
+  const signin = s.w.core.modules?.signin;
+  if (!signin) throw new Error("no module host");
+  const r = await signin.start("sgn-plat", { host: "acme.example.test" });
+  if (!("url" in r)) throw new Error(`start failed: ${JSON.stringify(r)}`);
+  expect(new URL(r.url).searchParams.get("redirect_uri")).toBe("http://localhost:3121/plat/callback");
+  expect(s.v.stats.registered).toEqual([expect.objectContaining({ redirect_uris: ["http://localhost:3121/plat/callback"] })]);
+});
+
+test("only a board exactly one label under the domain, on https with no port, takes its own callback", () => {
+  const at = (board: string, domain = "platform.test") => redirectOf({ loopback_only: true, callback_under: "d" }, "dynamic", new URL(board), () => domain);
+  expect(at("https://acme.platform.test")).toBe("register");
+  expect(at("https://Acme.Platform.Test/board")).toBe("register");
+  for (const board of ["https://a.b.platform.test", "https://platform.test", "https://acme.platform.test:8443", "https://acme.xplatform.test", "http://acme.platform.test"]) expect([board, at(board)]).toEqual([board, "loopback"]);
+  expect(at("https://acme.platform.test", "")).toBe("loopback");
 });

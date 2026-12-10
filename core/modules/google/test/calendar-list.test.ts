@@ -31,7 +31,7 @@ const ctx = { g, ctx: {} as never, zone: async () => "Asia/Dubai", owner: async 
 test("calendar_list_events and calendar_search_events answer one small row per event, in the owner's clock", async () => {
   const listed = (await calendarReads.calendar_list_events!.run({ day: "2026-12-09" }, ctx)) as Record<string, unknown>[];
   expect(listed).toHaveLength(12);
-  expect(listed[0]).toEqual({ id: "ev0", title: "Meeting 0", start: "2026-12-09T00:00:00+00:00", end: "2026-12-09T00:30:00+00:00", owner_start: "2026-12-09T04:00:00+04:00", owner_end: "2026-12-09T04:30:00+04:00", all_day: false, status: "confirmed", my_response: "accepted", attendee_count: 2, has_description: true, etag: '"e0"' });
+  expect(listed[0]).toEqual({ id: "ev0", title: "Meeting 0", start: "2026-12-09T00:00:00+00:00", end: "2026-12-09T00:30:00+00:00", owner_start: "2026-12-09T04:00:00+04:00", owner_end: "2026-12-09T04:30:00+04:00", all_day: false, status: "confirmed", my_response: "accepted", attendee_count: 2, owner_can_modify: false, has_description: true, etag: '"e0"' });
   expect(listed[3]?.["my_response"]).toBe("declined");
   const row = JSON.stringify(listed);
   expect(row).not.toContain("Agenda");

@@ -97,7 +97,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const { tools } = await c.listTools();
   const others = ["whatsapp_owner", "whatsapp_list_chats", "whatsapp_read_chat", "whatsapp_search", "whatsapp_get_message", "whatsapp_chat_info", "whatsapp_notices", STATUS_TOOL, "aidenhq_account"];
   const writes = tools.map((t) => t.name).filter((n) => !others.includes(n) && !n.startsWith("aidenhq_pair_") && n !== "aidenhq_unpair");
-  expect(writes.sort()).toEqual(["send_notice", "whatsapp_delete_own", "whatsapp_edit_own", "whatsapp_forward", "whatsapp_react", "whatsapp_reply", "whatsapp_send", "whatsapp_summon_reply"]);
+  expect(writes.sort()).toEqual(["send_notice", "whatsapp_delete_own", "whatsapp_edit_own", "whatsapp_forward", "whatsapp_react", "whatsapp_reply", "whatsapp_send", "whatsapp_summon_react", "whatsapp_summon_reply"]);
   const args: Record<string, Record<string, unknown>> = {
     send_notice: { text: "x" },
     whatsapp_delete_own: { chat_id: CHAT, message_id: "MINE" },
@@ -107,6 +107,7 @@ test("every write tool the server registers is in the guarded table, and none ru
     whatsapp_reply: { chat_id: CHAT, reply_to_message_id: "MINE", text: "x" },
     whatsapp_send: { chat_id: CHAT, text: "x" },
     whatsapp_summon_reply: { conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, text: "x" },
+    whatsapp_summon_react: { conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, emoji: "eyes" },
   };
   for (const name of writes) expect(await call(c, name, args[name]!), name).toMatchObject({ outcome: "refused" });
   expect(w.sent()).toBe(0);

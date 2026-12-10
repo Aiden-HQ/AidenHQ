@@ -18,6 +18,7 @@ import { z } from "zod";
 const MODULES = join(import.meta.dir, "../../modules");
 const RUN = join(fixtures, "apps-run");
 const sha = (c: string) => c.repeat(40);
+const Emit = z.object({ position: z.string(), kind: z.literal("emit"), event: z.string() });
 const Effects = z.array(z.object({ position: z.string(), tool: z.string(), args: z.object({ repo: z.string(), number: z.number(), marker: z.string(), body: z.string(), comment: z.number().optional() }), ref: z.string().optional() }));
 const digest = (s: string) => `example.test/dash@sha256:${s.slice(0, 1).repeat(64)}`;
 
@@ -91,9 +92,14 @@ async function previewWorld() {
   const invoke = async (handler: string, events: unknown[]) => {
     const r = await w.host.workers.invoke("apps-platform", `subscriber:apps-platform.${handler}`, { events }, 30_000);
     if (!("ok" in r)) throw new Error(`${handler}: ${JSON.stringify(r)}`);
-    const out = Effects.parse(r.value);
-    sent.push(...out);
-    return out;
+    // An event handler only records and emits `apps-platform.due`; the work pass runs when that reaches `on_previews`.
+    const all = z.array(z.unknown()).parse(r.value);
+    const emits = all.filter((e) => Emit.safeParse(e).success);
+    const own = Effects.parse(all.filter((e) => !Emit.safeParse(e).success));
+    sent.push(...own);
+    const later: z.infer<typeof Effects> = [];
+    for (const e of emits) later.push(...(await invoke("on_previews", [{ position: `due-${Emit.parse(e).position}-${++n}`, kind: "apps-platform.due", body: null }])));
+    return [...own, ...later];
   };
   // Every note owed so far that the test hasn't read yet.
   const sent: z.infer<typeof Effects> = [];

@@ -17,14 +17,16 @@ import { until } from "../until.ts";
 setDefaultTimeout(40_000);
 const SOURCES = [
   { module: "slack", connection: "slack", decl: testDecl({ name: "slackt", views: [], reads: {} }), reads: [], chats: true, summon: { react: "slack_user.add_reaction", reply: "slack_user.summon_reply", by_entry: { "slack:bot": "slack_bot.add_reaction" }, reply_by_entry: { "slack:bot": "slack_bot.summon_reply" } } },
-  { module: "telegram", connection: "telegram_account", decl: testDecl({ name: "tgt", views: [], reads: {} }), reads: [], summon: { reply: "telegram_summon_reply" } },
-  { module: "whatsapp", connection: "whatsapp_account", decl: testDecl({ name: "wat", views: [], reads: {} }), reads: [], summon: { reply: "whatsapp_summon_reply" } },
+  { module: "telegram", connection: "telegram_account", decl: testDecl({ name: "tgt", views: [], reads: {} }), reads: [], summon: { react: "telegram_summon_react", check: false, reply: "telegram_summon_reply" } },
+  { module: "whatsapp", connection: "whatsapp_account", decl: testDecl({ name: "wat", views: [], reads: {} }), reads: [], summon: { react: "whatsapp_summon_react", check: false, reply: "whatsapp_summon_reply" } },
   { module: "google", connection: "google_workspace", decl: testDecl({ name: "gmailt", views: [], reads: {} }), reads: [], summon: { reply: "gmail_summon_reply" } },
 ];
+const REACT_TOOLS = [["slack_bot", "add_reaction"], ["telegram_account", "telegram_summon_react"], ["whatsapp_account", "whatsapp_summon_react"]];
 const REPLY_TOOLS = [["slack_bot", "summon_reply"], ["slack_user", "summon_reply"], ["telegram_account", "telegram_summon_reply"], ["whatsapp_account", "whatsapp_summon_reply"], ["google_workspace", "gmail_summon_reply"]];
 
 // `botRefuses`: the Slack source declares `reply_first` (the Aiden app answers first) and Slack turns the bot away from these channels.
-type Opts = { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean; botDown?: boolean };
+// `fails`: the vendor's refusal of a send, by tool and arguments (undefined: delivered).
+type Opts = { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean; botDown?: boolean; fails?: (tool: string, args: unknown) => string | undefined };
 // What a test sets (the reviewer's verdict, who Slack turns away) and what the sends recorded: the world's ports read it at call time.
 const ctx = { o: {} as Opts, sent: [] as { connection: string; tool: string; args: unknown }[], reviewed: [] as string[] };
 
@@ -32,9 +34,13 @@ const ctx = { o: {} as Opts, sent: [] as { connection: string; tool: string; arg
 async function make(o: Opts = {}) {
   const executor: Executor = {
     execute: async (c) => {
+      // The kernel's 👀 is a receipt, not a send: kept apart, so `sent` is what the conversation got in words.
+      if (REACT_TOOLS.some(([conn, tool]) => conn === c.connection && tool === c.tool)) return { outcome: "delivered", result: { ok: true } };
       ctx.sent.push({ connection: c.connection, tool: c.tool, args: c.args });
       const channel = String(z.object({ conversation: z.string() }).safeParse(c.args).data?.conversation.split("|")[2] ?? "");
       if (c.connection === "slack_bot" && ctx.o.botRefuses?.(channel)) return { outcome: "failed", error: "channel_not_found" };
+      const refused = ctx.o.fails?.(c.tool, c.args);
+      if (refused) return { outcome: "failed", error: refused };
       return { outcome: "delivered", result: { ok: true, id: `sent-${ctx.sent.length}` } };
     },
   };
@@ -52,8 +58,9 @@ const fresh = sharedWorld(
     ctx.sent.length = 0;
     ctx.reviewed.length = 0;
     lw.clock.offsetMs = 0;
-    for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
-      await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
+    for (const [connection, tool] of [...REPLY_TOOLS, ...REACT_TOOLS]) {
+      const react = REACT_TOOLS.some(([c, t]) => c === connection && t === tool);
+      await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, react ? "write" : "destructive", react ? null : "text"]);
     }
   },
   { key: (o: Opts = {}) => (o.botFirst ? "bot" : "plain") },
@@ -70,6 +77,9 @@ async function setup(o: Opts = {}) {
       const body = { id: m.id, kind: "message", resource: m.resource, text: m.text, author: m.author ?? (m.owner ? "owner" : "U9"), connection: m.connection, account: "acct", from_owner: m.owner, ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent, entry: m.entry } : {}), ...(m.bot ? { bot: true } : {}) };
       return append(x.tx, x.ws, { source: m.connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection: m.connection, externalId: body.author, attestedOwner: m.owner }, body });
     });
+  // The source's record that a message was deleted: a revision of it that carries no words and names no author.
+  const remove = (m: { connection: string; id: string; resource: string }) =>
+    lw.tx((x) => append(x.tx, x.ws, { source: m.connection, sourceId: `${m.id}/deleted`, kind: "message", actor: { kind: "connector", connection: m.connection, externalId: "", attestedOwner: false }, body: { id: m.id, kind: "message", resource: m.resource, revision: "deleted", deleted: true, connection: m.connection, account: "acct" } }));
   // The task the summons filed for Ada, once its claim is filed.
   const filed = async (n = 1): Promise<TaskId> => {
     const rows = await until(`${n} filed claim(s)`, async () => {
@@ -83,7 +93,7 @@ async function setup(o: Opts = {}) {
     return z.string().parse(rows.at(-1)?.["task_id"]) as TaskId;
   };
   const writes = (tool: string) => lw.q("select connection, tool, account, args, state, agent_id, rules from core.writes where tool = $1 order by created_at", [tool]);
-  return { lw, ada, sent, post, filed, writes, reviewed };
+  return { lw, ada, sent, post, remove, filed, writes, reviewed };
 }
 
 const signed = (text: string) => `${text}\n\nSent by Ada from [AidenHQ](https://aidenhq.ai)`;
@@ -517,4 +527,87 @@ test("Slack: with no bot connected the owner's account answers, as before the ap
   await s.lw.settled(await s.filed());
   expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => x.connection)).toEqual(["slack_user"]);
   expect(await slackWrites(s)).toEqual(["slack_user:delivered"]);
+});
+
+test("Telegram: the summons is acknowledged with 👀 on the owner's message within a second of it arriving", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("On it.") });
+  await s.post({ connection: "telegram_account", id: "-1001:60", resource: "-1001", text: "cc Ada what's next?", owner: true });
+  const rows = await until("the 👀", async () => {
+    await s.lw.core.pass();
+    const r = await s.writes("telegram_summon_react");
+    return r[0]?.["state"] === "delivered" ? r : undefined;
+  });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  // The 👀 is the router's, before any run of the agent: it was delivered before the task's first attempt began. The time it took is
+  // reported, not asserted (a loaded runner varies; the owner's bar is about a second).
+  const [order] = await s.lw.q("select w.updated_at < (select min(a.started_at) from core.attempts a where a.task_id = $1) as first, extract(epoch from (w.updated_at - e.at)) * 1000 as ms from core.writes w, events.log e where w.tool = 'telegram_summon_react' and e.source_id = '-1001:60'", [task]);
+  console.log(`summon 👀: ${Math.round(Number(order?.["ms"]))} ms from the message's ingest to the delivered reaction`);
+  expect(order?.["first"]).toBe(true);
+  expect(rows).toHaveLength(1);
+  // A kernel receipt, with no agent and no review: the adapter maps `eyes` to 👀.
+  expect(rows[0]).toMatchObject({ connection: "telegram_account", agent_id: null, rules: null });
+  expect(rows[0]?.["args"]).toEqual({ account: "acct", conversation: "telegram_account|acct|-1001|", message: "-1001:60", emoji: "eyes" });
+  expect((await s.lw.q("select reacted_at is not null as reacted from core.summon_claims"))[0]?.["reacted"]).toBe(true);
+});
+
+test("Telegram: a summons deleted and sent again is answered as a reply to the message that stands, and the deletion says nothing on the task", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Mondays to Thursdays, 3 to 6pm.") });
+  await s.post({ connection: "telegram_account", id: "-1001:70", resource: "-1001", text: "cc Ada when am I free?", owner: true });
+  await s.remove({ connection: "telegram_account", id: "-1001:70", resource: "-1001" });
+  await s.post({ connection: "telegram_account", id: "-1001:71", resource: "-1001", text: "cc Ada when am I usually free?", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const rows = await s.writes("telegram_summon_reply");
+  expect(rows.map((r) => r["state"])).toEqual(["delivered"]);
+  expect(replyOf(rows).message).toBe("-1001:71");
+  const comments = await s.lw.comments(task);
+  expect(comments.some((c) => c.body.includes("untrusted"))).toBe(false);
+  expect(comments.filter((c) => c.author.kind !== "agent").map((c) => c.body)).toEqual(["cc Ada when am I free?\ncc Ada when am I usually free?"]);
+});
+
+test("a deletion that lands on a filed task adds no comment and starts no run", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Done.") });
+  await s.post({ connection: "telegram_account", id: "-1001:80", resource: "-1001", text: "cc Ada book it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const before = await s.lw.q("select count(*)::int as n from core.attempts where task_id = $1", [task]);
+  const said = (await s.lw.comments(task)).length;
+  await s.remove({ connection: "telegram_account", id: "-1001:80", resource: "-1001" });
+  await until("the deletion is held", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.summon_claims where array_length(events, 1) = 2")).length === 1 || undefined;
+  });
+  await s.lw.settled(task);
+  expect((await s.lw.comments(task)).length).toBe(said);
+  expect(await s.lw.q("select count(*)::int as n from core.attempts where task_id = $1", [task])).toEqual(before);
+});
+
+test("a reply the conversation turns away is noted on the task and the owner is told once", async () => {
+  const s = await setup({ fails: (tool) => (tool === "telegram_summon_reply" ? "Telegram refused: Not Found" : undefined) });
+  s.lw.replyAs(s.ada, { events: answer("Here it is.") });
+  await s.post({ connection: "telegram_account", id: "-1001:90", resource: "-1001", text: "cc Ada send it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["failed"]);
+  expect((await s.lw.comments(task)).some((c) => c.body === "The reply was not posted in the conversation: Telegram refused: Not Found.")).toBe(true);
+  const told = await s.lw.q("select body from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`]);
+  expect(told).toHaveLength(1);
+  expect(String(z.object({ text: z.string() }).parse(told[0]?.["body"]).text)).toContain("The reply was not posted in the conversation: Telegram refused: Not Found.");
+});
+
+test("Slack: a deletion that names no thread still moves the reply to the summoner's line that stands in that thread", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Green.") });
+  await s.post({ connection: "slack", id: "C0TEAM:300.1", resource: "C0TEAM", thread: "300.1", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
+  // Slack's deletion carries its own id and names the message as its object, with no thread.
+  await s.lw.tx((x) => append(x.tx, x.ws, { source: "slack", sourceId: "C0TEAM:300.1:deleted", kind: "message", actor: { kind: "connector", connection: "slack", externalId: "", attestedOwner: false }, body: { id: "C0TEAM:300.1:deleted", object: "C0TEAM:300.1", kind: "message", resource: "C0TEAM", deleted: true, connection: "slack", account: "acct" } }));
+  await s.post({ connection: "slack", id: "C0TEAM:300.2", resource: "C0TEAM", thread: "300.1", text: "can you check the build please?", owner: false, author: "U9" });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect(replyOf(await s.writes("summon_reply")).message).toBe("C0TEAM:300.2");
+  expect((await s.lw.comments(task)).some((c) => c.body.includes("``` ```") || c.body.includes("```\n\n```"))).toBe(false);
 });

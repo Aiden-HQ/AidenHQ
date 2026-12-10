@@ -408,7 +408,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continue;
           }
           const note = replyNotPosted(r);
-          if (note) await a.notice(`${T(turn)}:reply`, note);
+          if (note) await a.replyMissed(`${T(turn)}:reply`, note);
         }
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;

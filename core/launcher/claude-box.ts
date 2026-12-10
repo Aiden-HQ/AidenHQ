@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { type Box, boxes, docker, ensureImage } from "./docker.ts";
+import { type Box, docker, ensureImage } from "./docker.ts";
+import type { Runtime } from "./runtime.ts";
 import { ClaudeRun, EXEC_UPGRADE, FRAME, frame, type Limits, LOGIN_CODE, type PutRun, STDIN_MAX, UserMessage } from "./protocol.ts";
 
 // The claude box and the kernel's one way into it: `GET /claude/exec?<run>` upgraded to a framed duplex stream (protocol.ts).
@@ -48,24 +48,35 @@ function claudeArgv(r: ClaudeRun): string[] {
 }
 
 // No file a prompt names is attached: the login folder is in reach of the process.
-const ENV = ["-e", "CLAUDE_CODE_DISABLE_ATTACHMENTS=1"];
+const ENV = { CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" };
 // Each run is bounded inside the box too: a call may wait in the warm slot (30 min) before its own 20, a login lasts its 10.
 const LIFE_S: Record<ClaudeRun["op"], number> = { call: 60 * 60, login: 11 * 60, status: 120, logout: 120 };
 
 // The docker CLI's death leaves an exec'd process running, so each run writes its pid to a file of its own, by which the
 // launcher ends it (`timeout` passes the signal on to claude).
 const pidFile = () => `/tmp/aidenhq-claude-${randomBytes(8).toString("hex")}.pid`;
-/** The whole `docker exec` line for one run in the claude box container `box`. */
-function claudeExec(r: ClaudeRun, box: string, pid: string): string[] {
-  return [
-    "exec", "-i", ...ENV, ...(r.op === "call" ? ["-e", `CLAUDE_CODE_MAX_OUTPUT_TOKENS=${r.maxOutput}`] : []),
-    box, "sh", "-c", 'echo $$ > "$0" && exec timeout -k 10 "$@"', pid, String(LIFE_S[r.op]), ...claudeArgv(r),
-  ];
+/** The command and environment of one run in the claude box. */
+function claudeExec(r: ClaudeRun, pid: string): { cmd: string[]; env: Record<string, string> } {
+  return {
+    cmd: ["sh", "-c", 'echo $$ > "$0" && exec timeout -k 10 "$@"', pid, String(LIFE_S[r.op]), ...claudeArgv(r)],
+    env: { ...ENV, ...(r.op === "call" ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(r.maxOutput) } : {}) },
+  };
+}
+// A short command in the box, bounded: its exit code, null when it did not end in 30 s.
+async function quick(rt: Runtime, box: string, cmd: string[]): Promise<number | null> {
+  const x = await rt.exec(box, cmd, {});
+  x.stdin.end();
+  x.stdout.resume();
+  x.stderr.resume();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const code = await Promise.race([x.exit, new Promise<null>((r) => (timer = setTimeout(() => (x.kill(), r(null)), 30_000)))]);
+  clearTimeout(timer);
+  return code;
 }
 /** Removes a finished run's pid file. */
-const forget = (box: string, pid: string) => docker(["exec", box, "rm", "-f", pid], { timeoutMs: 30_000 });
+const forget = (rt: Runtime, box: string, pid: string) => quick(rt, box, ["rm", "-f", pid]);
 /** Signals the run whose pid is in `pid` (`timeout` passes it on to claude) and removes the file. */
-const signal = (box: string, pid: string) => docker(["exec", box, "sh", "-c", 'kill -TERM "$(cat "$0")" 2>/dev/null; rm -f "$0"', pid], { timeoutMs: 30_000 });
+const signal = (rt: Runtime, box: string, pid: string) => quick(rt, box, ["sh", "-c", 'kill -TERM "$(cat "$0")" 2>/dev/null; rm -f "$0"', pid]);
 
 export const EXEC_ROUTE = /^\/claude\/exec(\?.*)?$/;
 // The same as an agent computer (legacy ran it at the computers' limits): a few `claude -p` at once.
@@ -74,6 +85,7 @@ const LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 type Deps = {
   /** The box's run id (config.ts `claudeRun`). */
   run: string;
+  rt: Runtime;
   /** The launcher's login folder (kinds.ts loginDir): the one the box must mount at /claude. */
   login: string;
   /** The computer image the install pins; without one there is no claude box. */
@@ -132,7 +144,7 @@ export function claudeBox(d: Deps) {
   const admit = (image: string, gone: () => boolean) =>
     d.serial(d.run, async () => {
       if (gone() || closed) throw new Refusal("503 Service Unavailable", "the run was cancelled");
-      let b = latest(await boxes(d.run));
+      let b = latest(await d.rt.list(d.run));
       const mine = async (name: string, want: string) => {
         const c = await inspect(name);
         return c.image === want && c.login === d.login ? c.id : "";
@@ -148,7 +160,7 @@ export function claudeBox(d: Deps) {
       }
       if (gone() || closed) throw new Refusal("503 Service Unavailable", "the run was cancelled");
       await d.launch(d.run, { gen: (b?.gen ?? 0) + 1, spec: { kind: "claude", image, limits: LIMITS } });
-      b = latest(await boxes(d.run));
+      b = latest(await d.rt.list(d.run));
       const id = b?.state === "running" ? await mine(b.name, want) : "";
       if (!id) throw new Refusal("503 Service Unavailable", "the claude box did not start");
       verified = id;
@@ -188,7 +200,8 @@ export function claudeBox(d: Deps) {
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_UPGRADE}\r\n\r\n`);
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
     const pid = pidFile();
-    const child = spawn("docker", claudeExec(run, box, pid), { stdio: ["pipe", "pipe", "pipe"] });
+    const { cmd, env } = claudeExec(run, pid);
+    const child = await d.rt.exec(box, cmd, { stdin: true, env });
     const startedAt = Date.now();
     child.stdin.on("error", () => undefined);
     let done = false;
@@ -196,11 +209,10 @@ export function claudeBox(d: Deps) {
       if (done) return;
       done = true;
       open--;
-      void forget(box, pid);
+      void forget(d.rt, box, pid);
       if (!socket.destroyed) socket.end(frame(FRAME.exit, Buffer.from(JSON.stringify({ code }))));
     };
-    child.on("error", () => end(1));
-    child.on("close", (code) => end(code));
+    void child.exit.then(end);
     // The kernel never half-closes: its end is a cancelled call or a replaced login. The run ends in the box, then its
     // docker CLI.
     // A cancel just after the run began may come before its pid file: it waits for the file and signals it. That wait ends a
@@ -214,13 +226,13 @@ export function claudeBox(d: Deps) {
       void (async () => {
         while (!done && Date.now() < giveUpAt) {
           // A poll of its own is bounded too: a hung daemon answers neither way and must not hold the loop.
-          if ((await docker(["exec", box, "test", "-s", pid], { timeoutMs: 30_000 })).exitCode === 0) {
-            await signal(box, pid);
+          if ((await quick(d.rt, box, ["test", "-s", pid])) === 0) {
+            await signal(d.rt, box, pid);
             break;
           }
           await new Promise((r) => setTimeout(r, 500));
         }
-        child.kill("SIGKILL");
+        child.kill();
       })();
     };
     socket.on("end", cancel);

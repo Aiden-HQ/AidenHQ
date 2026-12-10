@@ -14,13 +14,18 @@ const here = new URL("..", import.meta.url).pathname;
 // this install's fleet filed; 27 is a bundle (a fix and a decision). acme/web triages new issues only: on it the reporter of 33
 // answered the Maintainer's request for details, and 34's newest comment is that request.
 const DAY = 86_400_000;
-const GITHUB = `const repos = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }, { repo: "acme/web", fixes: false, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: null, inactive_issue_days: null, protected_labels: [] }];
+// The handlers read these from the github module's `maintainer_repos` setting (the world saves it), the config tool from the stand-in.
+const REPOS = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }, { repo: "acme/web", fixes: false, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: null, inactive_issue_days: null, protected_labels: [] }];
+/** Every call the stand-in's `github_maintained_repos` answers is appended here: the event handlers must make none. */
+export const REPOS_CALLS = join(tmpdir(), `ahq-maintainer-repos-calls-${process.pid}`);
+const GITHUB = `import { appendFileSync } from "node:fs";
+const repos = ${JSON.stringify(REPOS)};
 // One clock for the stand-in's life: an issue's updated_at must not move between two sweeps.
 const t0 = Date.now();
 const ago = (d) => new Date(t0 - d * ${DAY}).toISOString().replace(/\\.\\d{3}Z$/, "Z");
 export default {
   tools: { github: {
-    github_maintained_repos: () => ({ set: repos, repos, defaults: {} }),
+    github_maintained_repos: () => (appendFileSync(${JSON.stringify(REPOS_CALLS)}, "x"), { set: repos, repos, defaults: {} }),
     github_label_events: (a) => {
       if (a.number === 15) throw new Error("GitHub 502");
       if (a.number === 13) return { repo: a.repo, number: a.number, events: [], unreadable: "#13's timeline is longer than 1000 events" };
@@ -51,8 +56,8 @@ export default {
   hooks: { validate: () => ({ ok: true }) },
 };`;
 
-/** `github`: the github stand-in's source (default GITHUB above); the evals' replay passes one answering from recorded traffic. */
-export async function maintainerWorld(github = GITHUB): Promise<HostWorld> {
+/** `github`: the github stand-in's source (default GITHUB above); the evals' replay passes one answering from recorded traffic, with the `repos` its `maintainer_repos` setting holds. */
+export async function maintainerWorld(github = GITHUB, repos: unknown[] = REPOS): Promise<HostWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-maintainer-"));
   cpSync(here, join(dir, "maintainer"), { recursive: true, filter: (p) => !p.includes("/test") });
   const stub = (name: string, manifest: string, extra: (d: string) => void = () => undefined) => {
@@ -87,10 +92,15 @@ export async function maintainerWorld(github = GITHUB): Promise<HostWorld> {
       github_issue_state: { none: "a stand-in write that sends nothing" }
       github_issue_verdict: { none: "a stand-in write that sends nothing" }
       github_release_graduate: { none: "a stand-in write that sends nothing" }
-worker: { entry: src/main.ts }`,
+worker: { entry: src/main.ts }
+settings:
+  maintainer_repos: { title: Repos the Maintainer looks after, type: object, default: { repos: [] }, read_by: [maintainer], writers: [owner] }`,
     (d) => writeFileSync(join(d, "src", "main.ts"), github),
   );
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
   if (h.host.registry.refused.size || !h.host.registry.modules.has("maintainer")) throw new Error(`maintainer did not load: ${JSON.stringify([...h.host.registry.refused])}`);
+  const [cur] = await h.core.settings.read(h.ws, [{ kind: "setting", key: "maintainer_repos" }]);
+  const saved = await h.core.settings.save(h.ws, { changes: [{ subject: { kind: "setting", key: "maintainer_repos" }, value: { repos }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+  if ("kind" in saved) throw new Error(`saving maintainer_repos: ${saved.why}`);
   return h;
 }

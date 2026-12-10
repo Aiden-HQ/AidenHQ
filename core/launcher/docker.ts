@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
+import { statfsSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { z } from "zod";
-import { LABEL } from "./protocol.ts";
+import { type AppStats, Hint, LABEL } from "./protocol.ts";
+import { type Box, type Ended, type ExecStream, type LaunchInputs, type Runtime, RuntimeFailed } from "./runtime.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
 
@@ -53,26 +56,7 @@ const Inspect = z.array(
   }),
 );
 
-export type Box = {
-  name: string;
-  // Docker's own id: a name a later container may take again, this never.
-  cid: string;
-  id: string;
-  gen: number;
-  kind: string;
-  deadline: number | null;
-  tag: string | null;
-  config: string | null;
-  image: string | null;
-  // An app's other service (its compose name); null for every other container, an app's main one included.
-  service: string | null;
-  state: "running" | "created" | "exited";
-  exitCode: number | null;
-  oom: boolean;
-  restarts: number;
-  startedAt: string | null;
-  finishedAt: string | null;
-};
+export type { Box } from "./runtime.ts";
 
 const stamp = (s: string) => (s.startsWith("0001-") ? null : s);
 
@@ -143,3 +127,137 @@ export async function removeBox(name: string, o: { run?: typeof docker; wait?: (
   return r;
 }
 
+
+/** The `docker run` line that starts `i`. */
+export function dockerArgs(i: LaunchInputs): string[] {
+  const r = i.resources, h = i.health;
+  const pairs = (flag: string, xs: string[]) => xs.flatMap((x) => [flag, x]);
+  return [
+    "run", "-d", "--name", i.name, `--runtime=${i.runtimeClass}`, "--init", "--network", i.network,
+    "--memory", `${r.memoryMb}m`, "--memory-swap", `${r.memoryMb}m`, "--cpus", String(r.cpus), "--pids-limit", String(r.pids),
+    ...(r.shm ? ["--shm-size", "1g"] : []), ...pairs("--security-opt", i.securityOpts), ...(i.user === null ? [] : ["--user", i.user]),
+    ...pairs("--label", Object.entries(i.labels).map(([k, v]) => `${k}=${v}`)),
+    ...(i.restart ? ["--restart", i.restart] : []), ...pairs("--cap-drop", i.capDrop), ...pairs("--cap-add", i.capAdd),
+    ...(i.logDriver ? ["--log-driver", i.logDriver] : []), ...(i.ip ? ["--ip", i.ip] : []), ...pairs("--add-host", i.hosts),
+    ...(i.envFile ? ["--env-file", i.envFile] : []), ...pairs("-e", Object.entries(i.env).map(([k, v]) => `${k}=${v}`)),
+    ...(h ? (h.cmd === null ? ["--no-healthcheck"] : [...(h.cmd ? ["--health-cmd", h.cmd] : []), ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
+    ...(i.workdir ? ["-w", i.workdir] : []),
+    ...pairs("-v", [...i.binds.map((b) => `${b.source}:${b.target}${b.readOnly ? ":ro" : ""}`), ...i.volumes.map((v) => `${v.name}:${v.target}${v.readOnly ? ":ro" : ""}`)]),
+    ...(i.readOnly ? ["--read-only"] : []), ...pairs("--tmpfs", i.tmpfs),
+    // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).
+    ...(i.entrypoint ? ["--entrypoint", i.entrypoint[0] ?? ""] : []),
+    i.image, ...(i.entrypoint ?? []).slice(1), ...i.command,
+  ];
+}
+
+const StatsLine = z.object({ Name: z.string(), CPUPerc: z.string(), MemUsage: z.string() });
+const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, KIB: 1024, MIB: 1024 ** 2, GIB: 1024 ** 3, TIB: 1024 ** 4 };
+/** Docker's human size ("12.5MiB", "1.2GB") in bytes; 0 for one it can't read. */
+function bytesOf(size: string): number {
+  const m = /^([\d.]+)\s*([KMGT]?i?B)$/i.exec(size.trim());
+  return m ? Math.round(Number(m[1]) * (UNITS[(m[2] ?? "B").toUpperCase()] ?? 0)) : 0;
+}
+const refusedBy = (r: Result) => r.exitCode !== 0 && !r.stderr.includes("No such container");
+const DieEvent = z.object({ Actor: z.object({ Attributes: z.record(z.string(), z.string()) }) });
+
+/** Today's runtime: the Docker CLI on the launcher's socket. `state` is the folder whose disk `disk()` reports. */
+export function dockerRuntime(o: { runtimeClass: string; state: string; startMs: number }): Runtime {
+  return {
+    runtimeClass: o.runtimeClass,
+    async start(i) {
+      const r = await docker(dockerArgs(i), { timeoutMs: o.startMs });
+      if (r.exitCode !== 0) throw new RuntimeFailed(r.stderr.trim());
+    },
+    list: (sandbox) => boxes(sandbox),
+    // A box already gone counts as removed or stopped.
+    async remove(name) {
+      const r = await removeBox(name);
+      if (refusedBy(r)) throw new RuntimeFailed(r.stderr.trim());
+    },
+    async stop(name, graceMs) {
+      const s = Math.round(graceMs / 1000);
+      const r = await docker(["stop", "-t", String(s), name], { timeoutMs: (s + 20) * 1000 });
+      if (refusedBy(r)) throw new RuntimeFailed(r.stderr.trim());
+    },
+    async exec(name, cmd, x): Promise<ExecStream> {
+      const env = Object.entries(x.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+      const c = spawn("docker", ["exec", ...(x.stdin ? ["-i"] : []), ...(x.tty ? ["-t"] : []), ...env, name, ...cmd], { stdio: ["pipe", "pipe", "pipe"] });
+      const exit = new Promise<number | null>((resolve) => {
+        c.on("error", () => resolve(1));
+        c.on("close", (code) => resolve(code));
+      });
+      return { stdin: c.stdin, stdout: c.stdout, stderr: c.stderr, exit, kill: () => void c.kill("SIGKILL") };
+    },
+    async *logs(name, x) {
+      // A box's logs are what it wrote: only the last bytes of each stream are kept.
+      const r = await docker(["logs", ...(x.tail !== undefined ? ["--tail", String(x.tail)] : []), ...(x.since ? ["--since", `${x.since}s`] : []), name], { max: 64 * 1024 });
+      yield r.stdout + r.stderr;
+    },
+    async stats() {
+      const running = new Map<string, string>();
+      for (const b of await boxes()) if (b.kind === "app" && b.state === "running" && b.id.startsWith("app-")) running.set(b.name, b.id.slice(4));
+      if (!running.size) return {};
+      const r = await docker(["stats", "--no-stream", "--format", "{{json .}}", ...running.keys()], { timeoutMs: 30_000 });
+      if (r.exitCode !== 0) throw new RuntimeFailed(r.stderr.trim().slice(0, 300));
+      const out: Record<string, AppStats> = {};
+      for (const line of r.stdout.split("\n").filter(Boolean)) {
+        const x = StatsLine.safeParse(JSON.parse(line));
+        const app = x.success ? running.get(x.data.Name) : undefined;
+        if (!x.success || !app) continue;
+        const [used = "", limit = ""] = x.data.MemUsage.split("/").map((v) => v.trim());
+        const was = out[app] ?? { cpu_pct: 0, mem_bytes: 0, mem_limit_bytes: 0 };
+        out[app] = { cpu_pct: was.cpu_pct + (Number.parseFloat(x.data.CPUPerc) || 0), mem_bytes: was.mem_bytes + bytesOf(used), mem_limit_bytes: was.mem_limit_bytes + bytesOf(limit) };
+      }
+      return out;
+    },
+    // A reference pulled only when missing here (compose's own pull policy, legacy's), answered by its repository's digest.
+    async resolveDigest(ref) {
+      let r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
+      if (r.exitCode !== 0) {
+        const pulled = await docker(["pull", ref], { timeoutMs: o.startMs });
+        if (pulled.exitCode !== 0) throw new RuntimeFailed(`pulling ${ref}: ${pulled.stderr.trim().slice(0, 300)}`);
+        r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
+      }
+      const digests = r.exitCode === 0 ? (z.array(z.string()).nullable().parse(JSON.parse(r.stdout.trim() || "null")) ?? []) : [];
+      const repo = (x: string) => x.replace(/@.*$/, "").replace(/:[^/:]*$/, "").replace(/^(docker\.io|index\.docker\.io|registry-1\.docker\.io)\//, "").replace(/^library\//, "");
+      const pinned = digests.find((d) => repo(d) === repo(ref));
+      if (!pinned) throw new RuntimeFailed(`${ref} has no registry digest to pin`);
+      return pinned;
+    },
+    // Docker's `die` events for the sandbox label, followed again a second after the stream ends.
+    async *ended(signal) {
+      while (!signal?.aborted) {
+        const p = spawn("docker", ["events", "--filter", `label=${LABEL.sandbox}`, "--filter", "event=die", "--format", "{{json .}}"], { stdio: ["ignore", "pipe", "ignore"] });
+        const stop = () => p.kill();
+        signal?.addEventListener("abort", stop);
+        try {
+          for await (const line of createInterface({ input: p.stdout })) {
+            const a = DieEvent.safeParse(JSON.parse(line)).data?.Actor.Attributes;
+            const hint = Hint.safeParse({ id: a?.[LABEL.sandbox], gen: Number(a?.[LABEL.gen]), exitCode: a?.exitCode === undefined ? null : Number(a.exitCode) });
+            if (hint.success) yield { name: a?.name ?? "", kind: a?.[LABEL.kind] ?? "", ...hint.data } satisfies Ended;
+          }
+        } finally {
+          signal?.removeEventListener("abort", stop);
+          p.kill();
+        }
+        if (!signal?.aborted) await new Promise((r) => setTimeout(r, 1000));
+      }
+    },
+    async disk() {
+      const s = statfsSync(o.state);
+      return { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) };
+    },
+    async images() {
+      const r = await docker(["image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}"]);
+      if (r.exitCode !== 0) throw new RuntimeFailed(r.stderr.trim());
+      return r.stdout.split("\n").filter((x) => x && !x.includes("<none>"));
+    },
+    async ensureImage(ref, x) {
+      if (!x.pull) {
+        if ((await docker(["image", "inspect", ref])).exitCode !== 0) throw new RuntimeFailed(`${ref} is not in Docker`);
+        return;
+      }
+      await ensureImage(ref, x.timeoutMs, (e) => new RuntimeFailed(e));
+    },
+  };
+}

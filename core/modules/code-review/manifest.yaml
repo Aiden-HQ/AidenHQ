@@ -6,7 +6,7 @@
 # in recipe/.
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^2.1.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.

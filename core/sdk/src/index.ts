@@ -16,3 +16,4 @@ export * from "./legacy.ts";
 export * from "./util.ts";
 export * from "./repo-ref.ts";
 export { listDriveFiles, type DriveFile } from "./drive.ts";
+export * from "./maintained-repos.ts";

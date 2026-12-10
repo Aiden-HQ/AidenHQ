@@ -38,5 +38,16 @@ export const WRITES: Record<string, Write> = {
       return { chat_id: chat, reply_to_message_id: id, text: String(a.text) };
     },
   },
+  // The kernel's acknowledgement of a summons: 👀 on the summoning message, at once (it takes no place in the account's pace).
+  telegram_summon_react: {
+    description: "The kernel's own: 👀 on the message a summons came in by, so the owner sees it was picked up. Agents never call it.",
+    decl: { none: "the kernel's 👀 on a summoning message carries no text" },
+    input: z.strictObject({ account: z.string().max(200).optional(), conversation: z.string().max(500), message: eventMessage, emoji: z.literal("eyes") }),
+    destructive: false,
+    toSend: (a) => {
+      const [chat = "", id = ""] = String(a.message).split(":");
+      return { chat_id: chat, message_id: id, emoji: "👀" };
+    },
+  },
   telegram_save_draft: { description: "Save a draft in a chat's input box for the owner to review and send. Sends nothing.", decl: { none: "a draft is saved unsent in the owner's own input box and carries no agent signature" }, input: z.strictObject({ chat_id: chatId, text: messageText, reply_to_message_id: msgId.optional() }), destructive: false },
 };

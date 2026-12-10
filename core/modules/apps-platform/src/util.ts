@@ -34,3 +34,8 @@ export function parse<S extends z.ZodType>(schema: S, input: unknown, tool: stri
 }
 
 export const AppName = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).describe("app name");
+
+/** The ask the event handlers (database only) leave for `on_previews`, whose pass calls out: reconcile the deploys, run the previews. */
+export const DUE = "apps-platform.due";
+export type DueEffect = { position: string; kind: "emit"; event: typeof DUE; body: Record<string, never> };
+export const due = (position: string): DueEffect => ({ position, kind: "emit", event: DUE, body: {} });

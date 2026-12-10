@@ -15,7 +15,6 @@ export const CHUNK = 200;
 export const STATE_MAX = 8 * 1024 * 1024;
 // Change-log values are cut to about 4 KB, as the legacy store did.
 const TEXT_CAP = 4096;
-
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
   // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
@@ -59,6 +58,8 @@ const ScopeRow = z.object({
   covered_to: z.date().nullable(),
   owed_from: z.date().nullable(),
   history_days: z.number(),
+  baseline_from: z.date().nullable(),
+  baseline_cursor: Cursor.nullable(),
   every_ms: z.coerce.number(),
   resync: z
     .object({ from: z.string(), to: z.string(), id: z.string().optional(), owed: z.literal(true).optional(), lost: z.array(z.object({ from: z.string(), to: z.string() })).optional(), retryAt: z.string().optional(), fails: z.number().optional() })
@@ -86,7 +87,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   const r = ScopeRow.parse(rows[0]);
   const s: ScopeState = {
     state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to,
-    owedFrom: r.owed_from, historyDays: r.history_days, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
+    owedFrom: r.owed_from, historyDays: r.history_days, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
     fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at,
   };
   return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
@@ -95,8 +96,8 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
-  const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
+  const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.
   const names = cols.split(", ");
   const sets = [...names.map((c, i) => `${c} = $${i + 5}`), `live_until = case when $${names.indexOf("live_run") + 5}::text is null then null else core.source_scopes.live_until end`].join(", ");

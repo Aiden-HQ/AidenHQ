@@ -108,11 +108,40 @@ test("sign-in needs TOTP", async () => {
   expect((await codes.json()).codes.length).toBeGreaterThan(0);
 });
 
-test("a session cookie is Secure over https", async () => {
+test("over https the session cookies are __Host-, a planted plain one is ignored, and sign-out clears them", async () => {
   const b = await setup({ origin: "https://board.test" });
   const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
   expect(r.status).toBe(200);
-  expect(r.headers.getSetCookie().find((c) => c.startsWith("better-auth.session_token="))).toContain("; Secure");
+  const set = r.headers.getSetCookie();
+  expect(set.length).toBeGreaterThan(0);
+  for (const c of set) {
+    expect(c).toStartWith("__Host-better-auth.");
+    expect(c).toContain("; Secure");
+    expect(c).toContain("Path=/");
+    expect(c).not.toMatch(/Domain=/i);
+  }
+  const cookie = cookieOf(r);
+  expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(200);
+  // The same session under the old name, as an app on a sibling host could plant it, opens nothing.
+  const planted = cookie.replaceAll("__Host-better-auth.", "better-auth.");
+  expect((await b.at("/api/session", { headers: { cookie: planted } })).status).toBe(401);
+  const out = await b.post("/api/sign-out", cookie);
+  expect(out.status).toBe(200);
+  expect(out.headers.getSetCookie().some((c) => c.startsWith("__Host-better-auth.session_token=;") && c.includes("Max-Age=0") && c.includes("; Secure"))).toBe(true);
+  expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(401);
+});
+
+test("over https a cookie mutation needs the board's exact Origin", async () => {
+  const b = await setup({ origin: "https://board.test" });
+  const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
+  const cookie = cookieOf(r);
+  const del = (headers: Record<string, string>) => b.at(`/api/sessions/${crypto.randomUUID()}`, { method: "DELETE", headers: { cookie, "content-type": "application/json", ...headers } });
+  // A sibling host of the same site, no Origin, and a same-origin fetch-metadata claim alone are all refused.
+  expect((await del({ origin: "https://app.board.test" })).status).toBe(403);
+  expect((await del({})).status).toBe(403);
+  expect((await del({ "sec-fetch-site": "same-origin" })).status).toBe(403);
+  expect((await del({ origin: "https://board.test" })).status).not.toBe(403);
+  expect((await b.post("/api/sign-out", cookie)).status).toBe(200);
 });
 
 test("sign-out ends the session everywhere", async () => {

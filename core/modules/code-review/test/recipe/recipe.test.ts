@@ -11,9 +11,11 @@ import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../../r
 import { answer, fault, scrub } from "../../recipe/brief.ts";
 import { deepsec } from "../../recipe/deepsec.ts";
 
-import { page, tools } from "../../recipe/review-tools.ts";
+import { page, serve, tools } from "../../recipe/review-tools.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { PassThrough } from "node:stream";
 import { plan, runEngine, skillOutcome } from "../../recipe/engines.ts";
 import { engineError } from "../../recipe/proc.ts";
 import { checkVerdict } from "../../../../src/sandbox/index.ts";
@@ -565,6 +567,23 @@ console.log(JSON.stringify(r.coverage));`);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /does not exist|fatal/);
   assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)).reviewed, ["src/a.js"]);
+});
+
+test("the show tool answers a path absent at a commit as text, never as git's failure", async () => {
+  const { ws, out } = box({ head: { "src/a.js": "a2\n" }, base: { "src/a.js": "a\n" } });
+  const h = history(ws, out, spec());
+  const t = tools(ws, h.base);
+  assert.equal(t.show.run({ sha: h.base, path: ".gitattributes" }), `no such file: .gitattributes at ${h.base}`);
+  assert.equal(t.show.run({ sha: h.base, path: "/.gitattributes" }), `no such file: .gitattributes at ${h.base}`);
+  assert.equal(t.show.run({ sha: h.base, path: "src/a.js" }), "a\n");
+  assert.equal(t.show.run({ sha: h.base, path: "/src/a.js" }), "a\n");
+  assert.throws(() => t.show.run({ sha: "0".repeat(40), path: "src/a.js" }), /no such commit/);
+  // The MCP server returns the absence as a normal answer, not the failed call the codex finder stopped on.
+  const input = new PassThrough(), output = new PassThrough();
+  serve(t, input, output);
+  input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "show", arguments: { sha: h.base, path: ".gitattributes" } } })}\n`);
+  const [line] = await once(output, "data");
+  assert.deepEqual(JSON.parse(String(line)).result, { content: [{ type: "text", text: `no such file: .gitattributes at ${h.base}` }], isError: false });
 });
 
 test("an answer is found with prose around it, a fence in the middle, or text after it; an example object never stands in for it", () => {
