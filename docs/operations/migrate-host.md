@@ -684,6 +684,22 @@ addresses it had, so nothing registered elsewhere breaks:
 7. The route check after the switch proves the board and its sign-in callbacks at the kept origin. Each redirect is
    probed too; a miss is a note, not a failed route.
 
+A tailnet install's apps node is kept too. Legacy served each agent-built app on its own tailnet node
+(`https://<node>.<tailnet>.ts.net:<port>`, the `apps-edge` container); the core opens an app at its door
+(`http://<app>.<tailnet-ip-dashes>.sslip.io:3130`, where the owner signs in). So:
+
+1. The cutover reads the node from `APPS_URL_BASE` and `data/apps-edge/serve/serve.json` (each port to an `edge-<app>`;
+   pull request previews are left out) and records the old ports in `kept.json` (`apps`).
+2. It copies the node's state (`data/apps-edge/state/`) to `/var/lib/aidenhq/apps-node/` once, and runs the host's own
+   tailscale package as a second userspace daemon over it (`aidenhq-apps-node.service`, its own socket). Legacy's
+   container is stopped by then, so one copy of the identity runs. A userspace daemon hands a connection to any port it
+   does not serve to `127.0.0.1`, so the unit may not reach loopback (`IPAddressDeny=localhost`). Before it starts the
+   unit the updater proves the host enforces that filter (a loopback connect from a filtered unit fails, while the same
+   connect from the updater succeeds); a host that ignores it leaves the node off.
+3. The node's serve sends each old port to a Caddy site on the host's tailnet address (the first free port from 3300 up,
+   one per URL, skipping the board's kept ports and the front door's) that answers with a 302 to the app's door, path kept.
+4. A node that does not start is told to the owner; it never keeps the board on local. An uninstall removes the unit.
+
 A new install has no record: its board is on 443, as before.
 
 **Inventory** (legacy URL, what the core serves there, and how):
@@ -702,8 +718,8 @@ A new install has no record: its board is on 443, as before.
 | `https://<app>.<ip-dashes>.sslip.io` (public) | app doors | app doors | yes: same address |
 | `http://localhost:3121` (local, SSH tunnel) | the board | the board | yes: same address |
 | `http://localhost:3120` (local) | the admin listener | nothing | no: sign-in is on the board at 3121 |
-| `https://<user>-apps.<tailnet>:<port>` (tailscale apps node) | agent-built apps | nothing: the apps node is not carried | no (issue #3945): apps reach people through app doors or `app_front` |
-| `board_hostname`, `admin_hostname`, `door.<domain>`, `<app>.<domain>` (cloudflare) | the board, sign-in, the door, apps | the cutover does not carry cloudflare: the board stays on local | no (issue #3944): rerun the installer with `--exposure cloudflare --domain <domain>`; the board becomes `board.<domain>` |
+| `https://<node>.<tailnet>.ts.net:<port>` (tailscale apps node) | agent-built apps, anonymous on the tailnet | 302 to the app's door, where the owner signs in | yes: the node's identity is kept and serves only the redirects |
+| `board.<domain>`, `signin.<domain>`, `door.<domain>`, `<app>.<domain>`, My apps (cloudflare) | the board, sign-in, the door, apps, My apps | the same tunnel (its credentials come over in the vault) and the same names | yes: same addresses. A hand-edited `board_hostname` or `admin_hostname` is not kept: the board is `board.<domain>` |
 
 **What a moved install may still have to redo:**
 

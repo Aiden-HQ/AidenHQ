@@ -8,6 +8,7 @@ import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec, reason } from "./host.ts";
 import { holdLock } from "./state.ts";
+import { legacyAppsNode, readOptional, type LegacyAppsNode } from "./apps-node.ts";
 import { serveOff, servedRules, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 
 /** `ops/aidenhq-freeze status`: what the drain waits on. */
@@ -58,6 +59,8 @@ export interface LegacyHost {
   exposureDomain(): Promise<string | null>;
   /** Legacy's addresses: the board's and the admin listener's origins from its `.env`, and the host's `tailscale serve` rules. */
   addresses(): Promise<LegacyAddresses>;
+  /** Legacy's tailnet apps node (`apps-edge`): its name, the old app URLs it served and its state folder, or null. */
+  appsNode(): Promise<LegacyAppsNode | null>;
   /** After the commit point, legacy's `tailscale serve` rules that `pick` names (where the core's Caddy takes over) turned off; others stay. */
   retireServe(pick: (r: Served) => boolean): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
@@ -310,6 +313,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const unitsBy = (rec: LegacyRecord, scope: LegacyUnit["scope"], pick: (u: LegacyUnit) => boolean = () => true) => rec.units.filter((u) => u.scope === scope && pick(u)).map((u) => u.name);
   const envOf = () => (existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "");
   const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
+  const appsNode = () => legacyAppsNode(envValue("APPS_URL_BASE"), readOptional(join(data, "apps-edge", "serve", "serve.json")), join(data, "apps-edge", "state"));
   // The instance checkout's `instance.yaml` settings, as legacy's own compile read them.
   const instanceSettings = () => {
     const set = envValue("AIDENHQ_INSTANCE_DIR");
@@ -506,8 +510,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async addresses() {
       const status = await run(["tailscale", "serve", "status", "--json"]).catch(() => ({ code: 1, out: "" }));
-      return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [] };
+      const node = appsNode();
+      return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [], ...(node ? { apps: node.ports } : {}) };
     },
+    appsNode: async () => appsNode(),
     async retireServe(pick) {
       const status = await ok(["tailscale", "serve", "status", "--json"], "reading legacy's tailscale serve rules");
       for (const r of servedRules(status.out).filter(pick)) await ok(["tailscale", ...serveOff(r)], `turning off legacy's tailscale serve rule on ${r.port}${r.path === "/" ? "" : r.path}`);
