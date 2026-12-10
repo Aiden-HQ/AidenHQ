@@ -179,7 +179,7 @@ function doorOriginOf(e: Exposure): string | undefined {
   }
 }
 
-type Service = Record<string, unknown>;
+export type Service = Record<string, unknown>;
 // journald keeps a container's log past a recreate (an update recreates the kernel): `journalctl CONTAINER_NAME=aidenhq-kernel-1`;
 // `docker logs` still reads the current container.
 const log = { driver: "journald" };
@@ -341,7 +341,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
 }
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): string {
+export function planCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): ComposeDoc {
   if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board or an old app URL's redirect publishes: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
@@ -490,6 +490,14 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   if (moduleNets.length) services.kernel = { ...services.kernel, networks: ["internal", ...moduleNets] };
   // The gate is on them too, to reach the one service the module door serves (Primer's server): it answers there to its derived name.
   if (moduleNets.length && services.gate) services.gate = { ...services.gate, networks: ["internal", ...moduleNets] };
-  const doc = { name: PROJECT, services, networks, ...(Object.keys(named).length ? { volumes: named } : {}) };
-  return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
+  return { name: PROJECT, services, networks, ...(Object.keys(named).length ? { volumes: named } : {}) };
+}
+
+/** The compose document `planCompose` derives: the one topology a release runs, which hosted renders as Kubernetes objects instead. */
+export type ComposeDoc = { name: string; services: Record<string, Service>; networks: Record<string, Record<string, string>>; volumes?: Record<string, Record<string, never>> };
+export type ComposeOpts = Parameters<typeof planCompose>[2];
+
+/** The compose file for one release and one exposure (planCompose, written as JSON). */
+export function renderCompose(m: CoreManifest, e: Exposure, o: ComposeOpts, paths: Paths = Paths): string {
+  return `${HEADER}${JSON.stringify(planCompose(m, e, o, paths), null, 2)}\n`;
 }

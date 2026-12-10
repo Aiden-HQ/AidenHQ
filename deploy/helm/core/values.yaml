@@ -1,0 +1,57 @@
+# One person's install. Every Polygon-specific choice is a value; values.schema.json is the contract.
+handle: ""                      # <handle>.<domain> is the board; apps are <app>.<handle>.<domain>
+domain: aidenhq.polygon.tools
+
+# The release the platform promotes: the published manifest (its exact bytes), their sha256, and the release's `aidenhq` image
+# (the host runs it; it must be the manifest's `images.aidenhq` digest, rewritten to the registry prefix).
+release:
+  manifest: ""
+  sha256: ""
+  image: ""
+
+registry:
+  prefix: ""                    # e.g. europe-docker.pkg.dev/<project>/aidenhq; empty keeps the canonical registries
+
+placement:
+  computeClass: aiden-sandbox   # every tenant pod
+  runtimeClass: gvisor
+  tolerations: []
+
+storage:
+  className: balanced-ha-storage
+  data: 50Gi
+  pg: 20Gi
+
+# Secrets the platform provides (ESO from Secret Manager), by fixed name: `aidenhq-postgres` (POSTGRES_USER, POSTGRES_PASSWORD,
+# POSTGRES_DB) and `aidenhq-master-key` (key). The host makes its own keys once (`aidenhq-host-keys`).
+secrets:
+  inputs: aidenhq-inputs        # each key a vault name imported once: oidc_client_secret, relay_key, ops_key, metrics_key, openrouter_key, …
+
+# Core settings seeded once with install authority (an owner's later edit is kept).
+settings: {}
+
+installId: ""
+paused: false
+
+gateway:
+  parentRefs: []                # the platform Gateway the board route attaches to
+  namespace: ""                 # the Gateway's namespace: the only source of board and app traffic
+
+networkPolicies:
+  enabled: true
+  monitoringNamespace: monitoring   # the only source allowed on kernel:9464
+  platformNamespace: aiden-system   # the provisioner: reads the host's /release
+  # Modules whose services reach each other (a module's server and its database), each by its network's name.
+  moduleNetworks: [module-monitoring, module-primer]
+
+quota:
+  enabled: true
+  limits: { cpu: "24", memory: 48Gi }
+  requestsStorage: 100Gi
+  defaultLimits: { cpu: "2", memory: 4Gi }
+  defaultRequests: { cpu: 50m, memory: 128Mi }
+
+host:
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "2", memory: 1Gi }

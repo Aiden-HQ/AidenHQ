@@ -1,0 +1,27 @@
+{{- if .Values.quota.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: aidenhq
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  hard:
+    limits.cpu: {{ .Values.quota.limits.cpu | quote }}
+    limits.memory: {{ .Values.quota.limits.memory | quote }}
+    requests.storage: {{ .Values.quota.requestsStorage | quote }}
+---
+# The quota counts limits, so every container needs them: these are the defaults for one that names none (the host's
+# Postgres, kernel, gate and one-shot pods), small requests and generous limits as on a server.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: aidenhq
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      default: {{ toJson .Values.quota.defaultLimits }}
+      defaultRequest: {{ toJson .Values.quota.defaultRequests }}
+{{- end }}

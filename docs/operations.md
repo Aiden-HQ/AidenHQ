@@ -544,6 +544,8 @@ Self-hosted GitHub Actions runners for app repos: setup, registration, rotation 
 
 ## Platform kill switch and offboarding
 
+Core on Kubernetes (the instance's host pod, its `/hold`, `/resume`, `/offboard` and `/release`): [hosting/kubernetes.md](hosting/kubernetes.md). The rest of this section is the legacy line's.
+
 A platform that runs instances for people (the hosted setup) holds an `ops_key` for each one. It is a secret named `ops_key` in the
 vault; an instance without it serves none of this. The routes are on the kernel's admin listener (`kernel/src/ops.ts`), each with
 `Authorization: Bearer <ops_key>`, each audited (the kernel's `ops_audit` table and an `ops` event with no content):

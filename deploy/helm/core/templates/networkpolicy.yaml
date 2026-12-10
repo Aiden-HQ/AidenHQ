@@ -1,0 +1,167 @@
+{{- if .Values.networkPolicies.enabled }}
+{{- /*
+Every edge of one person's namespace (tenant service accounts may not write NetworkPolicies; the chart owns them). Pods by
+`app.kubernetes.io/component` (host, kernel, gate, postgres, oneshot, a module service's name) and boxes by `aidenhq.ai/role=job`.
+The platform's own clusterwide policies add to these (a platform may switch these off and bring its own).
+*/}}
+{{- $gw := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.gateway.namespace)) }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-default-deny
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    # DNS for every pod.
+    - to:
+        - namespaceSelector: {}
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# The board (3000) from the platform's Gateway and the namespace's own core pods; metrics (9464) from monitoring only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-kernel
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: kernel } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - {{ toJson $gw }}
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [host, gate] }] }
+      ports: [{ protocol: TCP, port: 3000 }]
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicies.monitoringNamespace }} } }
+      ports: [{ protocol: TCP, port: 9464 }]
+---
+# The gate: visitors on 3130 from the Gateway only; 3131 from the apps; 3132 from a canary's job.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-gate
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: gate } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{{ toJson $gw }}]
+      ports: [{ protocol: TCP, port: 3130 }]
+    - from: [{ podSelector: { matchExpressions: [{ key: aidenhq.ai/app, operator: Exists }] } }]
+      ports: [{ protocol: TCP, port: 3131 }]
+    - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: job, aidenhq.ai/net: canary } } }]
+      ports: [{ protocol: TCP, port: 3132 }]
+---
+# The host: its updater API (8300) from the kernel and the provisioner's namespace; the launcher (8201) from the kernel; the box
+# listener (8200) from boxes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-host
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: host } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/component: kernel } } }]
+      ports: [{ protocol: TCP, port: 8300 }, { protocol: TCP, port: 8201 }]
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicies.platformNamespace }} } } }]
+      ports: [{ protocol: TCP, port: 8300 }]
+    - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: job } } }]
+      ports: [{ protocol: TCP, port: 8200 }]
+---
+# Postgres from the host, the kernel, the gate and the host's one-shot pods (dump, restore).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-postgres
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: postgres } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [host, kernel, gate, oneshot] }] } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+# Module services: reached by the kernel and the gate (any port they serve).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-module-services
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [host, kernel, gate, postgres, oneshot] }
+      - { key: aidenhq.ai/part, operator: In, values: [release] }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [kernel, gate] } ] } }]
+{{- range .Values.networkPolicies.moduleNetworks }}
+---
+# The services of one module reach each other on its own network (as on a server's per-module network), no other module's.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-{{ . }}
+  labels:
+    {{- include "core.labels" $ | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { aidenhq.ai/net: {{ . }} } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { aidenhq.ai/net: {{ . }} } } }]
+{{- end }}
+---
+# Egress: the host reaches the Kubernetes API and its own namespace; core pods reach each other and the internet (outbound is
+# free); boxes reach the host's box listener and the internet, never the node's metadata server or another namespace's pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-egress
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: Exists }] }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: {} }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] } }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-host-api
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: host } }
+  policyTypes: [Egress]
+  egress:
+    - ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 6443 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-boxes
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { aidenhq.ai/role: job } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: host } } }]
+      ports: [{ protocol: TCP, port: 8200 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] } }]
+{{- end }}
