@@ -1,24 +1,31 @@
-import { episodeKey } from "./attempt.ts";
 
 // The one predicate for work left open with nothing armed (see unarmed.ts); its own file so the subscriber can recheck it under a lock.
+
+/** The one report key of an item (its unresolved episode): a parked failure, a refusal, a run that ended idle and a reopen each claim it once. */
+export const episodeKey = (item: string) => `failed:${item}`;
 
 const OPEN = "('open', 'waiting_owner')";
 // A dependency (blocker or child) is a reachable exit while it is open, is not itself waiting on this task, and is not held by a disabled agent.
 const reachable = (via: string, dep: string) => `${via}.status in ${OPEN} and (${via}.assignee_agent_id is null or ${dep}.enabled)
   and not exists (select 1 from core.task_blockers back where back.workspace_id = t.workspace_id and back.task_id = ${via}.id and back.blocker_id = t.id)`;
 
+const PARKED = `li.state = 'open' and exists (select 1 from core.pending pk where pk.workspace_id = t.workspace_id and pk.task_id = t.id and pk.agent_id = t.assignee_agent_id
+  and pk.item = li.id and pk.live_run is null and pk.failed_rev is not null and pk.revision <= pk.failed_rev)`;
+
 /**
  * Open tasks an enabled agent holds whose newest work item finished and that have nothing armed in the core's own rows: no run or owed
  * input, no timed wake, no open fact wait, no reachable blocker or child. Exempt as intentional idle: chats, standing tasks (a
  * subscription's), a task whose newest item was stopped or reassigned (`abandoned`), one that never ran (an empty request), and
- * one waiting on a reply, decision or delivery (`waiting_owner`). `claimed`: those whose episode already has its report, or those that do not.
- * Selects the task, its number, its agent and the newest item (the episode).
+ * one waiting on a reply, decision or delivery (`waiting_owner`: an owner's wait, a typed fact wait and an open blocker or child all
+ * arm a task, so no backstop ends it). `claimed`: those whose episode already has its report, or those that do not.
+ * `parked`: instead of a finished item, the newest item is one that parked (a failure or refusal its run left owed, nothing run since):
+ * the same task with nothing armed, reported when it parks (the subscriber's `unarmed_item` guard accepts either). Selects the task, its number, its agent and the newest item (the episode).
  */
-export const unarmedSql = (ws: string, task: string | null, claimed: boolean): string => `select t.id as task, t.number, t.assignee_agent_id as agent, li.id as item
+export const unarmedSql = (ws: string, task: string | null, claimed: boolean, parked = false): string => `select t.id as task, t.number, t.assignee_agent_id as agent, li.id as item
   from core.tasks t
   join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id and a.enabled
   join lateral (select i.id, i.state from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
-                order by i.ended_at desc nulls first, i.id desc limit 1) li on li.state = 'done'
+                order by i.ended_at desc nulls first, i.id desc limit 1) li on ${parked ? PARKED : "li.state = 'done'"}
   where t.workspace_id = ${ws} and ${task === null ? "true" : `t.id = ${task}`} and t.status = 'open' and t.chat_agent is null and t.merged_into is null
     and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
     and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')

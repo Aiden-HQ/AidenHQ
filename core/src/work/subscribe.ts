@@ -69,7 +69,7 @@ export const Effect = z.discriminatedUnion("kind", [
   // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
   // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
   // and so is one waiting on a delivery whose outcome is unknown. `unarmed_item` (the `item` of the `task.unarmed` event being
-  // answered): each task closes only while that item is still its newest work item and still unarmed, checked under the task's
+  // answered): each task closes only while that item is still its newest work item and still unarmed (finished idle, or parked), checked under the task's
   // lock; otherwise it stays open (no event, no error: input arrived since, and its run's start reaches the module).
   z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), unarmed_item: z.string().min(1).max(500).optional() }),
   // Ends the open task carrying the filing `key`, when this module filed it (role 'owner') or its manifest's `closes_labelled`
@@ -503,6 +503,18 @@ export function moduleSelects(e: Logged, filter: Selector, module: string): { co
   return matches(filter, selected(e, connection)) ? { connection, source, settings } : undefined;
 }
 
+/**
+ * Delivery's ownership gate, applied to the events `moduleSelects()` takes: a `code.pushed` receipt reaches only the module
+ * whose own subscriber filed the task it names. A taskless push, an unknown task or another module's task reaches none.
+ * Every other event is unaffected.
+ */
+export async function moduleOwnsEvent(tx: Tx, ws: WorkspaceId, module: string, e: Logged): Promise<boolean> {
+  if (e.source !== "core" || e.kind !== "code.pushed") return true;
+  if (!e.taskId) return false;
+  const { rowCount } = await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${filedByModule("$3")}`, [ws, e.taskId, module]);
+  return (rowCount ?? 0) > 0;
+}
+
 // Each subscription turns new log events into owed input on its standing task (agents) or into its handler's effects
 // (modules), keyed by position so each is owed once, and advances its checkpoint in the same transaction.
 // `route` is the router's pass, run first on every kick so subscribers read what it has just routed.
@@ -705,6 +717,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (copy && routes.get(e.position) !== "released") continue;
       const selectedEvent = moduleSelects(e, s.filter, s.module);
       if (!selectedEvent) continue;
+      if (!(await moduleOwnsEvent(tx, ws, s.module, e))) continue;
       const { connection, source, settings } = selectedEvent;
       if (source !== undefined) {
         const a = access.get(source) ?? (await moduleAccess(tx, ws, s.module, source, ports));
@@ -1228,7 +1241,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           if (e.unarmed_item !== undefined) {
             // The head lock first: it waits out any input another transaction is enqueueing to this task, so the recheck reads it.
             await lockHead(w.tx, w.ws);
-            if ((await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
+            if ((await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)} union all ${unarmedSql("$1", "$2", true, true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
           }
           await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
           await close(w, task, "cancelled", { kind: "system" }, { key: `${k}:close:${task}`, item });

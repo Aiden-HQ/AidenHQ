@@ -198,6 +198,8 @@ COPY core/modules/apps-platform/design-system /opt/aidenhq/design-system
 COPY core/modules/apps-platform/starter /opt/aidenhq/app-starter
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
 COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
+# The one repository-address parser (core/sdk/src/repo-name.ts, no imports): `aidenhq` runs it on the repository a person or agent typed.
+COPY core/sdk/src/repo-name.ts /opt/aidenhq/repo-name.ts
 # An agent run publishes a branch with it (bin/aidenhq: the bundle to the kernel, then its code.publish).
 COPY --chmod=755 core/image/bin/aidenhq /usr/local/bin/aidenhq
 # An Engineer's review of its own change before it publishes: the code-review check's engine and brief, run as

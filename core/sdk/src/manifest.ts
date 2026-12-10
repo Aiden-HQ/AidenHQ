@@ -388,6 +388,8 @@ export const SettingDecl = z.strictObject({
   default: z.unknown().optional(),
   values: z.array(SettingScalar).optional(),
   pattern: Regex.optional(),
+  // The setting holds GitHub repositories (a text of space-separated `owner/name`s, or a list of them): a pasted github.com address is saved as `owner/name` before `pattern` is checked.
+  repo: z.boolean().optional(),
   host: z.string().optional(),
   min: z.number().optional(),
   max: z.number().optional(),

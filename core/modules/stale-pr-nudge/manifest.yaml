@@ -24,6 +24,7 @@ settings:
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$
+    repo: true
   stale_pr_nudge_days:
     title: Idle days
     default: 2

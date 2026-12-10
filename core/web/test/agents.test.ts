@@ -61,7 +61,7 @@ const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("
 const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
 describe("Teammates", () => {
-  const roster = [agent("chief-of-staff", "Aiden", { hasChat: true }), agent("scout", "Scout", { reportsTo: "id-chief-of-staff" }), agent("rhea", "Rhea", { hasChat: true, state: "paused" })];
+  const roster = [agent("chief-of-staff", "Aiden", { hasChat: true, teammate: { job: "Chief of staff", sample: "", staff: [], face: null } }), agent("scout", "Scout", { reportsTo: "id-chief-of-staff" }), agent("rhea", "Rhea", { hasChat: true, state: "paused", teammate: { job: "Researcher", sample: "", staff: [], face: null } })];
   const base = (extra: (p: string, m: string, b: any) => unknown = () => undefined) => (p: string, m: string, b: any) =>
     extra(p, m, b) ??
     (p === "/api/agents" ? { roster, attention: none } : p === "/api/home" ? home : p.startsWith("/api/agents/") ? page(roster.find((a) => `/api/agents/${a.key}` === p) ?? roster[0]!, { name: 7, enabled: 2 }) : undefined);
@@ -76,6 +76,14 @@ describe("Teammates", () => {
     expect(el.textContent).toContain("Paused");
     const primary = el.querySelectorAll("a.btn.primary, button.btn.primary");
     expect([...primary].map((b) => b.textContent)).toEqual(["Hire a teammate"]);
+  });
+
+  it("keeps hidden staff out of the team even when they have a chat, and shows each teammate as Name · job", async () => {
+    kernel(base((p) => (p === "/api/agents" ? { roster: [...roster, agent("engineer", "Engineer", { hasChat: true })], attention: none } : undefined)));
+    const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("Aiden · Chief of staff");
+    expect(el.textContent).not.toContain("Engineer ·");
+    expect(el.querySelector("a[href='#/agents/t/engineer']")).toBeNull();
   });
 
   it("renames at once as an agent subject on the revision its page showed, with Undo", async () => {

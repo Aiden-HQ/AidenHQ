@@ -28,6 +28,7 @@ settings:
     title: Repos with CI runners
     default: "Aiden-HQ/AidenHQ Aiden-HQ/aidenhq-distro"
     pattern: '^[\w.-]+/[\w.-]+( [\w.-]+/[\w.-]+)*$'
+    repo: true
   # The runner group (by name) that runners serving another org join: create it there, limited to the repos above. Runners
   # for an org other than the fleet org wait until it is set: they never join that org's Default group (all its repos).
   ci_org_runner_group:

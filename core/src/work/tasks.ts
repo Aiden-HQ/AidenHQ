@@ -985,18 +985,33 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
   await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
 }
-/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, and the input that filing put
- *  on it (the effect's own key) names the module. Input a module later enqueues on a task never makes the task its own; an
- *  agent's task_create may set any marker, so its tasks never count. */
+/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, either through the input that
+ *  filing put on it (the effect's own key) or through the subscription id in that key. Only the effect that inserted the task
+ *  counts: it shares its transaction with the task row, so `fx.at = t.created_at`, while an effect that merely deduplicated
+ *  onto another filer's task (an attached evidence key filed again as a create_task) runs later and proves no ownership.
+ *  Input a module later enqueues on a task never makes the task its own; an agent's task_create may set any marker, so its
+ *  tasks never count. */
 export const filedByModule = (param: string) =>
-  `exists (select 1 from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
-     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})`;
+  `exists (select 1 from core.effects fx
+     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fx.at = t.created_at
+       and (exists (select 1 from core.inputs fi where fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
+              and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})
+         -- A parked filing enqueues no input; its key still names the subscription that filed it (sub:<subscription>:<position>:<n>).
+         or exists (select 1 from core.subscriptions s where s.workspace_id = fx.workspace_id and s.owner_kind = 'module' and s.module = ${param}
+              and fx.effect_key like 'sub:' || s.id::text || ':%')))`;
 
-/** The module whose own subscriber filed `task` (a create_task effect whose input names it), or undefined. */
+/** The module whose own subscriber filed `task` (the create_task effect that inserted it, whose input or key names the
+ *  module), or undefined. A deduplicated filing's effect runs later than the task row and names no filer. */
 export async function filerModule(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<string | undefined> {
   const { rows } = await w.tx.query(
-    `select fi.body->>'module' as module from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = $2 and fi.key = fx.effect_key
-     where fx.workspace_id = $1 and fx.kind = 'create_task' and fx.ref_id = $2::text and fi.body->>'kind' = 'subscriber' limit 1`,
+    `select coalesce(fi.body->>'module', s.module) as module
+     from core.effects fx
+     join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = fx.ref_id
+     left join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = $2 and fi.key = fx.effect_key and fi.body->>'kind' = 'subscriber'
+     left join core.subscriptions s on s.workspace_id = fx.workspace_id and s.owner_kind = 'module' and fx.effect_key like 'sub:' || s.id::text || ':%'
+     where fx.workspace_id = $1 and fx.kind = 'create_task' and fx.ref_id = $2::text and t.id = $2 and fx.at = t.created_at
+       and coalesce(fi.body->>'module', s.module) is not null
+     order by fx.at, fx.effect_key limit 1`,
     [w.ws, task],
   );
   return z.string().optional().parse(rows[0]?.module ?? undefined);

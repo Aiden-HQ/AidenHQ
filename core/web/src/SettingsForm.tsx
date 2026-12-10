@@ -6,6 +6,7 @@
 import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { repoValue } from "../../sdk/src/repo-name";
 import { SignInRequired } from "./kernel";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
@@ -63,9 +64,11 @@ const typed = (r: SettingRow, o: RowOpts, draft: unknown): unknown => {
   const text = String(draft ?? "").trim();
   // An emptied number is no number (Number("") is 0): it stays a problem until the owner types one.
   if (isNumber(r)) return text ? Number(text) : Number.NaN;
-  if (Array.isArray(effective(r))) return text.split(",").map((x) => x.trim()).filter(Boolean);
+  // A repository setting takes the addresses people paste and keeps owner/name (the kernel does the same on save).
+  const value = (v: unknown) => (r.decl?.repo ? repoValue(v) : v);
+  if (Array.isArray(effective(r))) return value(text.split(",").map((x) => x.trim()).filter(Boolean));
   if (r.decl?.type === "url" && !text) return null;
-  return text;
+  return value(text);
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
 

@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { archiveLegacy, postReport, runStage, stageCopy, storeCensus, type ControlDeps } from "../../src/cutover/index.ts";
+import { archiveLegacy, postReport, runStage, stageCopy, storeCensus, verifyImport, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { CONN, dropImportedTemplate, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
@@ -43,6 +43,9 @@ function withUnknowns(root: string) {
   k.exec("create table brand_new (id text, up text generated always as (upper(id)) virtual); insert into brand_new (id) values ('b0'), ('b1'); delete from brand_new where id = 'b0'");
   k.close();
   chmodSync(join(root, KERNEL), 0o600);
+  // Legacy Caddy's own state on a public install: the new core's Caddy gets its own, so it is no one's to archive.
+  mkdirSync(join(root, "data/caddy/caddy"), { recursive: true });
+  writeFileSync(join(root, "data/caddy/caddy/last_clean.json"), "{}");
 }
 
 describe("the legacy archive", () => {
@@ -162,6 +165,8 @@ describe("the legacy archive", () => {
     const tasks = await open.q("select t.title, t.body, a.key from core.tasks t join core.agents a on a.id = t.assignee_agent_id where t.title like 'Report legacy data%'");
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ key: "chief-of-staff" });
+    // The task is the import's own: its filing, its input and its queued turn are no history of their own.
+    expect((await verifyImport(open.owner, open.src, { vault: open.vault })).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, detail: "ok" });
     const body = String(tasks[0]?.body);
     expect(body).toContain("tables `brand_new`");
     // Module folders no official module owns are the owner's own: the product issue counts them, without their names.

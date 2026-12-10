@@ -55,6 +55,9 @@ export const agentsApi = {
 /** The agent's teammate card (job, face, staff), or null for a hidden agent. */
 export const teammateOf = (a: RosterAgent) => a.teammate;
 
+/** A teammate: an agent with a `teammate:` card. Everything else is hidden staff: never in Home's team, Team, hiring or "@". */
+export const isTeammate = (a: RosterAgent) => a.teammate != null;
+
 /** Whether the agent takes chat: a teammate (it has a card) or one whose chat already exists. `hasChat` alone is only "a chat task exists": the kernel makes it on the first message. */
 export const takesChat = (a: RosterAgent) => a.hasChat || a.teammate != null;
 

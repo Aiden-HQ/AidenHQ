@@ -28,7 +28,7 @@ const base: Home = {
   },
   waiting: { total: 0, rows: [] },
   since: { position: "40", from: "30", clamped: false, total: 1, items: [{ text: { text: "Chase Jonas", untrusted: false }, at: "2026-12-07T07:50:00Z", task: task(9, "Chase Jonas"), agent, kind: "done" }] },
-  team: [{ agent, state: "idle" }],
+  team: [{ agent, job: "App builder", face: null, state: "idle" }],
 };
 
 const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
@@ -75,6 +75,12 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
 const post = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
 describe("Home", () => {
+  it("lists each teammate as its name with its job beneath, and the state in words", async () => {
+    const { el } = await mount(undefined, () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "idle" as const }] }));
+    const tiles = [...el.querySelectorAll(".home-team .ui-tile")].map((t) => t.textContent);
+    expect(tiles.slice(0, 2)).toEqual(["IrisApp builder · Working now", "MaxPR reviewer"]);
+  });
+
   it("greets with the count of what needs the owner and leaves out an empty Today", async () => {
     const { el } = await mount();
     expect(el.querySelector("h1")?.textContent).toContain("Three things need you; the rest is handled.");

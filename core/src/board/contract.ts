@@ -103,8 +103,10 @@ export const TaskRef = z.object({ id: Id, identifier: z.string(), title: z.strin
 export type TaskRef = z.infer<typeof TaskRef>;
 export const FaceRef = z.object({ key: z.string(), name: z.string() });
 export type FaceRef = z.infer<typeof FaceRef>;
+/** A teammate's face: a face-kit spec from its manifest, or null (the web hashes features from the key). */
+const TeammateFace = z.object({ kit: z.record(z.string(), z.union([z.string(), z.number()])) }).nullable();
 /** "me" is the owner; any other key is an agent id. */
-export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]), name: z.string(), model: z.string().optional(), /** The agent's routing description (one line): what the assign picker shows under the name and matches a task's title against. */ role: z.string().optional() });
+export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]), name: z.string(), model: z.string().optional(), /** The agent's routing description (one line): what the assign picker shows under the name and matches a task's title against. */ role: z.string().optional(), /** A teammate's job ("PR reviewer"): shown beside its name; absent for hidden staff. */ job: z.string().optional() });
 export type Assignee = z.infer<typeof Assignee>;
 export const Working = z.object({ agent: z.string(), since: At.nullable(), queued: z.boolean() });
 export type Working = z.infer<typeof Working>;
@@ -368,7 +370,8 @@ export const Home = z.object({
   todayRead: TodayRead.optional(),
   /** Left out when no connection-status port is wired. */
   getStarted: GetStarted.optional(),
-  team: z.array(z.object({ agent: FaceRef, state: AgentState })),
+  /** Only teammates (an agent with a `teammate:` block), each as "Name · job"; hidden staff are never listed. */
+  team: z.array(z.object({ agent: FaceRef, job: z.string(), face: TeammateFace, state: AgentState })),
 });
 export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
@@ -401,6 +404,7 @@ export const SettingDeclWire = z.object({
   default: z.unknown().optional(),
   values: z.array(Scalar).optional(),
   pattern: z.string().optional(),
+  repo: z.boolean().optional(),
   host: z.string().optional(),
   min: z.number().optional(),
   max: z.number().optional(),
@@ -436,8 +440,6 @@ export type SettingRow = z.infer<typeof SettingRow>;
 /** Each agent field's settings revision (absent = 0): the `base` a save of that field sends. */
 export const AgentRevs = z.object({ enabled: z.number(), max_parallel: z.number(), models: z.number() });
 export type AgentRevs = z.infer<typeof AgentRevs>;
-/** A teammate's face: a face-kit spec from its manifest, or null (the web hashes features from the key). */
-const TeammateFace = z.object({ kit: z.record(z.string(), z.union([z.string(), z.number()])) }).nullable();
 /** An agent's `teammate:` block: what the owner meets it as. Hidden staff have none. */
 export const TeammateCard = z.object({ job: z.string(), sample: z.string(), face: TeammateFace, staff: z.array(z.string()) });
 export type TeammateCard = z.infer<typeof TeammateCard>;

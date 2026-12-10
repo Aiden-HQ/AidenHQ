@@ -128,6 +128,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     leftovers: () => call("legacy.leftovers", () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] })),
     exposureMode: async () => "tailscale",
     addresses: async () => ({ served: [] }),
+    appsNode: async () => null,
     exposureDomain: async () => null,
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
@@ -318,6 +319,8 @@ describe("carrying legacy's exposure", () => {
     front: null,
     retire: async () => undefined,
     switch: o.switch ?? (async () => ({ ok: true as const, url: "https://board.example.test", notes: [] })),
+    appsNode: async () => null,
+    startNode: async () => undefined,
   });
 
   test("a legacy cloudflare install resolves with its domain and switches the core to it", async () => {

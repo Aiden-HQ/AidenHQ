@@ -265,13 +265,34 @@ const Findmnt = z.object({ filesystems: z.array(z.object({ target: z.string(), f
 const UNMOUNT_WAIT_MS = 30_000;
 const UNMOUNT_POLL_MS = 200;
 
-/** `pg_dumpall --roles-only` made safe to apply on another server: the superuser's own lines left out (the new server has its own,
- * with its own password), and each role created only where it does not exist yet (its attributes and password are set either way). */
-export function restorableRoles(sql: string, superuser = "postgres"): string {
-  const own = new RegExp(`^(CREATE|ALTER) ROLE "?${superuser}"?( |;)`);
+const ROLE_NAME = String.raw`(?:"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)`;
+const roleName = (n: string) => (n.startsWith('"') ? n.slice(1, -1).replaceAll('""', '"') : n);
+const ROLE_LINE = new RegExp(`^(?:CREATE|ALTER) ROLE (${ROLE_NAME})[ ;]`);
+const GRANT_LINE = new RegExp(`^GRANT (.+?) TO (${ROLE_NAME}(?:, ${ROLE_NAME})*)(?: WITH [A-Z ,]+?)?(?: GRANTED BY (${ROLE_NAME}))?;$`);
+
+/** `pg_dumpall --roles-only` made safe to apply on another server: only the roles in `keep` (the ones the dumped database names),
+ * so a restore never rewrites another database's logins on a shared cluster; the superuser's own lines left out (the new server
+ * has its own, with its own password); each role created only where it does not exist yet (its attributes, password and settings
+ * are set either way). A grant is kept when every role it names is kept. A role or grant line it cannot read fails the dump. */
+export function restorableRoles(sql: string, keep: ReadonlySet<string>, superuser = "postgres"): string {
+  const kept = (n: string) => keep.has(roleName(n)) && roleName(n) !== superuser;
   return sql
     .split("\n")
-    .filter((l) => !own.test(l))
+    .filter((l) => {
+      if (/^(CREATE|ALTER) ROLE /.test(l)) {
+        const m = ROLE_LINE.exec(l);
+        if (!m) throw new Error(`the roles dump has a role line this updater cannot read: ${l.slice(0, 80)}`);
+        return kept(m[1] ?? "");
+      }
+      if (/^GRANT /.test(l)) {
+        const m = GRANT_LINE.exec(l);
+        if (!m) throw new Error(`the roles dump has a grant this updater cannot read: ${l.slice(0, 80)}`);
+        const [, what = "", to = "", by] = m;
+        const names = [...(to.match(new RegExp(ROLE_NAME, "g")) ?? []), ...(by ? [by] : []), ...(what.includes(" ON ") ? [] : [what])];
+        return names.every((n) => keep.has(roleName(n)));
+      }
+      return true;
+    })
     .map((l) => (/^CREATE ROLE .+;$/.test(l) ? `DO $$ BEGIN ${l} EXCEPTION WHEN duplicate_object THEN NULL; END $$;` : l))
     .join("\n");
 }
@@ -869,14 +890,25 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
       rmSync(partial, { force: true });
       try {
-        // The cluster's roles beside the dump (a database dump carries none, and its grants name the module and source logins). The
-        // roles the database depends on (its owners and grantees: `pg_shdepend`) are read on both sides of `pg_dump`: one created or
-        // dropped while it ran would leave a roles file the dump's grants do not match, and `restore-dump` applies the roles before it
-        // drops the database. A set that moved re-dumps rather than record a pair that cannot be restored together. A role no object
-        // of this database names (another database's login, owner or grant on a shared cluster, even in the cluster-wide `dbid 0` rows) does not matter to the pair, so it does not count.
-        const dependsOn = async () =>
-          (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc 'select string_agg(distinct r.rolname, chr(10) order by r.rolname) from pg_shdepend d join pg_roles r on r.oid = d.refobjid where d.refclassid = 1260 and ((d.dbid = (select oid from pg_database where datname = current_database())) or (d.dbid = 0 and d.classid = 1262 and d.objid = (select oid from pg_database where datname = current_database())))'`, "reading the roles the database names")).out;
+        // The roles the database names beside the dump (a database dump carries none, and its grants name the module and source
+        // logins): its owners and grantees (`pg_shdepend`, the database's own CONNECT and TEMP grantees included), the roles those are
+        // members of, a role that is a member of one of them and that no database names (a login linked only by membership), the
+        // grantors of the memberships kept, and the roles with settings in this database, each to the end of the chain. A superuser
+        // is not followed: it needs no membership, and it may hold another database's roles (a cutover grants its app to the owner).
+        // Another database's roles on a shared cluster stay out: a restore never rewrites them. The set is read on both sides of
+        // `pg_dump`: one created or dropped while it ran would leave a roles file the dump's grants do not match, and `restore-dump`
+        // applies the roles before it drops the database. A set that moved re-dumps rather than record a pair that cannot be
+        // restored together.
+        const named = "with recursive db as (select oid from pg_database where datname = current_database()), named(oid) as (" +
+          "select d.refobjid from pg_shdepend d, db where d.refclassid = 1260 and (d.dbid = db.oid or (d.dbid = 0 and d.classid = 1262 and d.objid = db.oid)) " +
+          "union select s.setrole from pg_db_role_setting s, db where s.setdatabase = db.oid and s.setrole <> 0 " +
+          "union select v.oid from named n join pg_roles nr on nr.oid = n.oid and not nr.rolsuper join pg_auth_members m on n.oid in (m.member, m.roleid), " +
+          "lateral (select m.member = n.oid or not exists (select 1 from pg_shdepend s where s.refclassid = 1260 and s.refobjid = m.member) as kept) k, " +
+          "lateral (values (case when k.kept and m.member = n.oid then m.roleid when k.kept then m.member end), (case when k.kept then m.grantor end)) v(oid) where v.oid is not null) " +
+          "select coalesce(json_agg(r.rolname order by r.rolname), json_build_array()) from named join pg_roles r on r.oid = named.oid";
+        const dependsOn = async () => (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc '${named}'`, "reading the roles the database names")).out;
         let roles = "";
+        let keep = "";
         for (let attempt = 1; ; attempt++) {
           const before = await dependsOn();
           await inPg(`pg_dump -Fc -Z zstd:1 -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
@@ -884,13 +916,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
           // One full decode: it reads the table of contents and every block of data, so a cut-short archive fails here.
           await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump with pg_restore", { stdinFile: partial });
-          const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
-          if (before === (await dependsOn())) { roles = after; break; }
+          // Without role comments and security labels (AidenHQ sets none): a multi-line one cannot be filtered line by line.
+          const after = (await inPg(`pg_dumpall -U ${USER} --roles-only --no-comments --no-security-labels`, "reading the cluster's roles")).out;
+          if (before === (await dependsOn())) { roles = after; keep = before; break; }
           rmSync(partial, { force: true });
           if (attempt >= 3) throw new Error("the roles the database names changed while it was dumped: it is dumped again once they settle");
         }
-        // As SQL a new server applies over its own: the superuser left out, each role made only where it is missing.
-        writeWhole(`${rolesFile}.partial`, restorableRoles(roles), 0o600);
+        // As SQL a new server applies over its own: those roles only, the superuser left out, each role made only where it is missing.
+        writeWhole(`${rolesFile}.partial`, restorableRoles(roles, new Set(z.array(z.string()).parse(JSON.parse(keep)))), 0o600);
         renameSync(`${rolesFile}.partial`, rolesFile);
         renameSync(partial, dumpFile);
         fsyncPath(paths.dumps);

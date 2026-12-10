@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { numberedRef, repoArg, repoName, repoNumberArgs } from "../src/index.ts";
+import { repoValue } from "../src/repo-name.ts";
 
 // The kit's copy, taken from page-kit.js between its markers.
 const kit = readFileSync(new URL("../../src/board/page-kit.js", import.meta.url), "utf8");
@@ -12,6 +13,7 @@ const ACCEPT: [string, string][] = [
   ["Acme/API.js", "Acme/API.js"],
   ["acme/api/", "acme/api"],
   ["acme/api.git", "acme/api"],
+  ["https://github.com/acme/.github", "acme/.github"],
   ["https://github.com/0xpolygon/bpn-api/", "0xpolygon/bpn-api"],
   ["https://github.com/acme/api", "acme/api"],
   ["http://github.com/acme/api", "acme/api"],
@@ -39,6 +41,31 @@ test("repoName reads every form people paste and keeps owner/name as given", () 
     expect(repoName(input)).toBeUndefined();
     expect(kitRepoName(input)).toBeUndefined();
   }
+});
+
+// The computer's CLI (core/image/bin/aidenhq) runs the same parser file under bun: its `as_repo` block, taken from between its markers.
+const cli = readFileSync(new URL("../../image/bin/aidenhq", import.meta.url), "utf8");
+const asRepo = cli.split("# as_repo:begin")[1]?.split("# as_repo:end")[0] ?? "";
+const viaCli = (input: string) => {
+  const p = Bun.spawnSync(["sh", "-c", `say() { printf '%s\\n' "$*" >&2; }\n${asRepo}\nas_repo "$1"; printf '%s' "$repo"`, "sh", input], { env: { ...process.env, AIDENHQ_REPO_NAME: new URL("../src/repo-name.ts", import.meta.url).pathname } });
+  return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+};
+
+test("the computer CLI reads the same forms through the same parser, and refuses the rest with an example", () => {
+  for (const [input, want] of ACCEPT) expect(viaCli(input)).toMatchObject({ code: 0, out: want });
+  for (const input of REFUSE.filter((x): x is string => typeof x === "string")) {
+    const r = viaCli(input);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("for example acme/api or https://github.com/acme/api");
+  }
+});
+
+test("repoValue normalises a repository setting's text or list and leaves what is no repository for its pattern to refuse", () => {
+  expect(repoValue(" https://github.com/acme/api/  acme/web.git ")).toBe("acme/api acme/web");
+  expect(repoValue("")).toBe("");
+  expect(repoValue(["https://github.com/acme/api/pull/1", " acme/web "])).toEqual(["acme/api", "acme/web"]);
+  expect(repoValue("https://gitlab.com/acme/api")).toBe("https://gitlab.com/acme/api");
+  expect(repoValue(5)).toBe(5);
 });
 
 test("numberedRef reads a pull request's or issue's address", () => {

@@ -30,8 +30,9 @@ export type Exposure =
   /** `redirect`: ports of a legacy install's own addresses (its admin listener's 8446) that answer with a redirect to the board. */
   | { mode: "public"; ip: string; redirect?: number[] | undefined }
   /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
-   * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it. */
-  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined }
+   * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it.
+   * `apps`: a legacy install's old apps-node URLs, each answering with a redirect to its app's door (apps-node.ts). */
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined; apps?: AppPort[] | undefined }
   /** `hosts`: the app hostnames the tunnel routes with a rule of their own (outside the domain's wildcard). `apps`: every app
    * hostname the owner shares, in-zone or not, so a module's own name can never take an app's. */
   | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; apps?: string[] | undefined };
@@ -95,18 +96,41 @@ export function keptPorts(e: Exposure): number[] {
   return [...board, ...redirectPorts(e).filter((p) => p !== 443)];
 }
 
-/** `e` without the kept addresses the front door (`app_front`) binds; the board's own port falls back to 443. */
+/** One old apps-node URL of a legacy tailnet install: the port it was served on, its app, and the Caddy redirect site's own host port
+ * (`site`, kept-addresses.ts: allocated once so it never takes the board's kept ports or the front door's). */
+export type AppPort = { port: number; app: string; site?: number | undefined };
+/** Caddy's site for the i-th old apps-node URL, on the tailnet address: the apps node's serve sends that port there. */
+const APPS_NODE_BASE = 3300;
+export const APPS_NODE_MAX = 100;
+const appsNodePort = (i: number): number => APPS_NODE_BASE + i;
+/** The redirect site's host port for the i-th old app URL: the one its record carries, else the base's own. */
+export const appSitePort = (a: AppPort, i: number): number => a.site ?? appsNodePort(i);
+/** One free port from 3300 up for each old app URL's redirect site, skipping every address already taken on the host's tailnet address
+ * (the board's kept ports and the front door's): the site is internal, so it moves rather than failing the board's switch. */
+export function appsNodeSites(count: number, taken: number[] = []): number[] {
+  const used = new Set(taken);
+  const sites: number[] = [];
+  for (let p = APPS_NODE_BASE; sites.length < count; p++) if (!used.has(p)) sites.push(p);
+  return sites;
+}
+
+/** `e` without the kept addresses the front door (`app_front`) binds; the board's own port falls back to 443. An old app URL's redirect
+ * site is not dropped here (its record keeps the port): the caller refuses the front door, never the URL. */
 export function withoutFront(e: Exposure, front: Front | null | undefined): { exposure: Exposure; dropped: number[] } {
   if (!front || (e.mode !== "tailscale" && e.mode !== "public")) return { exposure: e, dropped: [] };
-  const taken = keptPorts(e).includes(front.port) && (e.mode === "public" || front.address === e.ip);
-  if (!taken) return { exposure: e, dropped: [] };
   if (e.mode === "public") {
+    if (!keptPorts(e).includes(front.port)) return { exposure: e, dropped: [] };
     const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
     return { exposure: { mode: "public", ip: e.ip, ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
   }
-  const port = e.port === front.port ? undefined : e.port;
-  const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
-  return { exposure: { mode: "tailscale", name: e.name, ip: e.ip, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+  if (front.address !== e.ip) return { exposure: e, dropped: [] };
+  // The redirect site's port is published on the tailnet address too: a front door on it would take the socket from Caddy.
+  if ((e.apps ?? []).some((a, i) => appSitePort(a, i) === front.port)) return { exposure: e, dropped: [front.port] };
+  if (!keptPorts(e).includes(front.port)) return { exposure: e, dropped: [] };
+  const { port: board, redirect: was, ...rest } = e;
+  const port = board === front.port ? undefined : board;
+  const redirect = (was ?? []).filter((p) => p !== front.port);
+  return { exposure: { ...rest, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
 }
 
 /** On a LAN or a tailnet each app's door is a name of its own that resolves to the host's address there (the gate tells apps apart by
@@ -114,7 +138,7 @@ export function withoutFront(e: Exposure, front: Front | null | undefined): { ex
 const privateAppOrigin = (ip: string) => `http://{app}.${ip.replaceAll(".", "-")}.sslip.io:${APPS_PORT}`;
 
 /** The origin template the kernel names app doors by (`{app}` is the app's name): one host per app in every mode. */
-function appOriginOf(e: Exposure): string {
+export function appOriginOf(e: Exposure): string {
   switch (e.mode) {
     case "local":
       return e.lan ? privateAppOrigin(e.ip) : `http://{app}.localhost:${APPS_PORT}`;
@@ -306,7 +330,8 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
   // A LAN or tailnet client reaches the apps' doors on the apps' port at the host's address there, a site of its own inside Caddy
   // (the loopback 3130 keeps the updater's probe header; this one never does).
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`, `${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
-  if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
+  // The old apps-node URLs' redirect sites are on the tailnet address, not loopback: the apps node may not reach loopback (apps-node.ts).
+  if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`, ...(e.apps ?? []).map((a, i) => `${e.ip}:${appSitePort(a, i)}:${appSitePort(a, i)}`));
   if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${p}:${p}`), ...web.map((t) => `${t.port}:${t.port}`));
   if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
@@ -317,7 +342,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
 export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): string {
-  if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board publishes: choose another port`);
+  if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board or an old app URL's redirect publishes: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
   const services: Record<string, Service> = {

@@ -13,6 +13,7 @@ import { exec, masterKeyNote } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
+import { startAppsNode } from "./apps-node.ts";
 import { carryExposure } from "./kept-addresses.ts";
 import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
@@ -483,6 +484,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           front: w.cfg.read().front,
           retire: (pick) => legacy.retireServe(pick),
           switch: (previous, next) => install.exposure.switch(previous, next),
+          appsNode: () => legacy.appsNode(),
+          startNode: (node, ip) => startAppsNode({ run: exec, node, ip, dir: join(Paths.data, "apps-node") }),
         });
         if (notes.length) await w.store.alert("cutover:addresses", `Your board kept its address, but ${notes.join("; ")}.`);
       },

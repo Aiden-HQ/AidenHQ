@@ -277,6 +277,32 @@ test("fleet_status feed_lag applies delivery's read gate and released-copy route
   expect(s.feed_lag.items).toEqual([expect.objectContaining({ waiting: 2, since: ago(21) })]);
 }, 30_000);
 
+test("fleet_status feed_lag counts a code.pushed only for the module whose own subscriber filed its task", async () => {
+  w = await world();
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "ship", [{ handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } }]));
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } }]));
+  const worker = await w.agent("worker");
+  const now = new Date("2026-12-10T04:30:00Z");
+  const at = new Date(now.getTime() - 11 * 60_000);
+  // A task Ship's own subscriber filed: the create_task effect and the subscriber input that names the module.
+  const fix = await w.tx((x) =>
+    createTask(x, {
+      title: "Ship's fix",
+      assignee: { agent: worker },
+      by: { kind: "system" },
+      authority: "owner",
+      effect: { key: "test:ship-fix", item: "item" },
+      input: { key: "test:ship-fix", body: { kind: "subscriber", module: "ship", position: "0" } },
+    }),
+  );
+  const push = (sourceId: string, taskId?: TaskId) =>
+    w!.tx((x) => append(x.tx, x.ws, { source: "core", sourceId, kind: "code.pushed", actor: { kind: "system" }, ...(taskId ? { taskId } : {}), body: { repo: "acme/private", branch: "b", head: "h" }, at }));
+  await push("ship-push", fix);
+  await push("taskless-push");
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:ship:on_push", connection: "core", waiting: 1, state: "active", since: at })]);
+}, 30_000);
+
 test("fleet_status feed_lag finds a match past the scan bound and marks a cut scan", async () => {
   // Held: nothing delivers, so the subscription's backlog is exactly what the test logs (a live consumer would move it).
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
