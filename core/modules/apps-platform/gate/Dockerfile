@@ -14,12 +14,11 @@ COPY modules/apps-platform/gate/src modules/apps-platform/gate/src
 RUN cd modules/apps-platform/gate && bun run build
 
 FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
-RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists
-RUN for p in libc6 libc-bin; do v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u6 || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u6" >&2; exit 1; }; done
+ARG SECURITY_REFRESH=unset
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 WORKDIR /app
 COPY --from=build /src/modules/apps-platform/gate/dist ./dist
-ARG REVISION=unknown
-LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ org.opencontainers.image.revision=$REVISION
+LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ
 RUN npm install -g npm@11.21.2 && npm cache clean --force && rm -rf /usr/local/lib/node_modules/npm/node_modules/tar
 # The kernel's user: the vault files the gate mounts (its secret and signing key, mode 600) are the kernel's.
 USER 10001:10001

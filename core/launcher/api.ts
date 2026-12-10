@@ -1,12 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
+import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
@@ -27,6 +28,10 @@ class Problem extends Error {
 }
 
 const JSON_MAX = 1024 * 1024;
+// A ranged file read is bounded here too: a caller asking for a transcript page gets bytes, never the file.
+const FILE_RANGE_MAX = 256 * 1024;
+// A bulk export file: the kernel's own bound (32 MB) is the most one request may carry.
+const WORKSPACE_MAX = 32 * 1024 * 1024;
 // The labels an app image may carry of ours: the ones its build set.
 const IMAGE_LABELS = new Set<string>(Object.values(LABELS));
 const PROGRESS_PAGE = 1000;
@@ -442,14 +447,21 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
-    await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
-    if (job.cancelled) return;
-    const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
-    if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
-    if (job.cancelled) return;
-    const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
-    rmSync(join(next, "base.tar"), { force: true });
-    if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Error("an image sweep is running, so the base image was not pulled: it will be staged again");
+    try {
+      await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
+      hold.touch();
+      if (job.cancelled) return;
+      const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
+      if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+      if (job.cancelled) return;
+      const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
+      rmSync(join(next, "base.tar"), { force: true });
+      if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    } finally {
+      hold.done();
+    }
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
@@ -460,11 +472,17 @@ export function controlServer(cfg: Config, runtime: string) {
     return serial(id, async () => {
       // Another launcher's claude box on this Docker is no caller's either.
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(400, "refused", "the claude box is the launcher's own");
-      return launch(id, run);
+      // A marker a launch took goes whatever ends it, so a failed launch never keeps the image sweep waiting.
+      const release = new Set<() => void>();
+      try {
+        return await launch(id, run, release);
+      } finally {
+        for (const done of release) done();
+      }
     });
   }
 
-  async function launch(id: string, { gen, spec }: PutRun) {
+  async function launch(id: string, { gen, spec }: PutRun, release = new Set<() => void>()) {
     const have = await boxes(id);
     if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
     const same = have.find((b) => b.gen === gen && b.service === null);
@@ -483,7 +501,12 @@ export function controlServer(cfg: Config, runtime: string) {
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
     if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
+    let prepared: { done(): void } | undefined;
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
+      const hold = await beginPreparing(cfg.state);
+      if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the run again");
+      release.add(hold.done);
+      prepared = hold;
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
         if ((await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
@@ -504,7 +527,7 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (spec.kind === "app") checkServices(spec);
     // A running app keeps serving until its replacement's images, network, volumes and secrets are ready.
-    const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
+    const app = spec.kind === "app" ? await prepareApp(id, gen, spec, release) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
     // A generation that will not stop never runs beside the next (an app's would share its volumes). A stopped app (every
     // container of it) is kept until its replacement starts, and started again if it does not; anything else goes now.
@@ -593,6 +616,9 @@ export function controlServer(cfg: Config, runtime: string) {
       claim?.release();
       cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
+      // The generation's containers exist now, so the sweep may take its images once it no longer needs them.
+      prepared?.done();
+      if (app && "done" in app) app.done();
     }
     for (const b of kept) await rmBox(b.name);
     const now = latest(await boxes(id));
@@ -692,29 +718,38 @@ export function controlServer(cfg: Config, runtime: string) {
     return view(made);
   }
 
-  async function prepareApp(id: string, gen: number, spec: AppSpec) {
+  async function prepareApp(id: string, gen: number, spec: AppSpec, release: Set<() => void>) {
     // Every service's image: pulled when missing (a sidecar's pinned by digest, as the kernel resolved it). A container
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
-    const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
-    for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
-      await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
-      const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
-      const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
-      const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
-      if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
-      blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
-      // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
-      const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
-      volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the app again");
+    release.add(hold.done);
+    try {
+      const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
+      for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
+        await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
+        hold.touch();
+        const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
+        const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
+        const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
+        if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
+        blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
+        // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
+        const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
+        volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+      }
+      const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+      if (spec.stateful) await ensureVolume(id, appVolume(id));
+      for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
+        for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
+      writeSecrets(id, gen, spec.secrets);
+      return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes, done: hold.done };
+    } catch (e) {
+      hold.done();
+      throw e;
     }
-    const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
-    if (spec.stateful) await ensureVolume(id, appVolume(id));
-    for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
-      for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
-    writeSecrets(id, gen, spec.secrets);
-    return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes };
   }
 
   // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for
@@ -871,6 +906,75 @@ export function controlServer(cfg: Config, runtime: string) {
       rmSync(tar, { force: true });
       rmSync(next, { recursive: true, force: true });
     }
+  }
+
+  // A running session generation's image and its own workspace volume, for an export file's write or removal: only a volume
+  // the run itself mounts at /workspace, never one the caller names.
+  async function workspaceVolume(id: string, gen: number) {
+    const box = latest(await boxes(id));
+    if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
+    const seen = await docker(["inspect", "-f", "{{.Config.Image}}\t{{json .Mounts}}", box.name]);
+    const [image = "", mounts = "[]"] = seen.stdout.trim().split("\t");
+    const mount = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() })).parse(JSON.parse(mounts || "[]")).find((m) => m.Type === "volume" && m.Destination === "/workspace");
+    if (seen.exitCode !== 0 || !/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || !mount?.Name || !/^ws-[0-9a-f]{12}$/.test(mount.Name)) {
+      throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
+    }
+    return { image, mount };
+  }
+
+  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
+  // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
+  async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const buf = await body(req, WORKSPACE_MAX);
+    const dir = runDir(cfg.state, id);
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `workspace-${randomBytes(6).toString("hex")}`);
+    try {
+      writeFileSync(tmp, buf, { mode: 0o600 });
+      const fd = openSync(tmp, "r");
+      try {
+        // The canonical path must be the export path itself: a symlinked parent or pre-made leaf would redirect the bytes.
+        const script = [
+          "set -eu",
+          "umask 077",
+          "mkdir -p /workspace/.aidenhq/exports",
+          'tmp="/workspace/.aidenhq/exports/.$1.part"',
+          'rm -f "$tmp"',
+          'cat > "$tmp"',
+          'target="/workspace/.aidenhq/exports/$1"',
+          '[ ! -e "$target" ] && [ ! -L "$target" ] || { echo "a file already holds this export name" >&2; exit 3; }',
+          'mv -f "$tmp" "$target"',
+          'resolved=$(readlink -f "$target")',
+          '[ "$resolved" = "$target" ] || { rm -f "$target"; echo "the export path is not inside the workspace" >&2; exit 3; }',
+        ].join("\n");
+        const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+        const r = await docker(["run", "--rm", "-i", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
+        if (r.timedOut) await docker(["rm", "-f", helper]);
+        if (r.exitCode === 3) throw new Problem(409, "workspace_refused", (r.stderr || r.stdout).trim().slice(0, 300));
+        if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    return { file: `/workspace/.aidenhq/exports/${name}`, bytes: buf.length };
+  }
+
+  // A refused export (a grant revoked during its write) removes the file again through the same workspace-only helper, so
+  // the caller keeps none of the rows. A file already gone counts as removed.
+  async function deleteWorkspace(id: string, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+    const r = await docker(["run", "--rm", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", 'rm -f -- "/workspace/.aidenhq/exports/$1"', "sh", name], { timeoutMs: 60_000 });
+    if (r.timedOut) await docker(["rm", "-f", helper]);
+    if (r.exitCode !== 0) throw new Problem(500, "workspace_remove_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+    return { ok: true };
   }
 
   // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
@@ -1096,12 +1200,14 @@ export function controlServer(cfg: Config, runtime: string) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
       return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|workspace|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
+    if (m === "POST" && sub === "workspace") return json(res, 200, await putWorkspace(id, req, url));
+    if (m === "DELETE" && sub === "workspace") return json(res, 200, await deleteWorkspace(id, url));
     if (m === "DELETE" && !sub) {
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
@@ -1178,11 +1284,36 @@ export function controlServer(cfg: Config, runtime: string) {
       return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
     }
     const rel = sub.slice(6);
+    const asked = url.searchParams.get("max");
+    let range: { max: number; from: number } | undefined;
+    if (asked !== null) {
+      const max = z.coerce.number().int().min(1).max(FILE_RANGE_MAX).catch(0).parse(asked);
+      if (!max) throw new Problem(400, "bad_range", `a read is 1 to ${FILE_RANGE_MAX} bytes`);
+      range = { max, from: z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("from") ?? "0") };
+    }
     let fd: number;
     try {
       fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
+    }
+    if (range) {
+      const { max, from } = range;
+      let size: number;
+      try {
+        size = fstatSync(fd).size;
+      } catch (e) {
+        closeSync(fd);
+        throw e;
+      }
+      const start = Math.min(from, size), end = Math.min(size, start + max) - 1;
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(Math.max(0, end - start + 1)), "x-file-size": String(size) });
+      if (end < start) {
+        closeSync(fd);
+        return res.end();
+      }
+      void pipeline(createReadStream("", { fd, start, end }), res).catch(() => res.destroy());
+      return;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
     // Torn down with the response: a client that stops reading never leaves the file open.

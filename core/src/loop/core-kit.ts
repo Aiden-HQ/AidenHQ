@@ -1,11 +1,11 @@
 import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk";
-import type { FilingGate } from "../sandbox/index.ts";
+import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import { z } from "zod";
 import { TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import type { AttemptCtx, ModuleGate } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "../modhost/index.ts";
@@ -67,6 +67,10 @@ export type ToolEnv = {
   linkedState?: LinkedState;
   // The push policy asked when a task is filed (security work only): the repos it names whose security fix PRs are off.
   filing?: FilingGate;
+  // A named run's session log, masked and paged; absent where the install reads no run's computer.
+  runLog?: RunLogPort;
+  // The module host's read gate, for a read that must judge an event as delivery would (fleet_status's feed_lag).
+  fleet?: ModuleGate;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   // Per run: tasks it created, and advisor answers it got (replayed calls count again, so a rerun counts the same).
   counters: { created: number; advice: number };

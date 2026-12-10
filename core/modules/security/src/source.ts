@@ -17,7 +17,7 @@ const FINDING_COLS = {
 };
 
 const FINDINGS_VIEW = `select finding_id, target, target_kind, tool, package, version, pkg_type, purl, locations, vuln_id, aliases, severity, cvss, fixed_version, fix_state, title, description, url, present, resolved_at, last_seen,
-  first_seen_at as first_seen, baseline, ingested_at, changed_at, seq, tsv, verdict, verdict_reason, verdict_by, verdict_at, resolved_reason, kev, kev_added, epss, epss_percentile, out_of_scope_reason, finding_seq, at_kev, at_kev_added from finding`;
+  first_seen_at as first_seen, baseline, ingested_at, changed_at, seq, null::tsvector as tsv, verdict, verdict_reason, verdict_by, verdict_at, resolved_reason, kev, kev_added, epss, epss_percentile, out_of_scope_reason, finding_seq, at_kev, at_kev_added from finding`;
 
 export const DECL = {
   name: "security",
@@ -29,7 +29,6 @@ export const DECL = {
       tracked: ["severity", "fixed_version", "fix_state", "present", "kev", "out_of_scope_reason", "verdict"],
       scope: "target",
       url: "url",
-      search: ["package", "vuln_id", "title", "description"],
       // One event per new or changed finding: the module's subscriber files its fix task from it.
       announce: { kind: "security.finding", resource: "target" },
       requiredBy: ["security"],
@@ -49,7 +48,7 @@ export const DECL = {
       name: "findings",
       select: FINDINGS_VIEW,
       comment:
-        "Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM's OS packages), image:<ref> (a running container image), repo:product, repo:instance, app:<name>. tool grype = a known CVE or GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec's App Auditor audit of an app repo. finding_id = the stable short id (use it in task markers). finding_seq = the finding row's evidence version (pass it as seq to finding_verdict); the view's seq is the cursor source_ack uses. present false = no longer found by a scan of that target, or settled when the target was retired; out_of_scope_reason names why a target left the scan batch (retired with no replacement, covered by a replacement, gone from a replacement, or a product target this install does not scan) and such a row is NOT resolved even though present is false; present false with out_of_scope_reason null is resolved. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch's review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. at_kev and at_kev_added = the KEV listing the verdict judged. changed_at = when the finding last changed in a way an agent should see (not every scan: last_seen moves daily). kev = CISA lists it as exploited in the wild; epss = FIRST's probability (0 to 1) it is exploited in the next 30 days, an epss of 0.1 or more is high. Changes: src_security.changes.",
+        "Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM's OS packages), image:<ref> (a running container image), repo:product, repo:instance, app:<name>. tool grype = a known CVE or GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec's App Auditor audit of an app repo. finding_id = the stable short id (use it in task markers). finding_seq = the finding row's evidence version (pass it as seq to finding_verdict); the view's seq is the cursor source_ack uses. present false = no longer found by a scan of that target, or settled when the target was retired; out_of_scope_reason names why a target left the scan batch (retired with no replacement, covered by a replacement, gone from a replacement, or a product target this install does not scan) and such a row is NOT resolved even though present is false; present false with out_of_scope_reason null is resolved. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch's review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. at_kev and at_kev_added = the KEV listing the verdict judged. changed_at = when the finding last changed in a way an agent should see (not every scan: last_seen moves daily). kev = CISA lists it as exploited in the wild; epss = FIRST's probability (0 to 1) it is exploited in the next 30 days, an epss of 0.1 or more is high. Changes: src_security.changes. No full-text search: tsv is always null (kept only so views over this one keep working); filter by package, vuln_id or target.",
     },
     { name: "changes", select: "select seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false as baseline from change", comment: "Finding changes after first sight: field severity, fixed_version, fix_state, kev, present, out_of_scope_reason or verdict. scope = the target; entity_id = target/package/version/vuln_id." },
     { name: "zerowire", select: "select guid, title, url, published, summary, cves, exploitation, baseline, first_seen_at, ingested_at, seq, tsv, zerowire_seq from zerowire_entry", comment: "Cloudflare Zero Wire briefings on critical CVEs, one row per briefing. cves = the CVE ids it names; exploitation = its sentences about exploitation or CISA KEV; zerowire_seq = the briefing's evidence version (pass the highest matching one you read as zerowire_seq to finding_verdict); ingested_at = when this store first held the briefing's current content (the verdict refresh compares this, not published). Join cves to src_security.findings (vuln_id, aliases)." },
@@ -74,8 +73,9 @@ function findingRow(r: Row): Row {
 }
 const zerowireRow = (r: Row): Row => ({ guid: r.guid, title: r.title ?? null, url: r.url ?? null, published: r.published ? iso(r.published) : null, summary: r.summary ?? null, cves: r.cves ?? [], exploitation: r.exploitation ?? null, zerowire_seq: r.seq });
 
+// The newest sequence ever handed out: a purged row's seq outlives the row, so the rows' own maximum can fall behind a cursor that is good.
 async function latest(q: HostApi["db"]["query"]): Promise<number> {
-  const { rows } = await q("select greatest((select coalesce(max(seq), 0) from findings), (select coalesce(max(seq), 0) from zerowire)) as top");
+  const { rows } = await q("select last_value as top from seq");
   return Number(rows[0]?.top ?? 0);
 }
 
@@ -96,6 +96,8 @@ async function since(q: HostApi["db"]["query"], after: number) {
        select 'finding' as _t, seq, to_jsonb(f) as j from findings f where seq > $1
        union all
        select 'zerowire' as _t, seq, to_jsonb(z) as j from zerowire z where seq > $1
+       union all
+       select 'purged' as _t, seq, to_jsonb(p) from purged p where seq > $1
      ) u order by seq limit ${PAGE + 1}`,
     [after],
   );
@@ -134,8 +136,12 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
       await ctx.db.query("update republish set cursor = $1 where id = 1 and cursor is null", [after]);
       rep.cursor = after;
     }
+    // A deletion the cursor has passed was committed to the mirror.
+    await ctx.db.query("delete from purged where seq <= $1", [after]);
     const { all, more } = await since(ctx.db.query, after);
     const items = all.map((r) => {
+      // A purged finding is deleted from the mirror (no row is sent, and nothing is announced).
+      if (r._t === "purged") return { at: REPUBLISH_AT, replace: { table: "finding", where: { target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }, keys: [] } };
       // Only a row the mirror already held (its old sequence is at or below the republish's starting cursor) and that
       // this migration moved is history.
       const held = rep !== null && rep.cursor !== null && r.republish_seq !== null && Number(r.republish_seq) <= rep.cursor && Number(r.seq) <= rep.high;

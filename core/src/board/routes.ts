@@ -792,10 +792,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const i = await readIn(ctx);
         if ("kind" in i) return i;
         const status = await ports?.status?.facts(ctx.ws).catch(() => undefined);
-        const today = await ports?.today?.today(ctx.ws, i.user).catch(() => undefined);
+        const today = await ports?.today?.today(ctx.ws, i.user);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
-          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today: today?.today, todayRead: today?.read, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
         });
       },
     }),

@@ -104,7 +104,7 @@ export const ToolCatalog = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/), 
 // `handbook`: the AGENTS.md the kernel froze for the thread. `fresh`: start a new thread. `repos`: the task's named repos, cloned
 // (or fetched) under /workspace/<name>. `web`: live web search (legacy's per-agent `web_search`, off for a recipe run that
 // doesn't declare it).
-export const AgentSessionSpec = z
+const AgentSessionFields = z
   .object({
     sandbox: RunId,
     mode: z.literal("agent"),
@@ -138,10 +138,19 @@ export const AgentSessionSpec = z
     // `billedUsd`: what Claude Code already reported for the thread this run resumes (its running total).
     plan: z.object({ budgetUsd: z.number().positive(), billedUsd: z.number().nonnegative().optional() }).strict().optional(),
   })
-  .strict()
-  // Claude Code runs an agent only on the owner's plan, and the plan only runs Claude Code.
-  .refine((s) => (s.harness === "claude") === (s.plan !== undefined), { message: "an agent's Claude Code run is on the Claude plan, and only it", path: ["plan"] });
+  .strict();
+const planOnlyClaude = { message: "an agent's Claude Code run is on the Claude plan, and only it", path: ["plan"] };
+// Claude Code runs an agent only on the owner's plan, and the plan only runs Claude Code.
+export const AgentSessionSpec = AgentSessionFields.refine((s) => (s.harness === "claude") === (s.plan !== undefined), planOnlyClaude);
 export type AgentSessionSpec = z.infer<typeof AgentSessionSpec>;
+
+/** The kernel's row keeps an agent run's long texts apart (`core.sandboxes.texts`), so a read of the small `spec` never detoasts them. */
+const textsOf = { handbook: true, prompt: true, fullPrompt: true } as const;
+/** An agent run's spec as the row's `spec` column holds it (a row from before the split still carries the texts, which parse away). */
+const AgentSessionRow = z.object(AgentSessionFields.omit(textsOf).shape);
+/** A session's row `spec` without its long texts: what a hot read needs (the mode, the models, the repos). */
+export const SessionRow = z.union([CodeSessionSpec, AgentSessionRow]);
+export type SessionRow = z.infer<typeof SessionRow>;
 
 export const SessionSpec = z.union([CodeSessionSpec, AgentSessionSpec]);
 export type SessionSpec = z.infer<typeof SessionSpec>;

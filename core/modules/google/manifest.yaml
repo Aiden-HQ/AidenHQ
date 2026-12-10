@@ -86,6 +86,7 @@ connections:
         - gmail_search
         - gmail_read_thread
         - docs_read
+        - docs_comments
         - sheets_read
       write: []
       destructive:
@@ -119,6 +120,7 @@ connections:
         - drive_search_files
         - drive_read_file
         - docs_read
+        - docs_comments
         - sheets_read
       review:
         gmail_send: ${settings.google_send_needs_owner}
@@ -508,6 +510,9 @@ setup_flows:
         title: Client secret
         text: Paste the **Client secret** from the same dialog below.
       - *connect
+# Which Gmail labels become events: consumers contribute the labels they act on.
+points:
+  labels: { schema: schemas/labels.json }
 contributes:
   intake.sources?:
     - connection: google_workspace

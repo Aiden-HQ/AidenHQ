@@ -11,8 +11,11 @@ ingest into the kernel on the one Postgres.
 ## Decision
 
 - `core/src/sources` runs every source: a module declares its tables and views (untrusted, validated before any SQL)
-  and maps vendor pages; the kernel owns cursors, repair, history, backoff and the store. Passes are engine runs spawned
-  by the scheduler's one due pass, never a second poller.
+  and maps vendor pages; the kernel owns cursors, repair, history, backoff and the store. The scheduler's one due pass
+  starts every pass, never a second poller: an ordinary live poll runs there directly under an expiring scope claim
+  (`live_run`, `live_until`), and a scope starting, walking history, waiting on authorization or repairing a cursor is
+  an engine run, which resumes after a crash (2026-12-10: 80% of live polls read nothing, and as engine runs they wrote
+  four queue rows each).
 - One transaction per page: the `src_*` rows, the change log, the events, the module state and the cursor commit
   together, after the workspace's head lock, so warehouse `seq` and event positions both follow commit order. A page
   over 200 items commits in chunks of 200 and only its last chunk saves the cursor and module state: earlier chunks may

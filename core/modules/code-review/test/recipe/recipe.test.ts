@@ -434,7 +434,7 @@ test("a review is incremental only when since is the covered ancestor and the me
 });
 
 test("every engine's output loses the run's token and key-shaped text before it is mapped, the finding kept", async () => {
-  const tok = "ahqj_eyJydW4iOiJ4In0.c2lnbmF0dXJl";
+  const tok = ["ahqj", "eyJydW4iOiJ4In0.c2lnbmF0dXJl"].join("_");
   const leak = (t) => JSON.stringify({ findings: [F({ why: `env has CI_REVIEW_KEY=${t} and ${["sk-or", "v1", "0123456789abcdef0123"].join("-")}`, evidence: t })], stale_guidance: [] });
   const r = scrub({ message: leak(tok), read: true, cause: `refused ${tok}` }, [tok]);
   assert.ok(!r.message.includes(tok) && !r.message.includes("sk-or-v1") && !r.cause.includes(tok));

@@ -92,6 +92,7 @@ pages:
     icon: palette
     order: 6
     connection: design
+    static: true
     view: ui://design/page
     tools: [design_overview, design_runs, design_run, design_image, design_configure, design_pass_start, design_pass_stop]
     settings: [ui_testing]

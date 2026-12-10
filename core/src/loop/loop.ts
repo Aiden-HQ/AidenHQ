@@ -17,11 +17,11 @@ import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import type { AttemptCtx, ModuleGate } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate; fleet?: ModuleGate };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;
@@ -68,7 +68,8 @@ export function createLoop(d: LoopDeps): {
     stream,
     build: ({ store, billing, host, deploy, runs }) => {
       const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
-      const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
+      const runLog = runs ? runs.log.bind(runs) : undefined;
+      const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, ...(runLog ? { runLog } : {}), inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
       const WAITS_FOR_COMPUTERS = "**Waiting:** this server runs no agent computers right now, and every agent runs in its computer. This answer comes once they run again (see Needs you).";
 // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.
@@ -112,6 +113,7 @@ export function createLoop(d: LoopDeps): {
             store,
             billedCall: billing.billedCall,
             ...(deploy ? { deploy } : {}),
+            ...(runLog ? { runLog } : {}),
             attempt,
           }),
       };

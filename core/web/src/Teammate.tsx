@@ -7,7 +7,7 @@ import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
 import { SignInRequired } from "./kernel";
 import { agentsApi, takesChat, teammateOf, type AgentPage, type RosterAgent } from "./kernel-agents";
-import { QUERIES, chatsQuery, useQuery } from "./queries";
+import { QUERIES, chatsQuery, useQuery, useHome } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { TeammateReach } from "./TeammateReach";
 import { AgentMenu, statusLine } from "./Team";
@@ -38,7 +38,7 @@ export function TeammateView({ agentKey, chat, text, go, onSignIn, toast, mobile
 }
 
 function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: RosterAgent; roster: RosterAgent[]; chat?: string; text?: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
-  const home = useQuery(QUERIES.home, onSignIn).data;
+  const home = useHome(onSignIn).data;
   const rosterQ = useQuery(QUERIES.roster, onSignIn);
   const live = useLiveSave(rosterQ.reload, onSignIn);
   const needs = home?.needs.rows.filter((n) => n.agent?.key === a.key).length ?? 0;

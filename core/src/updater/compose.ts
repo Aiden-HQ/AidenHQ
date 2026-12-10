@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
@@ -154,19 +154,45 @@ type Service = Record<string, unknown>;
 // `docker logs` still reads the current container.
 const log = { driver: "journald" };
 
+const GIB = 2 ** 30;
+const MAX_CONNECTIONS = 100;
+const PARALLEL_WORKERS = 8;
+// A query's plan nodes that each hold up to work_mem at once (a sort under a hash join under a group).
+const NODES = 3;
+
 /**
- * Postgres's memory settings from the host's RAM, pgtune's "mixed" profile (github.com/le0pard/pgtune), buffers and work memory
- * never below Postgres's defaults; pg_stat_statements is preloaded. Without the RAM (a test render) only the preload is set.
+ * Postgres's settings from the host's RAM and the size of the filesystem holding its data. Memory is pgtune's "mixed" profile
+ * (github.com/le0pard/pgtune), buffers never below Postgres's defaults, and work_mem is the RAM left after shared buffers split
+ * across every connection and parallel worker and 3 plan nodes each, halved. pg_stat_statements is preloaded; JIT is off (it pays
+ * only for long analytic queries, and compiled most of this database's time away); full-page images compress with lz4;
+ * track_io_timing makes I/O waits visible in pg_stat_statements. Checkpoints spread over 15 minutes, with WAL allowed to grow to
+ * min(8 GiB, 5% of the disk, 10% of what the upgrade reserve leaves), or the defaults when that is under 2 GiB. Every value is
+ * derived from totals, never free space, so a render is the same until the host changes and never recreates Postgres by itself.
+ * Without the RAM (a test render) only the preload is set.
  */
-function postgresArgs(memoryBytes?: number): string[] {
+function postgresArgs(memoryBytes?: number, dataBytes?: number): string[] {
   const args = ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"];
   if (!memoryBytes) return args;
   const mb = Math.floor(memoryBytes / 2 ** 20);
   const shared = Math.max(128, Math.floor(mb / 4));
-  // (RAM - shared_buffers) / ((max_connections + parallel workers) * 3), halved for a mixed workload.
-  const work = Math.max(4, Math.floor((mb - shared) / ((100 + 8) * 3) / 2));
-  const settings = { shared_buffers: shared, effective_cache_size: Math.floor((mb * 3) / 4), maintenance_work_mem: Math.min(2048, Math.max(64, Math.floor(mb / 16))), work_mem: work };
-  return [...args, ...Object.entries(settings).flatMap(([k, v]) => ["-c", `${k}=${v}MB`])];
+  const work = Math.max(4, Math.floor((mb - shared) / ((MAX_CONNECTIONS + PARALLEL_WORKERS) * NODES) / 2));
+  const settings: Record<string, string> = {
+    shared_buffers: `${shared}MB`,
+    effective_cache_size: `${Math.floor((mb * 3) / 4)}MB`,
+    maintenance_work_mem: `${Math.min(2048, Math.max(64, Math.floor(mb / 16)))}MB`,
+    work_mem: `${work}MB`,
+    jit: "off",
+    wal_compression: "lz4",
+    track_io_timing: "on",
+  };
+  if (dataBytes) {
+    const wal = Math.min(8 * GIB, dataBytes * 0.05, (dataBytes - reserveBytes(dataBytes)) * 0.1);
+    if (wal >= 2 * GIB) {
+      settings.max_wal_size = `${Math.floor(wal / 2 ** 20)}MB`;
+      settings.checkpoint_timeout = "15min";
+    }
+  }
+  return [...args, ...Object.entries(settings).flatMap(([k, v]) => ["-c", `${k}=${v}`])];
 }
 
 // A foreign-runtime module's compose fragment (voice, a TDLib session): the only module code the updater runs. It joins only the
@@ -281,14 +307,14 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
 }
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM: Postgres's memory settings follow it. */ memoryBytes?: number }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): string {
   if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board publishes: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
-      command: postgresArgs(o.memoryBytes),
+      command: postgresArgs(o.memoryBytes, o.dataBytes),
       // Parallel queries share memory through /dev/shm; Docker's 64 MB default fails them once work_mem grows.
       shm_size: "1g",
       restart: "unless-stopped",

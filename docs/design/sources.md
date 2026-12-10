@@ -28,7 +28,7 @@ can read, and makes each declaring app's (and preview's) login a member of it, r
 | `src_slack` | slack-live | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). Live messages come over Socket Mode (or the signed HTTP route) for the bot's workspace, once the owner has signed in to that workspace (a bot token alone stores nothing; the bot's own `auth.test` gives its team, and the owner's sign-in gives its domain), before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). The poll is a backstop and the only feed of a workspace without the bot, read with the owner's sign-in: the 50 most recently active conversations hourly, the rest daily, and a weekly re-read of the last week tombstones what Slack no longer returns. Intervals widen as the list grows, so steady passes stay within 600 an hour against Slack's Tier 3 limit. A rate limit pauses the whole account, not just the conversation that met it, for the Retry-After Slack sent, or a fixed 30 s when it sent none. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
 | `src_telegram` | telegram-live | Every chat of the owner's own Telegram account (TDLib, signed in by QR): messages with their reply and forward context, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text), chats and users. Reading never marks a chat read. A first sync of the last 30 days, newest chats first, then every update live. |
 | `src_whatsapp` | whatsapp-live | Every DM and group of the owner's own WhatsApp account (a whatsmeow linked device, signed in by QR or phone code): messages with their reply context, edits (a new revision; the old text goes to the change log), revokes (tombstones that keep no copy of the text), reactions, chats and people. Not status updates, channels or the Aiden chat. Reading never marks a chat read and presence is never sent. The history WhatsApp sends at link time (the last 30 days), then every event live; a message is acknowledged to WhatsApp only after it is stored. |
-| `src_github` | github-mcp | Issues and PRs in the configured orgs, and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass; columns and timestamp sources in [modules/github/README.md](../../modules/github/README.md#velocity-data-in-the-warehouse). |
+| `src_github` | github-mcp | Issues and PRs in the configured orgs (every `repo` is written `owner/name` in lowercase), and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass; columns and timestamp sources in [modules/github/README.md](../../modules/github/README.md#velocity-data-in-the-warehouse). |
 | `src_jira` | jira-mcp | Issues, sprints and boards for the configured site, and Confluence pages (metadata and a search excerpt). Runs inside jira-mcp so there is one OAuth token pair and one refresh. |
 | `src_hubspot` | hubspot-mcp | Contacts, companies, deals and activities. Runs inside hubspot-mcp, sharing its OAuth token pair. |
 | `src_docs` | google-workspace-mcp | Drive file metadata for the primary account (30-day baseline, then every change). A separate pass stores a short summary of Docs and Slides. |
@@ -144,16 +144,38 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 
 ## Reading
 
-apps-mcp (`modules/apps-platform/apps-mcp/src/sources.ts`) gives agents three tools:
+apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
 - `source_new(view, filter, limit)`: rows of a view newer than the caller's cursor, oldest first. Filters are code: channel ids,
   repos, projects (the column each view maps them to in its module's `warehouse.sources` entry) and a full-text `q` on views
-  that have one. Baseline rows are skipped. A page is at most `limit` rows (max 500) and 1 MB of row JSON, each row cut to
-  20 KB; a page ended early by the size guard returns fewer rows with `capped: true`, and `more` stays true while rows remain.
-  Rows younger than five seconds wait, so a transaction that took a lower `seq` but committed later is not missed.
-- `source_ack(view, cursor)`: advances the cursor to what `source_new` returned, after the rows were handled.
+  that have one. Baseline rows are skipped. A page is at most `limit` rows (max 500) and at most `page_chars` (12,000)
+  characters of row JSON, each row cut to `row_chars` (3,000); a size guard that ends it early returns fewer rows with
+  `capped: true`, `byte_cap` present only when the internal fetch guard ended it, and `more` true while rows remain.
+  `rows_truncated` marks a delivered row that was cut to `row_chars`. The page fits the agent-facing tool result, and its
+  cursor names the last delivered row, so no omitted row is skipped. Rows younger than five seconds wait, so a transaction
+  that took a lower `seq` but committed later is not missed.
+- `source_export(view, filter, rows, bytes)`: the bulk path for a large backlog. It writes the rows after the caller's own
+  cursor for that filter (the same start as `source_new`) as JSON Lines to
+  `/workspace/.aidenhq/exports/source-export-<id>.jsonl` in the calling agent attempt's own sandbox workspace, and returns
+  `{file, rows, first_seq, last_seq, cursor, bytes}`; the file is complete before the cursor exists. One line is one row
+  object (no `tsv`), oldest first. A batch holds at most `rows` (default 5,000, max 20,000) and about `bytes` of row JSON
+  (default 16 MB, min 256 KB, max 32 MB), ending at a row boundary, so no row inside the last written seq is cut or skipped.
+  The first row always goes, so a batch may pass the byte bound by at most that one row. A row larger than the 32 MB file is
+  refused rather than truncated, naming the row and the way past it (read it with `source_new`, ack that cursor, export again);
+  every smaller row is written whole, however large. An empty batch returns
+  `{file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0}`. It needs the attempt's own workspace: a
+  call outside an agent attempt is refused, and `source_new` stays its path. The transport is one bounded kernel host call
+  (`apps.workspace_export`): the kernel checks the box is the calling attempt's own (same agent, task and generation), reads
+  with the same agents' reader login and filter SQL, then re-checks the caller's authority in a short transaction before and
+  again after the launcher writes through that generation's container only, under `.aidenhq/exports`, never elsewhere in the
+  volume: a grant revoked before the write withholds the file, one revoked during the write removes the file it wrote, refuses
+  the result and advances no cursor, and no connection or row lock is held across the write.
+- `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
+  handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
+  only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows
+  at worst. Export files stay in the task's workspace until its volume is reclaimed or the agent removes them.
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when

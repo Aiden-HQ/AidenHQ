@@ -57,8 +57,6 @@ async function dismiss(input: unknown, ctx: HostApi) {
 /** The board page's view: each enabled repo with its mode and model, and its open PRs with the verdict now stored for them. */
 async function overview(_input: unknown, ctx: HostApi) {
   const setting = await readSetting(ctx);
-  // Opening the page is also a prompt: a PR left in an outage is judged again (as an event the subscriber handles).
-  for (const r of (await ctx.db.query("select distinct on (repo, number) repo, number, reason from verdicts order by repo, number, at desc")).rows.filter((x) => x.reason === "outage")) await again(ctx, text(r.repo), Number(r.number), `outage:${Date.now()}`);
   const repos = [];
   for (const [repo, s] of Object.entries(allRepos(setting.value))) {
     if (!s.enabled) continue;

@@ -1,7 +1,7 @@
 # The release image (plan p7 Task 1): the kernel, the bundled module worker's code, the Board web and the sandbox launcher entry, in one
 # image run by compose beside Postgres, Caddy and (cloudflare mode) cloudflared. Built from the repository root by release-core.yml
 # (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
-# Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13), bubblewrap by exact version.
+# Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time.
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS base
 
 # The Board web, built once.
@@ -20,12 +20,17 @@ COPY core/sdk/package.json sdk/package.json
 RUN bun install --frozen-lockfile --ignore-scripts --production
 
 FROM base
-# apt-source: debian trixie
 # bubblewrap is the sandbox of every module worker (`official` included); util-linux's prlimit (already in the base) sets its limits.
 # git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module. poppler-utils' pdftotext gives `task_file_read` a PDF's text.
-RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 git=1:2.47.3-0+deb13u1 poppler-utils=25.03.0-5+deb13u4 \
+# Packages take the distro's upgrade at build time (every installed package, its security fixes included; no per-package
+# pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
+ARG SECURITY_REFRESH=unset
+# Curl's trixie fixes are no-DSA (trixie-security never ships them, CVE-2026-92391 and -86414): the image keeps trixie's
+# libcurl until Debian does. A trixie-backports install would need an exact pin and an `# apt-source:` line (the pin gate:
+# a repository added at build time is not covered by the base digest), which the no-pins policy here excludes.
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends bubblewrap git poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
- && bwrap --version | grep -q 0.12.0 && git --version | grep -q 2.47.3 && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext
+ && bwrap --version && git --version && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext
 WORKDIR /opt/aidenhq/core
 # The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
 COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker

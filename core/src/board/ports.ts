@@ -5,14 +5,14 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { Today, UpdateStatus, WhyHit } from "./contract.ts";
+import type { Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "./search.ts";
 
 // Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
 // they serve is left out (or refuses `not_wired`), never guessed.
 
-/** The owner's calendar for today, read through the module host. */
-export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<Today | undefined> };
+/** The owner's calendar for today as the board last read it (never a vendor call on a request): the day's events, and when the read landed or why the last one failed. Undefined when no module declares one. */
+export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<{ today?: Today; read: TodayRead } | undefined> };
 
 /** What Home's Get started card shows of connections: the model key, the reach channels and the sources that are connected. */
 export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[] }; connected: string[] };

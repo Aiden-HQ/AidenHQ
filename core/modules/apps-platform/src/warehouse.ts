@@ -10,8 +10,10 @@ import { Refused, pageRows, parse, who } from "./util.ts";
 const ROWS = 200;
 const BYTES = 200_000;
 // What a source_new page reads from the warehouse, and the part of it the answer keeps: the model keeps 16,000 characters of a
-// tool result (core's TOOL_RESULT_MAX), cut from the end, so a page is bounded here, before its cursor is computed, and the
-// cursor names the last row actually returned. A row is cut to SOURCE_ROW_CHARS, which always fits the page.
+// tool result (core's TOOL_RESULT_MAX), cut from the end, so the delivered page is bounded here, before its cursor is
+// computed, and the cursor names the last row actually delivered. A row is cut to SOURCE_ROW_CHARS, which always fits the
+// page. SOURCE_BYTES is the internal fetch guard: it keeps a large result out of the worker, and PAGE_CHARS is the page the
+// caller reads.
 const SOURCE_BYTES = 40_000;
 const SOURCE_ROW_CHARS = 3_000;
 const PAGE_CHARS = 12_000;
@@ -20,9 +22,10 @@ const VIEW = /^(src_[a-z0-9_]+)\.([a-z_][a-z0-9_]*)$/;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const rowText = (alias: string, chars = ROW_CHARS) => `left((to_jsonb(${alias}) - 'tsv')::text, ${chars})`;
 // Wraps a query whose rows are (n, r): r a row's JSON text, n its order. Postgres keeps a running byte total and sends r only
-// while it stays within the cap (later rows come back with r null), so no large result ever reaches the worker.
-const capped = (inner: string, bytes: number) =>
-  `SELECT n, CASE WHEN total <= ${bytes} THEN r END AS r FROM (
+// while it stays within the cap (later rows come back with r null), so no large result ever reaches the worker. `keepFirst`
+// sends the first row whatever its size, so a batch always makes progress (a row cannot be split, so one call may overshoot).
+const capped = (inner: string, bytes: number, keepFirst = false) =>
+  `SELECT n, CASE WHEN ${keepFirst ? "total = octet_length(r) OR " : ""}total <= ${bytes} THEN r END AS r FROM (
      SELECT n, r, sum(octet_length(r)) OVER (ORDER BY n ROWS UNBOUNDED PRECEDING) AS total FROM (${inner}) a
    ) b ORDER BY n`;
 
@@ -78,7 +81,7 @@ async function viewsOf(ctx: HostApi, schema: string): Promise<Map<string, Stream
   }
   return out;
 }
-async function pick(ctx: HostApi, name: string): Promise<{ stream: Stream; siblings: Map<string, Stream> }> {
+export async function pick(ctx: HostApi, name: string): Promise<{ stream: Stream; siblings: Map<string, Stream> }> {
   const m = VIEW.exec(name);
   if (!m?.[1]) throw new Refused("view is a source view as schema.view, like src_github.issues");
   const siblings = await viewsOf(ctx, m[1]);
@@ -90,14 +93,14 @@ async function pick(ctx: HostApi, name: string): Promise<{ stream: Stream; sibli
   return { stream, siblings };
 }
 
-const Filter = z.object({
+export const Filter = z.object({
   channels: z.array(z.string().max(30)).max(200).optional(),
   repos: z.array(z.string().max(140)).max(200).optional(),
   projects: z.array(z.string().max(140)).max(200).optional(),
   q: z.string().max(500).optional(),
   include_baseline: z.boolean().optional(),
 });
-type Filter = z.infer<typeof Filter>;
+export type Filter = z.infer<typeof Filter>;
 // The column each filter reads: the first of these the view has (a view's filter columns follow the sources' own names for a
 // chat, a repository and a project-like scope). A view with none has no such filter.
 const COLUMNS = {
@@ -111,7 +114,7 @@ const columnOf = (s: Stream, candidates: readonly string[]) => candidates.find((
 const timeOf = (s: Stream) => ["ingested_at", "observed_at", "updated_at"].find((c) => s.cols.has(c));
 
 /** The cursor a read keeps: '' unfiltered, else a hash of its scopes and words (include_baseline only adds rows, so it is no part of it). */
-function filterKey(f: Filter): string {
+export function filterKey(f: Filter): string {
   const list = (x?: string[]) => [...new Set(x ?? [])].sort();
   const n = { channels: list(f.channels), repos: list(f.repos), projects: list(f.projects), q: f.q?.trim() ?? "" };
   if (!n.channels.length && !n.repos.length && !n.projects.length && !n.q) return "";
@@ -119,11 +122,8 @@ function filterKey(f: Filter): string {
 }
 const TOKEN = /^(\d{1,18})(?:\.([0-9a-f]{16}))?$/;
 
-/** Rows after the cursor (or, with none yet, ingested in the last day), oldest first, filtered, baseline rows left out unless asked. */
-export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: number): { text: string; values: unknown[] } {
-  const values: unknown[] = [];
-  const p = (x: unknown) => (values.push(x), `$${values.length}`);
-  const view = `${ident(s.schema)}.${ident(s.view)}`;
+/** The WHERE of a read: after the cursor (or, with none yet, ingested in the last day), filtered, baseline rows left out unless asked. */
+function whereOf(s: Stream, f: Filter, cursor: number | null, p: (x: unknown) => string): string {
   const where: string[] = [];
   const time = timeOf(s);
   if (cursor !== null) where.push(`seq > ${p(cursor)}`);
@@ -140,11 +140,59 @@ export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: n
     if (!s.cols.has("tsv")) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
     where.push(`tsv @@ websearch_to_tsquery('simple', ${p(f.q)})`);
   }
-  return { text: capped(`SELECT seq AS n, ${rowText("v", SOURCE_ROW_CHARS)} AS r FROM ${view} v ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
+  return where.length ? `WHERE ${where.join(" AND ")}` : "";
+}
+
+/** Rows after the cursor (or, with none yet, ingested in the last day), oldest first, filtered, baseline rows left out unless asked. */
+export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: number): { text: string; values: unknown[] } {
+  const values: unknown[] = [];
+  const p = (x: unknown) => (values.push(x), `$${values.length}`);
+  const view = `${ident(s.schema)}.${ident(s.view)}`;
+  return { text: capped(`SELECT seq AS n, ${rowText("v", SOURCE_ROW_CHARS)} AS r FROM ${view} v ${whereOf(s, f, cursor, p)} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
+}
+
+// A row bigger than the whole export file cannot be written, so it is marked for the kernel to refuse with the way past it
+// (source_new and an ack); every smaller row is exported whole, however large, so one big row never stalls the batch.
+const EXPORT_ROW_BYTES = 32 * 1024 * 1024;
+
+/**
+ * A bulk export's rows: whole rows after the cursor, oldest first, filtered, at most `limit` of them and about `bytes` of row
+ * JSON. The byte cap ends at a row boundary (a later row comes back with `r` null), so the caller's last written seq is the
+ * cursor and no row inside it is skipped; the first row always comes, so a batch never stalls.
+ */
+export function exportRowsSql(o: { s: Stream; f: Filter; cursor: number | null; limit: number; bytes: number }): { text: string; values: unknown[] } {
+  const { s, f, cursor, limit, bytes } = o;
+  const values: unknown[] = [];
+  const p: (x: unknown) => string = (x) => (values.push(x), `$${values.length}`);
+  const view = `${ident(s.schema)}.${ident(s.view)}`;
+  const rows = `SELECT seq AS n, (to_jsonb(v) - 'tsv')::text AS t FROM ${view} v ${whereOf(s, f, cursor, p)} ORDER BY seq LIMIT ${p(limit)}`;
+  const inner = `SELECT n, CASE WHEN octet_length(t) >= ${EXPORT_ROW_BYTES} THEN jsonb_build_object('_export_oversize_seq', n)::text ELSE t END AS r FROM (${rows}) x`;
+  return { text: capped(inner, bytes, true), values };
+}
+
+/** The position a read of `view` under `key` starts after, and the view's newest seq: the later of the filter's own cursor and the unfiltered one, unless a stored one is past the newest row (a seq reset). */
+export async function readCursor(ctx: HostApi, o: { agent: string; s: Stream; view: string; key: string }): Promise<{ cursor: number | null; newest: number | null }> {
+  const { agent, s, view, key } = o;
+  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
+  const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
+  const newest = top[0]?.seq == null ? null : Number(top[0].seq);
+  const stored = cur.rows.length ? Math.max(...cur.rows.map((r) => Number(r.seq))) : null;
+  return { cursor: stored !== null && (newest === null || stored > newest) ? null : stored, newest };
+}
+
+/** Records the last row an export wrote, so one source_ack of its cursor is accepted: a file is complete before this runs, so an interrupted export never moves it. */
+export async function recordServed(ctx: HostApi, o: { agent: string; view: string; key: string; seq: number; newest: number | null }): Promise<void> {
+  const { agent, view, key, seq, newest } = o;
+  // A read can only move this position up; one above the view's newest row is from a seq reset and is replaced.
+  await ctx.db.query(
+    `insert into served_cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
+     on conflict (agent, view, filter_key) do update set seq = case when served_cursors.seq > $5::bigint then excluded.seq else greatest(served_cursors.seq, excluded.seq) end, updated_at = now()`,
+    [agent, view, key, seq, newest],
+  );
 }
 
 /** Refuses scope values with no row in the view's source: a guessed name would read nothing and say nothing. */
-async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: Map<string, Stream>): Promise<void> {
+export async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: Map<string, Stream>): Promise<void> {
   const bad: string[] = [];
   for (const [k, candidates] of FILTERS) {
     const want = [...new Set(f[k] ?? [])];
@@ -179,6 +227,8 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const { stream: s, siblings } = await pick(ctx, view);
   const key = filterKey(filter);
   newRowsSql(s, filter, null, limit);
+  // A view may keep a null tsv column only so views over it keep working (it has rows, none searchable): q on it would read nothing and say nothing.
+  if (filter.q && (await read(ctx, `SELECT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)}) AND NOT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)} WHERE tsv IS NOT NULL) AS never`))[0]?.never) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
   await checkScopes(ctx, s, filter, siblings);
   // A filtered read starts after the later of its own cursor and the unfiltered one (whose reads covered every scope), or a day back.
   const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
@@ -198,16 +248,33 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
     if (kept > 0 && size > PAGE_CHARS) break;
   }
   const got = { rows: parsed.rows.slice(0, kept), cut: parsed.cut };
+  // Which size guard ended the page: the delivered-page budget (`page_chars`), or the internal fetch guard (`byte_cap`).
+  // `limit` ending it is not a size guard. A trimmed page is the common case: PAGE_CHARS is below SOURCE_BYTES, so the page
+  // budget ends it first; the fetch guard only ends a page whose rows are bytes-heavy (non-ASCII) enough to pass SOURCE_BYTES
+  // before PAGE_CHARS.
   const trimmed = kept < parsed.rows.length;
+  const capped = trimmed || got.cut;
   const last = got.rows.length ? raw[got.rows.length - 1]?.n : undefined;
   const seq = last != null ? String(last) : cursor !== null ? String(cursor) : null;
+  if (seq !== null) {
+    // A read can only move this position up; one above the view's newest row is from a seq reset and is replaced.
+    await ctx.db.query(
+      `insert into served_cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
+       on conflict (agent, view, filter_key) do update set seq = case when served_cursors.seq > $5::bigint then excluded.seq else greatest(served_cursors.seq, excluded.seq) end, updated_at = now()`,
+      [agent, view, key, seq, newest],
+    );
+  }
   return {
     rows: got.rows,
     // Ack this once the rows are handled; the next call with the same filter starts after it.
     cursor: seq !== null && key ? `${seq}.${key}` : seq,
-    capped: got.cut,
-    byte_cap: SOURCE_BYTES,
-    more: got.cut || trimmed || raw.length === limit,
+    capped,
+    ...(got.cut && !trimmed ? { byte_cap: SOURCE_BYTES } : {}),
+    page_chars: PAGE_CHARS,
+    row_chars: SOURCE_ROW_CHARS,
+    // A row cut to row_chars is delivered as {_truncated_row}; say so rather than let it read as a whole row.
+    rows_truncated: got.rows.some((r) => "_truncated_row" in r),
+    more: capped || raw.length === limit,
   };
 }
 
@@ -224,6 +291,24 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
   if (newest === null || Number(m[1]) > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
+  const filterKey = m[2] ?? "";
+  const served = await ctx.db.query("select seq from served_cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+  const servedRaw = served.rows.length ? Number(served.rows[0]?.seq) : null;
+  // A position above the view's newest row is stale (a seq reset): it guards nothing in this epoch, so it cannot authorise an ack.
+  const servedSeq = servedRaw !== null && servedRaw <= newest ? servedRaw : null;
+  if (servedSeq !== null && Number(m[1]) > servedSeq) {
+    throw new Refused(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
+  }
+  if (servedSeq === null) {
+    // No read has served this cursor in this epoch: only a position the agent already acked may be repeated, so a warehouse_query read
+    // (or any ack source_new never returned) cannot move the cursor past rows the agent was not served.
+    const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+    const storedRaw = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
+    const storedSeq = storedRaw !== null && storedRaw <= newest ? storedRaw : null;
+    if (storedSeq === null || Number(m[1]) > storedSeq) {
+      throw new Refused(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
+    }
+  }
   // Forward only, but a stored position already past the view's newest row (a seq reset or a foreign value) is replaced.
   await ctx.db.query(
     `insert into cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)

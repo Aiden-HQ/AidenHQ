@@ -82,6 +82,11 @@ export async function loopWorld(
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
     sandbox?: WorldOpts["sandbox"];
+    // Files the stub launcher serves, keyed `<sandbox>/<name>`; `launcherReads` hears each ranged GET's query.
+    launcherFiles?: Map<string, Uint8Array>;
+    launcherReads?: string[];
+    // Values the install's vault holds, masked out of a run log as the live core does.
+    secrets?: () => Iterable<string>;
     sources?: WorldOpts["sources"];
     attests?: (connection: string) => boolean;
   } = {},
@@ -124,6 +129,15 @@ export async function loopWorld(
       const u = new URL(req.url);
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
+      const file = /^\/runs\/([^/]+)\/files\/(.+)$/.exec(u.pathname);
+      if (file && o.launcherFiles) {
+        o.launcherReads?.push(u.search);
+        const body = o.launcherFiles.get(`${decodeURIComponent(file[1] ?? "")}/${decodeURIComponent(file[2] ?? "")}`);
+        if (!body) return new Response("{}", { status: 404 });
+        const from = Math.max(0, Number(u.searchParams.get("from") ?? 0)), max = Number(u.searchParams.get("max") ?? body.length);
+        const start = Math.min(from, body.length), end = Math.min(body.length, start + max);
+        return new Response(new Uint8Array(body.subarray(start, end)), { headers: { "x-file-size": String(body.length), "content-type": "application/octet-stream" } });
+      }
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
   });
@@ -137,6 +151,7 @@ export async function loopWorld(
     image: () => "aidenhq-computer:test",
     backstopMs: 60_000,
     ...o.sandbox,
+    ...(o.secrets ? { secrets: o.secrets } : {}),
   };
   const w = await world({
     loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
@@ -227,7 +242,7 @@ export async function loopWorld(
       w.clock.offsetMs = 0;
     },
     specs: async (agent?: AgentId) =>
-      (await w.q("select id, agent_id, task_id, spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
+      (await w.q("select id, agent_id, task_id, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
         ...BoxSpecRow.parse(r["spec"]),
         id: String(r["id"]),
         agent: AgentId.parse(r["agent_id"]),

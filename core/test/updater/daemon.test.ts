@@ -105,6 +105,15 @@ test("a failed build-cache prune records the attempt and keeps the last success"
   expect(readBuildCachePrune(file)).toEqual({ last_run: 1_700_000_000, last_success: 1_600_000_000 });
 });
 
+test("the no-age build-cache prune carries no age filter", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const calls: string[][] = [];
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec: async (argv) => (calls.push(argv), { code: 0, out: "", err: "" }), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await host.capBuildCache(true);
+  expect(calls).toEqual([["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af"]]);
+  expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
+});
+
 test("a failed docker pull keeps the end of its output, marked as truncated, and the whole output in detail", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-pull-tail-"));
   const progress = "Pulling fs layer:".padEnd(500, "x");

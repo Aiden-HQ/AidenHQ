@@ -1,4 +1,5 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
+import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, str } from "./map.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
@@ -24,7 +25,7 @@ const CLOSE_WAIT_MS = 30_000;
 const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string().optional(), payload: z.unknown().optional(), reason: z.string().optional(), num_connections: z.number().optional(), connection_info: z.looseObject({ app_id: z.string().optional() }).optional() });
 // What the host hands over for the socket's end.
 const Closed = z.object({ closed: z.string() });
-const ENVELOPES = new Map([["events_api", "ordered"], ["slash_commands", "own"], ["interactive", "own"]]);
+const ENVELOPES = new Map([["events_api", "ordered"], ["interactive", "own"]]);
 
 export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
@@ -133,20 +134,27 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     };
     // The delivery's own push: `true` once it is stored (or there is nothing to store), or refused for good (another workspace's installation).
     const store = async (type: string, payload: unknown): Promise<boolean> => {
-      if (!(await ok)) return false;
+      if (!(await ok) || signal.aborted) return false;
       let answer: unknown;
       try {
         const e = await link.envelope(type, payload);
         if (e === undefined) return true;
+        // A hold given up while the delivery was prepared never pushes it: another listen may hold the sockets now.
+        if (signal.aborted) return false;
         answer = await ctx.host("sources.push", e);
       } catch (err) {
         // The host refused the push (a lost lease, a closed call), or the delivery could not be made ready: nothing was stored.
         answer = { why: errText(err) };
       }
-      if (z.object({ committed: z.literal(true) }).safeParse(answer).success) return true;
+      if (z.object({ committed: z.literal(true) }).safeParse(answer).success) {
+        await deliveryStored(ctx, link.name).catch(() => undefined);
+        return true;
+      }
       // A payload for another workspace's installation is never ours: acking it ends Slack's retries.
       if (z.object({ code: z.literal("installation") }).safeParse(answer).success) return true;
-      console.error(`slack: a ${type} delivery (${link.name}) was not stored`, errText(isObj(answer) ? answer.why : ""));
+      const why = errText(isObj(answer) ? answer.why : "");
+      console.error(`slack: a ${type} delivery (${link.name}) was not stored`, why);
+      await deliveryFailed(ctx, link.name, why || "no reason given").catch(() => undefined);
       return false;
     };
 
@@ -196,7 +204,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       if (!ENVELOPES.has(type) || !frame.envelope_id) return;
       const envelopeId = frame.envelope_id;
       // Stored before it is acked, for every kind: a push that did not commit leaves the envelope unacked, so Slack sends
-      // it again. Events keep their order; a command or a press, which Slack wants answered within 3 s, never waits behind them.
+      // it again. Events keep their order; a press, which Slack wants answered within 3 s, never waits behind them.
       const deliver = async () => {
         if (await store(type, frame.payload)) await ack(envelopeId);
       };

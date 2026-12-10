@@ -364,6 +364,53 @@ describe("Home", () => {
     expect(card.closest(".home-pair")?.textContent).toContain("Since you last looked");
   });
 
+  describe("Today's calendar read", () => {
+    const today = { timezone: "UTC", events: [{ id: "e1", start: "2026-12-07T10:00:00Z", title: "Leadership sync", all_day: false }] };
+    const card = (el: HTMLElement) => [...el.querySelectorAll(".ui-sc")].find((c) => c.querySelector("h2")?.textContent === "Today");
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    it("says nothing of the age while the read is fresh", async () => {
+      const { el } = await mount(undefined, () => ({ ...base, today, todayRead: { at: ago(60_000), error: null } }));
+      expect(card(el)?.textContent).toContain("Leadership sync");
+      expect(card(el)?.querySelector(".home-note")).toBeNull();
+    });
+    it("names the age once the read is old, and a failed read keeps the events with the reason", async () => {
+      const old = await mount(undefined, () => ({ ...base, today, todayRead: { at: ago(30 * 60_000), error: null } }));
+      expect(card(old.el)?.querySelector(".home-note")?.textContent).toMatch(/^Calendar read at /);
+      act(() => root?.unmount());
+      clearCache();
+      const failed = await mount(undefined, () => ({ ...base, today, todayRead: { at: ago(30 * 60_000), error: "Google didn't answer" } }));
+      expect(card(failed.el)?.textContent).toContain("Leadership sync");
+      expect(card(failed.el)?.querySelector(".home-note-warn")?.textContent).toContain("Google didn't answer");
+    });
+    it("shows a calendar not yet read as waiting, never as an empty day, and a real empty day as no card", async () => {
+      const waiting = await mount(undefined, () => ({ ...base, todayRead: { at: null, error: null } }));
+      expect(card(waiting.el)?.textContent).toContain("Reading your calendar…");
+      act(() => root?.unmount());
+      clearCache();
+      const empty = await mount(undefined, () => ({ ...base, todayRead: { at: ago(60_000), error: null } }));
+      expect(card(empty.el)).toBeUndefined();
+    });
+  });
+
+  it("paints a device's kept Home at once (count, team) with no row and no action, until the live read lands", async () => {
+    const { paintedOf } = await import("../src/queries");
+    const kept = paintedOf(base);
+    expect(Object.keys(kept).sort()).toEqual(["asOf", "greeting", "painted", "team"]);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    // The kept entry is what the device holds before the first read.
+    await load(QUERIES.home.key, async () => kept, false);
+    const { el } = await mount((path) => (path === "/api/home" ? gate.then(() => answer(base)) : undefined));
+    expect(el.querySelector("h1")?.textContent).toContain("Three things need you");
+    expect(el.textContent).toContain("Showing what this device last saw");
+    expect(el.querySelector(".home-needs")).toBeNull();
+    expect(el.querySelector(".approval-actions, .approval-decide")).toBeNull();
+    release();
+    await settle();
+    expect(el.textContent).not.toContain("Showing what this device last saw");
+    expect(el.textContent).toContain("Reply to Sam");
+  });
+
   describe("Select", () => {
     const second = { ...decisionRow, id: "w2", decision: { id: "d2", state: "pending" as const, digest: "sha256:aaaa", expiresAt: "2026-12-09T00:00:00Z", stale: false }, tool: "delete_thread", connection: "gmail" };
     const two = (): Home => ({ ...base, needs: { total: 3, rows: [...base.needs.rows, { kind: "approval", id: "d2", since: "2026-12-07T05:00:00Z", task: null, agent, decision: second }] } });
