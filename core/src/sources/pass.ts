@@ -579,6 +579,7 @@ async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey,
 const CLAIM_SECONDS = 120;
 // Direct passes in flight per kernel, beside the engine's own workers; a due scope past the bound waits for the next tick.
 const DIRECT_PASSES = 16;
+const DIRECT_RESERVE = 32;
 const passes = new WeakMap<SourcesDeps, Set<Promise<void>>>();
 
 // A renewal waits at most RENEW_LOCK_MS on the scope row (the pass itself may hold it), and one at a time, so renewals never
@@ -587,13 +588,17 @@ const RENEW_LOCK_MS = 2_000;
 function directCtx(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string): PassCtx {
   let renewing: Promise<void> | undefined;
   const renew = () =>
-    deps.store.tx(async (tx) => {
-      await tx.query(`set local lock_timeout = '${RENEW_LOCK_MS} ms'`);
-      await tx.query(
-        "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
-        [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
-      );
-    });
+    deps.store
+      .tx(async (tx) => {
+        await tx.query(`set local lock_timeout = '${RENEW_LOCK_MS} ms'`);
+        await tx.query(
+          "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
+          [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
+        );
+      })
+      .catch((err: unknown) => {
+        if (!lockContended(err)) throw err;
+      });
   return {
     runId: id,
     final: true,
@@ -663,11 +668,13 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
      (select workspace_id, source, account, scope from due where (room is null or n <= room) and not direct order by next_at, scope limit 500)
      union all
      (select workspace_id, source, account, scope from due where (room is null or n <= room) and direct order by next_at, scope limit $4)`,
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paused.has(deps) ? 0 : Math.max(0, DIRECT_PASSES - running.size)],
+    // A reserve past the free slots, so a locked or no longer due candidate does not leave a slot idle this tick.
+    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paused.has(deps) || running.size >= DIRECT_PASSES ? 0 : DIRECT_PASSES - running.size + DIRECT_RESERVE],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
   for (const r of rows.map((x) => Due.parse(x))) {
-    if (!deps.source(r.source)) continue;
+    const src = deps.source(r.source);
+    if (!src) continue;
     const claimed = await deps.store.tx(async (tx) => {
       const locked = await tx.query(
         `select runs, state = 'live' and live->'repair' is null as direct from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4
@@ -696,8 +703,9 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
       await tx.query("update core.source_scopes set live_run = $5, runs = $6, live_until = null where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [r.workspace_id, r.source, r.account, r.scope, id, n]);
       return undefined;
     });
-    // Launched once the claim has committed, so the pass reads a scope that is its own.
-    if (claimed) launch(deps, claimed.input, claimed.id);
+    // Launched once the claim has committed, so the pass reads a scope that is its own; a drain begun meanwhile gives it back.
+    if (claimed && paused.has(deps)) await passTx(deps, (tx) => transitionLocked(tx, r.workspace_id, keyOf(src, r.account, r.scope), { kind: "released", run: claimed.id }, { decl: src.decl, now: deps.now() }));
+    else if (claimed) launch(deps, claimed.input, claimed.id);
   }
   // S10: a run killed without ending its pass never reaches its handler's catch, and one whose lease lapsed without an
   // outcome is no longer alive: the engine's lease is the liveness signal, a queued or parked run is still the engine's,

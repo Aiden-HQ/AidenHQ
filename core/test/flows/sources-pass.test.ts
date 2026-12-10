@@ -165,13 +165,15 @@ test("a crash mid-repair resumes the listing, never from now", () =>
     const T = new Date((await s.scope()).polled_at).getTime();
     for (const [id, dt] of [["r1", MIN], ["r2", 2 * MIN], ["r3", 3 * MIN]] as const) v.add("c1", id, T + dt);
     s.w.clock.offsetMs += 30 * MIN;
-    v.script.push(() => ({ cursorInvalid: true }), () => undefined, () => undefined, () => "throw");
-    // The live poll that met the dead cursor commits its replacement and hands the listing to an engine run.
-    await s.nextPass();
-    expect((await s.scope()).live.repair).toBeDefined();
     const engineRuns = async () => Number((await s.w.q("select count(*)::int as n from absurd.t_runs where task_name = 'source'"))[0].n);
     const before = await engineRuns();
+    v.script.push(() => ({ cursorInvalid: true }), () => undefined, () => undefined, () => "throw");
+    // The live poll that met the dead cursor commits its replacement and hands the listing to one engine run, which fails partway.
     await s.nextPass();
+    await until("the repair listing ran to its failure", async () => {
+      const sc = await s.scope();
+      return (sc.live?.repair?.page === "2" && sc.live_run === null) || (await s.api.due(), false);
+    });
     expect(await engineRuns()).toBe(before + 1);
     const cursor = (await s.scope()).live;
     expect(cursor.repair.page).toBe("2");
