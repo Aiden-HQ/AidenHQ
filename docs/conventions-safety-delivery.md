@@ -27,9 +27,9 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
 - **[R:safety.supply-chain]** Unless it is a security fix, never adopt or upgrade to a dependency, library, package or image
   version published less than 7 days ago. Pin every dependency exactly (images by digest, actions by SHA, global
   installs at a version, no `curl | sh`). OS packages in our own images are the exception: they are not pinned and carry no
-  version floors, because every Dockerfile that installs them runs the distro's security upgrade at build time (exempt
-  from the 7-day rule) and the images are rebuilt weekly (`ARG SECURITY_REFRESH` is the one value that re-runs the
-  upgrade); a CVE never needs a Dockerfile edit. Pick versions with `modules/ci/template/.github/supply-chain/best-version.ts` and state the release date of
+  version floors, because every Dockerfile that installs them runs the distro's package upgrade at build time (every
+  installed package, its security fixes included; exempt from the 7-day rule) and the images are rebuilt weekly
+  (`ARG SECURITY_REFRESH` is the one value that re-runs the upgrade); a CVE never needs a Dockerfile edit. Pick versions with `modules/ci/template/.github/supply-chain/best-version.ts` and state the release date of
   any pin you bump.
   - Dependabot (cooldown 7), `npm-age.ts` and `pins.ts` (CI; exceptions in `.github/supply-chain-exceptions.yaml`, read
     from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it. The scripts live

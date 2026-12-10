@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { securityRefresh } from "../../launcher/appbuild.ts";
 
-// An app build passes the UTC ISO week as SECURITY_REFRESH, the value the release images build with, so the first app build of each
-// week re-runs the distro security upgrade layer instead of reusing it from the host's build cache.
+// An app build passes the UTC ISO week as SECURITY_REFRESH, the value the release images build with: the starter declares it
+// before its security upgrade, so the first app build of each week rebuilds that layer instead of reusing the host's cache.
 test("SECURITY_REFRESH is the UTC ISO week, including the year-boundary weeks", () => {
   expect(securityRefresh(Date.parse("2026-12-10T12:00:00Z"))).toBe("2026-W50");
   // 2027-01-01 is a Friday: it belongs to the last ISO week of 2026.

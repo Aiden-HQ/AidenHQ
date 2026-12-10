@@ -17,10 +17,9 @@ const APP_BUILD_MS = 30 * 60_000;
 const LOG_MAX = 64 * 1024;
 export const LABELS = { keep: "aidenhq.keep", app: "aidenhq.app-image", build: "aidenhq.app-build" } as const;
 
-// The exact argv: of the app's choosing only the bytes of its context folder (its `.dockerignore` included) and the
-// validated options, each its own element.
-/** The UTC ISO week (`2026-W50`): the value release images build with (SECURITY_REFRESH), so an app's distro security upgrade
- * layer is rebuilt at its first build each week rather than reused from the build cache. */
+/** The UTC ISO week (`2026-W50`): the value release images build with (SECURITY_REFRESH). An app Dockerfile that declares
+ * `ARG SECURITY_REFRESH` before its security upgrade (the starter does) rebuilds that layer at its first build each week
+ * rather than reusing it from the build cache; a Dockerfile that does not declare the ARG ignores the value. */
 export function securityRefresh(at: number): string {
   const d = new Date(at);
   const day = d.getUTCDay() || 7;
@@ -30,6 +29,8 @@ export function securityRefresh(at: number): string {
   return `${year}-W${String(week).padStart(2, "0")}`;
 }
 
+// The exact argv: of the app's choosing only the bytes of its context folder (its `.dockerignore` included) and the
+// validated options, each its own element.
 // The platform's SECURITY_REFRESH comes last, so an app's own args cannot pin it.
 const buildArgs = (app: string, id: string, ctx: string, o: AppBuildOptions, at: number) => [
   "buildx", "build", "--progress", "plain", "--file", join(ctx, o.dockerfile ?? "Dockerfile"), "--tag", appImageTag(app, id),

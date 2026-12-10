@@ -1,15 +1,19 @@
 // One security-update policy for the images core ships ([R:safety.supply-chain]): every Dockerfile under core/ that installs OS packages
 // takes the distro's security upgrade at build time, behind the one cache hook a rebuild changes (ARG SECURITY_REFRESH: a new value misses the upgrade layer), and carries no
-// per-package version pin or floor. The service images carry no revision label (it changed their digest on every release, so every
-// update recreated them). The fake images of core/test are test fixtures: never shipped, so exempt.
+// per-package version pin or floor. The three long-running service images (gate, Telegram, WhatsApp) carry no revision label
+// (it changed their digest on every release, so every update recreated them). The fake images of core/test are test fixtures:
+// never shipped, so exempt.
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { check as test, assert, root } from "./lib.ts";
 
 const core = fileURLToPath(new URL("core/", root));
+const rel = (e: Dirent) => `${e.parentPath}/${e.name}`.slice(core.length);
 const dockerfiles = readdirSync(core, { recursive: true, withFileTypes: true })
-  .filter((e: Dirent) => e.isFile() && /(^|\.)(?:Dockerfile|Containerfile)(?:\.(?!dockerignore$)[\w-]+)?$/.test(e.name) && !/node_modules|\/test\//.test(`${e.parentPath}/`))
-  .map((e: Dirent) => `${e.parentPath}/${e.name}`.slice(core.length))
+  .filter((e: Dirent) => e.isFile() && /(^|\.)(?:Dockerfile|Containerfile)(?:\.(?!dockerignore$)[\w-]+)?$/.test(e.name))
+  .map(rel)
+  // The fixture path is matched relative to core, never against the absolute checkout path.
+  .filter((f: string) => !/(^|\/)(?:node_modules|test)\//.test(f))
   .sort();
 const text = (f: string) => readFileSync(core + f, "utf8").replace(/\\\n/g, " ");
 const code = (f: string) => text(f).split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");

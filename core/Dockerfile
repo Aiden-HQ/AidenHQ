@@ -22,15 +22,13 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 FROM base
 # bubblewrap is the sandbox of every module worker (`official` included); util-linux's prlimit (already in the base) sets its limits.
 # git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module. poppler-utils' pdftotext gives `task_file_read` a PDF's text.
-# Packages take the distro's security upgrade at build time (no per-package pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
+# Packages take the distro's upgrade at build time (every installed package, its security fixes included; no per-package
+# pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
 ARG SECURITY_REFRESH=unset
-# Curl's trixie rows are no-DSA (trixie-security never ships its fixes, e.g. CVE-2026-92391 and -86414): git's libcurl and curl's
-# runtime libraries come from trixie-backports, which carries them, for this install only. A source, never a version: each build takes
-# backports' current build, as the security upgrade takes trixie-security's.
-RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
- && apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends bubblewrap git poppler-utils \
- && apt-get install -y --no-install-recommends -t trixie-backports libcurl3t64-gnutls libcurl4-gnutls libnghttp3-9 libngtcp2-16 libngtcp2-crypto-gnutls8 \
- && rm -f /etc/apt/sources.list.d/trixie-backports.list \
+# Curl's trixie fixes are no-DSA (trixie-security never ships them, CVE-2026-92391 and -86414): the image keeps trixie's
+# libcurl until Debian does. A trixie-backports install would need an exact pin and an `# apt-source:` line (the pin gate:
+# a repository added at build time is not covered by the base digest), which the no-pins policy here excludes.
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends bubblewrap git poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
  && bwrap --version && git --version && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext
 WORKDIR /opt/aidenhq/core
