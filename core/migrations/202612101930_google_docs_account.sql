@@ -33,6 +33,11 @@ BEGIN
         FROM %1$I.doc d
         JOIN core.source_scopes a ON a.workspace_id = d.workspace_id AND a.source = 'docs' AND a.scope = 'drive' AND a.account <> d.account
     $q$, s);
+    -- Each account that got copies owes its window from activation (the copies have no sight stamp), as Day 0 does: its first
+    -- recovery walk verifies them with Drive on the next pass.
+    UPDATE core.source_scopes sc SET owed_from = least(coalesce(sc.owed_from, now()), coalesce(sc.live_since, now())), next_at = CASE WHEN sc.state = 'retired' THEN sc.next_at ELSE now() END
+     WHERE sc.source = 'docs' AND sc.scope = 'drive'
+       AND sc.account <> (SELECT min(m.account) FROM core.source_scopes m WHERE m.workspace_id = sc.workspace_id AND m.source = 'docs' AND m.scope = 'drive');
     EXECUTE format($q$
       UPDATE %1$I.change c SET entity_id = 'drive/' || m.account || '/' || substr(c.entity_id, 7)
         FROM (SELECT workspace_id, min(account) AS account FROM core.source_scopes WHERE source = 'docs' AND scope = 'drive' GROUP BY workspace_id) m
