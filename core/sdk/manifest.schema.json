@@ -2864,6 +2864,9 @@
                 "type": "string",
                 "minLength": 1
               },
+              "check": {
+                "type": "boolean"
+              },
               "by_entry": {
                 "type": "object",
                 "propertyNames": {

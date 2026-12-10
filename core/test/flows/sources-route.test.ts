@@ -42,7 +42,7 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     executor,
     sources: {
       loaded: [
-        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? {} : { react: "react", check: true, by_entry: { "bot:entry": "other.react_bot" } } },
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
         // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
         ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
       ],

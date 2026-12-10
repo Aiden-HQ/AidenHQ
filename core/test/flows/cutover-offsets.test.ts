@@ -39,7 +39,7 @@ async function setup(): Promise<Setup> {
     parts: { cutover: cutoverPart },
     reopen: { whenOpen: () => gate, isOpen: () => opened },
     executor,
-    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react", check: true } }], calls: { ...base.calls, summonCheck: async () => "ok" }, vault: memVault() },
+    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react" } }], calls: { ...base.calls, summonCheck: async () => "ok" }, vault: memVault() },
     consumer: { subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) }, callsOf: () => ({ tools: {} }) },
   });
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));

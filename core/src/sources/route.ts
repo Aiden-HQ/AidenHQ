@@ -78,8 +78,8 @@ export function isSummonReply(to: ReplyTarget | undefined, c: { connection: stri
 const blank = (f: Fields) => f.deleted === true || !(f.text ?? "").trim();
 
 // The message a claim's reply answers: the summoning message while it stands. One its author deleted is answered through their latest
-// line on the claim that still stands (the same ask, sent again), and the reply may name any line of theirs on it (`lines`), so a
-// deletion that lands between the reply and its check refuses nothing. With none left, the deleted one stays the target: the source
+// line on the claim that still stands (the same ask, sent again), and the reply may name the summoning message or any line of theirs on
+// it (`lines`), so a deletion that lands between the reply and its check refuses nothing. With none left, the deleted one stays the target: the source
 // posts the answer in the conversation without a reply-to.
 async function liveTarget(tx: Tx, ws: WorkspaceId, events: string[], message: string): Promise<{ message: string; lines: string[] }> {
   const { rows } = await tx.query("select position, actor, body from events.log where workspace_id = $1 and position = any($2::bigint[]) order by position", [ws, events]);
@@ -88,7 +88,8 @@ async function liveTarget(tx: Tx, ws: WorkspaceId, events: string[], message: st
   const author = logged.find((e) => e.body.id === message && e.body.deleted !== true)?.actor;
   const theirs = logged.filter((e) => e.actor === author && !blank(e.body)).flatMap((e) => (e.body.id === undefined ? [] : [e.body.id]));
   const standing = theirs.filter((id) => !gone.has(id));
-  return { message: gone.has(message) ? (standing.at(-1) ?? message) : message, lines: theirs.filter((id) => id !== message) };
+  const target = gone.has(message) ? (standing.at(-1) ?? message) : message;
+  return { message: target, lines: [...new Set([message, ...theirs])].filter((id) => id !== target) };
 }
 
 export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"], attempt?: string): Promise<ReplyTarget | undefined> {
@@ -440,8 +441,9 @@ export function settleSummon(d: SettleDeps) {
       // The conversation key ends in the entry point the message came through, when it has one.
       const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
       if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
-      // A source that stores no excluded chat has nothing to ask: its reaction goes out at once.
-      let answer: "ok" | "excluded" | "timeout" | undefined = sum.src.summon?.check ? undefined : "ok";
+      // A source that stores no excluded chat (`check: false`) has nothing to ask: its reaction goes out at once.
+      const checks = sum.src.summon?.check !== false;
+      let answer: "ok" | "excluded" | "timeout" | undefined = checks ? undefined : "ok";
       for (let k = 0; !answer; k++) {
         const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
         if ("answer" in out) answer = out.answer;
@@ -464,7 +466,8 @@ export function settleSummon(d: SettleDeps) {
       // The vendor definitively refusing the acknowledgement (a sign-in without the scope to react) is no reason to drop a
       // summons it let the kernel read: it is filed, unreacted. A reaction that was never sent or whose outcome is unknown
       // (not connected, a plan that failed, no answer) still sends the lines back to triage.
-      if (!reacted.ok && !reacted.failed) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
+      // A source that does not check settled the chat's eligibility at ingest, so only the acknowledgement is missing: it is filed.
+      if (!reacted.ok && !reacted.failed && checks) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
       return settle(d, ctx, ws, id, { file: true, reacted: reacted.ok });
     },
   });

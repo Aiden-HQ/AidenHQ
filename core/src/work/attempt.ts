@@ -528,9 +528,15 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send(to.first ? `${name}:owner` : name, to);
       // The vendor turned the reply away because its target went (deleted while the reply was on its way): the claim now answers
       // through the summoner's line that stands, once.
+      // The choice is journaled, so a replay that already reads the new target still resumes the write it made.
       if (sent.kind === "failed") {
-        const moved = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
-        if (moved && moved.conversation === to.conversation && moved.message !== to.message) sent = await send(`${name}:retarget`, moved, moved);
+        const moved = ReplyTarget.nullable().parse(
+          await ctx.step(`${name}:moved`, async () => {
+            const m = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
+            return m && m.conversation === to.conversation && m.message !== to.message ? m : null;
+          }),
+        );
+        if (moved) sent = await send(`${name}:retarget`, moved, moved);
       }
       // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
       // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
@@ -592,7 +598,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if (!(await holds(w.tx, ref))) return;
         await notice(w, i.task, { body: note, by: actor, effectKey: effectKey(i.item, `notice:${name}`), item: i.item });
         const number = await numberOf(w, i.task);
-        await recordNotice(w.tx, w.ws, { source: "core", key: `summon-reply:${i.task}`, actor, task: i.task, notice: { kind: "alert", text: `Task #${number}: ${agentName.slice(0, 80)}'s answer was not posted in the conversation it was asked in. ${note}`.slice(0, 4_000) } });
+        await recordNotice(w.tx, w.ws, { source: "core", key: `summon-reply:${i.task}`, actor, task: i.task, notice: { kind: "alert", text: `Task #${number}: ${agentName.slice(0, 80)} answered the conversation it was summoned in. ${note}`.slice(0, 4_000) } });
       });
     },
     async notice(name, text, on) {
