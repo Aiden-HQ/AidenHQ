@@ -1,4 +1,4 @@
-import { HOST_TABLES } from "@aidenhq/core-sdk";
+import { HOST_TABLES, type Table } from "@aidenhq/core-sdk";
 import pg from "pg";
 import { z } from "zod";
 
@@ -29,6 +29,25 @@ export async function sourceEmpty(q: RowsQuery, ws: string, source: string): Pro
   if (!data.length) return { applied: true, empty: false };
   for (const name of data) {
     const [has] = (await q.query(`select exists (select 1 from ${ident(schema)}.${ident(name)} limit 1) as has`)).rows;
+    if (has?.has === true) return { applied: true, empty: false };
+  }
+  return { applied: true, empty: true };
+}
+
+/**
+ * Whether the requested scope's own data rows are gone. A table that declares the column its rows are scoped by (`Table.scope`,
+ * the same one a purge keys on) answers for one scope; a table that declares none (`users`, a change log) is shared by every
+ * scope and cannot say one is gone. A source with no scoped data table (a feed, or one whose tables are all shared) answers
+ * for the whole source, as `sourceEmpty` does.
+ */
+export async function scopeEmpty(q: RowsQuery, ws: string, source: string, scope: string, tables: readonly Pick<Table, "name" | "scope">[]): Promise<{ applied: boolean; empty: boolean }> {
+  const scoped = tables.flatMap((t) => (t.scope === undefined || HOST.has(t.name) ? [] : [{ name: t.name, scope: t.scope }]));
+  if (!scoped.length) return sourceEmpty(q, ws, source);
+  const { rows } = await q.query("select schema from core.source_schemas where workspace_id = $1 and source = $2 and applied_at is not null", [ws, source]);
+  const schema = rows[0]?.schema;
+  if (typeof schema !== "string") return { applied: false, empty: false };
+  for (const t of scoped) {
+    const [has] = (await q.query(`select exists (select 1 from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2 limit 1) as has`, [ws, scope])).rows;
     if (has?.has === true) return { applied: true, empty: false };
   }
   return { applied: true, empty: true };

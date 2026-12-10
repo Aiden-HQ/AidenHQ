@@ -4,7 +4,7 @@ import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
-import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
+import { scopeEmpty, sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
 import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
@@ -1058,7 +1058,7 @@ async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: stri
 // replay, which may reach before activation), else from its last proven boundary, lowered by a connector's own `from`. The
 // event head is taken before the scope row, the order a page takes them in, so a receipt prune never reads a floor this
 // lowers behind it. A pass in flight ends into the debt; a retired scope keeps it for its return.
-export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, ws: WorkspaceId, source: string, account: string, scopes: readonly string[] | undefined, o: { at?: Date; from?: Date; claim?: Claim } = {}): Promise<void | Refusal> {
+export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, ws: WorkspaceId, source: string, account: string, scopes: readonly string[] | undefined, o: { at?: Date; from?: Date; claim?: Claim; restore?: (tx: Tx) => Promise<void> } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
   const names = scopes ?? (await deps.store.pool.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 order by scope", [ws, source, account])).rows.map((r) => String(r.scope));
@@ -1067,6 +1067,9 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
     const refused = await deps.store.tx(async (tx) => {
       const held = o.claim ? await o.claim(tx) : undefined;
       if (held) return held;
+      // A resync's bulk restore commits with the debt it belongs to: it takes the connection row first, as the toggle and
+      // reportStatus do, and a claim that failed leaves neither the restore nor the debt behind.
+      if (o.restore) await o.restore(tx);
       await lockHead(tx, ws);
       const s = await loadScope(tx, ws, key, { lock: true });
       if (!s) return;
@@ -1102,7 +1105,7 @@ export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, sour
 // S7: an owner's resync. From `from` (default: the open gap's start) the range is owed and a recovery walk reads it back,
 // announcing what it owes. A retired scope (the bulk rule left it out) or one whose source tables hold no rows re-baselines
 // instead: its own cursor when it has one, and the source's silent history walk.
-export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim } = {}): Promise<void | Refusal> {
+export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim; scopeAware?: boolean } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
   const key = keyOf(src, account, scope);
@@ -1122,7 +1125,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // A retired scope cannot take the gap transition; an empty one still walks an unresolved gap first, because the range is
   // the one thing the vendor already said it can no longer list.
   const retired = s.state === "retired";
-  const empty = !retired && (s.state === "live" || s.state === "history") ? (await sourceEmpty(deps.store.pool, ws, source)).empty : false;
+  // The fleet op authorizes an emptied scope by its own rows: another scope's rows in the same source (or its shared tables)
+  // must not make a scope that lost its history look caught up. The Board's route keeps the source-wide probe it always had.
+  const empty = !retired && (s.state === "live" || s.state === "history") ? (o.scopeAware ? await scopeEmpty(deps.store.pool, ws, source, scope, src.decl.tables) : await sourceEmpty(deps.store.pool, ws, source)).empty : false;
   // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first.
   let restoreBulk = empty && hasHistory(s.historyDays);
   // The bulk intent is restored in the same transaction as the resync, taking the connection row before the event head:
@@ -1142,15 +1147,11 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   if (!retired && owedAt !== undefined) {
     const t = new Date(owedAt);
     if (Number.isNaN(t.getTime()) || t >= deps.now()) return refuse("bad_args", "from is an ISO 8601 instant before now");
-    if (restoreBulk) {
-      const refused = await deps.store.tx(async (tx) => {
-        const held = o.claim ? await o.claim(tx) : undefined;
-        if (held) return held;
-        await restoreBulkIntent(tx, await lockConnection(tx));
-      });
-      if (refused) return refused;
-    }
-    return owe(deps, ws, source, account, [scope], { at: t, ...(o.claim ? { claim: o.claim } : {}) });
+    return owe(deps, ws, source, account, [scope], {
+      at: t,
+      ...(o.claim ? { claim: o.claim } : {}),
+      ...(restoreBulk ? { restore: async (tx: Tx) => restoreBulkIntent(tx, await lockConnection(tx)) } : {}),
+    });
   }
   if (!retired && !empty) return refuse("nothing_to_resync", "the scope has no uncovered range and its tables hold rows");
   // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped

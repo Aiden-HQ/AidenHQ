@@ -1,7 +1,7 @@
 import { HISTORY_ALL_DAYS, type ScopeDecl, type SourceDecl } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
-import type { AgentId } from "../../src/kinds/index.ts";
+import { refuse, type AgentId } from "../../src/kinds/index.ts";
 import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
 import { pruneKeys } from "../../src/events/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
@@ -574,6 +574,7 @@ test("a fleet resync_source re-baselines one scope: the settler's card names it,
       // The scope holds no rows yet: its rebuild walks history and restores the bulk writes that walk needs.
       const at = s.now().getTime() - DAY;
       v.items.push({ id: "u-old", at, scope: "c1", seq: ++v.seq, item: { at: new Date(at).toISOString(), table: "users", row: { user_id: "u-old", handle: null } } });
+      v.items.push({ id: "m-old", at, scope: "c1", seq: ++v.seq, item: { at: new Date(at).toISOString(), table: "message", row: { channel_id: "c1", ts: "m-old", text: null, sent_at: new Date(at).toISOString(), deleted: false } } });
       expect(await fleetOp(s, steward, args)).toMatchObject({ kind: "ok" });
       expect(cards).toContainEqual(expect.objectContaining({ bound: expect.objectContaining({ sentence: expect.stringContaining("test/acct (scope c1)") }) }));
       expect((await s.scope()).state).toBe("history");
@@ -1106,6 +1107,62 @@ test("a resync that walks an empty scope's gap restores the writes its history n
     );
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
     // The gap walk writes the unrequired tables too, so the connection keeps bulk ingest on.
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
+  }), 30_000);
+
+test("a resync re-baselines a second emptied scope while the first scope's rows are back", () =>
+  run(
+    {
+      historyDays: 7,
+      scopes: [
+        { scope: "c1", retire: "keep", requiredBy: ["intake"] },
+        { scope: "c2", retire: "keep", requiredBy: ["intake"] },
+      ],
+    },
+    async (s, v) => {
+      const at = s.now().getTime() - DAY;
+      v.add("c1", "m-c1", at);
+      v.add("c2", "m-c2", at);
+      await s.connect();
+      await s.idle("c1");
+      await s.idle("c2");
+      await until("both scopes hold their rows", async () => (await s.w.q("select count(*) as n from src_test.message"))[0].n === "2");
+      // A writer fix empties both scopes' tables. The first resync's history walk puts only its own rows back.
+      await s.w.q("delete from src_test.message");
+      expect(await s.api.resync(s.w.ws, "test", "acct", "c1", { scopeAware: true })).toBeUndefined();
+      s.needs.bulk = true;
+      await s.api.due();
+      await until("c1's rebuild walk ends", async () => (await s.scope("c1"))?.state === "live" && (await s.scope("c1")).live_run === null);
+      expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c1'"))[0].n).toBe("1");
+      // c2 lost its rows too: the rows c1 put back in the same table must not answer emptiness for c2.
+      expect(await s.api.resync(s.w.ws, "test", "acct", "c2", { scopeAware: true })).toBeUndefined();
+      expect((await s.scope("c2")).state).toBe("history");
+      await s.api.due();
+      await until("c2's rebuild walk ends", async () => (await s.scope("c2"))?.state === "live" && (await s.scope("c2")).live_run === null);
+      expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c2'"))[0].n).toBe("1");
+    },
+  ), 30_000);
+
+test("a gap resync commits its bulk restore and its debt under one claim check", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    const from = new Date(s.now().getTime() - 60_000).toISOString();
+    const to = new Date(s.now().getTime()).toISOString();
+    await s.w.q(
+      `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail, source, account, scope)
+       values ($1, 'source', 'test/acct/c1', 'window_expired', 'gone', $2, 'test', 'acct', 'c1')`,
+      [s.w.ws, JSON.stringify({ from, to })],
+    );
+    // The grant goes after the restore's own check: the debt and the restore are one transaction, checked once, so a
+    // claim that would refuse the second cannot leave the connection's bulk ingest on without the debt.
+    let checks = 0;
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1", {
+      claim: async () => (++checks > 1 ? refuse("not_granted", "the settler's grant is gone") : undefined),
+      scopeAware: true,
+    })).toBeUndefined();
+    expect(checks).toBe(1);
     expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
     expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
   }), 30_000);
