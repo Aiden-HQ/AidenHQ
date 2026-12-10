@@ -2,10 +2,10 @@ import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl,
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
-import { append, lockHead, NOTICE_EVENT } from "../events/index.ts";
+import { append, type HeldHead, lockHead, NOTICE_EVENT } from "../events/index.ts";
 import { isMap, type Refusal, refuse, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
+import { classify, deriveEvent, emitsEvents, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
 import { schemaOf } from "./schema.ts";
 
 const ident = pg.escapeIdentifier;
@@ -62,22 +62,27 @@ const ScopeRow = z.object({
   auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
   repairs: z.number(),
   retired_at: z.date().nullable(),
-  module_state: z.record(z.string(), z.unknown()),
 });
-export type LoadedScope = ScopeState & { moduleState: Record<string, unknown> };
+const SCOPE_COLS = Object.keys(ScopeRow.shape).join(", ");
+const ModuleState = z.object({ module_state: z.record(z.string(), z.unknown()) });
+type Scoped = Pick<SourceKey, "source" | "account" | "scope">;
 
-export async function loadScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, o: { lock: boolean }): Promise<LoadedScope | undefined> {
+// The scope row without its module state, which can be large: only a fetch and a page that changes it read that.
+export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: boolean; state: true }): Promise<(ScopeState & { moduleState: Record<string, unknown> }) | undefined>;
+export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: boolean; state?: false }): Promise<ScopeState | undefined>;
+export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: boolean; state?: boolean }): Promise<(ScopeState & { moduleState?: Record<string, unknown> }) | undefined> {
   const { rows } = await tx.query(
-    `select * from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4${o.lock ? " for update" : ""}`,
+    `select ${SCOPE_COLS}${o.state ? ", module_state" : ""} from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4${o.lock ? " for update" : ""}`,
     [ws, k.source, k.account, k.scope],
   );
   if (!rows[0]) return undefined;
   const r = ScopeRow.parse(rows[0]);
-  return {
+  const s: ScopeState = {
     state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, polledAt: r.polled_at,
     repairedFrom: r.repaired_from, historyDays: r.history_days, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
-    fails: r.fails, lastError: r.last_error, auth: r.auth, repairs: r.repairs, retiredAt: r.retired_at, moduleState: r.module_state,
+    fails: r.fails, lastError: r.last_error, auth: r.auth, repairs: r.repairs, retiredAt: r.retired_at,
   };
+  return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
 }
 
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
@@ -106,13 +111,16 @@ export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "sou
 // resync events are appended directly.
 // `nextAt`: the poll the transition scheduled after the pass (its cadence, or a vendor's retry deadline), written on the row
 // so a fleet read tells a source the poller was told to wait on from one that stopped being polled.
-export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; nextAt?: Date | null }) {
+// `head`: the workspace's event head, locked before the scope row; an effect that appends an event needs it, since taking it
+// after the scope would invert the order every page takes them in.
+export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; nextAt?: Date | null; head?: HeldHead }) {
   const subject = subjectOf(k);
   for (const e of effects) {
     if (e.kind === "disposition") await disposition(tx, ws, subject, e.d, { key: k });
     else if (e.kind === "event") {
+      if (!ctx.head) throw new Error(`${e.event} for ${subject}: the event head must be locked before the scope`);
       const id = `${e.event}:${subject}:${String(e.body.from ?? "")}:${String(e.body.to ?? "")}`;
-      await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body }, at: ctx.now });
+      await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body }, at: ctx.now }, { head: ctx.head });
     } else if (e.kind === "ingest_run") {
       const startedAt = ctx.startedAt ?? ctx.now;
       const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null];
@@ -162,7 +170,7 @@ export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: D
 }
 
 // Applies one scope transition under the row lock already held; a refused transition changes nothing.
-export async function transition(tx: Tx, ws: WorkspaceId, k: SourceKey, s: LoadedScope | undefined, e: ScopeEvent, ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; moduleState?: Record<string, unknown> }): Promise<ScopeState | Refusal> {
+export async function transition(tx: Tx, ws: WorkspaceId, k: SourceKey, s: ScopeState | undefined, e: ScopeEvent, ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; moduleState?: Record<string, unknown>; head?: HeldHead }): Promise<ScopeState | Refusal> {
   const r = scopeStep(s, e, ctx.now);
   if ("refused" in r) return refuse("superseded", r.refused);
   await saveScope(tx, ws, k, r.state, { insert: !s || (e.kind === "declared" && s.state === "retired"), ...(ctx.moduleState ? { moduleState: ctx.moduleState } : {}) });
@@ -172,13 +180,15 @@ export async function transition(tx: Tx, ws: WorkspaceId, k: SourceKey, s: Loade
 
 type Upserted = Exclude<Up, "none">;
 
-// The page transaction: the head lock first (so `seq` and event positions follow commit order), then the scope or
+// The page transaction: the head lock first when the page can write (so `seq` and event positions follow commit order), then the scope or
 // account row and its guard, then every row, change, event, the module state and the cursor, or none of them.
 export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: CommitInput, guard: Guard, ctx: CommitCtx): Promise<{ rows: number; events: number } | Refusal> {
   if (page.items.length > CHUNK) throw new Error(`a page transaction holds at most ${CHUNK} items; chunk the page`);
-  await lockHead(tx, ws);
+  // A page that can write no row and no event (an empty live poll, the usual one) leaves the head alone, so it never queues
+  // behind the workspace's appends.
+  const head = page.items.length > 0 || (guard.kind === "pass" && emitsEvents({ kind: "committed", walk: guard.walk, done: page.done, lost: page.lost })) ? await lockHead(tx, ws) : undefined;
   let liveSince: Date;
-  let scope: LoadedScope | undefined;
+  let scope: ScopeState | undefined;
   if (guard.kind === "pass") {
     scope = await loadScope(tx, ws, key, { lock: true });
     const cursor = guard.walk === "live" ? scope?.live : scope?.history;
@@ -203,10 +213,12 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
 
   let moduleState: Record<string, unknown> | undefined;
   if (page.state && scope) {
-    const merged: Record<string, unknown> = { ...scope.moduleState, ...page.state.set };
+    const stored = ModuleState.parse((await tx.query("select module_state from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, key.source, key.account, key.scope])).rows[0]).module_state;
+    const merged: Record<string, unknown> = { ...stored, ...page.state.set };
     for (const k of page.state.del ?? []) delete merged[k];
     if (Buffer.byteLength(JSON.stringify(merged)) > STATE_MAX) return refuse("too_large", "the scope's module state would exceed 8 MiB");
-    moduleState = merged;
+    // An unchanged state is not rewritten: the row's large value is left as it is.
+    if (!isDeepStrictEqual(merged, stored)) moduleState = merged;
   }
 
   const tables = new Map(ctx.decl.tables.map((t) => [t.name, t]));
@@ -278,7 +290,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           // The log's time is the kernel's clock, the one retention prunes by: the database's own would age a source's events
           // out from under a clock that was moved (a test's frozen year), the moment retention next ran.
           at: ctx.now,
-        });
+        }, head ? { head } : {});
         if ("position" in res) appended++;
       }
       return { up, appended };
@@ -292,7 +304,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   }
 
   if (guard.kind === "pass" && scope) {
-    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
+    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}), ...(head ? { head } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
   } else if (page.position !== undefined) {

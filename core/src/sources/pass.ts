@@ -5,8 +5,8 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, lockHead } from "../events/index.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
-import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
-import { accountLimit, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
+import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
+import { accountLimit, emitsEvents, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -175,6 +175,13 @@ async function passTx<T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promi
     await tx.query(`set local lock_timeout = '${STEP_LOCK_MS} ms'`);
     return fn(tx);
   });
+}
+
+// One transition under the scope's row lock. An event that can append to the log takes the event head first, the order every
+// page takes the two in.
+async function transitionLocked(tx: Tx, ws: WorkspaceId, key: SourceKey, e: ScopeEvent, ctx: Omit<Parameters<typeof transition>[5], "head">) {
+  const head = emitsEvents(e) ? await lockHead(tx, ws) : undefined;
+  return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { ...ctx, ...(head ? { head } : {}) });
 }
 
 // The vendor's rate limit belongs to the account (its credential), not to the scope that met it. It is one write to the account
@@ -392,15 +399,14 @@ export function sourceHandler(deps: SourcesDeps) {
 
 async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, liveDone: boolean, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
-  const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
+  const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
   if (!(await deps.store.tx((tx) => eligible(tx, ws, src, key.account)))) {
     await passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true }, { decl: src.decl, now: deps.now(), startedAt: began }));
     return stop;
   }
   const deadline = () => Math.max(1000, Math.min(CALL_MS, PASS_MS - (deps.now().getTime() - began.getTime())));
-  const apply = (e: ScopeEvent, extra: { moduleState?: Record<string, unknown> } = {}) =>
-    passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), startedAt: began, ...extra }));
+  const apply = (e: ScopeEvent) => passTx(deps, (tx) => transitionLocked(tx, ws, key, e, { decl: src.decl, now: deps.now(), startedAt: began }));
   const fail = async (error: string, retryAfterMs?: number) => {
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
@@ -451,9 +457,10 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
       const r = await passTx(deps, async (tx) => {
+        const head = expired === undefined ? undefined : await lockHead(tx, ws);
         const started = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "started", run: ctx.runId, live, history: history && !("windowExpired" in history) ? history : null, liveSince }, { decl: src.decl, now: deps.now() });
         if ("kind" in started || expired === undefined) return started;
-        return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now() });
+        return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now(), ...(head ? { head } : {}) });
       });
       if ("kind" in r || expired !== undefined) return stop;
       return { done: false, stop: false, rows: 0 };
@@ -525,9 +532,9 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
 // S4: a dead live cursor is replaced from `start` (a token source lists everything since the last good poll before
 // adopting the new token); a dead history listing restarts its page. A second refusal before any page commits, or a
 // vendor that can no longer list that far back, shows the resync action instead (S6).
-async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: LoadedScope, walk: Walk, deadlineMs: number): Promise<StepOut> {
+async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: ScopeState, walk: Walk, deadlineMs: number): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
-  const apply = (e: ScopeEvent) => passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now() }));
+  const apply = (e: ScopeEvent) => passTx(deps, (tx) => transitionLocked(tx, ws, key, e, { decl: src.decl, now: deps.now() }));
   const since = repairSince(s, src.decl);
   const now = deps.now().toISOString();
   if (s.repairedFrom) {
