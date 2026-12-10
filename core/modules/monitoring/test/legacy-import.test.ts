@@ -24,10 +24,12 @@ test("legacy state imports and re-imports idempotently", async () => {
   g.exec("create table dashboard (id integer primary key, title text); insert into dashboard values (1, 'Host')");
   g.close();
   const run = () => legacyInvoke(h!, "monitoring", root, [rel]);
-  const before = (await h.db.owner.pool.query("select (select count(*)::int from mod_monitoring.filed) f, (select count(*)::int from mod_monitoring.deliveries) d")).rows[0];
+  const tasks = async () => (await h!.db.owner.pool.query("select count(*)::int as n from core.tasks")).rows[0];
+  const before = await tasks();
   for (let i = 0; i < 2; i++) {
     const r = await run();
     expect(r).toMatchObject({ ok: true, value: { counts: {}, dropped: [{ table: "prometheus" }, { table: "alertmanager" }, { table: "grafana" }] } });
   }
-  expect((await h.db.owner.pool.query("select (select count(*)::int from mod_monitoring.filed) f, (select count(*)::int from mod_monitoring.deliveries) d")).rows[0]).toEqual(before);
+  // Nothing is carried: no task is filed from the legacy state.
+  expect(await tasks()).toEqual(before);
 });
