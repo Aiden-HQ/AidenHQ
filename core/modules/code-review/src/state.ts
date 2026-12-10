@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { label, rowAuthorKind, tierOf, tierStamp, type Combo, type Entry, type Moment } from "./config.ts";
-import { UNCONFIRMED, type Facts, type OpenFinding, type Run } from "./rubric.ts";
+import type { Facts, OpenFinding, Run } from "./rubric.ts";
 
 export type Tx = { query: HostApi["db"]["query"] };
 export type Ref = { repo: string; number: number };
@@ -19,134 +19,179 @@ function runOf(r: Record<string, unknown>): Run {
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
   const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
   return {
-    id: text(r.id),
+    id: text(r.id), kind: text(r.kind),
     engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
-    why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, created: time(r.created_at),
+    why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, claimed: r.post_position !== null && r.post_position !== undefined,
+    tries: num(r.post_tries) || 0, created: time(r.created_at), ended: r.ended_at ? time(r.ended_at) : null,
   };
 }
 
-/** A PR's on_push rounds over its whole life: its pushed heads with an automatic push review that finished, or whose retry (`aiden review`, the tick) did. A head with a run still going never counts. */
-export async function pushRounds(tx: Tx, p: Ref): Promise<number> {
-  const { rows } = await tx.query(
-    `select count(*)::int as n from (
-       select head from runs where repo = $1 and number = $2 and kind in ('auto', 'command') and moment = 'push'
-       group by head having bool_or(kind = 'auto') and bool_and(status in ('done', 'failed') or kind = 'command') and bool_or(status = 'done')) h`,
-    [p.repo, p.number],
-  );
-  return num(rows[0]?.n);
+/** Marks a PR for the work pass at `at` (now by default): every writer of a run's state calls it, so a change is always reconciled. An earlier mark wins. */
+export async function markDue(tx: Tx, p: Ref, at?: Date): Promise<void> {
+  if (p.number <= 0) return;
+  await tx.query("insert into due (repo, number, ready_at) values ($1, $2, coalesce($3, now())) on conflict (repo, number) do update set ready_at = least(due.ready_at, excluded.ready_at)", [p.repo, p.number, at ?? null]);
 }
 
-/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. A head whose push batch a newer head superseded (any of it skipped) holds none, as pushRounds counts it. */
-export async function reservedRounds(tx: Tx, p: Ref): Promise<number> {
-  const { rows } = await tx.query("select count(*)::int as n from (select head from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' group by head having bool_and(status <> 'skipped')) h", [p.repo, p.number]);
-  return num(rows[0]?.n);
+/** The PR's mandatory runs as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
+export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Promise<Run[]> {
+  const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'", [p.repo, p.number])).rows;
+  return rows.map((r) => {
+    const run = runOf(r);
+    const other = run.head === head && typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef;
+    return other ? { ...run, head: `${run.head}@${text(r.base_ref)}` } : run;
+  });
 }
 
 /** The facts the rubric judges a PR head by. `entry` is the repo's config (undefined: not watched). */
 export async function factsFor(tx: Tx, entry: Entry | undefined, p: Ref, head: string, configErrors: string[] = []): Promise<Facts> {
-  if (!entry) return { watched: false, configErrors, head, rounds: 0, runs: [], open: [] };
-  const pr = (await tx.query("select head, author, association, own, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  if (!entry) return { watched: false, configErrors, head, runs: [], open: [] };
+  const pr = (await tx.query("select head, base_ref, draft, author, association, own, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
   const t = pr && pr.tier_head === head && pr.tier_config === tierStamp(entry, rowAuthorKind(pr)) ? tierOf(entry, text(pr.tier)) : undefined;
-  const runs = (await tx.query("select * from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'", [p.repo, p.number])).rows.map(runOf);
-  // A finding gates when an important one a mandatory, posted run found is still open.
-  const open: OpenFinding[] = (await tx.query(
-    `select f.id, f.title, f.path, f.line from findings f join runs r on r.id = f.run
-     where f.repo = $1 and f.number = $2 and f.outcome is null and f.severity = 'important' and r.mandatory and r.posted = 'posted'
+  const runs = await prRuns(tx, p, head, text(pr?.base_ref));
+  const waits = pr?.draft === true && !entry.drafts ? "draft" : pr?.fork === true && entry.forks === "manual" ? "fork" : undefined;
+  return { watched: true, seen: pr ? text(pr.head) : undefined, head, ...(t ? { tier: t } : {}), ...(waits ? { waits } : {}), runs, open: await openImportant(tx, p) };
+}
+
+/** Important findings still open that a mandatory run filed as important in a review it posted: any such posted evidence gates, so a later run rediscovering one can't hide it while its own post is pending or refused. */
+async function openImportant(tx: Tx, p: Ref): Promise<OpenFinding[]> {
+  return (await tx.query(
+    `select f.id, f.title, f.path, f.line from findings f
+     where f.repo = $1 and f.number = $2 and f.outcome is null
+       and exists (select 1 from run_findings rf join runs r on r.id = rf.run where rf.id = f.id and r.repo = f.repo and r.number = f.number and rf.severity = 'important' and r.mandatory and r.posted = 'posted')
      order by f.id`,
     [p.repo, p.number],
   )).rows.map((r) => ({ id: text(r.id), title: text(r.title), path: text(r.path), line: num(r.line) }));
-  return { watched: true, seen: pr ? text(pr.head) : undefined, head, ...(t ? { tier: t } : {}), rounds: await pushRounds(tx, p), runs, open };
 }
 
-export type Finding = { id: string; severity: "important" | "nit" | "pre_existing"; path: string; line: number; title: string; why?: string; evidence?: string };
+export type Finding = { id: string; severity: "important" | "nit" | "pre_existing"; path: string; line: number; title: string; why?: string; evidence?: string; anchor?: string; alt?: string };
 
 const SEVERITIES = ["important", "nit", "pre_existing"] as const;
+const HEX = /^[0-9a-f]{16}$/;
 const finding = (v: unknown): Finding | undefined => {
   if (!isMap(v)) return undefined;
   const severity = SEVERITIES.find((s) => s === v.severity);
   if (!severity || typeof v.id !== "string" || typeof v.path !== "string" || typeof v.title !== "string") return undefined;
-  return { id: v.id, severity, path: v.path, line: typeof v.line === "number" ? v.line : 0, title: v.title.slice(0, 300), ...(typeof v.why === "string" ? { why: v.why.slice(0, 4000) } : {}), ...(typeof v.evidence === "string" ? { evidence: v.evidence.slice(0, 4000) } : {}) };
+  return { id: v.id, severity, path: v.path, line: typeof v.line === "number" ? v.line : 0, title: v.title.slice(0, 300), ...(typeof v.why === "string" ? { why: v.why.slice(0, 4000) } : {}), ...(typeof v.evidence === "string" ? { evidence: v.evidence.slice(0, 4000) } : {}),
+    ...(typeof v.anchor === "string" && HEX.test(v.anchor) ? { anchor: v.anchor } : {}), ...(typeof v.alt === "string" && HEX.test(v.alt) ? { alt: v.alt } : {}) };
 };
 
-/** A finished review: the run is done and awaiting its post; its findings are filed (a finding still open stays one row, a closed one stays closed); the ones it says it saw fixed close. */
+/**
+ * A finished review: the run is done and awaiting its post, its findings filed. A finding still open stays one row; one the
+ * review itself saw fixed and reports again is a regression and opens again; one a person or agent answered stays closed and
+ * the new report is filed under its other id (the review's report never re-files an answered finding it restated). A review
+ * that did not finish (an engine failed, or important findings were withheld) fails, so it is tried again; only then does
+ * nothing close.
+ */
 export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean; check?: string } = { closes: true }): Promise<{ filed: number; fixed: number }> {
-  const r = (await tx.query("select repo, number, status, check_id from runs where id = $1 for update", [run])).rows[0];
+  const r = (await tx.query("select repo, number, status, check_id, mandatory from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
   // Only a run still waiting on this check records it: one already done, failed, superseded by a newer head, or queued again
   // with another check (its head came back) records nothing.
   if (r.status !== "running" || (o.check !== undefined && r.check_id !== o.check)) return { filed: 0, fixed: 0 };
   if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
+  const failed = Array.isArray(review.failed) ? review.failed.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+  const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
+  if (failed.length || lost > 0) {
+    const why = failed.length ? `the review did not finish: ${failed.join("; ")}` : `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`;
+    await tx.query("update runs set status = 'failed', why = $2, review = $3, ended_at = now() where id = $1", [run, why.slice(0, 500), JSON.stringify(review)]);
+    return { filed: 0, fixed: 0 };
+  }
   const at = { repo: text(r.repo), number: num(r.number) };
-  const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;
+  const mandatory = r.mandatory === true;
   let filed = 0;
-  for (const f of review.findings.flatMap((x) => finding(x) ?? [])) {
-    await tx.query("insert into run_findings (run, id, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing", [run, f.id, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null]);
+  for (const given of review.findings.flatMap((x) => finding(x) ?? [])) {
+    const held = (await tx.query("select outcome, outcome_by from findings where repo = $1 and number = $2 and id = $3", [at.repo, at.number, given.id])).rows[0];
+    const answered = held?.outcome != null && held.outcome_by !== "review";
+    const f = answered && given.alt && given.alt !== given.id ? { ...given, id: given.alt } : given;
+    await tx.query("insert into run_findings (run, id, severity, path, line, title, why, evidence, anchor) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing", [run, f.id, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, f.anchor ?? null]);
     const n = await tx.query(
-      `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence, anchor) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12)
        on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = case when $11 then excluded.severity else findings.severity end, path = case when $11 then excluded.path else findings.path end,
-         line = case when $11 then excluded.line else findings.line end where findings.outcome is null`,
-      [at.repo, at.number, f.id, run, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, mandatory],
+         line = case when $11 then excluded.line else findings.line end, anchor = coalesce(excluded.anchor, findings.anchor),
+         outcome = null, outcome_at = null, outcome_reason = null, outcome_by = null
+       where findings.outcome is null or (findings.outcome_by = 'review' and $11)`,
+      [at.repo, at.number, f.id, run, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, mandatory, f.anchor ?? null],
     );
     filed += n.rowCount;
   }
+  // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
+  const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
+  await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, review = $3, ended_at = now() where id = $1", [run, partial, JSON.stringify(review)]);
   const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
   // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
   const closed = ids.length && mandatory && o.closes ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
-  // A review that had to drop important findings (its verifier did not finish, or the result was cut to fit) did not finish: the
-  // gate waits on it as a failed run, never passes the head as clean.
-  const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
-  if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, review = $3, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`, JSON.stringify(review)]);
-  else {
-    // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
-    const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
-    await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, review = $3, ended_at = now() where id = $1", [run, partial, JSON.stringify(review)]);
-  }
+  await markDue(tx, at);
   return { filed, fixed: closed.rowCount };
 }
 
-/** A run that could not finish (past its retries), with the reason the rubric shows. One already settled (a newer head superseded it)
+/** A run that could not finish, with the reason the rubric shows; its PR is reconciled (a retry after its backoff). One already settled (a newer head superseded it)
  *  stays as it is; `claimed` names the attempt's `created_at`, so a starter fails only the attempt it claimed, never one re-queued since. */
 export async function failRun(tx: Tx, run: string, why: string, claimed?: string): Promise<void> {
   const said = why.slice(0, 500);
-  await tx.query(
+  const r = await tx.query(
     claimed === undefined
-      ? "update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')"
-      : "update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $3",
+      ? "update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running') returning repo, number"
+      : "update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $3 returning repo, number",
     claimed === undefined ? [run, said] : [run, said, claimed],
   );
+  const row = r.rows[0];
+  if (row) await markDue(tx, { repo: text(row.repo), number: num(row.number) });
 }
 
+/** A post's ref is `run@tries` (post.ts): the run and which send of it, so a late outcome of an earlier send settles nothing. */
+const ofRef = (ref: string): { run: string; tries: number } | undefined => {
+  const m = /^(.+)@(\d+)$/.exec(ref);
+  return m?.[1] ? { run: m[1], tries: Number(m[2]) } : undefined;
+};
+
 /**
- * What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed
- * receipt). Only a review recorded from a verified receipt is posted. An outcome that arrives after the unconfirmed bound still
- * settles it: delivered marks it posted (the post landed, its findings gate), and a definite refusal replaces the unconfirmed why
- * so heal may retry that head.
+ * What one send of a finished review's post came to (the kernel's `call.outcome`, ref `run@tries`): delivered is GitHub's 2xx,
+ * so posted; a refusal settles it refused with why (posted again after a backoff at the current head); `unknown` leaves it
+ * sent-and-unsettled, for the marker on the PR to decide. Only the current send counts. The run's PR is marked due.
  */
-export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<boolean> {
-  const r = await tx.query(
-    "update runs set posted = $2, why = case when $2 = 'posted' then $3 else coalesce($3, why) end where id = $1 and status = 'done' and receipt is not null and (posted = 'pending' or (posted = 'refused' and why = $4))",
-    [run, state, why?.slice(0, 500) ?? null, UNCONFIRMED],
-  );
-  return r.rowCount > 0;
+export async function settlePost(tx: Tx, ref: string, outcome: "delivered" | "refused" | "unknown", why?: string): Promise<(Ref & { head: string }) | undefined> {
+  const at = ofRef(ref);
+  if (!at) return undefined;
+  const r = (await tx.query(
+    outcome === "delivered"
+      ? "update runs set posted = 'posted' where id = $1 and post_tries = $2 and status = 'done' and posted = 'pending' returning repo, number, head"
+      : outcome === "refused"
+        ? "update runs set posted = 'refused', why = $3 where id = $1 and post_tries = $2 and status = 'done' and posted = 'pending' returning repo, number, head"
+        : "update runs set post_claimed_at = now() - interval '1 day' where id = $1 and post_tries = $2 and status = 'done' and posted = 'pending' returning repo, number, head",
+    outcome === "refused" ? [at.run, at.tries, (why ?? "GitHub refused the review").slice(0, 500)] : [at.run, at.tries],
+  )).rows[0];
+  if (!r) return undefined;
+  const pr = { repo: text(r.repo), number: num(r.number), head: text(r.head) };
+  await markDue(tx, pr);
+  if (outcome === "delivered") await cover(tx, pr);
+  return pr;
 }
 
-/** How long a finished review's post waits for the host's word on it: past this the outcome never came, so the run is refused as unconfirmed and stops holding the merge gate. */
-export const POST_CONFIRM_MS = 15 * 60_000;
+/** How long a sent post waits for its outcome before the marker on the PR decides it. */
+export const POST_CONFIRM_MS = 60 * 60_000;
 
 /**
- * The PR's posts that were handed to GitHub but whose outcome never arrived: settled to refused once the bound has passed since
- * the post was claimed, so the gate stops waiting on them. A post that may have landed is never re-sent at that head; heal only
- * reviews a newer one. The count settled.
+ * Records `head` covered (legacy `cover`) when each mandatory review the head owes at its own moment is done, posted, whole
+ * (no partial coverage) and reviewed a range starting at the merge base or another covered head; a partial one revokes it.
+ * The only place an incremental review starts from.
  */
-export async function expirePost(tx: Tx, p: Ref, ageMs = POST_CONFIRM_MS): Promise<number> {
-  const r = await tx.query(
-    `update runs set posted = 'refused', why = $3 where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'
-       and status = 'done' and posted = 'pending' and receipt is not null and post_position is not null and post_claimed_at is not null
-       and post_claimed_at < now() - ($4::double precision * interval '1 millisecond')`,
-    [p.repo, p.number, UNCONFIRMED, ageMs],
+export async function cover(tx: Tx, at: Ref & { head: string }): Promise<void> {
+  const pr = (await tx.query("select base_ref from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
+  const baseRef = text(pr?.base_ref);
+  const { rows } = await tx.query(
+    `select distinct on (moment, engine, model, effort) moment, engine, model, effort, status, posted, partial, base_ref, review->>'base' as base, review->>'incremental_from' as since, (review->>'full') = 'true' as full
+     from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind not in ('oneoff') and status <> 'skipped' order by moment, engine, model, effort, created_at desc`,
+    [at.repo, at.number, at.head],
   );
-  return r.rowCount;
+  if (!rows.length) return;
+  const bases = new Set(rows.map((r) => text(r.base)));
+  const whole = async (r: Record<string, unknown>) => r.status === "done" && r.posted === "posted" && !r.partial && text(r.base) !== "" && (r.base_ref === null || text(r.base_ref) === baseRef)
+    && (r.full === true || (await tx.query("select 1 from covered where repo = $1 and number = $2 and head = $3", [at.repo, at.number, text(r.since)])).rowCount > 0);
+  const each = await Promise.all(rows.map(whole));
+  if (bases.size === 1 && each.every(Boolean)) {
+    await tx.query("insert into covered (repo, number, head, base, base_ref) values ($1, $2, $3, $4, $5) on conflict (repo, number, head) do update set base = excluded.base, base_ref = excluded.base_ref, at = now()", [at.repo, at.number, at.head, [...bases][0], baseRef]);
+  } else if (rows.some((r) => r.status === "done" && r.partial)) await tx.query("delete from covered where repo = $1 and number = $2 and head = $3", [at.repo, at.number, at.head]);
 }
 
 /** The repo, PR number and head a run reviews (undefined for an unknown run). */

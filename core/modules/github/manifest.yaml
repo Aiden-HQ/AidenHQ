@@ -94,6 +94,7 @@ connections:
         - github_pr_files
         - pr_state
         - pr_facts
+        - pr_review_runs
         - repo_permission
         - repo_head
         - workflow_run
