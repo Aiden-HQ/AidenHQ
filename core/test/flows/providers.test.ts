@@ -104,7 +104,7 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(w.codex.requests.find((r) => r.path === "/responses")?.body["tools"]).toEqual([{ type: "web_search" }]);
     w.use("claude");
     const p = ports();
-    expect(await kindOf(w.models, req("sonnet", "medium", { web: true }), p.x)).toBe("refused");
+    expect(await kindOf(w.models, req("sonnet", "medium", { web: true }), p.x)).toBe("request");
     expect(p.log).toEqual(["release"]);
     expect(w.box.runs).toHaveLength(0);
   });
@@ -148,7 +148,7 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(p.log).toEqual(["release"]);
     // A failure that may have reached Anthropic keeps its hold.
     const q = ports();
-    expect(await kindOf(w.models, req("sonnet", "medium"), q.x)).toBe("transient");
+    expect(await kindOf(w.models, req("sonnet", "medium"), q.x)).toBe("ambiguous");
     expect(q.log).toEqual([]);
   });
 
