@@ -20,10 +20,11 @@ Read your task first: it says which of these it is.
   review, posted to the PR, never gating its merge. Reply with each run id. One summary comes back to your task as a comment
   (`**One-off review settled:** …`) once every run has settled. When the task's result is one the owner acts on — a posted
   verdict, a comparison, or a difference summary — call `code_review_runs` for every run you started and close only once none is
-  queued or running, including every run's findings (`code_review_run_detail` has each finding's title, place and why); when the
-  task asks for posted reviews at an exact head, also close only when each is at that head and posted, else say which one is
-  not, as the reason. A run that settles `partial` never completes: name its reason, close with it stated as partial, and do not
-  describe the PR as fully reviewed. If a late run adds findings after your summary, post the correction. With no such
+  queued or running, including every run's findings (`code_review_run_detail` has each filed finding's title, place and why;
+  a failed run files none, so read its stored review too with `review_from`, a page at a time); when the task asks for posted
+  reviews at an exact head, also close only when each is at that head and posted, else say which one is not, as the reason.
+  A run that settles `partial` never completes: name its reason, close with it stated as partial, and do not describe the PR
+  as fully reviewed. If a late run adds findings after your summary, post the correction. With no such
   condition — a plain one-off whose only ask is that the reviews be posted — finish once the runs are started: the reviews land
   on the PR.
 - **Audit a whole repository** ("start a whole-repository review"): `code_review_catalog` lists the ready-made reviewers and
