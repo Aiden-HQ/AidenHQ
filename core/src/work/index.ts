@@ -21,5 +21,6 @@ export { questionRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofRoute, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";
 export { Cause, Episode, IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, rekeyIncident, resolveIncident, type IncidentPort, type OpenIncident } from "./incidents.ts";
-export { checkUnarmed, drainUnarmed, sweepUnarmed, unarmedSql, UNARMED_EVENT } from "./unarmed.ts";
+export { checkUnarmed, drainUnarmed, sweepUnarmed, UNARMED_EVENT } from "./unarmed.ts";
+export { unarmedSql } from "./unarmed-sql.ts";
 export { blocksAgentWork } from "./blocking.ts";
