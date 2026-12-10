@@ -408,6 +408,10 @@ test("a fleet pause holds every scope of the account until its expiry; resume le
     expect(await fleetOp(s, steward, { op: "pause_source", source: "test", account: "acct", scope: "c1", expiry, reason: "runaway ingest" })).toMatchObject({ kind: "ok" });
     const a = await until("the account was paused", async () => (await account(s))?.paused_until && account(s));
     expect(new Date(a.paused_until).toISOString()).toBe(expiry);
+    // What the pause leaves unread is owed from each scope's coverage (less the overlap), read back once it ends.
+    for (const sc of await s.w.q("select covered_to, owed_from from core.source_scopes order by scope")) {
+      expect(new Date(sc.owed_from).getTime()).toBe(new Date(sc.covered_to).getTime() - HOUR);
+    }
     // Every scope falls due inside the pause: none is started, and no empty pass is recorded.
     await s.w.q("update core.source_scopes set next_at = now()");
     s.w.clock.offsetMs += HOUR;
@@ -422,6 +426,7 @@ test("a fleet pause holds every scope of the account until its expiry; resume le
       await s.api.due();
       return (["c1", "c2", "c3"] as const).every((c) => fetchesOf(v, c) > before[c]);
     });
+    for (const c of ["c1", "c2", "c3"]) await s.settled(c);
   }), 30_000);
 
 // The claim honours the bound: with the vendor holding every read open, no more passes of the account are in flight than its

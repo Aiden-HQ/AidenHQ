@@ -1035,6 +1035,21 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
   return undefined;
 }
 
+// An account's pause owes each of its scopes from its coverage, in the caller's transaction (which may hold the account row):
+// the cursors the pause leaves idle may not reach back over it when it ends.
+export async function oweAccountTx(deps: Pick<SourcesDeps, "now" | "source">, tx: Tx, ws: WorkspaceId, source: string, account: string): Promise<void> {
+  const src = deps.source(source);
+  if (!src) return;
+  await lockHead(tx, ws);
+  const { rows } = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' order by scope", [ws, source, account]);
+  for (const scope of rows.map((r) => String(r.scope))) {
+    const key = keyOf(src, account, scope);
+    const s = await loadScope(tx, ws, key, { lock: true });
+    const point = s ? gapFrom(s, src.decl.overlapMs) : null;
+    if (s && point) await transition(tx, ws, key, s, { kind: "owe", from: point }, { decl: src.decl, now: deps.now() });
+  }
+}
+
 export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string): Promise<void | Refusal> {
   return reconcileScopes(deps, ws, source, account, { disconnect: true });
 }

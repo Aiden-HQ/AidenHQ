@@ -133,7 +133,7 @@ async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; sou
   return { sentence: `Pause ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` };
 }
 
-export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost }) {
+export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void> }) {
   const ports: Pick<ToolPorts, "prepare"> = {
     // The reviewer's card, from the live state: only the settler gets this far, and the runs a stop is bound to are the ones live now.
     async prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) {
@@ -230,6 +230,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
               return { outcome: "delivered" as const, result: { text: `Nothing paused: ${target} already pauses until ${pauseEnd.toISOString()}, at or beyond ${endsAt.toISOString()}.` } };
             }
             await tx.query("update core.source_accounts set paused_until = $4 where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account, endsAt]);
+            // What the pause leaves unread is owed from each scope's coverage: the walk reads it back once the pause ends.
+            await d.owe?.(tx, who.ws, a.source, a.account);
             await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
             const reach = a.scope === undefined ? "" : `, not only ${a.scope}`;
             return { outcome: "delivered" as const, result: { text: `Paused ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` } };
