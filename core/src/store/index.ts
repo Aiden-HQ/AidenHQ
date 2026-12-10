@@ -7,6 +7,10 @@ import { BASELINE_MIGRATION } from "../kinds/index.ts";
 export { setBySql } from "./set-by.ts";
 export { sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
+/** One lock for every change to a login's catalog rows (`grant connect on database`, `revoke create on schema public`, `alter role`):
+ * they update one shared tuple (the database's, `public`'s), so two provisioners at once fail with "tuple concurrently updated".
+ * Taken first in the transaction that makes them, held to its end. */
+export const lockCatalog = (q: { query(sql: string): Promise<unknown> }) => q.query("select pg_advisory_xact_lock(hashtextextended('core.catalog-logins', 0))");
 export type Listener = { notify(payload: string): void; reconnected(): void };
 export type Store = {
   tx<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;

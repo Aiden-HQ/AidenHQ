@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool as storeLogin, type Store } from "../store/index.ts";
+import { loginPool as storeLogin, lockCatalog, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -159,6 +159,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       const admin = o.admin();
       try {
         await admin.tx(async (tx) => {
+          await lockCatalog(tx);
           for (const [r, p] of [[role.runtime, pass.runtime], [role.migrator, pass.migrator]] as const) {
             const exists = await tx.query("select 1 from pg_roles where rolname = $1", [r]);
             await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(r)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(p)}`);
