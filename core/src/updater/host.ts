@@ -168,18 +168,23 @@ const assignments = (text: string): [string, string][] => splitExec(text).flatMa
 /** The environment systemd gives a unit, for the `${VAR}` words `systemctl show` leaves unexpanded. */
 const unitEnvironment = async (name: string, file: string, run: Exec): Promise<Map<string, string>> => {
   const env = new Map<string, string>();
-  const files: string[] = [];
+  const unitFiles: string[] = [];
   try {
     for (const line of readFileSync(file, "utf8").split("\n")) {
       const text = line.trim();
       if (text.startsWith("Environment=")) for (const [key, value] of assignments(text.slice("Environment=".length))) env.set(key, value);
-      else if (text.startsWith("EnvironmentFile=")) files.push(...text.slice("EnvironmentFile=".length).split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
+      else if (text.startsWith("EnvironmentFile=")) unitFiles.push(...text.slice("EnvironmentFile=".length).split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
     }
   } catch {
     // An unreadable unit is reported by the ExecStart read that finds no words either.
   }
+  // The effective property, drop-ins included, is authoritative over the base unit's words.
+  const shown = await run(["systemctl", "show", "-p", "Environment", "--value", name]);
+  if (shown.code === 0) for (const [key, value] of assignments(shown.out)) env.set(key, value);
+  // systemd applies EnvironmentFile= after Environment=, so the files win; the effective list (drop-ins included) is ordered,
+  // and a later file overrides an earlier one.
   const shownFiles = await run(["systemctl", "show", "-p", "EnvironmentFiles", "--value", name]);
-  if (shownFiles.code === 0) files.push(...shownFiles.out.split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
+  const files = shownFiles.code === 0 ? shownFiles.out.split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")) : unitFiles;
   for (const path of files) {
     try {
       for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -192,9 +197,6 @@ const unitEnvironment = async (name: string, file: string, run: Exec): Promise<M
       // An optional environment file that is absent gives systemd an empty value.
     }
   }
-  // The effective property, drop-ins included, is authoritative over the base unit's words.
-  const shown = await run(["systemctl", "show", "-p", "Environment", "--value", name]);
-  if (shown.code === 0) for (const [key, value] of assignments(shown.out)) env.set(key, value);
   return env;
 };
 /** systemd's `${VAR}` is one word with the exact value; a word that is only `$VAR` splits its value at whitespace. */
@@ -1064,13 +1066,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         const own = (path: string) => {
           if (process.getuid?.() === 0) chownSync(path, UID, UID);
         };
-        const folder = (rel: string): string | null => {
+        const folder = (rel: string): string => {
           let at = paths.secrets;
           for (const part of rel.split("/").filter(Boolean)) {
             at = join(at, part);
             const found = lstatSync(at, { throwIfNoEntry: false });
             if (found) {
-              if (found.isSymbolicLink() || !found.isDirectory()) return null;
+              // A plain secret below a path the old vault holds as a file (or a link) has nowhere to go on the mounted view:
+              // refuse the cutover rather than skip the secret and lose it with the moved folder.
+              if (!found.isDirectory()) throw new Error(`${at} is not a directory: reconcile the plain secrets folder and the old vault before the cutover`);
             } else {
               mkdirSync(at, { mode: 0o700 });
               own(at);
@@ -1087,7 +1091,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
             }
             if (!entry.isFile()) continue;
             const parent = folder(rel);
-            if (!parent) continue;
             const to = join(parent, entry.name);
             const found = lstatSync(to, { throwIfNoEntry: false });
             if (found && !found.isFile()) throw new Error(`${to} is not a regular file: reconcile it before the cutover`);
@@ -1140,16 +1143,13 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         wasMounted = true;
       }
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
+      // The moved folder stays until its release is stopped: a running kernel may still have it bind-mounted, and a provision
+      // that fails must leave that live directory in place.
+      let copiedAside = false;
       if (wasMounted) {
-        let kept = false;
-        try {
-          keepAsideFiles();
-          kept = true;
-          await again();
-        } finally {
-          // Once copied they are in the mounted old vault, so the plaintext copy is no longer the only one.
-          if (kept) discardAside();
-        }
+        keepAsideFiles();
+        copiedAside = true;
+        await again();
       }
       if (wasMounted) for (const u of units) if (u.cipher) covered.add(u.cipher);
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
@@ -1182,6 +1182,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
         // the vault writes. The launcher's boxes mount none of them and keep running (a stopped app stays down: `unless-stopped`).
         await stopCompose();
+        // Its users are stopped and the vault holds the files: the moved plaintext copy can go.
+        if (copiedAside) discardAside();
         try {
           // Docker no longer requires either vault (or stopping it would stop Docker), then the view goes.
           await removeDropins();

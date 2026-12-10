@@ -31,6 +31,8 @@ function world(o: {
   parentMount?: boolean;
   execSpecifier?: boolean;
   execVariable?: boolean;
+  envFile?: boolean;
+  vaultFiles?: Record<string, string>;
   startAlwaysFails?: boolean;
 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
@@ -42,6 +44,13 @@ function world(o: {
   const cipher = o.legacyCipher ? legacyCipher : join(paths.data, "vault.enc");
   mkdirSync(cipher, { recursive: true });
   writeFileSync(join(cipher, "gocryptfs.conf"), "x");
+  const decoy = join(paths.data, "decoy.enc");
+  const envFile = join(tmp, "vault.env");
+  if (o.envFile) {
+    mkdirSync(decoy, { recursive: true });
+    writeFileSync(join(decoy, "gocryptfs.conf"), "x");
+    writeFileSync(envFile, `AIDENHQ_CIPHER=${cipher}\nAIDENHQ_VIEW=${paths.secrets}\n`);
+  }
   if (o.legacyVault) {
     mkdirSync(legacyCipher, { recursive: true });
     writeFileSync(join(legacyCipher, "gocryptfs.conf"), "x");
@@ -61,7 +70,9 @@ function world(o: {
   if (o.viewAlias) symlinkSync(paths.secrets, alias);
   const viewToken = o.viewAlias ? alias : o.trailingSlash ? `${paths.secrets}/` : paths.secrets;
   const quote = (text: string) => (o.quoted ? `"${text}"` : text);
-  if (!o.noUnit) writeFileSync(files.unit, o.execSpecifier
+  if (!o.noUnit) writeFileSync(files.unit, o.envFile
+    ? `[Service]\nEnvironment=AIDENHQ_CIPHER=${decoy} AIDENHQ_VIEW=${paths.secrets}\nEnvironmentFile=${envFile}\nExecStart=/usr/bin/gocryptfs \${AIDENHQ_CIPHER} \${AIDENHQ_VIEW}\n`
+    : o.execSpecifier
     ? `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc %h/../data/secrets\n`
     : o.execVariable
       ? `[Service]\nEnvironment=AIDENHQ_CIPHER=${paths.data}/vault.enc AIDENHQ_VIEW=${paths.secrets}\nExecStart=/usr/bin/gocryptfs \${AIDENHQ_CIPHER} \${AIDENHQ_VIEW}\n`
@@ -96,10 +107,10 @@ function world(o: {
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
     if (argv[0] === "systemctl" && argv[1] === "show") {
-      if (argv.includes("Environment")) return { code: 0, out: `AIDENHQ_CIPHER=${paths.data}/vault.enc AIDENHQ_VIEW=${paths.secrets}`, err: "" };
-      if (argv.includes("EnvironmentFiles")) return { code: 0, out: "", err: "" };
-      if (!o.execSpecifier && !o.execVariable) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
-      const argvText = o.execVariable ? "/usr/bin/gocryptfs ${AIDENHQ_CIPHER} ${AIDENHQ_VIEW}" : `/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}`;
+      if (argv.includes("Environment")) return { code: 0, out: `AIDENHQ_CIPHER=${o.envFile ? decoy : cipher} AIDENHQ_VIEW=${paths.secrets}`, err: "" };
+      if (argv.includes("EnvironmentFiles")) return { code: 0, out: o.envFile ? envFile : "", err: "" };
+      if (!o.execSpecifier && !o.execVariable && !o.envFile) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
+      const argvText = o.execVariable || o.envFile ? "/usr/bin/gocryptfs ${AIDENHQ_CIPHER} ${AIDENHQ_VIEW}" : `/usr/bin/gocryptfs ${cipher} ${paths.secrets}`;
       return { code: 0, out: `{ path=/usr/bin/gocryptfs ; argv[]=${argvText} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`, err: "" };
     }
     if (argv[0] === "findmnt") {
@@ -148,6 +159,11 @@ function world(o: {
       for (const name of argv.slice(3)) {
         active.add(name);
         failed.delete(name);
+      }
+      for (const [rel, text] of Object.entries(o.vaultFiles ?? {})) {
+        const at = join(paths.secrets, rel);
+        mkdirSync(dirname(at), { recursive: true });
+        writeFileSync(at, text);
       }
       mounted = true;
       return { code: 0, out: "", err: "" };
@@ -493,4 +509,36 @@ test("a moved plain folder left by an interrupted run is taken in before the cut
   expect(w.log).toContain("provision extra=delivered");
   expect(existsSync(moved)).toBe(false);
   expect(w.cutover()).toMatchObject({ state: "complete" });
+});
+
+test("an EnvironmentFile value wins over Environment= when resolving a vault path", async () => {
+  const w = world({ unmounted: true, failed: true, envFile: true });
+  const real = join(w.paths.data, "vault.enc");
+  const decoy = join(w.paths.data, "decoy.enc");
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  // systemd reads the file after Environment=: the vault taken in and removed is the file's, not the default.
+  expect(existsSync(real)).toBe(false);
+  expect(existsSync(join(decoy, "gocryptfs.conf"))).toBe(true);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+});
+
+test("a plain secret below a path the old vault holds as a file is refused, never dropped", async () => {
+  const w = world({ unmounted: true, failed: true, vaultFiles: { service: "x" } });
+  mkdirSync(join(w.paths.secrets, "service"));
+  writeFileSync(join(w.paths.secrets, "service/token"), "x");
+  const error = await w.host.tidySecrets(async () => undefined).catch((e: unknown) => e);
+  expect(String(error)).toContain("is not a directory");
+  // The moved folder, and the secret that would have been lost, stay for a person to reconcile.
+  expect(existsSync(join(`${w.paths.secrets}.plain`, "service/token"))).toBe(true);
+  expect(w.cutover().state).toBe("failed");
+});
+
+test("a provision that fails keeps the moved plain folder until its release is stopped", async () => {
+  const w = world({ unmounted: true, failed: true, provisionFails: true });
+  writeFileSync(join(w.paths.secrets, "delivered"), "x");
+  const error = await w.host.tidySecrets(async () => undefined).catch((e: unknown) => e);
+  expect(String(error)).toContain("does not decrypt");
+  // The release that had the plain folder bind-mounted is still running: its live directory is still there.
+  expect(existsSync(join(`${w.paths.secrets}.plain`, "delivered"))).toBe(true);
+  expect(w.cutover().state).toBe("failed");
 });
