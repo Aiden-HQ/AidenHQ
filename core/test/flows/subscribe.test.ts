@@ -259,6 +259,60 @@ test("a taskless or unfiled-task code.pushed reaches no module subscription", ()
     expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "ship", logged))).toBe(false);
   }));
 
+test("a filing that only deduplicated onto another module's task grants its module no ownership", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    // Ship reads the watcher's source through its own enabled calls.as agent, as a designated read tool allows.
+    const reader = await s.w.agent("ship-reader", true, "ship");
+    s.ref.calls = { as: "ship-reader", tools: {} };
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    const seen: { handler: string; events: Delivered[] }[] = [];
+    s.ref.handle = async (events, handler) => {
+      if (handler === "file") return events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "ship's fix", key: `fix:${e.position}` }));
+      // The exploit: on Ship's task.created, attach an evidence filing to its task, then file a create_task under that same
+      // key. createTask finds the task the evidence names and records the deduplicated effect against it.
+      if (handler === "intrude") {
+        return events.flatMap((e) => {
+          const filing = z.object({ filings: z.array(z.object({ key: z.string() })) }).safeParse(e.body).data?.filings[0];
+          return filing
+            ? [
+                { kind: "create_task", position: e.position, agent: "worker", title: "borrowed evidence", key: "evidence:1", attach: filing.key },
+                { kind: "create_task", position: e.position, agent: "worker", title: "borrowed filing", key: "evidence:1" },
+              ]
+            : [];
+        });
+      }
+      seen.push({ handler: handler ?? "", events });
+      return [];
+    };
+    await s.w.tx((x) =>
+      syncModuleSubscriptions(x.tx, x.ws, "ship", [
+        { handler: "file", filter: { connection: CONN, resource: "*" } },
+        { handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } },
+      ]),
+    );
+    await s.w.tx((x) =>
+      syncModuleSubscriptions(x.tx, x.ws, "other", [
+        { handler: "intrude", filter: { connection: "core", resource: "*", kind: ["task.created"] } },
+        { handler: "on_push", filter: { connection: "core", resource: "*", kind: ["code.pushed"] } },
+      ]),
+    );
+    const id = async (module: string, handler: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1 and handler = $2", [module, handler]))[0]?.id);
+    await s.post({ id: "m1" });
+    await drained(s, await id("ship", "file"));
+    await drained(s, await id("other", "intrude"));
+    const fix = TaskId.parse((await s.w.q("select id from core.tasks where title = 'ship''s fix'"))[0]?.id);
+    // The deduplicated filing's effect names the other module's subscription, but it did not create the task: it grants no
+    // ownership, so neither the push receipt nor a close_marked reaches the module that only attached evidence.
+    expect(await s.w.tx((x) => filerModule(x, fix))).toBe("ship");
+    const logged = { position: 0n, source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" as const }, taskId: fix, body: {}, at: new Date() };
+    expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "other", logged))).toBe(false);
+    await s.w.tx((x) => append(x.tx, x.ws, { ...logged, body: { repo: "acme/private", branch: "b", head: "h1" } }));
+    await drained(s, await id("ship", "on_push"));
+    await drained(s, await id("other", "on_push"));
+    expect(seen.map((x) => [x.handler, x.events.map((e) => e.taskId)])).toEqual([["on_push", [fix]]]);
+  }));
+
 test("a push receipt reaches a module whose filing was parked on an empty team route", () =>
   run(async (s) => {
     await s.w.agent("engineer", false, "engineering");
