@@ -87,7 +87,7 @@ export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: s
   orgs: async () => c.orgs ?? [],
   coverage: async () => c.coverage ?? [],
   repos: async () => c.repos ?? [],
-  fleetOrg: async () => c.fleet ?? "",
+  watchedOrgs: async () => (c.fleet ? [c.fleet] : []),
 });
 
 // A pull request as the REST list gives it.
