@@ -317,7 +317,7 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
           const ok = await d.store.tx(async (tx) => {
             const still = await claimant(tx, x.writeId);
             if ("failed" in still) return still.failed;
-            const open = await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null", [who.ws, `subscription:${a.subscription}`, pos]);
+            const open = await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null and position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = $1), 0)", [who.ws, `subscription:${a.subscription}`, pos]);
             return open.rowCount ? undefined : "settled";
           });
           if (ok === "settled") continue;
