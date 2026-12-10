@@ -63,7 +63,7 @@ export type RunState = z.infer<typeof RunState>;
 // The journal of a box's calls, a row per step (`core.sandbox_answers`): a retried request is not applied twice and reads its first
 // answer back rather than running its handler again against newer state (the advisor cap, a counter, a list that has since moved on).
 // The newest REPLAY_ANSWERS answers are readable (a retry follows its lost response at once) and the last REPLAY_STEPS stay applied;
-// older rows go in blocks of REPLAY_BLOCK, so a call writes one row, not a delete too.
+// older rows lose their text and go in blocks of REPLAY_BLOCK, so a call writes one row, not a delete too.
 const REPLAY_STEPS = 200;
 const REPLAY_ANSWERS = 16;
 const REPLAY_BLOCK = 50;
@@ -92,7 +92,15 @@ async function journal(tx: Tx, c: Box, state: RunState, step: string, answer: { 
   );
   if (!rows[0]) return false;
   const seq = z.coerce.number().parse(rows[0].seq);
-  if (seq % REPLAY_BLOCK === 0) await tx.query("delete from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and seq <= $4", [c.ws, c.sandbox, c.gen, seq - REPLAY_STEPS]);
+  if (seq % REPLAY_BLOCK === 0) {
+    await tx.query("delete from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and seq <= $4", [c.ws, c.sandbox, c.gen, seq - REPLAY_STEPS]);
+    // The text outside the window can no longer be replayed; the step rows stay to keep a retry from applying twice.
+    await tx.query(
+      `update core.sandbox_answers set text = null where workspace_id = $1 and sandbox = $2 and gen = $3 and text is not null
+         and step not in (select step from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and text is not null order by seq desc limit $4)`,
+      [c.ws, c.sandbox, c.gen, REPLAY_ANSWERS],
+    );
+  }
   return true;
 }
 
