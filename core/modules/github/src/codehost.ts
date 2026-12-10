@@ -496,11 +496,14 @@ export const codehostReads: Record<string, Read> = {
       const ours = new Set<string>();
       const app = z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}));
       if (app) ours.add(app.login.toLowerCase());
-      // An App installation token has no user: that answer is "no sign-in login", the read goes on with the App's own.
+      // An App installation token has no user: GitHub answers 403 "Resource not accessible by integration", the one answer
+      // that means "no sign-in login", and the read goes on with the App's own. Any other failure (a 5xx, a 401, a timeout)
+      // leaves the marker read unsettled: an absent-looking answer would make reconciliation send a posted review again.
       try {
         ours.add((await gh.get<{ login: string }>("/user")).login.toLowerCase());
       } catch (err) {
         if (err instanceof RateLimitedRead) throw err;
+        if (!(err instanceof HttpError && err.status === 403 && /resource not accessible by integration/i.test(err.message))) throw err;
       }
       const mine = (u: Posted["user"]) => typeof u?.login === "string" && ours.has(u.login.toLowerCase());
       const base = `/repos/${owner}/${name}/pulls/${a.number}`;

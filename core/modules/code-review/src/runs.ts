@@ -264,6 +264,16 @@ const CONFIRM = "60 minutes";
  */
 export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
+  // A refused post is sent again after its own backoff whatever its kind: the coverage decision speaks only for a mandatory
+  // review, so an advisory or one-off post has no other owner to retry it. A review at a head the PR has left is never sent
+  // again (GitHub takes a review only at the current head).
+  await ctx.db.query(
+    `update runs set posted = 'pending', why = null, post_position = null
+     where status = 'done' and posted = 'refused' and receipt is not null
+       and (kind = 'oneoff' or head = (select p.head from prs p where p.repo = runs.repo and p.number = runs.number))
+       and coalesce(post_claimed_at, ended_at, created_at) + case when post_tries < 1 then interval '0'
+         else make_interval(secs => least(3600, 300 * power(2, post_tries - 1))) end <= now()`,
+  );
   const rows = (await ctx.db.query(
     `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
      where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${CONFIRM}')

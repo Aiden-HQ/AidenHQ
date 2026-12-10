@@ -1059,6 +1059,23 @@ test("a combo change after the opening review queues only the newly owed opening
   expect(await rows(h, `select count(*)::int as n from ${T}.runs`)).toEqual([{ n: 2 }]);
 });
 
+test("an advisory review of the head becomes the mandatory one when the tier makes it required", async () => {
+  const advice = { engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: false };
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [advice], on_push: [], push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  await finish(h, first!.markers[0]!.replace("review:", ""), []);
+  expect((await gate(h, A)).ok.verdict).toBe("pass");
+  expect(await rows(h, `select mandatory, status, posted from ${T}.runs`)).toEqual([{ mandatory: false, status: "done", posted: "posted" }]);
+  // The owner makes the same combo mandatory: the review that already covered the head gates, and no second review runs.
+  const required = { ...advice, mandatory: true };
+  const rev = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.rev ?? 0;
+  const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [required], on_push: [], push_rounds: 0 } } }] }, base: rev }], "board");
+  expect("code" in saved).toBe(false);
+  await until("the advisory review to become the required one", async () => (await rows(h!, `select mandatory from ${T}.runs`))[0]?.mandatory === true || undefined, 20_000);
+  expect(await rows(h, `select mandatory, status, posted from ${T}.runs`)).toEqual([{ mandatory: true, status: "done", posted: "posted" }]);
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass", requires_review: true });
+});
+
 test("aiden recheck works like aiden review, and the gate's advice names a command that exists", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [first] = await deliver(h, event("pull_request.opened", A));
@@ -1143,6 +1160,10 @@ test("the board's Review fork PR queues the head's required reviews, which a one
   expect(queued.every((r) => r.kind === "command" && r.mandatory === true)).toBe(true);
   // Asking again queues nothing more.
   expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 0 } });
+  // Once it has finished, a second request is a fresh review of the head, never the finished run it would replay.
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted' where repo = $1 and number = 7`, [REPO]);
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 1 } });
+  expect(await rows(h, `select mandatory from ${T}.runs where repo = '${REPO}' and number = 7`)).toHaveLength(2);
   expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 99 }, "owner")).toMatchObject({ error: expect.stringContaining("open pull request") });
 });
 

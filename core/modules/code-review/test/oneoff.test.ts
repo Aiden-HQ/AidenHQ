@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A one-off review of a pull request link (legacy `code_review_run`): posted to the PR, never gating, and one summary to the asker.
 
@@ -103,4 +103,18 @@ test("a one-off's ask alone starts its run on the live subscription", async () =
   h = await fresh({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
   const got = (await tool(h, "code_review_run", { pr_url: URL })) as { ok: { runs: { run: string }[] } };
   await started(h, got.ok.runs[0]!.run);
+});
+
+test("a refused one-off post is sent again after its backoff", async () => {
+  h = await fresh({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
+  const got = (await tool(h, "code_review_run", { pr_url: URL })) as { ok: { runs: { run: string }[] } };
+  const run = got.ok.runs[0]!.run;
+  await started(h, run);
+  await finishCheck(h, run, { findings: [] });
+  await postOutcome(h, run, "refused", "502 the organization restricts OAuth apps");
+  expect(await h.db.owner.pool.query(`select posted from ${T}.runs where id = $1`, [run]).then((r) => r.rows)).toEqual([{ posted: "refused" }]);
+  // Past the backoff the pass sends it again, with no coverage decision to speak for a one-off.
+  await h.db.owner.pool.query(`update ${T}.runs set post_claimed_at = post_claimed_at - interval '61 minutes', ended_at = ended_at - interval '61 minutes' where id = $1`, [run]);
+  await tick(h);
+  await until("the one-off post sent again", async () => (await h.db.owner.pool.query(`select 1 from ${T}.runs where id = $1 and post_tries = 2 and post_position is not null`, [run])).rowCount === 1 || undefined, 20_000);
 });

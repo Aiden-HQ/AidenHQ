@@ -11,9 +11,11 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 // Postgres hands a timestamptz back as a Date; `String(Date)` would drop its milliseconds and tie same-second attempts.
 const time = (v: unknown): number => (v instanceof Date ? v.getTime() : new Date(String(v)).getTime());
 
-/** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. */
+/** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. Whether the
+ *  combo gates is not part of it: a review of the head that was advice when it ran becomes the mandatory one when the tier
+ *  names it again, instead of buying the same review twice. */
 export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: { engine: string; model: string; effort: string; mandatory?: boolean }) =>
-  `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c), c.mandatory === true])).digest("hex").slice(0, 16)}`;
+  `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c)])).digest("hex").slice(0, 16)}`;
 
 function runOf(r: Record<string, unknown>): Run {
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
@@ -39,7 +41,7 @@ export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Pro
   return rows.map((r) => {
     const run = runOf(r);
     const other = run.head === head && typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef;
-    return other ? { ...run, head: `${run.head}@${text(r.base_ref)}` } : run;
+    return other ? { ...run, head: `${run.head}@${text(r.base_ref)}`, otherBase: true } : run;
   });
 }
 

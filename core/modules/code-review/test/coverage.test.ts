@@ -136,9 +136,9 @@ test("an unknown post outcome is decided by the marker on the PR: there, posted;
   const [run] = await runsAt(h, A);
   const id = String(run?.id);
   await finishCheck(h, id, { findings: [] });
-  await postOutcome(h, id, "unknown");
   // The read fails: nothing settles, the gate keeps waiting, and the PR is looked at again later.
   await setMarkers(h, { fail: true });
+  await postOutcome(h, id, "unknown");
   await tick(h);
   expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["posting"]);
   // Absent: the post is sent again (the second send).
@@ -147,8 +147,8 @@ test("an unknown post outcome is decided by the marker on the PR: there, posted;
   await tick(h);
   await sent(h, id, 2);
   // That send's outcome is lost too, but the marker is there at the run's head: posted, with no third send.
-  await postOutcome(h, id, "unknown");
   await setMarkers(h, { reviews: [{ run: id, commit: A }] });
+  await postOutcome(h, id, "unknown");
   await tick(h);
   expect((await gate(h, A)).verdict).toBe("pass");
   // A late outcome of the first send settles nothing.
@@ -163,6 +163,41 @@ test("a draft says it waits to be marked ready, and its review starts when it is
   await deliverPr(h, [event("pull_request.ready_for_review", A)]);
   await newRuns(h);
   expect((await runsAt(h, A)).map((r) => r.status)).toEqual(["running"]);
+});
+
+test("a base retarget at the same head owes a review of the new diff, never passing on the old base's", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, preset: "light", rules: [{ tier: "standard" }] }] } }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
+  await opened(h);
+  expect((await gate(h, A)).verdict).toBe("pass");
+  await deliverPr(h, [event("pull_request.edited", A, { base_ref: "release" })]);
+  await awaitRuns(h, A, 2);
+  expect((await runsAt(h, A)).map((r) => r.status)).toEqual(["done", expect.stringMatching(/^(queued|running)$/)]);
+  expect((await gate(h, A)).verdict).toBe("wait");
+  // The review of the new base posts, and the head passes on it.
+  const second = (await runsAt(h, A)).at(-1);
+  await finishCheck(h, String(second?.id), { findings: [] });
+  await postOutcome(h, String(second?.id));
+  expect((await gate(h, A)).verdict).toBe("pass");
+});
+
+test("a refused advisory post is sent again after its backoff, as a mandatory one is", async () => {
+  const advice = { engine: "claude-code", model: "anthropic/claude-sonnet-5.5", effort: "high", mandatory: false };
+  const required = { engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true };
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [required, advice], on_push: [], push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await awaitRuns(h, A, 2);
+  const runs = await rows(h, `select id, engine from ${T}.runs where repo = $1 and number = 9 order by created_at`, [REPO]);
+  const main = runs.find((r) => r.engine === "codex");
+  const adv = runs.find((r) => r.engine === "claude-code");
+  await finishCheck(h, String(main?.id), { findings: [] });
+  await postOutcome(h, String(main?.id));
+  await finishCheck(h, String(adv?.id), { findings: [] });
+  await postOutcome(h, String(adv?.id), "refused", "502 the organization restricts OAuth apps");
+  expect((await rows(h, `select posted from ${T}.runs where id = $1`, [adv?.id]))[0]).toEqual({ posted: "refused" });
+  await age(h, 61);
+  await tick(h);
+  await sent(h, String(adv?.id), 2);
+  expect((await rows(h, `select posted, post_tries from ${T}.runs where id = $1`, [adv?.id]))[0]).toEqual({ posted: "pending", post_tries: 2 });
 });
 
 test("a head past its push rounds stands on the earlier reviews and says so", async () => {
