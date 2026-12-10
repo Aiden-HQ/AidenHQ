@@ -1,4 +1,5 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
+import { publish, setApps } from "./health.ts";
 import { createHash } from "node:crypto";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
@@ -144,7 +145,8 @@ export class AppsHealth {
 
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : { state: "ok" });
+      setApps(stuck);
+      await publish(ctx);
       this.told = said;
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);

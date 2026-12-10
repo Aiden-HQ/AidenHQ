@@ -1,4 +1,5 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
+import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, str } from "./map.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
@@ -145,10 +146,15 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
         // The host refused the push (a lost lease, a closed call), or the delivery could not be made ready: nothing was stored.
         answer = { why: errText(err) };
       }
-      if (z.object({ committed: z.literal(true) }).safeParse(answer).success) return true;
+      if (z.object({ committed: z.literal(true) }).safeParse(answer).success) {
+        await deliveryStored(ctx, link.name).catch(() => undefined);
+        return true;
+      }
       // A payload for another workspace's installation is never ours: acking it ends Slack's retries.
       if (z.object({ code: z.literal("installation") }).safeParse(answer).success) return true;
-      console.error(`slack: a ${type} delivery (${link.name}) was not stored`, errText(isObj(answer) ? answer.why : ""));
+      const why = errText(isObj(answer) ? answer.why : "");
+      console.error(`slack: a ${type} delivery (${link.name}) was not stored`, why);
+      await deliveryFailed(ctx, link.name, why || "no reason given").catch(() => undefined);
       return false;
     };
 
