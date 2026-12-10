@@ -372,7 +372,7 @@ export const maintainerWrites: Record<string, Write> = {
       const r = await target(ctx, a.repo);
       const label = labelFor(r, a.label);
       decisionNeedsAuthority(r, label, a);
-      return { ...a, label };
+      return { ...a, repo: r.repo, label };
     },
   ),
   github_issue_state: write(

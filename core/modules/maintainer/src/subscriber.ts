@@ -81,16 +81,14 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array(select distinct unnest(reject_labels || $3::text[])) where repo = $1 and number = $2", [rk, number, [label.toLowerCase()]]);
     else await fileFix(label);
   } else if (kind === "github.decision_asked") {
-    // The App placed needs-decision for a typed authority: one owner ask per issue until the label comes off.
+    // The App placed needs-decision for a typed authority, on a repo whose workflow answers it: each placement is one event, so one ask.
     const reason = z.object({ authority: z.string(), evidence: z.string() }).safeParse(data);
-    if (reason.success && (await firstFiling(q, `maintainer-ask:${ref}`))) {
-      out.push({ position, kind: "notify", notice: { kind: "decision", text: `${ref} waits on you because ${AUTHORITY[reason.data.authority] ?? reason.data.authority}: ${reason.data.evidence} The options and my recommendation are in its comment; answer there, or label it agent-build to build it as written.`.slice(0, 4_000), dedupe_key: `maintainer-ask:${ref}` } });
+    if (decides && reason.success) {
+      const text = `${ref} waits on you because ${AUTHORITY[reason.data.authority] ?? reason.data.authority}: ${reason.data.evidence} Answer on the issue: a comment, or the agent-build label to build it as written.`;
+      out.push({ position, kind: "notify", notice: { kind: "decision", text: text.slice(0, 4_000), dedupe_key: `maintainer-ask:${ref}:${position}` } });
     }
   } else if (kind === "issues.unlabeled") {
-    if (label === DECISION) {
-      await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
-      await q("delete from filed where marker = $1", [`maintainer-ask:${ref}`.toLowerCase()]);
-    }
+    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
     // The owner relabels to approve edited text: taking the build label off lets the next label file a fresh task.
     if (label === BUILD) await q("delete from filed where marker = $1", [`maintainer-build:${ref}`.toLowerCase()]);
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
@@ -100,7 +98,6 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
     for (const l of [r.fix_label, BUILD, DECISION]) await fileFix(l);
   } else if (kind === "issues.closed") {
     await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
-    await q("delete from filed where marker = $1", [`maintainer-ask:${ref}`.toLowerCase()]);
     if (data.state_reason === "not_planned" || data.state_reason === "duplicate") await settle(q, rk, number, "closed_reject");
   } else if (kind === "issues.opened") {
     const labels = [...(body.labels ?? []), ...(Array.isArray(data.labels) ? data.labels.map(String) : [])];
