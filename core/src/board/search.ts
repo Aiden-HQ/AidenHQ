@@ -435,16 +435,11 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
       if (!more) return;
     }
   };
-  // Even with the import notice, one slow re-check of "every task has a row" is cheap (a bounded anti-join once per
-  // sweep) and catches an import whose notice was missed while a listener was reconnecting.
-  const SWEEP_PASSES = 60;
-  let passes = 0;
   const pass = async () => {
     const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
     for (const ws of wss) {
       await indexWorkspace(ws);
     }
-    if (++passes % SWEEP_PASSES === 0) booted.clear();
     embeds.kick();
     summaries.kick();
   };
