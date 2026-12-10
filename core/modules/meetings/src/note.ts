@@ -1,6 +1,6 @@
 // A published meeting's note: the markdown the legacy canonical vault note carried (render/notes.ts), now stored on the
 // meeting's row and served from src_meetings.notes. The row holds the metadata the vault note's frontmatter did.
-import { type Extraction, inline, paragraph } from "./extraction.ts";
+import { type Action, type Extraction, inline, paragraph } from "./extraction.ts";
 import { localParts } from "./time.ts";
 
 type NoteMeeting = { title: string; start_at: string; end_at: string; timezone: string; attendees: string[]; html_link?: string | null };
@@ -8,16 +8,21 @@ type NoteSource = { label: string; link?: string | null };
 
 const bullets = (items: string[], empty = "- None recorded"): string => (items.length ? items.map((i) => `- ${inline(i)}`).join("\n") : empty);
 
-export function actionLines(x: Extraction): string[] {
-  return x.actions.map((a) => `- [ ] ${a.owner ? inline(a.owner) : "Unassigned"} — ${inline(a.action)}${a.deadline ? ` (due: ${inline(a.deadline)})` : ""}`);
+/** The line `renderNote` writes for one action. */
+export function actionLine(a: Action): string {
+  return `- [ ] ${a.owner ? inline(a.owner) : "Unassigned"} — ${inline(a.action)}${a.deadline ? ` (due: ${inline(a.deadline)})` : ""}`;
 }
 
-/** An action line reduced to the form `actionLines` renders, for comparison: any list marker and a checked box compare as one. */
+export function actionLines(x: Extraction): string[] {
+  return x.actions.map(actionLine);
+}
+
+/** A line's text for comparison: any list marker and check state drop out, so a plain keep_as_prose entry matches its bullet. */
 export function comparableActionLine(line: string): string {
   return line
     .trim()
-    .replace(/^[-*+]\s+/, "- ")
-    .replace(/^(-\s+\[)[xX](\])/, "$1 $2");
+    .replace(/^[-*+]\s+/, "")
+    .replace(/^\[[ xX]\]\s*/, "");
 }
 
 /** The bullet lines of a stored note's `## Actions` section, trimmed; the section ends at the next `## ` heading. */
@@ -29,7 +34,7 @@ export function noteActionLines(note: string): string[] {
   for (const line of lines.slice(start + 1)) {
     if (line.trim().startsWith("## ")) break;
     const bullet = line.trim();
-    if (/^[-*+] /.test(bullet) && comparableActionLine(bullet) !== "- None recorded") out.push(bullet);
+    if (/^[-*+] /.test(bullet) && comparableActionLine(bullet) !== "None recorded") out.push(bullet);
   }
   return out;
 }

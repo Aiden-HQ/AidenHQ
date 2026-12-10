@@ -506,6 +506,57 @@ test("a correction to an action in a hand-edited note saves and leaves the note 
   expect(row).toEqual({ note, owner: "Samuel Owner" });
 }, 60_000);
 
+test("a re-extraction that rewords an action does not block later publishes of a hand-edited note", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, HAND_ACTIONS);
+  const reworded = {
+    ...EXTRACTION,
+    actions: [
+      { owner: "Sam Owner", action: "Send the budget to the finance team", deadline: "Friday", source_quote: "I will send the budget to the finance team by Friday." },
+      EXTRACTION.actions[1],
+    ],
+  };
+  const [first, acts] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: reworded } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(first).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  const before = (acts?.actions ?? []) as Dict[];
+  // The next publish still reads the note's original line: the reword must not reopen the refusal.
+  const [second, again] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: reworded } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(second).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  expect(((again?.actions ?? []) as Dict[]).map((a) => a.key)).toEqual(before.map((a) => a.key));
+  expect(await store(h, "select note, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note, pubs: 2 }]);
+}, 60_000);
+
+test("a keep_as_prose entry written as plain prose accounts for its note line", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const prose = "- [ ] Mudit — Self-review the deck";
+  const note = await handEdit(h, [...HAND_ACTIONS, prose]);
+  const [pub, acts] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, keep_as_prose: ["Mudit — Self-review the deck"] } } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  expect(((acts?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example"]);
+  expect(await store(h, "select note from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note }]);
+}, 60_000);
+
 // The event a notes file is attached to keeps it when a later candidate has no title evidence, while a file whose earlier
 // revision was published, or whose all-stopword title names a later meeting, never overwrites the earlier note.
 const attachedTo = (file: string) => [{ title: "Notes by Gemini", file_id: file, url: `https://docs.example.test/${file}` }];
