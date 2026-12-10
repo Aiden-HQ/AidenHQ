@@ -1,5 +1,5 @@
 import { isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { edgeWait, sec, type Gh, type Read, type Tuning } from "./api.ts";
+import { edgeWait, READ_ATTEMPTS, sec, type Gh, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
@@ -55,12 +55,18 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   // Whether a pull request of this history walk was read partly (a list at its page limit): the walk's details are then not
   // done. Kept in state until the walk ends.
   let gap = mode === "history" && dig(state, "details_gap") === true;
+  // Ranges this history walk could not read after its retries (an unread pull request page, or a run whose jobs stayed
+  // unread): each is answered as `lost`, so the host keeps a window_expired and a source.resync_needed for its exact bounds
+  // and reads it again, instead of the walk failing the same page forever. A lost range never lets its phase claim completion.
+  const lost: { from: string; to: string; why: string }[] = [];
+  let lostP = mode === "history" && dig(state, "lost_p") === true;
+  let lostJ = mode === "history" && dig(state, "lost_j") === true;
   // Whether the baseline's pull request and commit phases landed any rows: what prs_read and commits_read say ("rows" or "empty").
   const rows = { p: mode === "history" && dig(state, "rows_p") === true, c: mode === "history" && dig(state, "rows_c") === true };
   // A history walk writes what it finished; only the live walk says how far it has read, so a history window at an older end
   // never moves the watermark back. `upper` is the run cursor's frozen upper bound.
   const covered = (phase: string, upper: string): Record<string, Json> => {
-    if (mode === "history") return phase === "p" ? { prs_from: since, prs_done: true, prs_read: rows.p ? "rows" : "empty", ...(gap ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" ? { baselined: true } : {};
+    if (mode === "history") return phase === "p" ? { prs_from: since, ...(lostP ? {} : { prs_done: true }), prs_read: rows.p ? "rows" : "empty", ...(gap || lostP ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" ? (lostP || lostJ ? {} : { baselined: true }) : {};
     return phase === "c" ? { commits_through: through } : phase === "r" ? { releases_through: through } : phase === "d" ? { deployments_through: through } : phase === "w" ? { runs_through: upper } : {};
   };
   const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; upper?: string; set?: Record<string, Json> } = {}): { page: Page } => {
@@ -68,12 +74,12 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     const pause = gh.pause();
     const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
     if (cover && Object.keys(cover).length) items.push({ at: isoZ(now), table: "coverage_repo", row: { repo, ...cover } });
-    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...o.set };
+    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}), ...(lostP ? { lost_p: true } : {}), ...(lostJ ? { lost_j: true } : {}) } : top ? { top } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
-    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "rows_p", "rows_c"] : ["top"]) : [];
+    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "rows_p", "rows_c", "lost_p", "lost_j"] : ["top"]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
-    return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { yieldMs: pause }) } };
+    return { page: { items, ...(next ? { next } : {}), done, ...(lost.length ? { lost } : {}), ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { yieldMs: pause }) } };
   };
 
   if (phase === "w" || phase === "j") {
@@ -99,11 +105,16 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     // Runs whose jobs this page could not read: a later pass reads them again by ID, so a run whose creation window is past
     // is not lost (the jobs phase only lists runs created inside its window).
     const unreadRuns = new Set<string>();
-    // A run whose jobs could not be read: a live walk keeps it for a later pass. A history walk does not move past the page
-    // (the failing page is not committed): it fails, and the host reads the same page again, so a baseline never reports
-    // itself done over jobs no read covered.
+    // A run whose jobs could not be read. A live walk keeps it for a later pass. A history walk records the run's own time as
+    // lost (the host keeps a window_expired and a source.resync_needed for it) and goes on: one run's jobs endpoint must not
+    // stall the baseline forever, and a lost range never lets the walk claim `baselined`.
     const unreadJobs = (row: Row): void => {
-      if (mode === "history") throw new Error(`GitHub left the jobs of ${repo}'s run ${str(row["run_id"])} unread: the history walk reads them again`);
+      if (mode === "history") {
+        lostJ = true;
+        const at = str(row["created_at_src"]);
+        if (at && !lost.some((l) => l.from === at)) lost.push({ from: at, to: isoZ(Date.parse(at) + 1000), why: `GitHub left the jobs of ${repo}'s run ${str(row["run_id"])} unread` });
+        return;
+      }
       unreadRuns.add(str(row["run_id"]));
     };
     if (phase === "w") {
@@ -208,21 +219,34 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   const start = (from.page ? a : "") || committed || since;
   const n = Number(b) || 1;
   const q = `repo:${repo} is:pr updated:${windowEnd ? `${start}..${windowEnd}` : `>=${start}`} sort:updated-asc`;
-  let r = await gh.graphql("pr_window", { q, first: size, after: c || null }, { partial: true });
-  let conn = dig(r.data, "search");
-  // A page whose search connection is null is a query-level failure, read once more after the edge backoff; one still null is
-  // an unread page, never "no search connection".
-  if (!conn) {
-    await edgeWait(1);
-    r = await gh.graphql("pr_window", { q, first: size, after: c || null }, { partial: true });
-    conn = dig(r.data, "search");
+  const ask = () => gh.graphql("pr_window", { q, first: size, after: c || null }, { partial: true });
+  const look = (a: { data: unknown; errors: unknown[] }) => {
+    const c = dig(a.data, "search");
+    return { conn: c, unread: !c || a.errors.length > 0 || list(dig(c, "nodes")).some((x) => !isRec(x)) };
+  };
+  let r = await ask();
+  let { conn, unread } = look(r);
+  // A page GitHub left unread (a null search connection, a node it could not answer) is read again a bounded number of times,
+  // with the edge backoff between: a transient error must not cost a page.
+  for (let attempt = 1; unread && attempt < READ_ATTEMPTS; attempt++) {
+    await edgeWait(attempt);
+    r = await ask();
+    ({ conn, unread } = look(r));
   }
-  // A node GitHub could not answer (null, with an error naming it) leaves the page unread. A live walk keeps its watermark at
-  // this window, so its next read lists the window again. A history walk does not move past the page: it fails, and the host
-  // reads the same page again, so a baseline never reports its pull requests done over a page no read covered.
-  const unread = !conn || r.errors.length > 0 || list(dig(conn, "nodes")).some((x) => !isRec(x));
-  if (unread && mode === "history") throw new Error(`GitHub left a page of ${repo}'s pull requests unread: the history walk reads it again`);
+  // A page still unread after its retries. A live walk keeps its watermark at this window, so its next read lists the window
+  // again. A history walk records the window as lost -- a visible window_expired and a source.resync_needed for its exact
+  // bounds, so the host reads the range again -- and goes on keeping what it could read, so one page the vendor will not
+  // serve never stalls the baseline forever. The pull request phase then never claims its completion.
+  if (unread && mode === "history" && !lostP) {
+    lostP = true;
+    lost.push({ from: start, to: windowEnd ?? through, why: `GitHub left a page of ${repo}'s pull requests unread` });
+  }
   const items: Item[] = [];
+  // With no page to read the rest of the window through, the rest of the window is lost with it.
+  if (unread && !conn) {
+    if (mode === "live") top = start;
+    return out(items, cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
+  }
   let newest = start;
   for (const first of list(dig(conn, "nodes")).filter((x) => dig(x, "__typename") === "PullRequest")) {
     // The lists GitHub paged are read to their end, so the rows below are the pull request's whole state.
@@ -252,8 +276,11 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   if (more && !cut) return out(items, cursor(`p|${start}|${n + 1}|${str(dig(conn, "pageInfo", "endCursor"))}`), false, { phase: "p", hist: start });
   if (cut) {
     // The next window starts where this one ended, so what is updated meanwhile, which moves up the order, is read again. One
-    // that cannot move (everything changed in one second) fails loudly.
-    if (!(newest > start)) throw new Error(`GitHub search lists ${(n - 1) * size + nodes.length} pull requests of ${repo} all updated at ${start}: the window cannot move`);
+    // that cannot move (everything changed in one second) fails loudly, unless the page itself was unread: then its rest is lost.
+    if (!(newest > start)) {
+      if (unread && mode === "history") return out(items, cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
+      throw new Error(`GitHub search lists ${(n - 1) * size + nodes.length} pull requests of ${repo} all updated at ${start}: the window cannot move`);
+    }
     return out(items, cursor(`p|${newest}|1|`), false, { phase: "p", hist: newest });
   }
   // The live walk's next read starts from here (two hours behind it), whether or not any pull request changed; from this

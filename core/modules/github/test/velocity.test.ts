@@ -205,7 +205,7 @@ test("a run still in progress is read again until it completes, outside the crea
   expect(s.state()["runs_open"]).toEqual([]);
 });
 
-test("a 502 on a run's jobs keeps the history walk on that page, and the next pass reads it again", async () => {
+test("a 502 on a run's jobs records the run's time as lost, and a later walk reads it again", async () => {
   const s = setup();
   serveRuns(s, () => [run(1, { created: "2026-11-20T00:00:00Z", branch: "main" }), run(2, { created: "2026-11-21T00:00:00Z", branch: "main" })]);
   s.gh.serve("/repos/o/r/actions/runs/1/attempts/1/jobs", () => ({ total_count: 1, jobs: [{ id: 11, name: "build", status: "completed", conclusion: "success" }] }));
@@ -213,25 +213,31 @@ test("a 502 on a run's jobs keeps the history walk on that page, and the next pa
   let failing = true;
   s.gh.failures.push((req) => (failing && new URL(req.url).pathname === "/repos/o/r/actions/runs/2/attempts/1/jobs" ? { status: 502, headers: {}, body: "{}" } : undefined));
   const range = { since: YEAR, until: iso(T) };
-  // The page with the unread jobs is not committed: the walk fails, so the host reads that page again instead of reporting
-  // the baseline done over jobs no read covered.
-  await expect(drain(s, range, "history")).rejects.toThrow(/run 2 unread/);
-  expect(s.state()["phase"]).toBe("j");
-  // The next pass reads the run again: its jobs and bookkeeping row land.
+  // The walk goes on past the run whose jobs it could not read: its time is recorded lost and the baseline is never claimed,
+  // so one run's jobs endpoint cannot stall the whole walk.
+  const first = await drain(s, range, "history");
+  expect(new Set(rowsOf(first, "wf_job").map((r) => r["job_id"]))).toEqual(new Set(["11"]));
+  expect(first.flatMap((p) => p.lost ?? []).map((l) => l.from)).toContain("2026-11-21T00:00:00Z");
+  const cover = Object.assign({}, ...first.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(cover).toMatchObject({ prs_done: true, details_done: true });
+  expect(cover["baselined"]).toBeUndefined();
+  // A later history walk reads the run again: its jobs and bookkeeping row land.
   failing = false;
   const later = await drain(s, range, "history");
-  expect(rowsOf(later, "wf_job").map((r) => r["job_id"]).sort()).toEqual(["11", "12"]);
-  expect(rowsOf(later, "wf_run").filter((r) => r["jobs_attempt"] === 1).map((r) => r["run_id"]).sort()).toEqual(["1", "2"]);
+  expect(new Set(rowsOf(later, "wf_job").map((r) => r["job_id"]))).toEqual(new Set(["11", "12"]));
+  expect(new Set(rowsOf(later, "wf_run").filter((r) => r["jobs_attempt"] === 1).map((r) => r["run_id"]))).toEqual(new Set(["1", "2"]));
 });
 
-test("a run whose jobs stay unread fails the history walk, which never claims its baseline", async () => {
+test("a run whose jobs stay unread records its time as lost, and the walk never claims its baseline", async () => {
   const s = setup();
   serveRuns(s, () => [run(1, { created: "2026-11-20T00:00:00Z", branch: "main" })]);
   s.gh.failures.push((req) => (new URL(req.url).pathname === "/repos/o/r/actions/runs/1/attempts/1/jobs" ? { status: 502, headers: {}, body: "{}" } : undefined));
   const range = { since: YEAR, until: iso(T) };
-  await expect(drain(s, range, "history")).rejects.toThrow(/unread/);
-  // The walk stays pending at its jobs phase: no page claimed baselined.
-  expect(s.state()["phase"]).toBe("j");
+  const pages = await drain(s, range, "history");
+  expect(pages.at(-1)?.done).toBe(true);
+  expect(pages.flatMap((p) => p.lost ?? []).map((l) => l.from)).toContain("2026-11-20T00:00:00Z");
+  const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(merged["baselined"]).toBeUndefined();
 });
 
 test("a live walk keeps a run whose jobs went unread, and a later pass reads them by ID outside its window", async () => {
@@ -313,22 +319,30 @@ test("a page refreshes at most twenty unfinished runs and queues the rest behind
   expect(p.state?.set?.["runs_open"]).toEqual([...ids.slice(20), ...ids.slice(0, 20)]);
 });
 
-test("a null node in a search page fails the history walk, which reads that page again", async () => {
+test("a node GitHub will not answer is read again, then recorded lost, and the readable page still lands", async () => {
   const s = setup();
   const good = { __typename: "PullRequest", number: 7, updatedAt: "2026-03-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z", files: WHOLE, comments: WHOLE, reviewThreads: WHOLE };
   let broken = true;
+  let reads = 0;
   s.gh.gql("pr_window", () => (broken
-    ? { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, good] } }, errors: [{ type: "INTERNAL", message: "timeout", path: ["search", "nodes", 0] }] }
+    ? (reads++, { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, good] } }, errors: [{ type: "INTERNAL", message: "timeout", path: ["search", "nodes", 0] }] })
     : { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [good] } } }));
   const range = { since: YEAR, until: iso(T) };
-  // The page is not committed: the walk has added nothing and stays at its first window.
-  await expect(drain(s, range, "history")).rejects.toThrow(/pull requests unread/);
-  expect(s.state()).toEqual({});
-  broken = false;
+  // The page is retried its bounded number of times, then its window is recorded lost: the readable pull request lands and the
+  // walk completes without claiming the pull request phase done.
   const pages = await drain(s, range, "history");
+  expect(reads).toBe(3);
   expect(numbers(pages)).toEqual([7]);
+  expect(pages.flatMap((p) => p.lost ?? [])).toContainEqual(expect.objectContaining({ from: YEAR, to: iso(T) }));
   const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
-  expect(merged).toMatchObject({ prs_done: true, details_done: true, baselined: true });
+  expect(merged["prs_done"]).toBeUndefined();
+  expect(merged["details_done"]).toBeUndefined();
+  expect(merged["baselined"]).toBeUndefined();
+  // Once GitHub answers again, a later walk reads the page and completes the baseline.
+  broken = false;
+  const later = await drain(s, range, "history");
+  const mergedLater = Object.assign({}, ...later.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(mergedLater).toMatchObject({ prs_done: true, details_done: true, baselined: true });
 });
 
 test("a live walk with an unread node keeps its watermark at the window, so the next walk lists it again", async () => {
@@ -343,7 +357,7 @@ test("a live walk with an unread node keeps its watermark at the window, so the 
   expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
 });
 
-test("a null search page is unread, not a missing connection: the history walk reads it again", async () => {
+test("a null search page is unread, not a missing connection: it is retried, recorded lost, and the walk completes", async () => {
   for (const data of [{ search: null }, null]) {
     const s = setup();
     let reads = 0;
@@ -351,9 +365,14 @@ test("a null search page is unread, not a missing connection: the history walk r
       reads++;
       return { data, errors: [{ type: "INTERNAL", message: "timeout" }] };
     });
-    // The read is retried once inside the fetch; a still-null page fails the walk rather than completing over it.
-    await expect(drain(s, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/pull requests unread/);
-    expect(reads).toBe(2);
+    // The read is retried its bounded number of times inside the fetch; a still-null page is recorded lost rather than failed
+    // forever, and the walk completes without claiming its pull requests done.
+    const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+    expect(reads).toBe(3);
+    expect(pages.at(-1)?.done).toBe(true);
+    expect(pages.flatMap((p) => p.lost ?? [])).toContainEqual(expect.objectContaining({ from: YEAR, to: iso(T) }));
+    const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+    expect(merged["prs_done"]).toBeUndefined();
     expect(s.state()).toEqual({});
   }
 });

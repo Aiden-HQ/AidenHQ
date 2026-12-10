@@ -113,7 +113,7 @@ export function orgLevelForbidden(error: unknown, variables: Record<string, unkn
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
 const EDGE_FAILURE = new Set([408, 500, 502, 503, 504]);
-const READ_ATTEMPTS = 3;
+export const READ_ATTEMPTS = 3;
 const REST_REJECTED = /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i;
 
 const EDGE_BACKOFF_MS = 200;
