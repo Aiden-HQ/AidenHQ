@@ -44,6 +44,21 @@ test("a behaviour change waits on the owner: needs-decision opens its comments, 
   expect(await rows(h, "select 1 from mod_maintainer.decisions")).toEqual([]);
 });
 
+test("a needs-decision the App placed for an owner authority asks the owner once per placement", async () => {
+  h = await fresh();
+  const asked = (n: number, authority = "money") => ev("github.decision_asked", { number: n, authority, evidence: "The fix adds a paid plan." });
+  const first = asked(9);
+  const out = (await deliver(h, [first])) as { kind: string; notice: { kind: string; text: string; dedupe_key: string } }[];
+  expect(out).toEqual([expect.objectContaining({ kind: "notify", notice: expect.objectContaining({ kind: "decision", dedupe_key: `maintainer-ask:acme/api#9:${first.position}` }) })]);
+  expect(out[0]!.notice.text).toContain("it spends money");
+  // A redelivered event asks nothing new; a fresh placement is its own ask, with its own key (a quick relabel is not swallowed).
+  const again = asked(9, "credential");
+  expect(await deliver(h, [again])).toEqual([expect.objectContaining({ notice: expect.objectContaining({ dedupe_key: `maintainer-ask:acme/api#9:${again.position}` }) })]);
+  expect(await deliver(h, [again])).toHaveLength(1);
+  // A trusted person's own needs-decision label carries no authority event, so no ask is filed (the existing comment flow stays).
+  expect(await deliver(h, [ev("issues.labeled", { number: 11, label: "needs-decision" })])).toEqual([]);
+});
+
 test("new issues are triaged by repo and number only, and an outside author past the rejected cap waits for the daily run", async () => {
   h = await fresh();
   const open = (n: number, author: string, member = false) => ev("issues.opened", { number: n, member, state: "open" }, { author });

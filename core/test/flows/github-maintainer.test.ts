@@ -54,10 +54,18 @@ test("labels change only the Maintainer's own labels, and never on an issue whos
   g.vendor.state.answer = labelled([event("owen")]);
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-build" })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner's label") });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "wontfix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only the") });
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision" })).toMatchObject({ kind: "ok" });
+  // needs-decision is the owner's authority alone: without a typed authority and its evidence the fleet decides with the fix label.
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision" })).toMatchObject({ kind: "refused", why: expect.stringContaining("add agent-fix") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money" })).toMatchObject({ kind: "refused" });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "engineering", evidence: "A design choice between two options." })).toMatchObject({ kind: "refused", why: expect.stringContaining("authority") });
+  expect(writes(g)).toHaveLength(0);
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision", authority: "user_visible", evidence: "The fix adds a banner every user sees." })).toMatchObject({ kind: "ok" });
   const [add] = writes(g);
   expect(path(add!)).toBe("/repos/acme/api/issues/7/labels");
   expect(json(add)).toEqual({ labels: ["needs-decision"] });
+  // Delivered, it says once which authority is at stake, for the Maintainer's subscriber to ask the owner.
+  const asked = (await g.h.q("select body from events.log where workspace_id = $1 and kind = 'github.decision_asked'", [g.h.ws])).map((e) => e.body);
+  expect(asked).toEqual([expect.objectContaining({ resource: "acme/api", data: { number: 7, authority: "user_visible", evidence: "The fix adds a banner every user sees." } })]);
   g.vendor.state.answer = labelled([event("mallory")]);
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "duplicate" })).toMatchObject({ kind: "refused", why: expect.stringContaining("untrusted") });
   expect(writes(g)).toHaveLength(1);

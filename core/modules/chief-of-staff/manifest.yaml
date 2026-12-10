@@ -163,6 +163,7 @@ agents:
         - listJiraBoards
         - listJiraBoardSprints
         - lookupJiraAccountId
+        - createJiraIssue
         - searchConfluence
         - getConfluenceContent
       slack?: write
