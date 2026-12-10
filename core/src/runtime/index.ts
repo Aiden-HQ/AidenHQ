@@ -168,6 +168,7 @@ export async function startCore(
   identity: Identity;
   incidents: IncidentPort;
   engine: Engine;
+  work: WorkDeps;
   writes: Writes;
   billing: Billing;
   settings: Settings;
@@ -205,7 +206,7 @@ export async function startCore(
   // The module host's sign-ins return to the board's https address, when it has one.
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
   const store = openStore(cfg);
-  const identity = createIdentity(store, deps.secret);
+  const identity = createIdentity(store, deps.secret, boardHttps !== undefined);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
   const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
@@ -945,6 +946,7 @@ export async function startCore(
     agentCalls,
     agentInbox: loop?.agentInbox,
     engine: started.engine,
+    work,
     writes,
     billing,
     settings,

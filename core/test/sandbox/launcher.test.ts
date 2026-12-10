@@ -9,6 +9,7 @@ import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { sweepJobs } from "../../launcher/api.ts";
+import { dockerRuntime } from "../../launcher/docker.ts";
 import { PKG_CACHE_VOLUME, inDir, outDir } from "../../launcher/kinds.ts";
 import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
@@ -809,7 +810,7 @@ test("the sweep removes a job long past its deadline and keeps a fresh one", asy
   const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
-  await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());
+  await sweepJobs(dockerRuntime({ runtimeClass: "runc", state, startMs: 60_000 }), state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());
   expect([existsSync(join(state, "runs", old)), existsSync(join(state, "runs", fresh))]).toEqual([false, true]);
   rmSync(join(state, "runs", fresh), { recursive: true, force: true });
 });

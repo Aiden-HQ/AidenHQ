@@ -35,7 +35,7 @@ test("monitoring's Grafana gets its own https site in public and tailscale, the 
   // The trusted snippet keeps the forwarding hygiene and never passes the gate's secret on.
   expect(renderCaddy(modes.public!, false, web)).toMatch(/\(trusted\) \{\n\timport strip\n/);
   // The Board's host-scoped sign-in cookie is stripped: Grafana on the same host, another port, never receives it.
-  expect(renderCaddy(modes.public!, false, web)).toContain('header_up Cookie "(^|;\\s*)better-auth\\.[^;=]+=[^;]*" "$1"');
+  expect(renderCaddy(modes.public!, false, web)).toContain('header_up Cookie "(^|;\\s*)(__Host-)?better-auth\\.[^;=]+=[^;]*" "$1"');
   // Local has the module's own loopback port; no monitoring means no site anywhere.
   expect(renderCaddy(modes.local!, false, web)).not.toContain("8444");
   for (const e of Object.values(modes)) expect(renderCaddy(e)).not.toContain("monitoring-grafana");

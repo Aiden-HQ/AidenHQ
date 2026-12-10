@@ -220,6 +220,7 @@ export const Duration = z.string().regex(/^([0-9]{1,6}(ns|us|ms|s|m|h))+$/, "a d
 // `cmd` null turns the image's healthcheck off; absent keeps the image's own command with these timings.
 const Needs = z.array(z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/), condition: z.enum(["healthy", "completed"]) })).max(8);
 export const AppHealthcheck = z.strictObject({ cmd: z.string().min(1).max(4096).nullable().optional(), interval: Duration.optional(), timeout: Duration.optional(), retries: z.number().int().min(0).max(1000).optional(), startPeriod: Duration.optional() });
+export type AppHealthcheck = z.infer<typeof AppHealthcheck>;
 export const AppService = z.strictObject({
   name: ServiceName,
   image: PinnedImage,

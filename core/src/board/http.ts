@@ -57,13 +57,11 @@ function match(routes: AnyRoute[], method: string, path: string): Hit | undefine
 }
 
 // A cookie can ride a request another site makes, so a cookie mutation must prove it came from this origin's own page:
-// a JSON body (a cross-site form can't send one without a preflight) and this Origin, or same-origin fetch metadata.
+// a JSON body (a cross-site form can't send one without a preflight) and exactly this Origin. SameSite doesn't stop a sibling
+// host of the same site (an app), and a browser always sends Origin on a non-GET fetch, so a missing one is refused.
 export function sameOrigin(req: Request, origin: string): boolean {
   const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
-  if (type !== "application/json") return false;
-  const from = req.headers.get("origin");
-  if (from !== null) return from === origin;
-  return req.headers.get("sec-fetch-site") === "same-origin";
+  return type === "application/json" && req.headers.get("origin") === origin;
 }
 
 // `Secure` on every cookie a raw route sets, when the board is served over https.
