@@ -32,9 +32,6 @@ function load(provider: string): Promise<CatalogModel[]> {
   return p;
 }
 
-/** A provider's models as the board reads them (kept, deduped), for a caller outside a hook: [] when they can't be read or the provider isn't the active one. */
-export const catalogFor = load;
-
 /** The provider whose list was read last (a picker names it where a saved model isn't on the list: dormant on it); undefined until a list is read. */
 export const catalogProvider = () => latest;
 
