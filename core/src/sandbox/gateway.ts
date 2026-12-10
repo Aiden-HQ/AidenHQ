@@ -319,8 +319,9 @@ const byStatus = (status: number, text: string): Classified => ({ kind: status =
 const pause = (ms: number, signal: AbortSignal) =>
   new Promise<void>((done) => {
     if (signal.aborted) return done();
-    const t = setTimeout(done, ms);
-    signal.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
+    const onAbort = () => (clearTimeout(t), done());
+    const t = setTimeout(() => (signal.removeEventListener("abort", onAbort), done()), ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 
 type Out = { res: Response } | { retry: { afterMs?: number | undefined } } | { reask: true };
@@ -347,8 +348,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   if (provider === "claude" && d.price(model, "claude") === "unlisted") provider = "openrouter";
   const listed = d.price(model, provider);
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
-  // No list ever loaded for this provider and account (a first start that could not reach it): said loudly, never waited on.
-  if (listed === "cold") return await refuse("model_unavailable", `no model list for ${LABEL[provider]} has ever loaded, so ${model} has no known price or output bound: the call fails until the provider's list loads`, { cold: true });
+  // No list ever loaded for this provider and account (a first start that could not reach it): nothing was sent, so the
+  // call is said loudly and resumed once the provider's list loads, never waited on here.
+  if (listed === "cold") return await refuse("transient", `no model list for ${LABEL[provider]} has ever loaded, so ${model} has no known price or output bound: the call is made again once the provider's list loads`, { cold: true });
   const scope = (topic: string) => `${provider}:${d.account?.(provider) ?? ""}:${topic}`;
   const memory = d.memory ?? PROCESS_MEMORY;
   // What the install already learned: this model has no route for this account now.
@@ -369,7 +371,11 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   const read = (status: number, text: string): Classified => d.classify?.(provider, status, text) ?? byStatus(status, text);
   for (let n = 1; ; ) {
     const out = await attempt();
-    if ("res" in out) return out.res;
+    if ("res" in out) {
+      // A confirming probe that the provider took clears what the first probe remembered: the model is back.
+      if (call.confirm && out.res.ok) memory.remove(scope("unavailable"), model);
+      return out.res;
+    }
     // The request's shape was corrected: asked again at once.
     if ("reask" in out) {
       if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");

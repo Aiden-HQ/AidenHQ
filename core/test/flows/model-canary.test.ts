@@ -105,6 +105,11 @@ test("a probe refused once is asked again: a transient routing 404 that clears i
 
   // It answered the second time: listed ok, the evidence that resolves an earlier incident for it.
   expect(report.ok).toEqual([{ model: FLAKY, provider: "openrouter", route: "responses" }]);
+
+  // The confirmation cleared the refusal the first probe remembered: the next probe reaches the provider, not the cache.
+  const before = w.or.requests.length;
+  expect((await runCanary(w.deps, [on(FLAKY)])).problems).toEqual([]);
+  expect(w.or.requests.length).toBe(before + 1);
 });
 
 test("a stream that fails before any output is a refusal, one that fails after output is not", async () => {

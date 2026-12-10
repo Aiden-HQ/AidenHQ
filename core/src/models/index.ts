@@ -144,7 +144,7 @@ type ModelsOptions = {
 };
 
 /** What the install has learned about a provider's models since its price list last refreshed, per provider and account (never a key): a model it has no route to, a model that takes no deferred tools. */
-export type Memory = { get(scope: string, model: string): string | undefined; set(scope: string, model: string, value: string): void; clear(): void };
+export type Memory = { get(scope: string, model: string): string | undefined; set(scope: string, model: string, value: string): void; remove(scope: string, model: string): void; clear(): void };
 /** An entry is forgotten after this, whatever the price list does: a model's route can come back between refreshes. */
 const MEMORY_TTL_MS = 300_000;
 export function createMemory(now: () => number = Date.now): Memory {
@@ -158,6 +158,7 @@ export function createMemory(now: () => number = Date.now): Memory {
       return undefined;
     },
     set: (scope, model, value) => void seen.set(key(scope, model), { value, expires: now() + MEMORY_TTL_MS }),
+    remove: (scope, model) => void seen.delete(key(scope, model)),
     clear: () => seen.clear(),
   };
 }
@@ -188,7 +189,8 @@ export function createModels(o: ModelsOptions): Models {
     if (!p || !prices) throw new ModelError("request", `no model provider ${id} is installed`);
     return { p, prices, override: a?.picks ?? {} };
   };
-  const NO_LIST = (provider: string) => new ModelError("model_unavailable", `no model list for ${provider} has ever loaded (the start could not reach it): its calls fail until it does`);
+  // A list that never loaded sent nothing: the call is made again once the start's list does.
+  const NO_LIST = (provider: string) => new ModelError("transient", `no model list for ${provider} has ever loaded (the start could not reach it): its calls are made again once it does`, { unsent: true });
   const priceOf = (p: Provider, prices: PriceCache, model: string): CatalogModel => {
     const m = prices.lookup(model);
     if (m === "unlisted") throw new ModelError("model_unavailable", `the active provider lists no model ${model.slice(0, 120)}`);
@@ -284,7 +286,15 @@ export function createModels(o: ModelsOptions): Models {
         await x.stamp(gen);
       }
       if (!res.ok) {
-        const text = await res.text().catch(() => "");
+        let text: string;
+        try {
+          text = await res.text();
+        } catch (e) {
+          // The caller stopping is not the provider's answer.
+          if (x.signal.aborted) throw e;
+          // The unread rest may have named (and billed) a generation: never a refusal that ran nothing.
+          throw new ModelError("ambiguous", "the model's error answer went quiet", { status: res.status });
+        }
         // A body that went quiet says nothing about the refusal: it may follow work, and the hold stays.
         if (cut.signal.aborted) throw new ModelError("ambiguous", "the model's error answer went quiet", { status: res.status });
         const bodyGen = gen ? undefined : envelopeId(text);

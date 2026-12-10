@@ -90,7 +90,7 @@ test("a restart prices from the saved list while the vendor is offline; a first 
   await other.refresh();
   expect(other.catalog()).toBe("cold");
   const cold = (() => { try { return other.estimateUsd(req("m"), 10); } catch (e) { return e; } })();
-  expect(cold instanceof ModelError && cold.kind).toBe("model_unavailable");
+  expect(cold instanceof ModelError && [cold.kind, disposition(cold.kind)]).toEqual(["transient", "resume"]);
   expect(String((cold as Error).message)).toContain("no model list");
   // A copy that does not parse is said and counts as none.
   saved.set(`openrouter/${[...saved.keys()][0]?.split("/")[1]}`, [{ id: 5 }]);

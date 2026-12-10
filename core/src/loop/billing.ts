@@ -44,8 +44,9 @@ async function wait(ms: number, alive: () => Promise<boolean>, signal?: AbortSig
   for (let left = ms; left > 0; left -= WATCH_MS) {
     if (signal?.aborted) return false;
     await new Promise<void>((done) => {
-      const t = setTimeout(done, Math.min(left, WATCH_MS));
-      signal?.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
+      const onAbort = () => (clearTimeout(t), done());
+      const t = setTimeout(() => (signal?.removeEventListener("abort", onAbort), done()), Math.min(left, WATCH_MS));
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
     if (left > WATCH_MS && !(await alive())) return false;
   }

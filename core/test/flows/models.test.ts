@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { ModelError, ROLES, createModels, createOpenRouter, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
+import { ModelError, ROLES, createModels, createOpenRouter, disposition, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, listed, message } from "../fake-openrouter.ts";
 
 const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "amazon/ergo-1.0", "~openai/gpt-sol-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
@@ -186,7 +186,32 @@ describe("models: the OpenRouter provider", () => {
     expect(p.log).toEqual(["stamp:gen-e1"]);
   });
 
-  test("a price list that never loaded fails the call loudly and never fetches on the call path", async () => {
+  test("an error answer cut off while its body is read is ambiguous and keeps its hold", async () => {
+    const enc = new TextEncoder();
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(enc.encode('{"error":{"message":"up'));
+              setTimeout(() => c.error(new Error("connection reset")), 10);
+            },
+          }),
+          { status: 500, headers: { "content-type": "application/json", "content-length": "100" } },
+        ),
+    });
+    stop.push(async () => void (await server.stop(true)));
+    const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: `http://127.0.0.1:${server.port}` })], active: () => undefined, log: () => undefined });
+    stop.push(async () => models.close());
+    const held: string[] = [];
+    const x = { ...ports().x, release: async () => void held.push("release"), note: async () => void held.push("note") };
+    const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), x);
+    expect(e instanceof ModelError && [e.kind, disposition(e.kind), e.status, e.message]).toEqual(["ambiguous", "resume", 500, "the model's error answer went quiet"]);
+    expect(held).toEqual([]);
+  });
+
+  test("a price list that never loaded fails the call loudly as transient and never fetches on the call path", async () => {
     const { models } = setup({ modelsMs: 5000 });
     const t = performance.now();
     const e = (() => {
@@ -197,7 +222,7 @@ describe("models: the OpenRouter provider", () => {
       }
     })();
     expect(performance.now() - t).toBeLessThan(100);
-    expect(e instanceof ModelError && e.kind).toBe("model_unavailable");
+    expect(e instanceof ModelError && [e.kind, disposition(e.kind)]).toEqual(["transient", "resume"]);
   });
 
   test("a silent stream is cut as ambiguous, since it was sent; one that ended with nothing at all ran nothing and is transient", async () => {
