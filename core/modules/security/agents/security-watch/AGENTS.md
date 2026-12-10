@@ -173,7 +173,9 @@ over several runs instead of never.
      the brief lists each remaining row with its reachability evidence as accepted in the PR body, and those rows alone
      stay on the parked follow-up below. A `host` OS package installs by itself, and a pending reboot (`/var/run/reboot-required`,
      or on Debian and Ubuntu a kernel newer than the running one)
-     is done by the updater when the host is idle in its quiet window: file no task and ask the owner nothing for it. A host fix still uninstalled a day after its release means the automatic updates are stuck, a gap in
+     is done by the updater when the host is idle in its quiet window: file no task and ask the owner nothing for it. A
+     `security:reboot:*` task opened before this step changed is cancelled with a note that the updater now reboots the host
+     when idle and files a `host.reboot` event. A host fix still uninstalled a day after its release means the automatic updates are stuck, a gap in
      automation: a product issue (search the open issues first, one per target), never a chore for the owner. The held
      vendor packages (Docker Engine and containerd, Node.js, Tailscale, runsc, fail2ban, gh) are a version bump in the
      product's `ops/vm/pins.json` (gh and the browser: `ops/vm/setup.sh`).

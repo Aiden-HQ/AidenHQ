@@ -3,11 +3,12 @@ import type { Http } from "../http/index.ts";
 import { AgentModels, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
 import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
+import { openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 
-// The post-update model canary's wiring (`sandbox/canary.ts` sends the requests): which models to probe, when, and where the
-// updater's health loop reads the result.
+// The post-update model canary's wiring (`sandbox/canary.ts` sends the requests): which models to probe, when, and how what it finds
+// becomes the fleet's incidents.
 
 const Row = z.object({ model: z.string(), models: z.unknown() });
 
@@ -51,12 +52,10 @@ export async function catalogsLoaded(models: Pick<Models, "catalog">, providers:
   while (Date.now() < end && providers.some((p) => models.catalog(p) === "cold")) await Bun.sleep(o.pollMs ?? 500);
 }
 
-/** Runs the canary once, in the background, and keeps its report for `mountCanary`; a run that fails is logged and reports nothing. */
-export function startCanary(d: { run(): Promise<CanaryReport>; log(msg: string, fields?: Record<string, unknown>): void }): { report(): CanaryReport | undefined } {
-  let report: CanaryReport | undefined;
-  void d.run().then((r) => void (report = r), (e: unknown) => d.log("model canary: failed to run", { err: String(e instanceof Error ? e.message : e).slice(0, 300) }));
-  return { report: () => report };
-}
+const CANARY = "core:canary";
+const RECHECK_MS = 60 * 60_000;
+const causeOf = (t: { provider: string; route: string; model: string }) => `model:${t.provider}:${t.route}:${t.model}`;
+const Facts = z.object({ model: z.string(), provider: z.enum(["openrouter", "chatgpt", "claude"]), route: z.enum(["responses", "chat/completions", "messages"]) });
 
 /** `GET /v1/busy`: how much work is running now (agent attempts that are not parked, and live sandboxes), for the updater's idle reboot (the probe key). */
 export function mountBusy(http: Http, o: { probeKey: string | undefined; store: Store; ws: WorkspaceId }): void {
@@ -80,11 +79,57 @@ export function mountDrain(http: Http, o: { probeKey: string | undefined; pause(
   });
 }
 
-/** `GET /v1/canary`: the report, for the updater alone (the probe key), 404 until the canary has run. */
-export function mountCanary(http: Http, o: { probeKey: string | undefined; report(): CanaryReport | undefined }): void {
-  http.route("GET", "/v1/canary", (req) => {
-    const r = o.report();
-    if (!probeAuthorized(req, o.probeKey) || !r) return new Response("not found", { status: 404 });
-    return Response.json(r, { headers: { "cache-control": "no-store" } });
+/**
+ * The canary's findings as the fleet's incidents (`core:canary`), raised and resolved by the kernel itself, so every install (with or
+ * without a host updater) hears of a model a release broke: one incident per provider, route and model, opened when first refused,
+ * resolved only when a later probe on that same route answers with output (a probe that says nothing, a limit or a 5xx, resolves
+ * nothing).
+ */
+export async function settleCanary(run: IncidentPort, ws: WorkspaceId, r: CanaryReport): Promise<void> {
+  await run(ws, async (w) => {
+    const open = new Map((await openIncidents(w, CANARY)).map((i) => [i.cause, i.episode]));
+    for (const p of r.problems) {
+      const cause = causeOf(p);
+      if (open.has(cause)) continue;
+      await raiseIncident(w, CANARY, {
+        cause,
+        episode: String(w.now().getTime()),
+        title: `The model ${p.model} refuses requests after the update to ${r.release}`.slice(0, 200),
+        body: `After updating to ${r.release}, the model ${p.model} refuses requests on its ${p.route} route through ${p.provider} (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or get the fix released. The kernel probes it again every hour.`,
+        facts: { model: p.model, provider: p.provider, route: p.route },
+      });
+    }
+    for (const k of r.ok) {
+      const episode = open.get(causeOf(k));
+      if (episode !== undefined) await resolveIncident(w, CANARY, { cause: causeOf(k), episode, evidence: `the canary of ${r.release} had ${k.model} answer on its ${k.route} route.` });
+    }
   });
+}
+
+/** The targets of the open canary incidents, probed again hourly until each answers (or its agent closes it). */
+export async function openCanaryTargets(run: IncidentPort, ws: WorkspaceId): Promise<CanaryTarget[]> {
+  const open = await run(ws, (w) => openIncidents(w, CANARY));
+  return open.flatMap((i) => {
+    const f = Facts.safeParse(i.facts);
+    return f.success ? [{ model: f.data.model, provider: f.data.provider, route: f.data.route }] : [];
+  });
+}
+
+/** Runs the canary once the release is open, then hourly over the models still refusing; each report settles its incidents. */
+export function startCanary(d: { run(targets?: CanaryTarget[]): Promise<CanaryReport>; settle(r: CanaryReport): Promise<void>; open(): Promise<CanaryTarget[]>; log(msg: string, fields?: Record<string, unknown>): void; everyMs?: number }): { stop(): void } {
+  const fail = (e: unknown) => d.log("model canary: failed to run", { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
+  let busy = false;
+  const pass = async (targets?: CanaryTarget[]) => {
+    if (busy) return;
+    busy = true;
+    try {
+      if (targets && !targets.length) return;
+      await d.settle(await d.run(targets));
+    } finally {
+      busy = false;
+    }
+  };
+  void pass().catch(fail);
+  const timer = setInterval(() => void d.open().then((t) => pass(t)).catch(fail), d.everyMs ?? RECHECK_MS);
+  return { stop: () => clearInterval(timer) };
 }

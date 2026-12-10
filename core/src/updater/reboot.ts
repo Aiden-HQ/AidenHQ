@@ -128,8 +128,11 @@ export function createReboot(d: RebootDeps) {
       const t = d.now();
       let action: RebootAction = "wait";
       const outcome = await d.locked(async () => {
-        const updating = since !== null && (await d.packages().catch(() => true));
-        const busy = since === null ? undefined : await d.busy().catch(() => undefined);
+        // Probe only in the quiet window: outside it the decision is "wait" (or "abandon" for a drain), so the once-a-minute
+        // tick never runs a package check and a kernel busy read all day.
+        const inQuiet = since !== null && inWindow(d.now(), d.zone());
+        const updating = inQuiet ? await d.packages().catch(() => true) : false;
+        const busy = inQuiet ? await d.busy().catch(() => undefined) : undefined;
         // The clock is read after the probes, which can take a while: a tick that began before 05:00 never reboots after it.
         const at = d.now();
         action = decideReboot({ needed: since !== null && d.needed() !== null, updating, inWindow: inWindow(at, d.zone()), busy, neededFor: since === null ? 0 : at - since, drainedFor: drainStarted === null ? null : at - drainStarted });
@@ -142,11 +145,30 @@ export function createReboot(d: RebootDeps) {
           d.mark.write(t);
           await d.drain().catch((e: unknown) => d.log(`draining the kernel failed (${String(e)}); the host reboots after ${REBOOT_DRAIN_MS / 60_000} minutes anyway`));
         } else if (action === "reboot") {
-          // The idle probes take time (docker top per runner): stop what could start a package run, then check once more, so a
-          // transaction that began since the first check is waited for, never cut off. The reboot re-arms the timers.
+          // The idle probes take time (the kernel's busy route, docker top per runner): stop what could start a package run,
+          // then check both once more, so a transaction or a job that began since the first check is waited for, never cut
+          // off. The reboot re-arms the timers.
           await d.stopPackageTimers().catch((e: unknown) => d.log(`stopping the package timers failed: ${String(e)}`));
           if (await d.packages().catch(() => true)) {
             d.log("a package run started while the host was being checked: waiting for it");
+            await d.startPackageTimers().catch((e: unknown) => d.log(`starting the package timers failed: ${String(e)}`));
+            action = "wait";
+            return;
+          }
+          // The window is checked once more right before the reboot, after those probes.
+          const checkAt = d.now();
+          if (!inWindow(checkAt, d.zone())) {
+            d.log("the quiet window closed while the host was being checked: the reboot waits");
+            await d.startPackageTimers().catch((e: unknown) => d.log(`starting the package timers failed: ${String(e)}`));
+            if (drainStarted !== null) await d.resume().then(() => d.mark.write(null), (e: unknown) => d.log(`restarting the kernel failed: ${String(e)}`));
+            action = drainStarted === null ? "wait" : "abandon";
+            return;
+          }
+          // An idle reboot waits for work that started during the checks. A drained one at its deadline goes ahead instead:
+          // the kernel starts nothing new under the drain, and steps that run resume from the journal after the boot.
+          const forced = drainStarted !== null && checkAt - drainStarted >= REBOOT_DRAIN_MS;
+          if (!forced && (await d.busy().catch(() => undefined)) !== 0) {
+            d.log("work started while the host was being checked: waiting for it");
             await d.startPackageTimers().catch((e: unknown) => d.log(`starting the package timers failed: ${String(e)}`));
             action = "wait";
             return;
@@ -158,6 +180,7 @@ export function createReboot(d: RebootDeps) {
             d.log(`the reboot failed (${String(e)}); the kernel works again`);
             if (drainStarted !== null) await d.resume().then(() => d.mark.write(null), () => undefined);
             await d.startPackageTimers().catch((err: unknown) => d.log(`starting the package timers failed: ${String(err)}`));
+            action = "wait";
             return;
           }
           // Only a reboot that was queued is told (its id carries the flag's age, so one reboot is one event), and the lock is held

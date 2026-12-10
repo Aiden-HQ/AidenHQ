@@ -76,18 +76,26 @@ test("a kernel pair already rebooted for, where the boot came back on the same k
   expect(kernelRebootTried("6.8.0-51", "6.8.0-51", "6.8.0-50 6.8.0-51\n")).toBe(false);
 });
 
-function world(o: { busy?: number | undefined; since?: number | null; locked?: boolean; rebootFails?: boolean; packages?: boolean; packagesAfterProbe?: boolean; mark?: number | null; markBoot?: string; boot?: string } = {}) {
+function world(o: { busy?: number | undefined; busyAfterProbe?: number; since?: number | null; locked?: boolean; rebootFails?: boolean; packages?: boolean; packagesAfterProbe?: boolean; closeWindowWhileChecking?: boolean; mark?: number | null; markBoot?: string; boot?: string } = {}) {
   const store = fileStore("/var/lib/aidenhq/updater", memFs([]));
   const calls: string[] = [];
   const clock = { t: Date.UTC(2026, 11, 10, 3, 30) };
   const w = { busy: "busy" in o ? o.busy : 0, since: o.since === undefined ? clock.t - 60_000 : o.since, locked: o.locked ?? false, boot: o.boot ?? "boot-a", mark: null as { at: number; boot: string } | null };
   w.mark = o.mark == null ? null : { at: o.mark, boot: o.markBoot ?? w.boot };
   let packageChecks = 0;
+  let busyChecks = 0;
+  let probes = 0;
   const deps: RebootDeps = {
     store, now: () => clock.t, zone: () => "UTC", needed: () => w.since,
-    busy: async () => w.busy,
+    busy: async () => {
+      probes += 1;
+      busyChecks += 1;
+      return o.busyAfterProbe !== undefined && busyChecks > 1 ? o.busyAfterProbe : w.busy;
+    },
     packages: async () => {
+      probes += 1;
       packageChecks += 1;
+      if (o.closeWindowWhileChecking === true && packageChecks > 1) clock.t = Date.UTC(2026, 11, 10, 5, 1);
       return o.packagesAfterProbe === true ? packageChecks > 1 : o.packages ?? false;
     },
     stopPackageTimers: async () => void calls.push("stop-package-timers"),
@@ -108,7 +116,7 @@ function world(o: { busy?: number | undefined; since?: number | null; locked?: b
     hold: async () => void calls.push("hold"),
     log: () => undefined,
   };
-  return { reboot: createReboot(deps), calls, clock, w, store };
+  return { reboot: createReboot(deps), calls, clock, w, store, probes };
 }
 
 test("an idle host in the window reboots once, holds the lock, and tells the fleet (an info alert the kernel files as an event) after it is queued", async () => {
@@ -137,6 +145,26 @@ test("a package run that starts while the host is being checked is waited for, n
   expect(await x.reboot.step()).toBe("wait");
   // The timers stopped before the check come back: a reboot that does not happen must not leave them off.
   expect(x.calls).toEqual(["stop-package-timers", "start-package-timers"]);
+});
+
+test("work that starts while the host is being checked is waited for, never cut off", async () => {
+  const x = world({ busyAfterProbe: 2 });
+  expect(await x.reboot.step()).toBe("wait");
+  expect(x.calls).toEqual(["stop-package-timers", "start-package-timers"]);
+});
+
+test("a quiet window that closes while the host is being checked never reboots", async () => {
+  const x = world({ closeWindowWhileChecking: true });
+  expect(await x.reboot.step()).toBe("wait");
+  expect(x.calls).toEqual(["stop-package-timers", "start-package-timers"]);
+});
+
+test("outside the quiet window the tick skips the package and busy probes", async () => {
+  const x = world();
+  x.clock.t = Date.UTC(2026, 11, 10, 12, 0);
+  expect(await x.reboot.step()).toBe("wait");
+  expect(x.probes).toBe(0);
+  expect(x.calls).toEqual([]);
 });
 
 test("a host blocked for 24 h drains at the next window, then reboots when idle or at the two-minute deadline", async () => {
@@ -181,7 +209,7 @@ test("a drain marker written under a previous boot is the reboot that happened, 
 
 test("a reboot that fails is not told, restarts the package timers, and gives a drained kernel its work back", async () => {
   const x = world({ rebootFails: true });
-  await x.reboot.step();
+  expect(await x.reboot.step()).toBe("wait");
   expect(x.calls).toEqual(["stop-package-timers", "reboot", "start-package-timers"]);
   expect(await x.store.alerts()).toEqual([]);
   const drained = world({ rebootFails: true, busy: 0, since: Date.UTC(2026, 11, 9, 3, 0), mark: Date.UTC(2026, 11, 10, 3, 29) });

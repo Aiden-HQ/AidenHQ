@@ -66,7 +66,7 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; filed?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
+function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
@@ -75,7 +75,11 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
     owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
-    host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true), rebooted: async (id, text) => void told.push(`reboot:${id}|${text}`) },
+    incidents: {
+      raise: async (a) => void told.push(`raise:${a.cause}:${a.episode}|${a.text}${a.severity ? `|${a.severity}` : ""}`),
+      resolve: async (a) => (told.push(`resolve:${a.cause}:${a.episode}|${a.evidence}`), true),
+    },
+    rebooted: async (id, text) => void told.push(`reboot:${id}|${text}`),
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
       has: async (sha) => seen.has(sha),
@@ -150,29 +154,28 @@ test("Update now starts a pull-only release whatever its retry state; a night lo
   expect(newest).toEqual(["core-2099.1.1"]);
 });
 
-test("a stopped core service's alert reaches the owner and the operator's event, a module's only the operator's", async () => {
+test("an updater incident goes to the fleet (critical ones say so), its recovery resolves it, and an entry with no cause stays the owner's", async () => {
   const p = pair({ available: null });
-  await p.store.alert("service:core:caddy:123", "The caddy service has been stopped for over 5 minutes.");
-  await p.store.alert("service:module:prometheus:124", "The prometheus service has been stopped for over 5 minutes.");
+  await p.store.alert("service:caddy:123", "The caddy service has been stopped for over 5 minutes.", "alert", { cause: "service:caddy", episode: "123", severity: "critical" });
+  await p.store.alert("model:responses:x/model:core-1.2.3", "After updating to core-1.2.3, the model x/model refuses requests", "alert", { cause: "model:responses:x/model", episode: "core-1.2.3" });
+  await p.store.alert("service:caddy:123:resolved", "the caddy service is running again.", "resolved", { cause: "service:caddy", episode: "123" });
+  await p.store.alert("firewall", "The firewall stopped the agents' computers.");
   const x = loop(p);
   await x.l.tick();
+  await x.l.tick();
   expect(x.told).toEqual([
-    "host:service:core:caddy:123|The caddy service has been stopped for over 5 minutes.",
-    "updater:service:core:caddy:123|The caddy service has been stopped for over 5 minutes.",
-    "host:service:module:prometheus:124|The prometheus service has been stopped for over 5 minutes.",
+    "raise:service:caddy:123|The caddy service has been stopped for over 5 minutes.|critical",
+    "raise:model:responses:x/model:core-1.2.3|After updating to core-1.2.3, the model x/model refuses requests",
+    "resolve:service:caddy:123|the caddy service is running again.",
+    "updater:firewall|The firewall stopped the agents' computers.",
   ]);
-  // With no monitoring module to file the operator's task, a module's outage is the owner's notice instead.
-  await p.store.alert("service:module:grafana:125", "The grafana service has been stopped for over 5 minutes.");
-  const y = loop(p, { filed: false });
-  await y.l.tick();
-  expect(y.told).toEqual(["host:service:module:grafana:125|The grafana service has been stopped for over 5 minutes.", "updater:service:module:grafana:125|The grafana service has been stopped for over 5 minutes."]);
   expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
 });
 
 test("the host's idle reboot is the fleet's event and never the owner's notice, even with nobody to file it", async () => {
   const p = pair({ available: null });
   await p.store.alert("reboot:1", "The host rebooted itself.", "info");
-  const x = loop(p, { filed: false });
+  const x = loop(p);
   await x.l.tick();
   expect(x.told).toEqual(["reboot:reboot:1|The host rebooted itself."]);
   expect((await p.client.state()).alerts).toEqual([]);
@@ -187,23 +190,6 @@ test("a reboot that comes back on the old kernel reaches the owner, not only the
   expect(x.told).toEqual([`updater:reboot:kernel:6.8.0-45:6.8.0-50|${text}`]);
   expect((await p.client.state()).alerts).toEqual([]);
 });
-
-test("a disk or model alert goes to the fleet's operator once, and to the owner only when nobody files it", async () => {
-  const p = pair({ available: null });
-  await p.store.alert("disk:2026-12-09T08", "The disk is nearly full");
-  await p.store.alert("model:core-1.2.3:x/model", "After updating to core-1.2.3, the model x/model refuses requests");
-  const x = loop(p);
-  await x.l.tick();
-  await x.l.tick();
-  expect(x.told).toEqual(["host:disk:2026-12-09T08|The disk is nearly full", "host:model:core-1.2.3:x/model|After updating to core-1.2.3, the model x/model refuses requests"]);
-  expect((await p.client.state()).alerts).toEqual([]);
-  // With no monitoring module to file the operator's task, the owner is told instead.
-  await p.store.alert("disk:2026-12-09T09", "The disk is nearly full");
-  const y = loop(p, { filed: false });
-  await y.l.tick();
-  expect(y.told).toEqual(["host:disk:2026-12-09T09|The disk is nearly full", "updater:disk:2026-12-09T09|The disk is nearly full"]);
-});
-
 test("an informational updater alert reaches the owner as an info notice, not a paging alert", async () => {
   const p = pair({ available: null });
   await p.store.alert("a1", "AidenHQ is updated to 1.2.3.", "info");
@@ -250,7 +236,8 @@ test("auto-update turned off while the review runs: nothing is started", async (
     client: p.client,
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
-    host: { alert: async () => true, rebooted: async () => undefined },
+    incidents: { raise: async () => {}, resolve: async () => true },
+    rebooted: async () => undefined,
     deployed: async () => {},
     refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
     autoUpdate: () => auto,

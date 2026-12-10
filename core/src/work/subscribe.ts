@@ -135,11 +135,11 @@ const ModuleSub = z.object({
 });
 const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
-// verdict only: its record is read through `checks.result`, by the module that started it), and a host service that stopped
-// (`host.alert`: its text and severity, which monitoring files for the fleet's operator), the host's own idle reboot (`host.reboot`: its text, for the fleet's log), and a release that settled healthy
+// verdict only: its record is read through `checks.result`, by the module that started it), the host's own idle reboot
+// (`host.reboot`: its text, for the fleet's log), and a release that settled healthy
 // (`deploy.settled`: release, product commit, previous, time, repository), and a problem the kernel's own check found after
 // an update (`upgrade.problem`: a public-safe report, src/lifecycle/problems.ts).
-const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.alert", "host.reboot", "deploy.settled", "upgrade.problem"]);
+const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.reboot", "deploy.settled", "upgrade.problem"]);
 // A run starting or ending on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
 // can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
 const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed"]);

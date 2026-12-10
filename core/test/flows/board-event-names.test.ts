@@ -13,7 +13,6 @@ const NAMED: Record<string, string[]> = {
   "connection.status": ["connections", "home"],
   "decision.made": ["approvals", "home"],
   "deploy.settled": ["updates"],
-  "host.alert": ["updates"],
   "module.changed": ["fleet"],
   "module.live": ["fleet"],
   "notice.owner": ["home"],
