@@ -602,6 +602,18 @@ test("source_export refuses an oversized row instead of advancing past a truncat
   expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot'")).toEqual([]);
 }, 120_000);
 
+test("source_export bounds a row in characters, not bytes, so a multibyte row under the limit exports", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-f", "ws-ffffffffffff");
+  // 70,000 characters is 210,000 UTF-8 bytes: past the byte count, under the 200,000-character row limit.
+  const text = `wide-${"あ".repeat(70_000)}`;
+  await message(a, "C15", "8000", text);
+  const out = await reader.run({ view: "src_test.messages", channels: ["C15"] });
+  expect(out.rows).toBe(1);
+  expect(out.bytes).toBeGreaterThan(200_000);
+  expect(textsOf(a, out)).toEqual([text]);
+}, 120_000);
+
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();
   await a.share();

@@ -8,12 +8,12 @@ import { parse, who } from "./util.ts";
 // contract is untouched; this never raises what a model reads, and never advances a cursor past a row that was not written.
 
 // The batch bounds: rows first, then bytes (the warehouse keeps a row boundary, so the last written seq is exact).
-export const EXPORT_ROWS = 5_000;
-export const EXPORT_BYTES = 16 * 1024 * 1024;
-export const EXPORT_ROWS_MAX = 20_000;
-// Above the largest row the export query can produce (EXPORT_ROW_CHARS), so a batch always makes progress.
-export const EXPORT_BYTES_MIN = 256 * 1024;
-export const EXPORT_BYTES_MAX = 32 * 1024 * 1024;
+const EXPORT_ROWS = 5_000;
+const EXPORT_BYTES = 16 * 1024 * 1024;
+const EXPORT_ROWS_MAX = 20_000;
+// The smallest byte bound a caller may ask for the batch; the first row always goes, so even a larger row cannot stall it.
+const EXPORT_BYTES_MIN = 256 * 1024;
+const EXPORT_BYTES_MAX = 32 * 1024 * 1024;
 
 const ExportArgs = Filter.extend({
   view: z.string().max(100),
