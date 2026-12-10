@@ -135,12 +135,12 @@ async function finished(ctx: HostApi, id: number, check: string, hash: string, b
   return r;
 }
 
-/** `check.finished`: the rating this module's run for that check is settled from the kernel's record, then its PR is judged again from live facts (a result for a head the PR has left changes nothing there). */
-export async function settle(ctx: HostApi, check: string, position: string): Promise<CallEffect[]> {
+/** `check.finished`, DB only: the rating this module's run for that check is settled from the kernel's record, then its PR is due now (judged from live facts by the due pass, showing the result without starting another run). */
+export async function settle(ctx: HostApi, check: string, position: string): Promise<Emit[]> {
   const row = (await ctx.db.query("select id, repo, number, head, check_hash from ratings where check_id = $1 and state = 'running'", [check])).rows[0];
   if (!row) return [];
   await finished(ctx, Number(row.id), check, text(row.check_hash), { repo: text(row.repo), head: text(row.head) });
-  return evaluate(ctx, text(row.repo), Number(row.number), position, false);
+  return owe(ctx, text(row.repo), Number(row.number), position, { rerun: false });
 }
 
 /** The binding a verdict is stored and verified under: everything its answer depends on. */
@@ -241,21 +241,21 @@ async function groupChecks(ctx: HostApi, repo: string, number: number, position:
   return out;
 }
 
-/** The queue's commit as the feed reported it: recorded active, members judged if not yet, and checked. */
-export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string, record = false): Promise<CallEffect[]> {
+/**
+ * The queue's commit as the feed reported it, DB only: recorded active, due now with its members (each judged from live facts first
+ * by the due pass, which works PRs before groups), and `record` (the checker App is missing) only notes it, as `markRepoDue` asks again once the App works.
+ */
+export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string, record = false): Promise<Emit[]> {
   const set = repoSetting((await readSetting(ctx)).value, repo);
   if (!set?.enabled) return [];
   await ctx.db.query(
-    `insert into groups (group_sha, repo, base_ref, prs) values ($1, $2, $3, $4) on conflict (group_sha) do update set prs = excluded.prs, base_ref = excluded.base_ref, active = true`,
-    [d.head, repo, d.base_ref, JSON.stringify(d.prs)],
+    `insert into groups (group_sha, repo, base_ref, prs, recheck_at) values ($1, $2, $3, $4, case when $5::boolean then null else now() end)
+     on conflict (group_sha) do update set prs = excluded.prs, base_ref = excluded.base_ref, active = true, recheck_at = excluded.recheck_at`,
+    [d.head, repo, d.base_ref, JSON.stringify(d.prs), record],
   );
-  // `record`: the checker App is missing, so the group is only noted; `groupsAgain` checks it once the App works.
   if (record) return [];
-  const out: CallEffect[] = [];
-  // Each member is judged from live facts first (a verdict stored earlier may no longer match the PR), then the group follows.
-  for (const m of d.prs) out.push(...(await evaluate(ctx, repo, m.number, position, false)));
-  out.push(...(await groupCheck(ctx, { group_sha: d.head, repo, prs: d.prs }, position)));
-  return out;
+  for (const m of d.prs) await markPrDue(ctx.db.query, repo, m.number, { head: m.head, rerun: false });
+  return [{ position, kind: "emit", event: DUE, body: {} }];
 }
 
 export async function groupClosed(ctx: HostApi, head: string): Promise<void> {
@@ -279,6 +279,31 @@ export type Emit = { position: string; kind: "emit"; event: typeof DUE; body: Re
 const Snapshot = z.object({ at: z.string(), prs: z.array(z.object({ number: z.number(), head: z.string(), base_ref: z.string(), reviews: z.string() })) });
 const BACKOFF_MS = 5 * 60_000;
 const BACKOFF_MAX_MS = 6 * 3_600_000;
+const due = (position: string): Emit => ({ position, kind: "emit", event: DUE, body: {} });
+
+/**
+ * One PR is due now, DB only (a handler's event: the due pass reads GitHub and starts the judge). `head` and `baseRef` come from
+ * the event when it carries them, else what the row or the last judging kept; a new head starts the backoff over. `rerun: false`
+ * shows a result already settled without starting another run first.
+ */
+async function markPrDue(q: HostApi["db"]["query"], repo: string, number: number, o: { head?: string; baseRef?: string; rerun: boolean }): Promise<void> {
+  const head = o.head || null, baseRef = o.baseRef || null;
+  await q(
+    `insert into due (repo, number, head, base_ref, reviews, next_at, rerun)
+     select $1::text, $2::int, coalesce($3::text, s.head, ''), coalesce($4::text, s.base_ref, ''), coalesce(s.reviews, ''), now(), $5::boolean
+     from (select 1) one left join seen s on s.repo = $1::text and s.number = $2::int
+     on conflict (repo, number) do update set tries = case when $3::text is null or due.head = $3::text then due.tries else 0 end,
+       head = coalesce($3::text, due.head), base_ref = coalesce($4::text, due.base_ref), next_at = now(), rerun = $5::boolean`,
+    [repo, number, head, baseRef, o.rerun],
+  );
+}
+
+/** A PR's event owes its judging: it is marked due and one `approval_carry.due` is owed (nothing for a repo that is not enabled). */
+export async function owe(ctx: HostApi, repo: string, number: number, position: string, o: { head?: string; baseRef?: string; rerun: boolean }): Promise<Emit[]> {
+  if (!repoSetting((await readSetting(ctx)).value, repo)?.enabled) return [];
+  await markPrDue(ctx.db.query, repo, number, o);
+  return [due(position)];
+}
 
 /**
  * A `github.pr_state` snapshot of one repo, DB only: judge runs that ended without an event are settled from the kernel's
@@ -320,7 +345,7 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
   // A result settled here is shown at once (its PR due now, whatever backoff it had), and without starting another run first.
   if (settled.size) await ctx.db.query("update due set next_at = least(next_at, $3), rerun = false where repo = $1 and number = any($2)", [repo, [...settled], s.data.at]);
   const owed = (await ctx.db.query("select 1 from due where repo = $1 and next_at <= $2 limit 1", [repo, s.data.at])).rows.length > 0 || (await otherDue(ctx.db.query));
-  return owed ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+  return owed ? [due(position)] : [];
 }
 
 type DueRow = { repo: string; number: number; head: string; base_ref: string; reviews: string; tries: number; rerun: boolean };
@@ -332,21 +357,20 @@ async function oldestDue(q: HostApi["db"]["query"]): Promise<DueRow | undefined>
   return row ? Due.parse(row) : undefined;
 }
 
-/** One due PR waits longer: 5 minutes doubling to 6 hours (no attempt cap); a recovered result just shown is retried at once. */
+/** One due PR waits longer: 5 minutes doubling to 6 hours (no attempt cap). */
 async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<void> {
-  const recovered = !r.rerun;
-  const wait = recovered ? 0 : Math.min(BACKOFF_MS * 2 ** r.tries, BACKOFF_MAX_MS);
-  await q("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head, wait / 1000, recovered ? 0 : 1]);
+  await q("update due set rerun = true, tries = tries + 1, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head, Math.min(BACKOFF_MS * 2 ** r.tries, BACKOFF_MAX_MS) / 1000]);
 }
 
-/** Group rechecks and kept dismissals that are due, on repos where the checker App works. */
-const OTHER_DUE = `select 1 from groups g where g.active and g.recheck_at <= now() and not exists (select 1 from needs_app n where n.repo = g.repo)
+/** Repo listings, group rechecks and kept dismissals that are due (the last two on repos where the checker App works). */
+const OTHER_DUE = `select 1 from listings where next_at <= now()
+  union all select 1 from groups g where g.active and g.recheck_at <= now() and not exists (select 1 from needs_app n where n.repo = g.repo)
   union all select 1 from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo)`;
 const otherDue = async (q: HostApi["db"]["query"]): Promise<boolean> => (await q(`${OTHER_DUE} limit 1`)).rows.length > 0;
 
 /** Whether more work is due now (a PR, a merge group or a kept dismissal): one more `approval_carry.due`. */
 export async function moreDue(q: HostApi["db"]["query"], position: string): Promise<Emit[]> {
-  return (await q("select 1 from due where next_at <= now() limit 1")).rows.length || (await otherDue(q)) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+  return (await q("select 1 from due where next_at <= now() limit 1")).rows.length || (await otherDue(q)) ? [due(position)] : [];
 }
 
 type GroupRow = { group_sha: string; repo: string; prs: unknown };
@@ -357,20 +381,23 @@ const oldestGroup = async (q: HostApi["db"]["query"]): Promise<GroupRow | undefi
 const oldestDismissal = async (q: HostApi["db"]["query"]) =>
   (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
 
-type Work = { kind: "pr"; pr: DueRow } | { kind: "group"; group: GroupRow } | { kind: "dismissal"; repo: string; number: number; head: string; review_ids: unknown };
-/** What the next due pass works on: the oldest due PR, else the oldest merge group to check again, else the oldest kept dismissal. */
+type Work = { kind: "pr"; pr: DueRow } | { kind: "listing"; repo: string; tries: number } | { kind: "group"; group: GroupRow } | { kind: "dismissal"; repo: string; number: number; head: string; review_ids: unknown };
+/** What the next due pass works on: the oldest due PR, else the oldest repo listing, else the oldest merge group to check again, else the oldest kept dismissal. */
 export async function nextWork(q: HostApi["db"]["query"]): Promise<Work | undefined> {
   const pr = await oldestDue(q);
   if (pr) return { kind: "pr", pr };
+  const listing = (await q("select repo, tries from listings where next_at <= now() order by next_at, repo limit 1")).rows[0];
+  if (listing) return { kind: "listing", repo: text(listing.repo), tries: Number(listing.tries) };
   const group = await oldestGroup(q);
   if (group) return { kind: "group", group };
   const d = (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
   return d ? { kind: "dismissal", repo: text(d.repo), number: Number(d.number), head: text(d.head), review_ids: d.review_ids } : undefined;
 }
 
-/** The work item a pass failed on waits (a PR: 5 minutes doubling; a group or dismissal: 5 minutes). */
+/** The work item a pass failed on waits (a PR or a listing: 5 minutes doubling; a group or dismissal: 5 minutes). */
 export async function backOffWork(q: HostApi["db"]["query"], w: Work): Promise<void> {
   if (w.kind === "pr") await backOff(q, w.pr);
+  else if (w.kind === "listing") await q("update listings set tries = tries + 1, next_at = now() + make_interval(secs => $2) where repo = $1", [w.repo, Math.min(BACKOFF_MS * 2 ** w.tries, BACKOFF_MAX_MS) / 1000]);
   else if (w.kind === "group") await q("update groups set recheck_at = now() + make_interval(secs => $2) where group_sha = $1", [w.group.group_sha, BACKOFF_MS / 1000]);
   else await q("update pending_dismissals set retry_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [w.repo, w.number, w.head, BACKOFF_MS / 1000]);
 }
@@ -379,7 +406,7 @@ export async function backOffWork(q: HostApi["db"]["query"], w: Work): Promise<v
  * Records what a repo's open PRs owe, DB only: each is due now, keyed (repo, number) with its head (a head already due keeps its
  * tries), and due rows of PRs no longer open go. Its active merge groups and kept dismissals are due too. Nothing is judged here.
  */
-export async function markRepoDue(q: HostApi["db"]["query"], repo: string, prs: { number: number; head: string }[]): Promise<void> {
+async function markRepoDue(q: HostApi["db"]["query"], repo: string, prs: { number: number; head: string }[]): Promise<void> {
   await q("delete from due where repo = $1 and not (number = any($2))", [repo, prs.map((p) => p.number)]);
   if (prs.length)
     await q(
@@ -395,7 +422,7 @@ export async function markRepoDue(q: HostApi["db"]["query"], repo: string, prs: 
 const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
 
 /** The dismissal made from live facts: only approvals the current failing verdict at that head still lists. */
-export async function dismissNow(ctx: HostApi, repo: string, number: number, head: string, requested: number[], position: string): Promise<CallEffect[]> {
+async function dismissNow(ctx: HostApi, repo: string, number: number, head: string, requested: number[], position: string): Promise<CallEffect[]> {
   const set = repoSetting((await readSetting(ctx)).value, repo);
   if (set?.enabled !== true || set.mode !== "enforce") return [];
   // The failure must still be the PR's current verdict: bound to its live head, reviews, target and settings.
@@ -422,6 +449,15 @@ export async function drain(ctx: HostApi, position: string, work?: Work): Promis
   const q = ctx.db.query;
   const w = work ?? (await nextWork(q));
   if (!w) return [];
+  if (w.kind === "listing") {
+    // A repo switched off since is nothing to list. A read that fails throws: the caller backs the listing off.
+    if (repoSetting((await readSetting(ctx)).value, w.repo)?.enabled) {
+      await markRepoDue(q, w.repo, await gh.openPrs(ctx, w.repo));
+      await haveApp(q, w.repo);
+    }
+    await q("delete from listings where repo = $1", [w.repo]);
+    return moreDue(q, position);
+  }
   if (w.kind === "group") {
     const out = await groupCheck(ctx, w.group, position);
     await q("update groups set recheck_at = null where group_sha = $1", [w.group.group_sha]);
@@ -456,10 +492,10 @@ export async function drain(ctx: HostApi, position: string, work?: Work): Promis
 
 /**
  * Repos whose setting is newly enabled, or whose mode or model changed since last seen: their open PRs are judged once, so switching
- * on never leaves a PR waiting at "Expected". `seen` records the settings as processed, all but the `failed` repos (tried again later):
- * call it only after every request is queued.
+ * on never leaves a PR waiting at "Expected". Each is recorded as a listing for the due pass (`recordListings`), then `seen` records
+ * the settings as processed (a listing that fails is backed off on its own).
  */
-export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(failed: string[]): Promise<void> }> {
+export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(): Promise<void> }> {
   const all = allRepos((await readSetting(ctx)).value);
   const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
   // A repo waiting for the checker App is looked at again once its `retry_at` passes (the slow re-check; no install event reaches the module).
@@ -470,9 +506,8 @@ export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; see
   }).map(([repo]) => repo);
   return {
     repos,
-    async seen(failed) {
+    async seen() {
       for (const [repo, s] of Object.entries(all)) {
-        if (failed.includes(repo)) continue;
         await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
       }
       await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(all)]);
@@ -490,10 +525,16 @@ export async function waitingForApp(q: HostApi["db"]["query"], repo: string): Pr
 export async function needApp(q: HostApi["db"]["query"], repo: string): Promise<void> {
   await q("insert into needs_app (repo, retry_at) values ($1, now() + interval '1 hour') on conflict (repo) do update set retry_at = excluded.retry_at", [repo]);
   await q("delete from due where repo = $1", [repo]);
+  await q("delete from listings where repo = $1", [repo]);
   await q("update groups set recheck_at = null where repo = $1", [repo]);
 }
 
+/** Each repo's open PRs are owed a listing by the due pass (one already owed keeps its place). */
+export async function recordListings(q: HostApi["db"]["query"], repos: string[]): Promise<void> {
+  if (repos.length) await q("insert into listings (repo) select unnest($1::text[]) on conflict do nothing", [repos]);
+}
+
 /** The checker App works on `repo` again. */
-export async function haveApp(q: HostApi["db"]["query"], repo: string): Promise<void> {
+async function haveApp(q: HostApi["db"]["query"], repo: string): Promise<void> {
   await q("delete from needs_app where repo = $1", [repo]);
 }
