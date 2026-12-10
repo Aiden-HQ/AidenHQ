@@ -1,0 +1,16 @@
+-- A write is one operation of a work item: the item, the call's own digest and its place among that item's identical calls in one
+-- generation of the caller (a box's launch). The same operation made again in a later generation (a recovered or relaunched box
+-- re-issues a call whose reply was lost, under a new step key) is the same write, so it is never sent twice.
+create table core.write_ops (
+  workspace_id uuid not null references core.workspaces(id),
+  item text not null,
+  epoch text not null,
+  digest text not null,
+  ordinal int not null,
+  step_key text not null,
+  write_id uuid not null,
+  primary key (workspace_id, step_key),
+  unique (workspace_id, item, epoch, digest, ordinal)
+);
+create index write_ops_item on core.write_ops (workspace_id, item, digest, ordinal);
+grant select, insert, delete on core.write_ops to aidenhq_app;

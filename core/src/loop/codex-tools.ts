@@ -265,7 +265,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     // Each call is its own step: a second call is a second action, as a call to legacy's MCP was.
     let r: Awaited<ReturnType<typeof runCall>>;
     try {
-      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true });
+      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
       const why = errText(e);
