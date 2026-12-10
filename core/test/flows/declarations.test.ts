@@ -383,6 +383,44 @@ test.skipIf(!linux)("the untrusted ceiling holds after expansion", async () => {
   expect(await grantsOf(h, "kit-bot")).not.toContain("peer.peer_read");
 }, 60_000);
 
+// A third-party consumer publishes before its provider when the provider's agent reports to the consumer's (a cycle the
+// optional `peer?` cannot order the right way). Its `calls.as` agent still keeps the read the provider's manifest adds.
+test("a calls.as agent keeps a read from a manifest whose owner publishes later", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-later-"));
+  const write = (name: string, yaml: string, files: Record<string, string> = {}) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), yaml);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(dir, name, dirname(path)), { recursive: true });
+      writeFileSync(join(dir, name, path), text);
+    }
+  };
+  const head = (name: string) => ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ""].join("\n");
+  write("consumer", head("consumer") + [
+    "agents:",
+    "  consumer-bot:",
+    "    name: Consumer",
+    "    connections:",
+    '      "peer?": read',
+    "calls: { as: consumer-bot, peer: [peer_read] }",
+    "",
+  ].join("\n"), { "agents/consumer-bot/AGENTS.md": "# Consumer\n\nReads the peer once it loads.\n" });
+  write("provider", head("provider") + [
+    "connections:",
+    "  peer:",
+    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: none }",
+    "    tools: { read: [peer_read], write: [], destructive: [] }",
+    "agents:",
+    "  provider-bot:",
+    "    name: Provider",
+    "    reports_to: consumer-bot",
+    "",
+  ].join("\n"), { "agents/provider-bot/AGENTS.md": "# Provider\n\nProvides the peer read.\n" });
+  h = await world({ thirdParty: [join(dir, "consumer"), join(dir, "provider")] });
+  expect(Object.fromEntries(h.host.registry.refused)).toEqual({});
+  expect(await grantsOf(h, "consumer-bot")).toEqual(["peer.peer_read"]);
+}, 60_000);
+
 
 test("every agent searches and reads the web unless its declaration turns it off", async () => {
   const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
