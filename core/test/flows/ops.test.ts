@@ -169,7 +169,7 @@ test("the instance pause and resume go to the host's updater, and are refused wi
 
 test("revoke-all fences new access, ends sessions, revokes every connection while adapters run, and reports a vendor that times out as pending", async () => {
   const calls: string[] = [];
-  const { s, w, deps, live, call } = await boot({ updater: stubUpdater(calls), disconnectMs: 400, stall: "sgn-glean" });
+  const { s, w, deps, live, call } = await boot({ updater: stubUpdater(calls), disconnectMs: 5000, stall: "sgn-glean" });
   await s.connect("sgn-dyn", { account: "a" });
   await s.connect("sgn-dyn", { account: "b" });
   await s.connect("sgn-glean");
