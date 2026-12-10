@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { goSumOrder, repair } from "../recipe/repair.ts";
+import { ModelError } from "../recipe/responses.ts";
 
 // The model's answer when a test reaches a text conflict it isn't about.
 const UNSURE = async () => JSON.stringify({ unsure: "the test says so" });
@@ -150,6 +151,14 @@ test("ship-repair: a small text conflict is resolved by one model call per file;
   assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "<<<<<<< ours\nexport const fromPr = 3;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution of conflict 1 left a conflict marker" });
   assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "export const fromPr = ;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution doesn't parse" });
   assert.deepEqual((await run(one, "no json here")).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its answer isn't JSON" });
+  // The provider down for a moment: the run says so and Ship runs it again. A definite refusal is the Engineer's.
+  const failing = (e: Error) => {
+    const out = mkdtempSync(join(root, "out-"));
+    snap(base, join(out, "base")); snap(mb, join(out, "merge_base"));
+    return repair(snap(one, mkdtempSync(join(root, "ws-"))), out, { base, merge_base: mb, base_ref: "main", plan: "{}", model: "role:default", intent: "" }, async () => { throw e; });
+  };
+  assert.deepEqual((await failing(new ModelError("unavailable", 503, "overloaded"))).result, { model_failed: "`src/calc.ts`: overloaded" });
+  assert.deepEqual((await failing(new ModelError("quota", 429, "the day's limit"))).result, { leftovers: ["src/calc.ts"], why: "the model call failed: `src/calc.ts`: the day's limit" });
   const asked = prompts.length;
   assert.deepEqual((await run(many, both)).result, { leftovers: files.slice().sort(), why: "4 files conflict, more than the 3 Ship resolves itself" });
   assert.equal(prompts.length, asked, "no model call past the limits");

@@ -1304,3 +1304,35 @@ test("with no publish settings no PR opens", async () => {
   expect(r.result).toMatchObject({ kind: "refused", why: expect.stringContaining("publish settings") });
   expect(sent(g)).toHaveLength(0);
 }, 60_000);
+
+test("pr_head_moved: a head that only merged its base in is a base merge; an own commit, another branch merged in or a vanished commit is not", async () => {
+  g = await world("default");
+  const [from, to, tip, merge, other, own] = ["1", "2", "3", "4", "5", "6"].map((c) => c.repeat(40)) as [string, string, string, string, string, string];
+  // `gained`: the commits from...to; `side`: the merged-in side of the merge commit; `on`: that side's place against the base tip.
+  const play = (o: { gained: { sha: string; parents: string[] }[]; side?: string; on?: string; gone?: boolean }) => {
+    g!.vendor.state.answer = (r) => {
+      const p = path(r);
+      if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { base: { ref: "main" } } };
+      if (p === "/repos/acme/api/commits/main") return { status: 200, body: { sha: tip } };
+      const commits = (list: { sha: string; parents: string[] }[]) => list.map((c) => ({ sha: c.sha, parents: c.parents.map((sha) => ({ sha })) }));
+      if (p === `/repos/acme/api/compare/${from}...${to}`) return o.gone ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { status: "ahead", total_commits: o.gained.length, commits: commits(o.gained) } };
+      // The PR's own commits at `to`: those of `gained` that aren't the base's (the base's own commit `tip` is not one).
+      if (p === `/repos/acme/api/compare/${tip}...${to}`) { const mine = o.gained.filter((c) => c.sha !== tip); return { status: 200, body: { status: "ahead", total_commits: mine.length, commits: commits(mine) } }; }
+      if (o.side && p === `/repos/acme/api/compare/${o.side}...${tip}`) return { status: 200, body: { status: o.on ?? "identical", total_commits: 0, commits: [] } };
+      return { status: 404, body: { message: "Not Found" } };
+    };
+  };
+  const moved = async () => ((await g!.call("pr_head_moved", { repo: "acme/api", number: 7, from, to })) as { result: { merges_only: boolean } }).result.merges_only;
+  // GitHub's "Update branch": the base's own commit and one merge of it.
+  play({ gained: [{ sha: tip, parents: [from] }, { sha: to, parents: [from, tip] }], side: tip });
+  expect(await moved()).toBe(true);
+  // A person's own commit on top.
+  play({ gained: [{ sha: merge, parents: [from, tip] }, { sha: to, parents: [merge] }], side: tip });
+  expect(await moved()).toBe(false);
+  // Another branch merged in: its side is not on the base.
+  play({ gained: [{ sha: other, parents: [from] }, { sha: to, parents: [from, other] }], side: other, on: "diverged" });
+  expect(await moved()).toBe(false);
+  // A force-push: `from` is gone from GitHub.
+  play({ gained: [{ sha: own, parents: [] }], gone: true });
+  expect(await moved()).toBe(false);
+});

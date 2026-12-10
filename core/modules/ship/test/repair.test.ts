@@ -43,13 +43,17 @@ function world() {
     verified: { ok: true } as { ok: boolean; why?: string },
     kept: { kept: JSON.stringify({ message: "m", entries: [{ path: "gen/out.txt", mode: "100644", sha: "c".repeat(40), content: "Zm9v" }] }) } as unknown,
     asked: [] as string[],
+    refuse: "" as string,
   };
   const ctx = {
     db: { query: (sql: string, params?: unknown[]) => client.query(sql, params) },
     tools: { call: async (connection: string, tool: string) => (w.asked.push(`${connection}.${tool}`), { kind: "ok", result: w.plan }) },
     host: async (fn: string, args: Record<string, unknown>) => {
       w.asked.push(fn);
-      if (fn === "checks.run") return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+      if (fn === "checks.run") {
+        if (w.refuse) throw new Error(w.refuse);
+        return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+      }
       if (fn === "checks.result") return w.view;
       if (fn === "checks.verify") return w.verified;
       if (fn === "checks.kept") return w.kept;
@@ -221,4 +225,14 @@ test("a failed model call is a run that didn't finish: the repair runs again, ne
   expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
   expect(w.runs).toHaveLength(2);
   expect(w.runs[1]).toMatchObject({ spec: { attempt: "2" } });
+});
+
+test("past the install's spend limit the repair check can't start: the PR waits and asks again later, its round goes on", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  w.refuse = "the check can't start: the day's spend limit is reached";
+  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "wait", why: "ship's repair check can't start: the check can't start: the day's spend limit is reached", in: 15 * 60_000 });
+  w.refuse = "";
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
+  expect(w.runs).toHaveLength(1);
 });

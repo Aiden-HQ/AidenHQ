@@ -24,6 +24,8 @@ const APPLY = { connection: "github", tool: "pr_apply_repair" } as const;
 /** How long a repair may run, or its merge commit take to land, before it is run again. A repair normally ends in seconds; the
  *  check's own 30-minute limit is the outer bound, not this. */
 const REPAIR_WAIT_MS = 5 * 60_000;
+/** How long a repair the install's spend limit refused waits before it is asked again. */
+const SPEND_WAIT_MS = 15 * 60_000;
 /** The model the repair's conflict calls use: the install's default pick, whatever its provider. */
 const CONFLICT_MODEL = "role:default";
 
@@ -98,7 +100,17 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     // `intent` fits the check's text field: no control characters but tab and newline, at most 2,000 characters.
     const intent = p.intent.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000);
     const spec = { base: p.base, merge_base: p.base, base_ref: p.base_ref, plan: JSON.stringify(plan), attempt: String(attempt), model: CONFLICT_MODEL, intent };
-    const run = Started.parse(await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec }));
+    // A model check reserves its spend envelope first: past the install's spend limit it can't start, and the PR waits (said, and
+    // asked again later) instead of failing its round.
+    let started: unknown;
+    try {
+      started = await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec });
+    } catch (e) {
+      const words = e instanceof Error ? e.message : String(e);
+      if (!/the check can't start/.test(words)) throw e;
+      return { kind: "wait", why: `ship's repair check can't start: ${said(words).slice(0, 300)}`, in: SPEND_WAIT_MS };
+    }
+    const run = Started.parse(started);
     await q(
       `insert into repairs (repo, number, head, generation, attempt, check_id, hash, base, base_ref, plan, phase) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'check')
        on conflict (repo, number, head, generation) do update set attempt = excluded.attempt, check_id = excluded.check_id, hash = excluded.hash, base = excluded.base,

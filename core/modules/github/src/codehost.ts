@@ -548,17 +548,29 @@ export const codehostReads: Record<string, Read> = {
       const Cmp = z.looseObject({ status: z.string(), total_commits: z.number(), commits: z.array(z.looseObject({ sha: z.string(), parents: z.array(z.looseObject({ sha: z.string() })) })) });
       const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`${at}/pulls/${a.number}`));
       const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`${at}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
-      const gained = Cmp.parse(await gh.get(`${at}/compare/${a.from}...${a.to}`, { per_page: 100 }));
+      // A commit GitHub no longer has (a force-push dropped it) can't be compared: no base merge then.
+      const compare = async (range: string, per_page: number) => {
+        try {
+          return await gh.get(`${at}/compare/${range}`, { per_page });
+        } catch (err) {
+          if (err instanceof HttpError && err.status === 404) return undefined;
+          throw err;
+        }
+      };
+      const gainedRaw = await compare(`${a.from}...${a.to}`, 100);
+      if (gainedRaw === undefined) return { merges_only: false };
+      const gained = Cmp.parse(gainedRaw);
       if (gained.status !== "ahead" || gained.total_commits > gained.commits.length) return { merges_only: false };
       // The PR's own commits at `to` (from its merge base with the base tip): the base's commits a merge brought in are not among them.
-      const own = Cmp.parse(await gh.get(`${at}/compare/${base}...${a.to}`, { per_page: 100 }));
+      const own = Cmp.parse(await compare(`${base}...${a.to}`, 100));
       if (own.total_commits > own.commits.length) return { merges_only: false };
       const mine = new Set(own.commits.map((c) => c.sha));
       for (const c of gained.commits.filter((x) => mine.has(x.sha))) {
         if (c.parents.length < 2) return { merges_only: false };
         // Each merged-in side is the base branch's: its tip, or a commit the tip contains.
         for (const p of c.parents.slice(1)) {
-          const on = z.looseObject({ status: z.string() }).parse(await gh.get(`${at}/compare/${p.sha}...${base}`, { per_page: 1 }));
+          const on = z.looseObject({ status: z.string() }).optional().parse(await compare(`${p.sha}...${base}`, 1));
+          if (!on) return { merges_only: false };
           if (on.status !== "ahead" && on.status !== "identical") return { merges_only: false };
         }
       }

@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { respond } from "./responses.ts";
+import { ModelError, respond } from "./responses.ts";
 
 /** What one model call is asked: a file's conflicts with their context, and the pull request's intent. Answers the raw text. */
 export type Ask = (prompt: string) => Promise<string>;
@@ -25,17 +25,22 @@ type Side = { mode: string; bytes: Buffer };
 type Hunk = { ours: string; base: string; theirs: string };
 type Parsed = { parts: (string | Hunk)[]; hunks: Hunk[] };
 
+/** How long one conflict's call may take: well inside the repair's own five-minute wait, so a slow call never overlaps a rerun. */
+const CALL_MS = 90_000;
+
 /** A model call through the box's gateway (the check's own token): the install's model for `model`, low effort, the text it answered. */
 export function gatewayAsk(model: string): Ask {
   return async (prompt) => {
     const r = await respond({
       url: process.env.OPENROUTER_BASE_URL ?? "", headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY ?? ""}` },
-      model, effort: "low", input: [{ role: "user", content: prompt }], maxOutputTokens: 32_000, timeoutMs: 5 * 60_000, retry: true,
+      model, effort: "low", input: [{ role: "user", content: prompt }], maxOutputTokens: 32_000, timeoutMs: CALL_MS,
     });
     if (r.incomplete) throw new Error(`the answer was cut off (${r.incomplete})`);
     return r.text;
   };
 }
+
+const transient = (e: unknown) => e instanceof ModelError && (e.kind === "unavailable" || e.status >= 500 || (e.kind === "other" && e.status === 429));
 
 /** git merge-file's diff3 output split into plain text and conflicts (each side's lines, newlines kept). */
 function parseConflicts(text: string): Parsed {
@@ -181,7 +186,12 @@ export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, 
   // One call per file, side by side; every one must answer and pass before anything is written.
   const done = await Promise.all(files.map(async (f): Promise<{ failed: string } | { why: string } | { path: string; text: string }> => {
     let raw: string;
-    try { raw = await o.ask(promptOf(f.path, f.parsed, o.intent)); } catch (e) { return { failed: `\`${f.path}\`: ${String(e instanceof Error ? e.message : e).split("\n")[0]!.slice(0, 200)}` }; }
+    try { raw = await o.ask(promptOf(f.path, f.parsed, o.intent)); } catch (e) {
+      // The provider down for a moment is worth another run; a definite refusal (quota, sign-in, model), a timeout or a cut-off
+      // answer is the Engineer's.
+      const words = `\`${f.path}\`: ${String(e instanceof Error ? e.message : e).split("\n")[0]!.slice(0, 200)}`;
+      return transient(e) ? { failed: words } : { why: `the model call failed: ${words}` };
+    }
     const a = answerOf(raw, f.parsed.hunks.length);
     if ("why" in a) return { why: `\`${f.path}\`: ${a.why}` };
     const r = applyAnswer(f.parsed, a.texts);
