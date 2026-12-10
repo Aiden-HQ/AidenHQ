@@ -480,6 +480,9 @@ test("an agent reads every app, acts only on the apps it owns, and an app only o
   const dashBot = { module: "dash", agent: "dash-bot" };
   // No health path: proven by staying up through its grace (shortened here).
   expect(await a.write("app_deploy", { name: "pad", grace_sec: 1 })).toMatchObject({ ok: true, app: "pad" });
+  // A failed build's incident carries its output, which may be the app's own configuration: only a caller that may act on the app reads it.
+  const buildLog = "npm ci failed: DASH_SALT=private-value";
+  await mod(a, "insert into <m>.incidents (app, kind, detail) values ('pad', 'build_failed', $1)", [buildLog]);
   const starts = a.fake.starts.length;
   // dash-bot holds every read and operational grant here, but pad is pad-bot's: reads work, operations are refused.
   expect(await a.write("app_restart", { name: "pad" }, dashBot)).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
@@ -498,6 +501,14 @@ test("an agent reads every app, acts only on the apps it owns, and an app only o
   expect(pad).not.toHaveProperty("owner");
   expect(pad).not.toHaveProperty("calls");
   expect(pad).not.toHaveProperty("actions");
+  const padIncident = pad?.incident;
+  expect(padIncident).toMatchObject({ kind: "build_failed", at: expect.any(String) });
+  expect(padIncident?.detail).toContain("build failed");
+  expect(padIncident?.detail).not.toContain("DASH_SALT");
+  // A caller that may act on pad (here the apps platform's own agent) still reads the incident's raw detail.
+  const all = await a.read("app_list", {});
+  if (!Array.isArray(all)) throw new Error("no list");
+  expect(all.find((r: { name?: string }) => r.name === "pad")).toMatchObject({ incident: { kind: "build_failed", detail: buildLog } });
   // A write filed for an app (an app's own call) acts on that app alone.
   const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
   expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });

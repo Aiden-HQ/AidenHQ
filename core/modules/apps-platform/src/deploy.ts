@@ -108,6 +108,18 @@ async function healthy(ctx: HostApi, name: string, before?: number, not?: { imag
   return rows[0] ? rowOf(rows[0]) : undefined;
 }
 
+// What a reader who may not act on the app learns of its open incident: its kind, never the detail (a failed build's is its log,
+// and the app's own configuration is nobody else's to read through a list).
+function incidentSummary(kind: string): string {
+  switch (kind) {
+    case "build_failed": return "its build failed; the build log is visible to the app's owner";
+    case "rolled_back": return "its deploy failed and it was rolled back";
+    case "unhealthy": return "it is not answering its health check";
+    case "exited": return "its container is not running";
+    default: return "it has an open incident";
+  }
+}
+
 export async function list(ctx: HostApi): Promise<unknown> {
   const apps = await ctx.host("apps.list", {});
   if (!Array.isArray(apps)) throw new Error("apps.list answered no list");
@@ -124,7 +136,9 @@ export async function list(ctx: HostApi): Promise<unknown> {
       if (typeof a.unavailable === "string") return { ...a, status: null, last: null, ...(build ? { build } : {}) };
       const open = (await ctx.db.query("select kind, detail, opened_at::text as at from incidents where app = $1 and closed_at is null", [name])).rows[0];
       const last = (await history(ctx, name))[0] ?? null;
-      return { ...a, status: await status(ctx, name), last, ...(last === null ? { pending_first_deploy: true } : {}), ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
+      // apps.list keeps `owner` only on apps this caller may act on, and only that caller reads an incident's raw detail.
+      const acting = typeof a.owner === "string";
+      return { ...a, status: await status(ctx, name), last, ...(last === null ? { pending_first_deploy: true } : {}), ...(open ? { incident: { kind: String(open.kind), detail: acting ? String(open.detail) : incidentSummary(String(open.kind)), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
   const out = await ctx.host("apps.hidden", {});
