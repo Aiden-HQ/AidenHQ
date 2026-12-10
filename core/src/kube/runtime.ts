@@ -50,7 +50,8 @@ function boxOf(p: Obj): Box {
     config: a["aidenhq.config"] ?? null,
     image: a["aidenhq.image"] ?? null,
     service: a["aidenhq.service"] ?? null,
-    state: done ? "exited" : phase === "Running" ? "running" : "created",
+    // An accepted pod still Pending (scheduling, an image pull) is a launch in progress: the Pending deadline decides, not a retry.
+    state: done ? "exited" : "running",
     exitCode: done ? exitOf(p) : null,
     oom: st?.state?.terminated?.reason === "OOMKilled",
     restarts: st?.restartCount ?? 0,
@@ -77,6 +78,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
   return {
     // Every pod runs under gVisor: an untrusted app's requirement holds everywhere here.
     runtimeClass: "runsc",
+    networks: false,
     async start(i) {
       if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no box starts until it resumes");
       const pod = podName(i.name);
@@ -99,8 +101,13 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       await k.delete("secrets", envSecretOf(pod));
       reported.delete(pod);
     },
+    // Ends the box but keeps its pod (its exit, finish time and logs are read after): the kubelet stops it at its deadline.
     async stop(name, graceMs) {
-      await k.delete("pods", podName(name), { graceSeconds: Math.ceil(graceMs / 1000) });
+      const p = await k.get("pods", podName(name));
+      if (!p || p.status?.phase === "Succeeded" || p.status?.phase === "Failed") return;
+      const started = Date.parse(p.status?.containerStatuses?.[0]?.state?.running?.startedAt ?? p.metadata.creationTimestamp ?? new Date(now()).toISOString());
+      const deadline = Math.max(1, Math.ceil((now() - started) / 1000));
+      await k.replace("pods", { ...p, spec: { ...p.spec, activeDeadlineSeconds: deadline, terminationGracePeriodSeconds: Math.ceil(graceMs / 1000) } });
     },
     async exec(name, cmd, x): Promise<ExecStream> {
       const env = Object.entries(x.env ?? {}).map(([a, b]) => `${a}=${b}`);

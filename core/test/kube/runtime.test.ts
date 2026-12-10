@@ -50,6 +50,19 @@ describe("kubeRuntime", () => {
     expect(await rt.list("T_42")).toEqual([expect.objectContaining({ name: "aidenhq-sbx-T_42-g3", id: "T_42", gen: 3, kind: "session", state: "running" })]);
   });
 
+  test("stop ends a box but keeps its pod for its result; a Pending pod reads as a launch in progress", async () => {
+    const k = fakeApi();
+    k.podPhase = () => ({ phase: "Pending" });
+    const rt = kubeRuntime(k, { placement: placement(), registry: "", dataRoot: root });
+    await rt.start(session());
+    expect((await rt.list("T_42"))[0]?.state).toBe("running");
+    k.setPod(POD, "Running");
+    await rt.stop("aidenhq-sbx-T_42-g3", 10_000);
+    const pod = k.must("pods", POD);
+    expect(pod.spec.activeDeadlineSeconds).toBeGreaterThanOrEqual(1);
+    expect(pod.spec.terminationGracePeriodSeconds).toBe(10);
+  });
+
   test("while the instance is held no box starts", async () => {
     const rt = kubeRuntime(fakeApi(), { placement: placement(), registry: "", dataRoot: root, held: async () => true });
     await expect(rt.start(session())).rejects.toThrow("the instance is held");

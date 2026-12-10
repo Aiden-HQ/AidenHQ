@@ -27,14 +27,22 @@ export function startLauncher(o: { rt: Runtime; keyFile: string; claudeImage?: s
   const box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key, retryMs: cfg.forwardRetryMs });
   const ended = new AbortController();
   // A box that ended is a hint to the kernel to look now (as on a server); a lost POST is the reconciler's to find.
+  // The watcher also ends Pending pods past their deadline: an API error restarts it after a pause, until the host stops.
   void (async () => {
-    for await (const e of o.rt.ended(ended.signal)) {
-      if (e.kind === "app" || e.kind === "job" || e.kind === "claude") continue;
-      const hint: Hint = { id: e.id, gen: e.gen, exitCode: e.exitCode };
-      // ignore: a hint the kernel misses is found by its reconciler
-      fetch(`${cfg.kernelUrl}/sandbox/hint`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}`, [LAUNCHER_HEADER]: cfg.key }, body: JSON.stringify(hint), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+    while (!ended.signal.aborted) {
+      try {
+        for await (const e of o.rt.ended(ended.signal)) {
+          if (e.kind === "app" || e.kind === "job" || e.kind === "claude") continue;
+          const hint: Hint = { id: e.id, gen: e.gen, exitCode: e.exitCode };
+          // ignore: a hint the kernel misses is found by its reconciler
+          fetch(`${cfg.kernelUrl}/sandbox/hint`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}`, [LAUNCHER_HEADER]: cfg.key }, body: JSON.stringify(hint), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+        }
+      } catch (e) {
+        console.error("launcher: exits (watching again in 10 s):", e);
+        await Bun.sleep(10_000);
+      }
     }
-  })().catch((e: unknown) => console.error("launcher: exits:", e));
+  })();
   // A check or job past its time limit is stopped, and a job long past it removed.
   const timer = setInterval(() => {
     void (async () => {

@@ -72,6 +72,8 @@ export type Ended = { name: string; id: string; gen: number; kind: string; exitC
 export interface Runtime {
   // gVisor is `runsc`; an untrusted app runs only there.
   readonly runtimeClass: string;
+  // false: the runtime has no Docker networks or volumes to clean up (a pod's storage is its run folder on the claim).
+  readonly networks?: false;
   start(i: LaunchInputs): Promise<void>;
   list(sandbox?: string): Promise<Box[]>;
   remove(name: string): Promise<void>;
