@@ -40,7 +40,18 @@ test("a machine's wait past its bound is said on the PR and in ship_status, owne
   await handled(h, "subscriber:ship.on_github", { events: [{ position: "9099", source: "github", kind: "pull_request.labeled", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 600, label: "ship", actor: "maya" } } }] });
   await h.db.owner.pool.query("update mod_ship.adoptions set wait_since = now() - interval '3 hours', next_at = now() where number = 600");
   const out = (await handled(h, "subscriber:ship.on_ship", { events: [{ position: "9100", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as { tool?: string; args?: { body?: string } }[];
-  expect(out.filter((e) => e.tool === "pr_note").map((e) => e.args?.body)).toEqual([expect.stringContaining("waited on GitHub longer than expected")]);
+  expect(out.filter((e) => e.tool === "pr_note").map((e) => e.args?.body)).toEqual([expect.stringContaining("waited on GitHub longer than expected at h1")]);
   const status = await h.host.workers.invoke("ship", "tool:ship.ship_status", { repo: REPO }, 20_000, { bound: { connection: "ship", account: "default" } });
   expect("ok" in status ? (status.value as { holds: unknown[] }).holds : status).toContainEqual(expect.objectContaining({ number: 600, owner: "github", state: "late" }));
+  // A fleet PR, which hears no routine status, hears this too.
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  await handled(h, "subscriber:ship.on_github", { events: [{ position: "9101", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 601, head: "h1" } } }] });
+  await h.db.owner.pool.query("update mod_ship.adoptions set wait_since = now() - interval '3 hours', next_at = now() where number = 601");
+  const fleet = (await handled(h, "subscriber:ship.on_ship", { events: [{ position: "9102", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as { tool?: string; args?: { number?: number; body?: string } }[];
+  expect(fleet.filter((e) => e.tool === "pr_note" && e.args?.number === 601).map((e) => e.args?.body)).toEqual([expect.stringContaining("waited on GitHub longer than expected at h1")]);
+  // Paused, Ship reads nothing again, so no wait is called late.
+  await h.setting("ship_paused", true);
+  const paused = await h.host.workers.invoke("ship", "tool:ship.ship_status", { repo: REPO }, 20_000, { bound: { connection: "ship", account: "default" } });
+  expect("ok" in paused ? (paused.value as { holds: { state: string }[] }).holds.filter((x) => x.state === "late") : paused).toEqual([]);
+  await h.setting("ship_paused", false);
 });

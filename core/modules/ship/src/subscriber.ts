@@ -625,9 +625,8 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision,
        next_at = case when $6 then null else now() + $7 * interval '1 millisecond' end where repo = $1 and number = $2 returning (extract(epoch from now() - wait_since) * 1000)::float8 as age`,
     [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${owner}`, sticky, Math.max(0, Math.round(inMs))],
   );
-  // GitHub still not calling a PR mergeable that passes everything Ship checks, a quarter of an hour on: said on the PR.
   // A machine's wait past its bound (GitHub's merge state still stale, checks or a fix running long): said on the PR.
-  const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why } : undefined;
+  const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why, head: f.head } : undefined;
   if (decided.kind === "wait" && w?.hold && r.told !== `${f.head}:${decided.code}`) {
     await q("update adoptions set told = $3 where repo = $1 and number = $2", [repo, n, `${f.head}:${decided.code}`]);
     const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : "Push a new commit to it to resume.";
@@ -680,7 +679,8 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  as said only once its post is delivered (`onOutcome`): one that failed is sent again by a later round, one still in flight is not
  *  sent twice. */
 async function note(q: Query, e: Ev, n: number, r: Row, d: Parameters<typeof statusLine>[0]): Promise<Effect[]> {
-  const held = d.kind === "wait" && waitOf(d.code).hold === true;
+  // A fleet PR hears only what needs someone: a hold, or a machine's wait running late.
+  const held = (d.kind === "wait" && waitOf(d.code).hold === true) || d.kind === "late";
   if (!member(r) && !held) return [];
   // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one
   // whose post failed is sent again by a later round (a retry's own "asked to merge" line would say the wrong thing).

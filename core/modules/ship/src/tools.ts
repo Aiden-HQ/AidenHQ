@@ -145,8 +145,10 @@ export const shipTools = {
       if (x.refused !== null) return [{ repo: x.repo, number: x.number, state: String(x.state), why: `GitHub refused the merge; Ship asks again, at most hourly: ${String(x.refused)}`, owner: "github" }];
       const w = isWaitCode(x.wait_code) ? waitOf(x.wait_code) : undefined;
       if (w?.hold) return [{ repo: x.repo, number: x.number, state: "held", why: String(x.wait_why ?? ""), owner: String(w.owner) }];
-      // A machine's wait past its bound: late, said with who it waits on.
-      return w && w.bound !== null && Number(x.age) > w.bound ? [{ repo: x.repo, number: x.number, state: "late", why: String(x.wait_why ?? ""), owner: String(w.owner) }] : [];
+      // A machine's wait past its bound: late, said with who it waits on (only while Ship works the PR: a wait stored before a
+      // pause or a repo turned off is not read again, so its age says nothing).
+      const working = !paused && effective(raw, String(x.repo), fleet)?.enabled === true;
+      return working && w && w.bound !== null && Number(x.age) > w.bound ? [{ repo: x.repo, number: x.number, state: "late", why: String(x.wait_why ?? ""), owner: String(w.owner) }] : [];
     });
     const r = isMap(raw) && isMap(raw.repos) ? raw.repos : {};
     // Each listed repo (an entry of its own, or one of the fleet's named repos): its preset, whether it follows the defaults, and the headline settings.
