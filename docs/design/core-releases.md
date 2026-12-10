@@ -65,6 +65,18 @@ Promotion (`graduate-core`, then `promote.ts`) is the only writer of the channel
 - GitHub's pre-release flag and "latest" are never touched. Core releases stay pre-releases on GitHub, so updaters from
   before the channel never take one by themselves.
 
+**Installs from before the channel** (core-2026.12.8.12 to core-2026.12.9.14) take only non-pre-release `core-*` releases,
+so they never move by themselves. Their owner runs one command as root, which moves them to the first stop. That
+release's updater follows the channel from there:
+
+```sh
+sudo /usr/local/lib/aidenhq/aidenhq-updater update core-2026.12.10.1
+```
+
+Rehearsed on 2026-12-10 from core-2026.12.8.12 and core-2026.12.9.14, through core-2026.12.10.1, to the channel's newest.
+No release is flipped to make them move by themselves: such an updater reads only GitHub's newest 30 releases, so a
+flipped stop would fall out of its view within about a day.
+
 ## Stops and retention
 
 Stops follow [R:core.release-stops]. The legacy cutover checkpoint is the first. Stops are rare, and the release notes
