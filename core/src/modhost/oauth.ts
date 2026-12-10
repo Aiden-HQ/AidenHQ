@@ -219,7 +219,8 @@ export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string):
     });
     return { id: c.client_id, ...(c.client_secret ? { secret: c.client_secret } : {}) };
   } catch (err) {
-    throw new SignInError(`the vendor refused to register AidenHQ (${vendorWords(err, t.status())})`);
+    const tunnel = URL.canParse(redirectUri) && new URL(redirectUri).hostname.endsWith(".ts.net");
+    throw new SignInError(`the vendor refused to register AidenHQ with redirect ${redirectUri}: a vendor administrator must allow it${tunnel ? " (a *.ts.net board address may be blocked by policy)" : ""}. It said: ${vendorWords(err, t.status())}`);
   }
 }
 
