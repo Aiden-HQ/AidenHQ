@@ -599,18 +599,21 @@ test("a served conversation no reader can see is one open accessibility gap, and
   expect(items).toBeGreaterThan(0);
 });
 
-test("a served scope's history walk records its lost range once and keeps it open while the gap lasts", async () => {
+test("a served scope's history walk stays pending while no reader can serve it, and the live walk records the gap once", async () => {
   const failing: Env = { ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
   const served = { type: ["im"] };
   const range = { ...from("D1"), until: ISO(NOW) };
-  const first = await fetchScope(failing, "D1", range, served);
-  if (!("page" in first)) throw new Error("no page");
-  expect(first.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why: expect.stringContaining("can read the conversation") }], state: { set: { inaccessible: [ISO(NOW)] } } });
-  // A retried walk must not finish unread: the kernel would read that as a completed resync and resolve the open gap.
-  const carried = { ...served, ...(first.page.state?.set ?? {}) };
-  await expect(fetchScope(failing, "D1", range, carried)).rejects.toThrow("channel_not_found");
+  // A recovery walk never finishes unread, even before the live walk has marked the gap (access revoked after the live read
+  // of the same pass succeeded): the kernel would end the resync instead of retrying and the asked-for range would stay unread.
+  await expect(fetchScope(failing, "D1", range, served)).rejects.toThrow("channel_not_found");
+  // Once the gap is marked, the walk keeps failing so a completed page cannot resolve it.
+  await expect(fetchScope(failing, "D1", range, { ...served, inaccessible: [ISO(NOW)] })).rejects.toThrow("channel_not_found");
   // A week scope's recovery walk is the same: it must not finish while no reader can serve it.
   await expect(fetchScope(failing, "week:D1", { ...from("week:D1"), until: ISO(NOW) }, { type: ["channel"], inaccessible: [ISO(NOW)] })).rejects.toThrow("channel_not_found");
+  // The live walk is what records the gap, once, with its exact bounds.
+  const live = await fetchScope(failing, "D1", from("D1"), served);
+  if (!("page" in live)) throw new Error("no page");
+  expect(live.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why: expect.stringContaining("can read the conversation") }], state: { set: { inaccessible: [ISO(NOW)] } } });
 });
 
 test("a push to an agent's app is durable evidence its event-only conversation was served", async () => {

@@ -412,16 +412,15 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       // An earlier pass or push (or a stored message) proves the conversation was served; one never served was never readable.
       const served = state.served !== undefined || strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
       if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
-      // A served conversation no reader can see now is one open accessibility gap, not a new loss on every pass: the first
+      // A served conversation no reader can see now is one open accessibility gap, not a new loss on every pass: the live
       // reach records it and later reaches read nothing until a reader can, each keeping the cursor where it was.
-      if (state.inaccessible !== undefined) {
-        // A history walk that finishes unread would complete a resync and resolve the open gap: keep it failing while no
-        // reader can serve the window, so the walk retries and the gap stays until the conversation is readable again.
-        if (from.until !== undefined) throw new SlackError("conversations.history", "channel_not_found");
-        return { unreadable: true as const };
-      }
+      // A history walk that finishes unread completes the resync, and the kernel then ends it rather than retrying: the range
+      // it asked for would stay unread after access returns. So it fails while no reader can serve it, whether or not the
+      // gap is marked yet (a live read in the same pass may have succeeded before access was revoked).
+      if (from.until !== undefined) throw new SlackError("conversations.history", "channel_not_found");
+      if (state.inaccessible !== undefined) return { unreadable: true as const };
       return {
-        lost: { from: iso(since), to: iso(from.until === undefined ? now : Date.parse(from.until)), why: "no sign-in, bot or agent app of this instance can read the conversation" },
+        lost: { from: iso(since), to: iso(now), why: "no sign-in, bot or agent app of this instance can read the conversation" },
         state: { set: { inaccessible: [iso(now)] } },
       };
     }
