@@ -836,6 +836,15 @@ export const SecretMapInput = z.object({
 });
 // --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
 // `name` is what the provider calls it (the id when it gives none); `created` is when the provider released it (null when unknown), the order the list comes in.
+// The release proof graduation runs (runtime/box-proof.ts): one proof per route this release's agents take, and each one's verdict.
+export const BoxProofAsk = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofs = z.object({
+  release: z.string(),
+  notConfigured: z.boolean(),
+  routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable() })),
+});
+
 export const ModelCatalog = z.object({
   provider: z.string(),
   models: z.array(

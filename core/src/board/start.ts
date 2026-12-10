@@ -14,7 +14,7 @@ import { pushRoutes } from "./push.ts";
 import { reachRoutes } from "./reach.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import { startSearchIndexer, type SearchPorts } from "./search.ts";
-import type { ModelsPort, SourcesPort } from "./ports.ts";
+import type { BoxProofPort, ModelsPort, SourcesPort } from "./ports.ts";
 import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
@@ -60,6 +60,8 @@ export type BoardOpts = {
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
   // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
   updates?: OwnerUpdates;
+  // The release proof graduation asks for: absent, its route refuses `not_wired`.
+  boxProof?: BoxProofPort;
 };
 
 type Parts = {
@@ -381,6 +383,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         },
         ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined), catalogue: () => m.catalogue() }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
         ...(o.models ? { models: o.models } : {}),
+        ...(o.boxProof ? { boxProof: o.boxProof } : {}),
         // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
         ...(o.updates
           ? {
