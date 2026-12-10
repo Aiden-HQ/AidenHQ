@@ -239,8 +239,11 @@ export function createToolHost(d: Deps): ToolHost {
     // An adapter holds one session: the write is tied now to the account it is signed in as, so a relink while the write waits for
     // review cannot send it from another (the adapter refuses a write whose account is not its own). A session that cannot be named sends nothing.
     if (account === undefined && o.c.transport.kind === "adapter" && d.adapterAccount) {
-      account = await d.adapterAccount(c.connection).catch(() => undefined);
-      if (account === undefined) return refuse("not_connected", `${c.connection} is signed out or its adapter is down: a write could not be tied to the account it is approved for`);
+      // A probe that fails is the adapter being down, not a sign-out: a source's read retries it rather than waiting on the owner.
+      const probed = await d.adapterAccount(c.connection).then((a) => ({ a }), (err: unknown) => ({ down: errText(err) }));
+      if ("down" in probed) return refuse("unavailable", `${c.connection}'s adapter is down: ${probed.down.slice(0, 300)}`);
+      account = probed.a;
+      if (account === undefined) return refuse("not_connected", `${c.connection} is signed out: a write could not be tied to the account it is approved for`);
       // A call the kernel bound to an account (the one a summons came in on) goes only as that account.
       if (c.account !== undefined && c.account !== account) return refuse("account_changed", `${c.connection} is signed in as another account than the one this conversation came in on`);
     }

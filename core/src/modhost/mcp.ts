@@ -27,6 +27,9 @@ export type McpOutcome =
   // `unauthorized`: nothing was sent because the connection holds no usable credential for the account (the owner must connect again).
   | { kind: "not_sent"; why: string; unauthorized?: true }
   | { kind: "lost"; why: string };
+// The server refused the credential when the session opened (401 on `initialize`): nothing was sent, and only the owner's
+// reconnect fixes it.
+class OpenRefused extends Error {}
 function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
   switch (r.kind) {
     case "ok":
@@ -283,7 +286,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           ctrl.abort();
         }
       };
-      const session = async (): Promise<Session | { why: string }> => {
+      const session = async (): Promise<Session | { why: string; unauthorized?: true }> => {
         if (ended()) return { why: "the call ended before a session was opened" };
         let s = sessions.get(key);
         if (!s) {
@@ -291,7 +294,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
             const a = await attempt(undefined, (w) => open(target, w));
             if (a.value) return a.value;
             // Every caller waiting on this session reads the error: hidden of the credential the opening sent, not theirs.
-            throw new Error(redactText(errText(a.error), secretsOf(a.w.auth)));
+            const why = redactText(errText(a.error), secretsOf(a.w.auth));
+            throw a.w.http?.status === 401 ? new OpenRefused(why) : new Error(why);
           })();
           s = opening;
           sessions.set(key, opening);
@@ -301,7 +305,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           });
         }
         // A session other calls share is waited for only until this call's own deadline or end.
-        const got = await bounded(s.then((v): Session | { why: string } => v, (err: unknown) => ({ why: errText(err) })));
+        const got = await bounded(s.then((v): Session | { why: string; unauthorized?: true } => v, (err: unknown) => ({ why: errText(err), ...(err instanceof OpenRefused ? { unauthorized: true as const } : {}) })));
         return got ?? { why: "the call ended while its session was opening" };
       };
       const drop = (s: Session) => {
@@ -311,7 +315,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       };
       const once = async (): Promise<McpOutcome> => {
         const s = await session();
-        if ("why" in s) return { kind: "not_sent", why: s.why };
+        if ("why" in s) return { kind: "not_sent", why: s.why, ...(s.unauthorized ? { unauthorized: true as const } : {}) };
         if (ended()) return { kind: "not_sent", why: "the call ended before its request was sent" };
         const sessionId = s.transport.sessionId;
         const a = await attempt(method, (w) => s.client.request({ method, params: args.data }, AnyResult, { signal: w.signal, timeout: Math.max(1, deadline - Date.now()) + 1000 }));
