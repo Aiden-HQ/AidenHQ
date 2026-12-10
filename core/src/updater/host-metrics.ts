@@ -11,6 +11,7 @@ import type { BuildCachePrune, Result, SecretsCutoverState } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 import { moduleVolume } from "./module-services.ts";
 import { renderReclaim, type ReclaimState } from "./reclaim.ts";
+import { maskLogText } from "./log-mask.ts";
 
 /** The docker volume node-exporter's `textfile` volume is (the release's `foreign.monitoring.services.node-exporter.volumes`; a test keeps them equal). */
 export const TEXTFILE_VOLUME = `${PROJECT}_${moduleVolume("monitoring", "textfile")}`;
@@ -66,10 +67,75 @@ const Inspect = z.array(
     Id: z.string(),
     Name: z.string(),
     RestartCount: z.number(),
-    State: z.object({ Running: z.boolean(), Health: z.object({ Status: z.string() }).nullish() }).loose(),
+    State: z.object({
+      Running: z.boolean(),
+      Restarting: z.boolean(),
+      Health: z.object({ Status: z.string() }).nullish(),
+      ExitCode: z.number(),
+      OOMKilled: z.boolean(),
+      FinishedAt: z.string(),
+    }).loose(),
     Config: z.object({ Image: z.string(), Labels: z.record(z.string(), z.string()).nullish() }).loose(),
   }).loose(),
 );
+
+/** Docker's zero FinishedAt: the container has never exited. */
+const NEVER_FINISHED = "0001-01-01T00:00:00";
+const hasExit = (finished: string) => finished !== "" && !finished.startsWith(NEVER_FINISHED);
+/** A shell exit code above 128 is the signal that ended the process (137 is 9, SIGKILL). */
+const signalOf = (code: number) => (code > 128 ? code - 128 : 0);
+const TAIL_CHARS = 600;
+
+/** The last exit read for a container, kept across rounds: Docker resets ExitCode and OOMKilled on start, so a running container
+ *  reports the facts captured while it was stopped or restarting, and no facts when that exit was never seen. */
+export type ContainerExit = { finished: string; exitCode: string; signal: string; oomKilled: string; tail: string | null };
+export type ContainerExits = Map<string, ContainerExit>;
+
+/** A Docker `--timestamps` stamp in nanoseconds: RFC3339Nano trims the fraction's trailing zeros, so the text is not a
+ *  sort key, and `Date.parse` keeps only milliseconds, which ties two lines of the same millisecond and loses their order. */
+function stampNanos(stamp: string): bigint | null {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})?$/.exec(stamp);
+  if (!m) return null;
+  const ms = Date.parse(`${m[1]}${m[3] ?? "Z"}`);
+  if (!Number.isFinite(ms)) return null;
+  return BigInt(ms) * 1_000_000n + BigInt((m[2] ?? "").padEnd(9, "0"));
+}
+
+/** One stream's lines, each with its entry's stamp; a multi-line entry's later lines carry none and inherit it. */
+function stampedLines(stream: string): { at: bigint | null; line: string }[] {
+  let at: bigint | null = null;
+  const out: { at: bigint | null; line: string }[] = [];
+  for (const line of stream.split("\n")) {
+    if (line.trim() === "") continue;
+    at = stampNanos(line.split(" ")[0] ?? "") ?? at;
+    out.push({ at, line });
+  }
+  return out;
+}
+
+/** The last logs of the run that exited, not the current run; a failed read leaves no tail and never fails the round.
+ *  The tail becomes a metric label, so its sensitive values are masked before the 600-character bound is taken. */
+async function tailOf(id: string, finished: string, run: Run, exits: ContainerExits): Promise<string | null> {
+  const cached = exits.get(id);
+  if (cached?.finished === finished) return cached.tail;
+  let tail: string | null = null;
+  try {
+    const read = await run(["docker", "logs", "--tail", "20", "--until", finished, "--timestamps", id], { timeoutMs: 10_000 });
+    // The CLI sends the container's stdout and stderr to its own streams; their stamps put them back in one order.
+    const lines = [...stampedLines(read.out), ...stampedLines(read.err)];
+    const ordered = lines.every((l) => l.at !== null) ? lines.sort((a, b) => (a.at! < b.at! ? -1 : a.at! > b.at! ? 1 : 0)) : lines;
+    if (read.code === 0) tail = maskLogText(ordered.map((l) => l.line).join("\n").trim()).slice(-TAIL_CHARS) || null;
+  } catch {
+    tail = null;
+  }
+  exits.set(id, { finished, exitCode: "", signal: "", oomKilled: "", tail });
+  return tail;
+}
+
+/** While stopped or restarting Docker keeps the exit's code and OOM flag; once running again it has reset both, so only a
+ *  non-zero code or OOM flag can be trusted from a running container (and then only before its next start). */
+const exitObserved = (r: { State: { Running: boolean; Restarting: boolean; ExitCode: number; OOMKilled: boolean } }) =>
+  !r.State.Running || r.State.Restarting || r.State.ExitCode !== 0 || r.State.OOMKilled;
 
 /**
  * `containers.prom`: every container on the host, whatever started it. A compose service carries its project and service; an app is the
@@ -78,7 +144,7 @@ const Inspect = z.array(
  * when it is a compose service or an app (a down service reads as down, not as missing); the finished one-offs the updater and the launcher
  * run (`docker run --rm`) have no identity worth a series, and the security scan's syft runs for a whole batch and is no part of the fleet.
  */
-export function renderContainers(inspected: unknown): string {
+export async function renderContainers(inspected: unknown, run: Run, exits: ContainerExits): Promise<string> {
   const rows = Inspect.parse(inspected);
   const lines = [
     "# HELP aidenhq_container_running 1 when the compose container is running.",
@@ -87,7 +153,10 @@ export function renderContainers(inspected: unknown): string {
     "# TYPE aidenhq_container_restarts gauge",
     "# HELP aidenhq_container_unhealthy 1 when the container's healthcheck reports unhealthy.",
     "# TYPE aidenhq_container_unhealthy gauge",
+    "# HELP aidenhq_container_last_exit 1 for each container with its last exit's code and signal, the OOMKilled flag, FinishedAt and, for the aidenhq project's containers, a bounded log tail; the exit facts are empty when it has not exited or its exit was not seen before Docker reset it, and the tail is absent when the log cannot be read.",
+    "# TYPE aidenhq_container_last_exit gauge",
   ];
+  const shown: { r: (typeof rows)[number]; l: string; tail: boolean }[] = [];
   for (const r of rows) {
     const labels = r.Config.Labels ?? {};
     const sandbox = labels["aidenhq.sandbox"] ?? "";
@@ -97,9 +166,42 @@ export function renderContainers(inspected: unknown): string {
     if (r.Config.Image.includes("anchore/syft")) continue;
     if (!r.State.Running && project === "-") continue;
     const l = `id="/system.slice/docker-${clean(r.Id)}.scope",project="${clean(project)}",service="${clean(labels["com.docker.compose.service"] ?? "-")}",name="${clean(r.Name.replace(/^\//, ""))}"`;
+    shown.push({ r, l, tail: project === PROJECT });
+  }
+  // A retired container's cache entry goes with it: no round can read its logs again.
+  const ids = new Set(shown.map((s) => s.r.Id));
+  for (const id of exits.keys()) if (!ids.has(id)) exits.delete(id);
+  const read = new Map<string, string | null>();
+  await Promise.all(shown.filter((s) => s.tail && hasExit(s.r.State.FinishedAt)).map(async (s) => {
+    read.set(s.r.Id, await tailOf(s.r.Id, s.r.State.FinishedAt, run, exits));
+  }));
+  for (const { r, l, tail: withTail } of shown) {
+    const finished = hasExit(r.State.FinishedAt) ? r.State.FinishedAt : "";
+    let exitCode = "";
+    let signal = "";
+    let oomKilled = "0";
+    if (finished !== "") {
+      const cached = exits.get(r.Id);
+      if (exitObserved(r)) {
+        exitCode = String(r.State.ExitCode);
+        signal = String(signalOf(r.State.ExitCode));
+        oomKilled = r.State.OOMKilled ? "1" : "0";
+      } else if (cached?.finished === finished) {
+        exitCode = cached.exitCode;
+        signal = cached.signal;
+        oomKilled = cached.oomKilled;
+      } else {
+        oomKilled = "";
+      }
+      const tail = withTail ? read.get(r.Id) ?? null : null;
+      exits.set(r.Id, { finished, exitCode, signal, oomKilled, tail });
+    }
+    const tail = finished === "" ? "" : withTail ? read.get(r.Id) ?? null : null;
+    const tailLabel = finished === "" || !withTail ? ',tail=""' : tail === null ? "" : `,tail="${labelValue(tail)}"`;
     lines.push(`aidenhq_container_running{${l}} ${r.State.Running ? 1 : 0}`);
     lines.push(`aidenhq_container_restarts{${l}} ${r.RestartCount}`);
     lines.push(`aidenhq_container_unhealthy{${l}} ${r.State.Health?.Status === "unhealthy" ? 1 : 0}`);
+    lines.push(`aidenhq_container_last_exit{${l},exit_code="${exitCode}",signal="${signal}",oom_killed="${oomKilled}",finished="${labelValue(finished)}"${tailLabel}} 1`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -243,6 +345,8 @@ export type HostMetricsDeps = {
   write(dir: string, name: string, text: string): void;
   /** The last `docker system df` rows and attempt, filled by the background reader and read here (wire keeps one across loops). */
   cache: DockerDfState;
+  /** The last exit read for each container, kept across rounds so its labels never change (wire keeps one across loops). */
+  containerExits: ContainerExits;
   /** The clock the freshness window and the reader's cadence read (tests inject one). */
   now?(): number;
   /** The build-cache prune's recorded outcome, if `capBuildCache` has run. */
@@ -278,7 +382,7 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
     const gone = inspected.err.split("\n").map((l) => l.trim()).filter(Boolean).every((l) => /^Error: No such (object|container)/i.test(l));
     if (inspected.code !== 0 && !(gone && inspected.out.trimStart().startsWith("["))) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
     else {
-      d.write(dir, "containers.prom", renderContainers(JSON.parse(inspected.out)));
+      d.write(dir, "containers.prom", await renderContainers(JSON.parse(inspected.out), d.run, d.containerExits));
       wrote.push("containers.prom");
     }
   }

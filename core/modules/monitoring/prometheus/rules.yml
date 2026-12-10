@@ -44,11 +44,20 @@ groups:
   - name: services
     rules:
       - alert: ContainerRestarting
-        expr: increase(aidenhq_container_restarts[30m]) >= 2 or aidenhq_container_unhealthy == 1
+        # A retired container's series is not this rule's: only the id currently running is joined, with the exit facts the updater reads.
+        expr: |
+          (
+            (
+              increase(aidenhq_container_restarts[30m]) >= 2
+              or aidenhq_container_unhealthy == 1
+            )
+            and on(id) aidenhq_container_running == 1
+          )
+          * on(id) group_left(exit_code, signal, oom_killed, finished, tail) aidenhq_container_last_exit
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy"
+          summary: "container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy; {{ if $labels.finished }}{{ if $labels.exit_code }}last exit {{ $labels.exit_code }} (signal {{ $labels.signal }}), OOMKilled {{ $labels.oom_killed }}, finished {{ $labels.finished }}{{ else }}last exit at {{ $labels.finished }} (exit code not captured){{ end }}{{ else }}no exit recorded{{ end }}{{ if $labels.tail }}; log tail: {{ $labels.tail }}{{ end }}"
       - alert: UnitFailed
         expr: |
           aidenhq_unit_failed == 1

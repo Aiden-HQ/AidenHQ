@@ -18,7 +18,7 @@ import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
-import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
+import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState } from "./host-metrics.ts";
 import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
@@ -640,7 +640,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`, and `docker system df` read
   // on its own slower loop so a large Docker store never holds the round.
   const dockerDf: DockerDfState = {};
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
+  const containerExits: ContainerExits = new Map();
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, containerExits, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
     cutover: () => readSecretsCutover(secretsCutoverFile(paths)),
     // The kernel's route timings, behind the probe key like the canary.
     timings: async () => {

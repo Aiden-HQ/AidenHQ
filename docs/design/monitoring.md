@@ -33,7 +33,8 @@ list-units` and `docker inspect` run as the owner's user). A stale textfile is i
 textfile but the unit snapshot (the unit alerts' own freshness gate).
 
 cAdvisor gets no Docker socket (only apps-mcp holds one), so it labels containers by cgroup id; `containers.prom` carries every
-container's id, name, project and service (`-` for both on a container without compose labels) and its running state, and the
+container's id, name, project and service (`-` for both on a container without compose labels), its running state, and its last
+exit's code, signal, OOMKilled flag, FinishedAt and a bounded log tail, and the
 Containers dashboard and the `cpu` recording rules join on it. cAdvisor's raw cgroup whitelist also covers dockerd and
 containerd (Docker builds) and `/user.slice`. The "CPU by source" panel stacks `aidenhq:cpu_cores:by_source`. CPU spikes alone
 are fine; `AppsCpuStarved` fires only when deployed apps are starved. Network counters from node-exporter are its own
@@ -60,7 +61,10 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
   every job on record), and `aidenhq_kernel_session_oldest_seconds` for the age of the oldest running session job.
 - Host: `aidenhq_unit_active|failed{scope,unit}`,
   `aidenhq_unit_declared{scope="user",unit}` (the enabled set an apply keeps running), `aidenhq_fleet_draining`,
-  `aidenhq_container_running|restarts|unhealthy{id,project,service,name}`, `aidenhq_apply_failed{n,reason,log,health}`,
+  `aidenhq_container_running|restarts|unhealthy{id,project,service,name}`,
+  `aidenhq_container_last_exit{id,project,service,name,exit_code,signal,oom_killed,finished,tail}` (the tail only for the `aidenhq`
+  project's own containers, never app or other host logs, and its credentials and a SQL error's values masked before it is published),
+  `aidenhq_apply_failed{n,reason,log,health}`,
   the Docker disk breakdown `aidenhq_docker_{images,containers,build_cache,volumes}_{size,reclaimable}_bytes` (from
   `docker system df`, capped at 10 s) and `aidenhq_docker_collect_ok`. `docker system df` walks every image, container and
   volume, so the updater caches its answer in memory for 5 minutes: a round inside that window republishes the cache

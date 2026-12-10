@@ -135,6 +135,10 @@ tests:
     input_series:
       - series: 'aidenhq_container_restarts{id="/system.slice/docker-aaa.scope",project="aidenhq",service="launcher",name="aidenhq-launcher-1"}'
         values: '0 0 1 2 3 4 5 5 5 5 5 5 5 5 5 5'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-aaa.scope",project="aidenhq",service="launcher",name="aidenhq-launcher-1"}'
+        values: '1x16'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="launcher",name="aidenhq-launcher-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:09:20Z",tail="panic: boom"}'
+        values: '1x16'
     alert_rule_test:
       - eval_time: 12m
         alertname: ContainerRestarting
@@ -145,8 +149,126 @@ tests:
               project: aidenhq
               service: launcher
               name: aidenhq-launcher-1
+              exit_code: "137"
+              signal: "9"
+              oom_killed: "0"
+              finished: "2026-12-10T19:09:20Z"
+              tail: "panic: boom"
             exp_annotations:
-              summary: "container aidenhq-launcher-1 (aidenhq/launcher) is restarting or unhealthy"
+              summary: "container aidenhq-launcher-1 (aidenhq/launcher) is restarting or unhealthy; last exit 137 (signal 9), OOMKilled 0, finished 2026-12-10T19:09:20Z; log tail: panic: boom"
+
+  # A clean exit (a deliberate restart) reads differently from a crash, with the causes before the tail.
+  - name: a clean restart reads differently from a crash
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-bbb.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0 0 1 2 3 3 3 3 3 3 3 3'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-bbb.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x12'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-bbb.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="0",signal="0",oom_killed="0",finished="2026-12-10T19:20:00Z",tail="grace period elapsed, shutting down"}'
+        values: '1x12'
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-ccc.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-2"}'
+        values: '0 0 1 2 3 3 3 3 3 3 3 3'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-ccc.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-2"}'
+        values: '1x12'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-ccc.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-2",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T19:21:00Z",tail="panic: boom"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-bbb.scope
+              project: aidenhq
+              service: kernel
+              name: aidenhq-kernel-1
+              exit_code: "0"
+              signal: "0"
+              oom_killed: "0"
+              finished: "2026-12-10T19:20:00Z"
+              tail: "grace period elapsed, shutting down"
+            exp_annotations:
+              summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; last exit 0 (signal 0), OOMKilled 0, finished 2026-12-10T19:20:00Z; log tail: grace period elapsed, shutting down"
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-ccc.scope
+              project: aidenhq
+              service: kernel
+              name: aidenhq-kernel-2
+              exit_code: "137"
+              signal: "9"
+              oom_killed: "0"
+              finished: "2026-12-10T19:21:00Z"
+              tail: "panic: boom"
+            exp_annotations:
+              summary: "container aidenhq-kernel-2 (aidenhq/kernel) is restarting or unhealthy; last exit 137 (signal 9), OOMKilled 0, finished 2026-12-10T19:21:00Z; log tail: panic: boom"
+
+  # The old container's restarts series is retired with it: only the id currently running is joined.
+  - name: a retired container's restarts series does not fire
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-old.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0 0 1 2 3 3 3 3 3 3 3 3'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-old.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="137",signal="9",oom_killed="0",finished="2026-12-10T18:59:00Z",tail="panic: old"}'
+        values: '1x12'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-new.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x12'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-new.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="",signal="",oom_killed="0",finished="",tail=""}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContainerRestarting
+        exp_alerts: []
+
+  # An exit Docker reset before the next metrics round names its time and tail, and says the code was not captured.
+  - name: an exit whose code was not captured says so
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0 0 1 2 3 3 3 3 3 3 3 3'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x12'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="",signal="",oom_killed="",finished="2026-12-10T19:09:20Z",tail="panic: boom"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-aaa.scope
+              project: aidenhq
+              service: kernel
+              name: aidenhq-kernel-1
+              finished: "2026-12-10T19:09:20Z"
+              tail: "panic: boom"
+            exp_annotations:
+              summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; last exit at 2026-12-10T19:09:20Z (exit code not captured); log tail: panic: boom"
+
+  # An unhealthy container that has not exited still fires, and says there is no exit recorded.
+  - name: a running unhealthy container still fires
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_running{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x40'
+      - series: 'aidenhq_container_unhealthy{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x40'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="",signal="",oom_killed="0",finished="",tail=""}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-aaa.scope
+              project: aidenhq
+              service: kernel
+              name: aidenhq-kernel-1
+              oom_killed: "0"
+            exp_annotations:
+              summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; no exit recorded"
 
   # The unit snapshot stops updating (systemctl failing) while the container one keeps going: the stale file is told.
   - name: a stale unit snapshot reads as HostMetricsStale
