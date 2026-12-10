@@ -182,6 +182,7 @@ test("an ask on a Steward-filed owner-decision task reaches the owner and its an
 
   const decision = TaskId.parse(await until("the decision task", async () => (await l?.q("select id from core.tasks where title = 'Decide for the owner: authorize release'"))?.[0]?.id));
   expect((await l.q("select owner_decision from core.tasks where id = $1", [decision]))[0].owner_decision).toBe(true);
+  await until("the chief reads the owner-decision marker", async () => ((texts(l!, chief)[0] ?? "").includes("Owner decision:") || undefined));
   expect(texts(l, chief)[0]).toContain("Owner decision:");
   await until("the chief's ask waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [decision]))?.[0]?.waiting_on?.requester?.kind === "owner");
   // The owner gets the question with its one-tap options, naming the task their answer lands on; the Steward gets no part.
