@@ -227,7 +227,7 @@ export async function loopWorld(
       w.clock.offsetMs = 0;
     },
     specs: async (agent?: AgentId) =>
-      (await w.q("select id, agent_id, task_id, spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
+      (await w.q("select id, agent_id, task_id, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
         ...BoxSpecRow.parse(r["spec"]),
         id: String(r["id"]),
         agent: AgentId.parse(r["agent_id"]),

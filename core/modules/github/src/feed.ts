@@ -561,7 +561,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     out.push({ resource: repo, id: nextId(`${repo}:pr_state`), kind: "github.pr_state", data: { v: 1, reason, fingerprint: level.fingerprint, at: isoZ(t), ...level.body } });
     rs.snap = { fp: level.fingerprint, at: t };
   }
-  rs.okAt = t;
+  // The lookback's anchor moves with the other clocks (every SETTLED_MS), so an idle pass leaves the saved state as it was; the lookback only reaches that much further back.
+  if (rs.okAt === undefined || t - rs.okAt >= SETTLED_MS) rs.okAt = t;
   return { state: rs, events: out, first, ...(reported && loss !== undefined ? { loss } : {}) };
 }
 

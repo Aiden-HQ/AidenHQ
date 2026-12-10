@@ -233,6 +233,15 @@ test("velocity: same input, same rows as legacy", () =>
     expect(differs(tape("velocity.legacy.json"), await s.dump(PR_TABLES))).toEqual([]);
   }));
 
+test("a repo declared in mixed case is written in lowercase, rows and coverage alike", () =>
+  run({ coverage: ["O/R"] }, async (s) => {
+    s.gh.set("/repos/o/r", { full_name: "O/R", default_branch: "main" });
+    servePrs(s, () => tape("velocity.input.json").nodes);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    expect(await s.w.q("select distinct repo from src_github.pr_stat union select repo from src_github.coverage_repo")).toEqual([{ repo: "o/r" }]);
+  }));
+
 test("workflow runs and jobs: the same rows as legacy, jobs only for completed default-branch runs of the last 30 days", () =>
   run({ coverage: ["o/r"] }, async (s) => {
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });

@@ -43,6 +43,9 @@ timer.
 - **Holds count until the next read.** An envelope's hold stays in the running total after its sandbox ends, until the
   next reconcile. That errs toward refusing, and the read before a refusal clears it.
 - **Reads are up to 15 minutes old.** The Board's spend line and the policy gate read the same total.
+- **Board reads.** The board's spend line reads the meter; its open-task ranking (`openTaskSpend`) sums settled rows apart from
+  reservations (only those evaluate the running-call test) and the costs page reads its window in one grouped pass, with the
+  owner-day bounds cut once, so every row test is a range on `at`. Both read the same rows as before.
 - **Follow-up.** Batching the per-call spend row inserts (LiteLLM's batch writes) is a separate trade-off against losing
   rows in a crash.
 

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { CodeSessionSpec, SessionSpec } from "../../launcher/protocol.ts";
+import { CodeSessionSpec, SessionRow } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { isMap, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -199,7 +199,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   async function uploaded(ws: WorkspaceId, id: string, ref: { task: string; agent: string }, repo: string, branch: string): Promise<Source | Refusal> {
     const row = await store.tx((tx) => run(tx, ws, id, ref));
     if ("kind" in row) return row;
-    if (SessionSpec.safeParse(row.spec).data?.mode !== "agent") return refuse("not_your_session", "code.publish publishes a branch from an agent's own run");
+    if (SessionRow.safeParse(row.spec).data?.mode !== "agent") return refuse("not_your_session", "code.publish publishes a branch from an agent's own run");
     try {
       repoParts(repo);
     } catch {
