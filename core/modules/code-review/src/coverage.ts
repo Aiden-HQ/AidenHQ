@@ -58,7 +58,8 @@ function slotOf(moment: Moment, combo: Combo, at: Run[], auto: boolean): Slot {
  */
 export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Need {
   const at = runs.filter((r) => r.head === head && r.status !== "skipped");
-  const rounds = new Set(runs.filter((r) => r.head !== head && r.moment === "push" && good(r)).map((r) => r.head)).size;
+  // A carried review (a bare rebase) spends no round: only a push review that ran and posted does.
+  const rounds = new Set(runs.filter((r) => r.head !== head && r.moment === "push" && r.kind !== "carried" && good(r)).map((r) => r.head)).size;
   const holds = runs.filter((r) => r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");
   // The PR has an opening combo when one of its opening reviews was posted at any head, or one is under way at this head.
   const had = (c: Combo) => runs.some((r) => r.moment === "open" && sameCombo(r, c) && (good(r) || (r.head === head && live(r))));
