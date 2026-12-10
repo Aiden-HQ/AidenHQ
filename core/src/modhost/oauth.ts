@@ -210,17 +210,27 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
 export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string): Promise<Client> {
   if (!ep.registration) throw new SignInError("the vendor doesn't offer client registration (ask an admin to enable its OAuth authorization server)");
   const t = tracked(d.net);
+  let refusalCode: string | undefined;
+  const fetchFn: FetchLike = async (url, init) => {
+    const r = await t.fetchFn(url, init);
+    if (!r.ok) {
+      const body: unknown = await r.clone().json().catch(() => undefined);
+      if (isMap(body) && typeof body.error === "string") refusalCode = body.error;
+    }
+    return r;
+  };
   try {
     const c = await registerClient(ep.issuer, {
       metadata: ep.metadata,
       // `application_type` (OIDC DCR, required by MCP 2026-07-28): an https redirect is a web app, a loopback http one a native app.
       clientMetadata: { client_name: "AidenHQ", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none", ...{ application_type: redirectUri.startsWith("https:") ? "web" : "native" } },
-      fetchFn: t.fetchFn,
+      fetchFn,
     });
     return { id: c.client_id, ...(c.client_secret ? { secret: c.client_secret } : {}) };
   } catch (err) {
     const tunnel = URL.canParse(redirectUri) && new URL(redirectUri).hostname.endsWith(".ts.net");
-    const allow = err instanceof OAuthError && /redirect/i.test(err.message) ? `: a vendor administrator must allow it${tunnel ? " (a *.ts.net board address may be blocked by policy)" : ""}` : "";
+    const refusedRedirect = refusalCode === "invalid_redirect_uri" || (err instanceof OAuthError && /redirect/i.test(err.message));
+    const allow = refusedRedirect ? `: a vendor administrator must allow it${tunnel ? " (a *.ts.net board address may be blocked by policy)" : ""}` : "";
     throw new SignInError(`the vendor refused to register AidenHQ with redirect ${redirectUri}${allow}. It said: ${vendorWords(err, t.status())}`);
   }
 }

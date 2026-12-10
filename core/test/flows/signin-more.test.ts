@@ -103,7 +103,7 @@ test("a refused dynamic registration names the redirect a vendor administrator m
 });
 
 test("a refused dynamic registration on a *.ts.net board names the Tailscale policy hint", async () => {
-  const s = await setup({ board: "https://board.ts.net", refuseRegistration: "redirect_uri ... is not permitted by administrator policy" });
+  const s = await setup({ board: "https://board.ts.net", refuseRegistration: "Not allowed by policy" });
   const signin = s.w.core.modules?.signin;
   if (!signin) throw new Error("no module host");
   const r = await signin.start("sgn-glean", { host: "board.ts.net" });
