@@ -124,6 +124,10 @@ test("a red check is re-run once at its head, then becomes the Engineer's fix ta
 test("a green head waits while a fix task works; once it ends, a merge GitHub refuses is said on the PR and wakes nobody", async () => {
   let ci = "FAILURE";
   const w = await shipWorld(() => ci);
+  // The Engineer's run stays at work until the test lets it end (a run that ends with nothing armed would end the fix: task.unarmed).
+  const working = Promise.withResolvers<void>();
+  const engineer = String((await w.h.q("select id from core.agents where key = 'engineer'"))[0]?.id);
+  w.h.bodies.set(engineer, async () => (await working.promise, {}));
   await feed(w, "pull_request.labeled", { number: 9, label: "ship", actor: "maya", head: HEAD });
   await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
   await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
@@ -159,6 +163,7 @@ test("a green head waits while a fix task works; once it ends, a merge GitHub re
   expect(await w.h.q("select task_id from core.writes where tool = 'pr_merge'")).toEqual([{ task_id: null }]);
   expect(await seen()).toEqual(before);
   expect(sent(w, /\/pulls\/9\/merge$/)).toHaveLength(1);
+  working.resolve();
 }, 240_000);
 
 test("an open thread a fix answered is resolved through the code host's reversible write once the approval check passes the head", async () => {
