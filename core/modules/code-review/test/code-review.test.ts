@@ -738,6 +738,21 @@ test("a delivery confirmed after the unconfirmed bound still marks the review po
   expect((await gate(h, A)).ok.verdict).toBe("pass");
 });
 
+test("a definite refusal after the unconfirmed bound replaces the marker and heal retries the head", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [] });
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+  // The host's late word is a refusal: the post never landed, so the head may be reviewed again.
+  await postOutcome(h, open!, "failed", "GitHub refused the review");
+  await until("the definite refusal to replace the marker", async () => (await rows(h, `select 1 from ${T}.runs where id = '${open}' and why = 'GitHub refused the review'`)).length > 0 || undefined);
+  await tick(h);
+  const [again] = await startedSome(h);
+  expect((await rows(h, `select head from ${T}.runs where id = '${again}'`))[0]).toEqual({ head: A });
+});
+
 const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
   on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
   on_push: [], push_rounds: 0,

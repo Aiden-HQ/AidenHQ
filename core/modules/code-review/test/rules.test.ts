@@ -103,6 +103,9 @@ test("a review of an earlier head still unposted holds the head the PR moved on 
   expect(codes(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), lost] }))).toEqual(["not_posted"]);
   const atC = run({ head: C, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "queued", posted: null, created: 2 });
   expect(codes(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), lost, atC] }))).toEqual(["running"]);
+  // A combo the tier no longer names cannot hold the head forever: the reviewer that replaced it stands.
+  const retired = { ...lost, engine: "codex" as const, model: "m/retired", effort: "medium" };
+  expect(verdict(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), retired] })).verdict).toBe("pass");
 });
 
 test("the newest attempt of a reviewer combo at a head decides, not an older opening run", () => {

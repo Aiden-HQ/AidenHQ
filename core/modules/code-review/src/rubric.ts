@@ -84,7 +84,7 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const newerAtHead = (r: Run) => atHead.some((n) => n.head === r.head && sameCombo(n, r) && n.created > r.created);
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) && !newerAtHead(o.r) ? [o.r] : []));
   // Any review of an earlier head still running or being posted holds the head too; one GitHub refused holds nothing, as it is said on that head.
-  const holding = newestCombo(runs.filter((r) => r.head !== head && ((unsettled(r) && r.posted !== "refused") || (unconfirmed(r) && !atHead.some((n) => sameCombo(n, r))))));
+  const holding = newestCombo(runs.filter((r) => r.head !== head && ((unsettled(r) && r.posted !== "refused") || (unconfirmed(r) && named(r) && !atHead.some((n) => sameCombo(n, r))))));
   const out = [...atHead, ...kept.filter((r) => !atHead.includes(r)), ...holding.filter((r) => !atHead.includes(r) && !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };

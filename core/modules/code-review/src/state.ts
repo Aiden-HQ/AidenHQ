@@ -112,12 +112,13 @@ export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
 
 /**
  * What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed
- * receipt). Only a review recorded from a verified receipt is posted; a delivered outcome that arrives after the unconfirmed bound
- * still marks it posted, because the post landed and its findings gate.
+ * receipt). Only a review recorded from a verified receipt is posted. An outcome that arrives after the unconfirmed bound still
+ * settles it: delivered marks it posted (the post landed, its findings gate), and a definite refusal replaces the unconfirmed why
+ * so heal may retry that head.
  */
 export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<boolean> {
   const r = await tx.query(
-    "update runs set posted = $2, why = case when $2 = 'posted' then $3 else coalesce($3, why) end where id = $1 and status = 'done' and receipt is not null and (posted = 'pending' or ($2 = 'posted' and posted = 'refused' and why = $4))",
+    "update runs set posted = $2, why = case when $2 = 'posted' then $3 else coalesce($3, why) end where id = $1 and status = 'done' and receipt is not null and (posted = 'pending' or (posted = 'refused' and why = $4))",
     [run, state, why?.slice(0, 500) ?? null, UNCONFIRMED],
   );
   return r.rowCount > 0;
