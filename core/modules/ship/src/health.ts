@@ -74,7 +74,7 @@ export class Health {
       // Whether GitHub still refuses a merge could not be read: no ok is claimed while it is unknown.
       if (refused === "unknown") return;
       // The refusals ended: each PR merged, moved to a new head, or left Ship (read from its rows).
-      const evidence = told.said === REFUSED ? "no merge GitHub refused is left: each merged, moved to a new head or left Ship" : told.evidence;
+      const evidence = told.said === REFUSED ? "no merge GitHub refused is left among the PRs Ship works: each merged, moved to a new head, left Ship or its repo was turned off" : told.evidence;
       if (typeof evidence !== "string") return;
       await ctx.host("module.health", { state: "ok", evidence });
       await ctx.db.query("update health_told set said = 'ok', evidence = null, sent = true");
@@ -98,10 +98,10 @@ export const health = new Health();
 /** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
  *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again hourly. Read from Ship's
  *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
-async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
-  // Only what Ship still asks: none while it is paused, none of a repo it is off for.
+async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown"> {
+  // Only what Ship still asks, none of a repo it is off for. Paused, nothing is asked or observed: whether a refusal stands is unknown.
   const cfg = await readConfig(ctx);
-  if (cfg.paused) return undefined;
+  if (cfg.paused) return "unknown";
   const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by refused_at desc nulls last, number");
   const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
   const first = rows[0];
