@@ -150,7 +150,8 @@ export const pushFor = (ctx: Host): Push => ({
   owner: () => pairedOwner(ctx),
   ask: (account) => {
     const env = envFor(ctx, account);
-    return (reader, method, params) => (reader === "user" ? env.api(method, params) : reader === "bot" ? env.botApi(method, params) : env.entryApi(reader, method, params));
+    // A delivery is bound to no sign-in, so only the bot and the agents' apps can be asked here.
+    return (reader, method, params) => (reader === "user" ? Promise.reject(new SlackError(method, "no_credential")) : reader === "bot" ? env.botApi(method, params) : env.entryApi(reader, method, params));
   },
   async read(name, params) {
     return readOf(ctx, name, params);

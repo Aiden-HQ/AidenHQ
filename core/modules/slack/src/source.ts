@@ -170,18 +170,23 @@ export function verifiedOwner(o: { team: string; home: string | undefined; paire
 // (`conversations.info`), then the bot and each agent's app each as the reader that can see it. Learned once per DM.
 export type Dm = { target?: Target | undefined; members?: string[] | undefined };
 const DMS = new Map<string, { dm: Dm; until: number }>();
-const FOREIGN = /^(channel_not_found|not_in_channel|access_denied)$/;
+// `no_credential`: a delivery runs bound to no sign-in, so the owner's own reads are not there to ask: what is learned without them is not final.
+const FOREIGN = /^(channel_not_found|not_in_channel|access_denied|no_credential)$/;
 export async function dmOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
   const hit = DMS.get(channel);
   if (hit && hit.until > now) return hit.dm;
   const bots = botsOf(o);
   const readers: [Reader, string | undefined][] = [[USER, undefined], ...(o.bot ? [tuple(BOT, o.bot)] : []), ...(o.apps ?? []).map((a): [Reader, string] => [`${APP_ENTRY}${a.app_id}`, a.bot_user])];
+  let partial = false;
   for (const [reader, self] of readers) {
     let info: unknown;
     try {
       info = (await ask(reader, "conversations.info", { channel })).channel;
     } catch (err) {
-      if (err instanceof SlackError && FOREIGN.test(err.code)) continue;
+      if (err instanceof SlackError && FOREIGN.test(err.code)) {
+        partial ||= err.code === "no_credential";
+        continue;
+      }
       throw err;
     }
     const peer = isObj(info) ? str(info.user) : undefined;
@@ -191,8 +196,8 @@ export async function dmOf(ask: (reader: Reader, method: string, params: Record<
     DMS.set(channel, { dm, until: Infinity });
     return dm;
   }
-  // No reader of ours sees it (yet): asked again soon.
-  DMS.set(channel, { dm: {}, until: now + 10 * 60_000 });
+  // No reader of ours sees it (yet): asked again soon, and at once by a reader that can ask as the owner.
+  DMS.set(channel, { dm: {}, until: now + (partial ? 60_000 : 10 * 60_000) });
   return {};
 }
 export const forgetDms = (): void => DMS.clear();
@@ -201,6 +206,7 @@ export const forgetDms = (): void => DMS.clear();
 export async function groupOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
   const hit = DMS.get(channel);
   if (hit && hit.until > now) return hit.dm;
+  let partial = false;
   for (const reader of [USER, ...(o.bot ? [BOT] : []), ...(o.apps ?? []).map((a) => `${APP_ENTRY}${a.app_id}`)]) {
     try {
       const members: string[] = [];
@@ -214,11 +220,14 @@ export async function groupOf(ask: (reader: Reader, method: string, params: Reco
       DMS.set(channel, { dm, until: Infinity });
       return dm;
     } catch (err) {
-      if (err instanceof SlackError && FOREIGN.test(err.code)) continue;
+      if (err instanceof SlackError && FOREIGN.test(err.code)) {
+        partial ||= err.code === "no_credential";
+        continue;
+      }
       throw err;
     }
   }
-  DMS.set(channel, { dm: {}, until: now + 10 * 60_000 });
+  DMS.set(channel, { dm: {}, until: now + (partial ? 60_000 : 10 * 60_000) });
   return {};
 }
 
@@ -733,7 +742,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
         const key = `${channel}:${String(ev.ts)}`;
         await push.hold({ key, code: String(ev.text).trim(), user, channel });
         // Only the event's commit (after the kernel's live-account check) lets the subscriber redeem the held code.
-        return { account, scope: channel, items: [{ at, events: [{ connection: "slack", resource: channel, id: `pair:${key}`, kind: "slack.pair", author: user, data: { key } }] }] };
+        return { account, scope: channel, items: [{ at, events: [{ connection: "slack", ns: team, resource: channel, id: `pair:${key}`, kind: "slack.pair", author: user, data: { key } }] }] };
       }
       return { ...nothing, scope: channel };
     }

@@ -91,7 +91,8 @@ function conversation(auth: string | undefined, channel: string | null) {
   if (channel === "D0" && bot) return { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } };
   if (channel === "D6" && bot) return { ok: true, channel: { id: "D6", is_im: true, user: "U7PERSON" } };
   if (bot || channel === "C9" || channel === "D6") return { ok: false, error: "channel_not_found" };
-  return channel === "D0" ? { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } } : { ok: true, channel: { id: channel } };
+  // Slack names the other person of a DM: for the owner it is the bot.
+  return channel === "D0" ? { ok: true, channel: { id: "D0", is_im: true, user: "UBOT" } } : { ok: true, channel: { id: channel } };
 }
 
 // `declare` names a module agent (an agent is granted by its module's declarations); `agents` lists a sound app of its own for ada
@@ -180,7 +181,7 @@ async function world(o: { agents?: boolean; declare?: string; review?: boolean }
 
 // A connection by name, the newest first: a reconnect replaces it.
 const sendTo = (name: string, frame: unknown) => sockets.findLast((s) => s.name === name)?.send(JSON.stringify(frame));
-const message = (ts: string, text: string, user = "U2", channel = "C1") => ({ type: "event_callback", team_id: TEAM, event_id: `Ev${ts}`, event: { type: "message", channel, channel_type: "channel", user, ts, text } });
+const message = (ts: string, text: string, user = "U2", channel = "C1") => ({ type: "event_callback", team_id: TEAM, event_id: `Ev${ts}`, event: { type: "message", channel, channel_type: "channel", user, ts, text: user === "UOWNER" ? text : `<@UOWNER> ${text}` } });
 const logged = (x: HostWorld, kind: string, like = "%") => x.q("select source_id, kind, body from events.log where source = 'slack' and kind = $1 and source_id like $2 order by position", [kind, like]);
 const claim = async (x: HostWorld, message: string) => (await x.q("select state, conversation, reacted_at is not null as reacted from core.summon_claims where message = $1", [message]))[0];
 const pair = async (x: HostWorld, name: string) => {
@@ -204,6 +205,8 @@ describe("the instance's socket", () => {
   beforeAll(async () => {
     ({ h: x, api } = await world({ declare: "dee" }));
     await x.agent("ada");
+    // With the owner paired, a channel message naming them is Intake's (nobody is the owner before: neither copy is attested).
+    await pair(x, "instance");
   });
   afterAll(closeWorld);
 
