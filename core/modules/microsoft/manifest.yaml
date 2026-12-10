@@ -134,6 +134,13 @@ connections:
             /sendResponse: true
     attests: true
 contributes:
+  open-loops.chase?:
+    - id: microsoft_365
+      connection: microsoft_365
+      prefix: outlook
+      conv: "{thread}"
+      read: { tool: outlook_read_thread, args: { conversation_id: "{thread}" } }
+      draft: outlook_draft
   intake.sources?:
     - connection: microsoft_365
       prefix: outlook

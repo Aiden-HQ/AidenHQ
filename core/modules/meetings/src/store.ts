@@ -23,7 +23,7 @@ export type Source = {
   hints: Hints;
   status: Status;
   detail?: string;
-  attempts: number;
+  fails: number;
   user_note?: string;
   // The extraction a legacy import kept for this revision before it was matched.
   draft?: Extraction;
@@ -77,7 +77,7 @@ export function sourceOf(r: Dict): Source {
     hints: hintsOf(r.hints),
     status: statusOf(r.status),
     ...(str(r.detail) ? { detail: String(r.detail) } : {}),
-    attempts: Number(r.attempts ?? 0),
+    fails: Number(r.fails ?? 0),
     ...(str(r.user_note) ? { user_note: String(r.user_note) } : {}),
     ...(isMap(r.draft) ? { draft: stored<Extraction>(r.draft) } : {}),
     seq: Number(r.seq),
@@ -143,8 +143,20 @@ export async function meeting(q: Query, id: string): Promise<Meeting | undefined
   return rows[0] ? meetingOf(rows[0]) : undefined;
 }
 
-export async function setStatus(q: Query, id: string, status: Status, detail?: string): Promise<void> {
-  await q("update sources set status = $2, detail = $3 where id = $1", [id, status, detail ?? null]);
+/**
+ * Sets a source's status and what it owes next (C3): a matched or new revision is due now; one that could not be matched,
+ * or failed, is due after the shared backoff, min(2^fails min, 1 h), and is never given up on; a published, ignored,
+ * superseded or review-waiting one owes nothing. `backoff` makes a pending revision wait the same way (calendar unavailable).
+ */
+export async function setStatus(q: Query, id: string, status: Status, detail?: string, backoff = false): Promise<void> {
+  const waits = status === "unmatched" || status === "failed" || (backoff && status === "pending");
+  await q(
+    `update sources set status = $2, detail = $3,
+       fails = case when $4 then fails + 1 else 0 end,
+       next_at = case when $4 then now() + make_interval(mins => least(power(2, fails + 1)::int, 60)) when $2 in ('pending', 'matched') then '-infinity'::timestamptz end,
+       claim = null, claim_until = null where id = $1`,
+    [id, status, detail ?? null, waits],
+  );
 }
 
 /** The meeting a source is linked to. */
