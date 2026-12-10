@@ -33,3 +33,6 @@ export function withArg(label: string, args?: unknown): string {
   }
   return Object.keys(o).length ? `${label}: ${digest()}` : label;
 }
+
+/** A finished shell command's fingerprint: its words, exit and output, so the same read with the same result is known as a repeat. */
+export const sameOf = (...parts: unknown[]): string => createHash("sha256").update(parts.map((p) => String(p ?? "")).join("\u0000")).digest("hex").slice(0, 16);

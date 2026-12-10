@@ -205,6 +205,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state) };
+  // The kernel proved the box could never work (its session record no longer parses): a defect, never the agent's approach.
+  if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}` };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out" };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
@@ -314,7 +316,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const steps = end.steps + (carried?.steps ?? 0);
         // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out, then the
         // same thread goes on. What the turn did before stands.
-        if (own.paused && end.exit !== "done" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
+        if (own.paused && end.exit !== "done" && end.stopReason !== "fault" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
           const pause = own.paused;
           // The owner hears once an hour per kind (Home's alert); a refused key or sign-in ends the run, since waiting would only
           // meet it again: its chat says to reconnect, keeping a close the run already asked for.
