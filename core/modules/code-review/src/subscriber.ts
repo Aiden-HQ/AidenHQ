@@ -676,12 +676,9 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
       // resolved, or not this install's to resolve) is done.
       const m = /^thread:(.+)#(\d+):([^:]+):\d+$/.exec(ref);
       if (m?.[1] && (b.outcome === "failed" || b.outcome === "unknown"))
-        await ctx.db.query(
-          // retryAfterMs's steps: 5 minutes, doubling to an hour.
-          `insert into thread_due (repo, number, finding, tries, ready_at) values ($1, $2, $3, 1, now() + interval '5 minutes')
-           on conflict (repo, number, finding) do update set tries = thread_due.tries + 1, ready_at = now() + make_interval(secs => least(3600, 300 * power(2, thread_due.tries)))`,
-          [m[1], Number(m[2]), m[3]],
-        );
+        // retryAfterMs's steps: 5 minutes, doubling to an hour.
+        await ctx.db.query("update thread_due set tries = tries + 1, ready_at = now() + make_interval(secs => least(3600, 300 * power(2, tries))) where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3]]);
+      else if (m?.[1]) await ctx.db.query("delete from thread_due where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3]]);
     }
   }
   // The work pass runs once a batch, at the first tick or due event, so a retried batch keeps its position; an outcome above

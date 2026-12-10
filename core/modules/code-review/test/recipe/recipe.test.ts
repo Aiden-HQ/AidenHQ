@@ -416,11 +416,12 @@ test("an answered finding is reported to the finders, never rechecked, and dropp
 
 test("each finding is placed from the PR's own diff: on a line the diff shows, else on its changed file, else nowhere", async () => {
   const body = Array.from({ length: 30 }, (_, i) => `line${i + 1}`);
-  const base = { "src/pay.js": `${body.join("\n")}\n`, "src/same.js": "a\nb\n" };
-  const head = { "src/pay.js": `${body.map((l, i) => (i === 1 ? "changed" : l)).join("\n")}\n`, "src/same.js": "a\nb\n" };
-  const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ line: 2 }), F({ line: 5, title: "Within the hunk's context" }), F({ line: 25, title: "Far from any hunk" }), F({ path: "src/same.js", line: 1, title: "In a file the PR leaves alone" })]) });
+  const base = { "src/pay.js": `${body.join("\n")}\n`, "src/same.js": "a\nb\n", "src/my file.js": "a\nb\n" };
+  const head = { "src/pay.js": `${body.map((l, i) => (i === 1 ? "changed" : l)).join("\n")}\n`, "src/same.js": "a\nb\n", "src/my file.js": "a\nc\n" };
+  const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ line: 2 }), F({ line: 5, title: "Within the hunk's context" }), F({ line: 25, title: "Far from any hunk" }), F({ path: "src/same.js", line: 1, title: "In a file the PR leaves alone" }), F({ path: "src/my file.js", line: 2, title: "A name with a space" })]) });
   const at = Object.fromEntries(r.findings.map((f) => [`${f.path}:${f.line}`, f.place ?? null]));
-  assert.deepEqual(at, { "src/pay.js:2": "line", "src/pay.js:5": "line", "src/pay.js:25": "file", "src/same.js:1": null });
+  // A name with a space (git ends its header with a tab) is matched like any other.
+  assert.deepEqual(at, { "src/pay.js:2": "line", "src/pay.js:5": "line", "src/pay.js:25": "file", "src/same.js:1": null, "src/my file.js:2": "line" });
 });
 
 test("a renamed file is placed through its rename: its changed lines take line comments, the rest a file comment", async () => {

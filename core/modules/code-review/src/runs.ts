@@ -323,7 +323,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     }
     // The review landed at its head: it is posted, and its line comments still missing (if any) are sent below.
     const landed = have?.reviews.has(`${run.id}@${run.head}`) === true;
-    const settle = (tx: Tx) => tx.query("update runs set posted = 'posted' where id = $1 and posted = 'pending'", [run.id]).then(async (u) => {
+    // The claim's time marks the last send: an answer waiting on a line comment re-sent here keeps waiting for it (resolveThreads).
+    const settle = (tx: Tx) => tx.query("update runs set posted = 'posted', post_claimed_at = now() where id = $1 and posted = 'pending'", [run.id]).then(async (u) => {
       if (u.rowCount) {
         await cover(tx, run);
         await markDue(tx, run);
@@ -395,7 +396,8 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
       // `owed`: a review carrying the finding on the diff is still being posted, so its comment may yet land.
       const queued = (await tx.query(
         `select q.finding, q.queued_at < now() - interval '${THREAD_WAIT}' as stale,
-           exists (select 1 from run_findings rf join runs r on r.id = rf.run where r.repo = q.repo and r.number = q.number and rf.id = q.finding and rf.place is not null and r.status = 'done' and r.posted = 'pending') as owed
+           exists (select 1 from run_findings rf join runs r on r.id = rf.run where r.repo = q.repo and r.number = q.number and rf.id = q.finding and rf.place is not null and r.status = 'done'
+             and (r.posted = 'pending' or r.post_claimed_at > now() - interval '${THREAD_WAIT}')) as owed
          from thread_due q where q.repo = $1 and q.number = $2 and q.ready_at <= now() order by q.finding for update skip locked`,
         [at.repo, at.number],
       )).rows;
@@ -410,7 +412,9 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
         // A reply holds a bounded number of effects: what doesn't fit stays queued for the next pass.
         if (out.length + calls.length + mine.length > budget) break;
         calls.push(...mine.map((r): CallEffect => ({ position, kind: "call", connection: "github", tool: "github_pr_thread_resolve", ref: THREAD(at, finding, r.comment), args: { repo: at.repo, number: at.number, comment: r.comment } })));
-        await tx.query("delete from thread_due where repo = $1 and number = $2 and finding = $3", [at.repo, at.number, finding]);
+        // Kept until GitHub's word on the resolve (onPostOutcome); one never heard is sent again in an hour.
+        if (mine.length) await tx.query("update thread_due set ready_at = now() + interval '60 minutes' where repo = $1 and number = $2 and finding = $3", [at.repo, at.number, finding]);
+        else await tx.query("delete from thread_due where repo = $1 and number = $2 and finding = $3", [at.repo, at.number, finding]);
       }
       await storeTail(tx, position, calls);
       return calls;

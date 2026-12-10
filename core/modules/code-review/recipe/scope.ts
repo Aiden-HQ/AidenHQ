@@ -110,6 +110,13 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
 }
 
 
+/** A diff header's path: git ends an unquoted one holding a space with a tab, and C-quotes one with special characters. */
+function headerPath(h: string): string {
+  const p = h.replace(/\t$/, "");
+  if (!p.startsWith('"')) return p;
+  try { return JSON.parse(p) as string; } catch { return p; }
+}
+
 /** The new-side lines a unified diff shows for `path` (added and context lines): where GitHub takes a line comment on the pull request. Only that file's section counts (a pathspec may match more). */
 function newSideLines(diff: string, path: string): Set<number> {
   const out = new Set<number>();
@@ -121,7 +128,7 @@ function newSideLines(diff: string, path: string): Set<number> {
     else if (at && (l.startsWith("-") || l.startsWith("\\"))) continue;
     else {
       at = 0;
-      if (l.startsWith("+++ ")) mine = l.slice(4) === `b/${path}`;
+      if (l.startsWith("+++ ")) mine = headerPath(l.slice(4)) === `b/${path}`;
       else if (l.startsWith("diff --git ")) mine = false;
     }
   }

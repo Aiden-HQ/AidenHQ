@@ -87,7 +87,9 @@ test("an answer resolves its finding's thread, whether given in the thread, in a
   const outcome = (ref: string, o: string, why: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_thread_resolve", outcome: o, why } }] }, 20_000, {});
   await outcome(`thread:${REPO}#9:f1:501`, "failed", "GitHub 502");
   await outcome(`thread:${REPO}#9:f2:502`, "refused", "the thread of comment 502 is already resolved");
-  expect(await rows(h, `select finding, ready_at > now() as later from ${T}.thread_due`)).toEqual([{ finding: "f1", later: true }]);
+  // A resolve stays queued until GitHub's word on it: the failed one backs off with its try counted, the refused one is gone,
+  // and the one still unheard waits to be sent again.
+  expect(await rows(h, `select finding, tries, ready_at > now() as later from ${T}.thread_due order by finding`)).toEqual([{ finding: "f1", tries: 1, later: true }, { finding: "f3", tries: 0, later: true }]);
 });
 
 test("an answer that comes before its comment landed waits for the thread while its review is being posted and a while after, then leaves the queue", async () => {
@@ -100,7 +102,7 @@ test("an answer that comes before its comment landed waits for the thread while 
   await h.db.owner.pool.query(`update ${T}.runs set posted = 'pending' where repo = $1`, [REPO]);
   await h.db.owner.pool.query(`update ${T}.thread_due set queued_at = now() - interval '11 minutes', ready_at = now()`);
   await until("it still waits", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due where ready_at > now()`)).length === 1 || undefined; }, 20_000);
-  await h.db.owner.pool.query(`update ${T}.runs set posted = 'posted' where repo = $1`, [REPO]);
+  await h.db.owner.pool.query(`update ${T}.runs set posted = 'posted', post_claimed_at = now() - interval '1 hour' where repo = $1`, [REPO]);
   await h.db.owner.pool.query(`update ${T}.thread_due set ready_at = now()`);
   await until("it leaves the queue", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due`)).length === 0 || undefined; }, 20_000);
   expect(await storedCalls(h, `thread:${REPO}#9:`)).toEqual([]);
