@@ -341,6 +341,10 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         // The labels whose set is current. A label no longer declared leaves it (its set stays, to compare against); declared
         // again it is read in full.
         const synced = new Set(Array.isArray(state.synced) ? state.synced.filter((x): x is string => typeof x === "string") : []);
+        // A deleted label's set can never be used again.
+        const gone_ = names ? [...tracked.keys()].filter((id) => !names!.has(id)) : [];
+        for (const id of gone_) tracked.delete(id);
+        if (gone_.length) patch.tracked = trackedJson(tracked);
         const kept = [...synced].filter((id) => watched.some((w) => w.id === id));
         if (kept.length !== synced.size) {
           synced.clear();
@@ -517,7 +521,7 @@ function docsFns(g: Google, { now }: Deps) {
       return await g.get(DriveFile, `${DRIVE}/files/${encodeURIComponent(fileId)}`, { supportsAllDrives: true, fields: FILE_FIELDS });
     } catch (err) {
       // Only a refusal that names this file is a removal; an account-wide 403 (scope, API off) fails the page to retry.
-      if (gone(err, 404) || (gone(err, 403) && !limited(err) && FILE_REFUSALS.has(err instanceof GoogleApiError ? (err.reason ?? "") : ""))) return undefined;
+      if (gone(err, 404) || (gone(err, 403) && !limited(err) && err instanceof GoogleApiError && err.reasons.some((r) => FILE_REFUSALS.has(r)))) return undefined;
       throw err;
     }
   }

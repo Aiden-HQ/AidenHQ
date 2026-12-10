@@ -11,6 +11,7 @@ const MAIL = "owner@example.com";
 const file = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `Doc ${id}`, mimeType: "application/vnd.google-apps.document", modifiedTime: "2030-06-01T01:00:00.000Z", version: "5", ...extra });
 
 type Script = { drives: string[]; list: Record<string, { files: unknown[]; incomplete?: boolean }>; changes: unknown[]; get: Record<string, number | unknown>; listed: string[] };
+let file_specific = false;
 function drive(script: Script) {
   const j = (status: number, body: unknown): HttpResponse => ({ status, headers: {}, body: JSON.stringify(body) });
   return async (req: HttpRequest): Promise<HttpResponse> => {
@@ -29,7 +30,7 @@ function drive(script: Script) {
     const one = /^\/files\/(.+)$/.exec(p);
     if (one) {
       const r = script.get[one[1]!];
-      return typeof r === "number" ? j(r, { error: { code: r, message: "gone", errors: [{ reason: r === 403 ? "insufficientPermissions" : r === 401 ? "authError" : "notFound" }] } }) : j(200, r);
+      return typeof r === "number" ? j(r, { error: { code: r, message: "gone", errors: r === 404 ? [{ reason: "notFound" }] : r === 403 && file_specific ? [{ reason: "dailyLimit" }, { reason: "insufficientFilePermissions" }] : [{ reason: r === 403 ? "insufficientPermissions" : "authError" }] } }) : j(200, r);
     }
     return j(404, { error: { code: 404, message: `unscripted ${p}` } });
   };
@@ -117,4 +118,18 @@ test("a listing cursor saved before the partitioned reader starts that listing o
     const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z", page: "oldbaretoken" }, "history", {}, s.ctx);
     expect(page.items).toHaveLength(1);
   });
+}, 60_000);
+
+test("a 403 naming this file among its reasons is a removal", async () => {
+  file_specific = true;
+  const script: Script = { drives: [], list: {}, listed: [], changes: [{ fileId: "w2", removed: true }], get: { w2: 403 } };
+  try {
+    await world(script, async (s) => {
+      await s.connect();
+      await s.settle();
+      expect(await ids(s)).toEqual(["w2!"]);
+    });
+  } finally {
+    file_specific = false;
+  }
 }, 60_000);

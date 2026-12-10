@@ -16,12 +16,12 @@ export const GOOGLE: Api = {
 /** A Google answer that was not a success, with its HTTP status (404 gone, 409 an id already taken, 412 a changed ETag). */
 export class GoogleApiError extends Error {
   readonly status: number;
-  /** Google's own machine-readable reason (`notFound`, `insufficientFilePermissions`), from the answer's first error. */
-  readonly reason: string | undefined;
-  constructor(message: string, status: number, reason?: string) {
+  /** Google's own machine-readable reasons (`notFound`, `insufficientFilePermissions`), one per error in the answer. */
+  readonly reasons: string[];
+  constructor(message: string, status: number, reasons: string[] = []) {
     super(message);
     this.status = status;
-    this.reason = reason;
+    this.reasons = reasons;
   }
 }
 
@@ -33,11 +33,11 @@ const withParams = (url: string, params: Params) => {
 };
 
 const Reason = z.looseObject({ error: z.looseObject({ errors: z.array(z.looseObject({ reason: z.string().optional() })).optional() }) });
-function reasonOf(body: string): string | undefined {
+function reasonOf(body: string): string[] {
   try {
-    return Reason.parse(JSON.parse(body)).error.errors?.[0]?.reason;
+    return (Reason.parse(JSON.parse(body)).error.errors ?? []).flatMap((e) => (e.reason ? [e.reason] : []));
   } catch {
-    return undefined;
+    return [];
   }
 }
 
