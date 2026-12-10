@@ -804,6 +804,16 @@ test("a transcript edited during a later occurrence still matches the occurrence
   expect(m).toMatchObject({ status: "matched", event_id: feb10.id });
 }, 60_000);
 
+test("a transcript first registered during the next occurrence matches the day its title names", async () => {
+  h = await fresh();
+  const daily = "L-Group Staff Meeting (daily)";
+  const day1 = { ...EVENT, id: "evt-lg-day1", series_id: "series-lg-daily", title: daily, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-next") };
+  const day2 = { ...EVENT, id: "evt-lg-day2", series_id: "series-lg-daily", title: daily, start: "2025-02-11T17:00:00Z", end: "2025-02-11T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-next") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg-next" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [day1, day2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-lg-day1" });
+}, 60_000);
+
 test("a late transcript naming two same-date occurrences matches neither", async () => {
   h = await fresh();
   const first = { ...EVENT, id: "evt-lg-a", series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
