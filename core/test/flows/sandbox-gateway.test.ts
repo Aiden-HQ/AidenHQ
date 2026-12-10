@@ -332,6 +332,24 @@ test("an upstream that drops a tool call's required arguments is asked around on
   expect(w.or.requests).toHaveLength(before + 1);
 }, 60_000);
 
+test("argument loss: the deferral is asked off, an empty call passes through as it came, and the loss is recorded", async () => {
+  const w = await world();
+  const tools = [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }];
+  w.or.reply({ events: answer("", { items: [fnCall("c1", "slack_read", "{}")] }), headers: { "x-generation-id": "gen-lost1" } });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
+  // The root cause fix: the request carries the no-deferral ask below the tool limit.
+  expect((w.or.requests[0]?.body["deferred_tools"] as { min_deferred_tools?: number } | undefined)?.min_deferred_tools).toBe(100);
+  // The empty call reaches the box as it came.
+  expect(await r.text()).toContain('"arguments":"{}"');
+  // The one request: no second upstream call is made around the loss.
+  expect(w.or.requests).toHaveLength(1);
+  const lost = await until("the lost call is recorded", async () => {
+    const q = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return q.length ? q : undefined;
+  });
+  expect(lost.map((q) => q.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 1 }]);
+}, 30_000);
+
 test("every call is bounded by what it reserved", async () => {
   const w = await world();
   // No bound asked: the model's ceiling is written into the body. Chat's two spellings become one.
