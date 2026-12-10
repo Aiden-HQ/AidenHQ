@@ -115,7 +115,7 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
  * The chat marker of a chat message with no thread (each such message is its own conversation, so a later "any update?" in
  * the same chat finds the open task through it): none for mail, a reaction, or a day-0 line.
  */
-export function chatMarker(ev: Ev): string | undefined {
+function chatMarker(ev: Ev): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
   if (threaded || ev.connection === "google_workspace" || ev.kind.startsWith("reaction_") || ev.data?.day0 !== undefined) return undefined;
   return `chat:${ev.connection}:${ev.resource}`;

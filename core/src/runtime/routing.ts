@@ -2,8 +2,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate } from "../work/index.ts";
-import type { WorklistPorts } from "../work/fleet-detector.ts";
+import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 

@@ -2,8 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { consumerGate } from "../../src/runtime/routing.ts";
-import { detectorLists } from "../../src/work/fleet-detector.ts";
+import { consumerGate } from "../../src/runtime/index.ts";
+import { detectorLists } from "../../src/work/index.ts";
 import { hostWorld } from "../modhost-world.ts";
 
 // A module's `worklist:` makes a dead or wedged dispatcher visible: rows due past their grace list the module in fleet status.
