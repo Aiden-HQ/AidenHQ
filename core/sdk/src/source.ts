@@ -153,7 +153,7 @@ export const Page = z.strictObject({
   unread: z.literal(true).optional(),
   state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(),
   // Ranges the vendor can no longer serve: each a `window_expired` with exact bounds.
-  lost: z.array(z.strictObject({ from: iso, to: iso })).optional(),
+  lost: z.array(z.strictObject({ from: iso, to: iso, why: z.string().max(1000).optional() })).optional(),
   measured: z.strictObject({ total: z.number().int().min(0).optional(), fetched: z.number().int().min(0).optional() }).optional(),
 });
 export type Page = Omit<z.infer<typeof Page>, "items"> & { items: Item[] };

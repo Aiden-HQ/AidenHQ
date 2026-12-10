@@ -179,7 +179,7 @@ export type ScopeEvent =
   | { kind: "started"; run: string; live: Cursor; history: Cursor | null; liveSince: Date }
   // S3 (+ S6b): a page of `walk` committed. `fetchedAt` is when the page's fetch began; `seqFrom` when the live page sequence
   // it ends began (unknown when the sequence started in an earlier pass). `unread`: the module read nothing from the vendor.
-  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; seqFrom?: Date | undefined; lost?: { from: string; to: string }[]; unread?: true }
+  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; seqFrom?: Date | undefined; lost?: { from: string; to: string; why?: string | undefined }[]; unread?: true }
   // S4: the history listing was refused; its page restarts inside the same frozen range.
   | { kind: "repaired"; run: string; cursor: Cursor }
   // S4: the live cursor was refused; `live` is a fresh one from now, and everything since the last proven boundary is owed.
@@ -285,10 +285,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         next = { ...next, state: "live", history: null, resync: null };
       } else {
         const { retryAt: _r, fails: _f, ...walk } = s.resync ?? { from: "", to: "" };
-        next = { ...next, history: e.next ?? s.history, resync: s.resync ? { ...walk, ...(lost.length && s.resync.owed ? { lost: [...(s.resync.lost ?? []), ...lost] } : {}) } : null };
+        next = { ...next, history: e.next ?? s.history, resync: s.resync ? { ...walk, ...(lost.length && s.resync.owed ? { lost: [...(s.resync.lost ?? []), ...lost.map(({ from, to }) => ({ from, to }))] } : {}) } : null };
       }
       for (const l of lost) {
-        effects.push({ kind: "disposition", d: { outcome: "window_expired", why: `the vendor can no longer list ${l.from} to ${l.to}`, detail: { from: l.from, to: l.to } } });
+        effects.push({ kind: "disposition", d: { outcome: "window_expired", why: l.why ?? `the vendor can no longer list ${l.from} to ${l.to}`, detail: { from: l.from, to: l.to } } });
         effects.push({ kind: "event", event: "source.resync_needed", body: { from: l.from, to: l.to } });
       }
       return { state: next, effects };

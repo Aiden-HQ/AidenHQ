@@ -188,6 +188,13 @@ export async function readSetting(ctx: HostApi, key: string): Promise<unknown> {
   return got[key]?.value;
 }
 
+// The source's gap signal: what its own feed could not prove for the call's account (a socket that reconnected, a relist that
+// came up short) is owed, from each scope's coverage or `from` when earlier, and the kernel's recovery walk reads it back. With
+// no `scopes`, every scope of the account.
+export async function sourceGap(ctx: HostApi, o: { scopes?: string[]; from?: Date } = {}): Promise<void> {
+  await ctx.host("sources.gap", { ...(o.scopes ? { scopes: o.scopes } : {}), ...(o.from ? { from: o.from.toISOString() } : {}) });
+}
+
 // The rows of one of the source's own declared reads (`Source.reads`).
 export async function readOwn(ctx: HostApi, name: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
   return z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).parse(await ctx.host("sources.read", { name, params })).rows;
