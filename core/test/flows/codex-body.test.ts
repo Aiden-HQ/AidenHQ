@@ -334,6 +334,38 @@ test("a run the progress watchdog stopped is the machinery's: its item resumes b
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
 
+test("a second no-progress stop of an item in a row parks it with one report; a change made in between resumes it again", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const stalled = "the same read repeated 20 times with no edit or run (aidenhq · core__task_list)";
+  const stop = async (task: TaskId, n: number, state: Record<string, unknown> = {}) => {
+    const b = await box(l, task, n);
+    await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b.id]);
+    await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, ...state });
+    await l.settled(task, n);
+    return l.pending(agent, task);
+  };
+  const resumeNow = async (task: TaskId) => {
+    await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+    await l.core.pass();
+  };
+  // The first stop resumes; the second in a row, with nothing changed between, parks with the notice and one report.
+  const task = await l.task(agent, { title: "Check in on open work" });
+  expect((await stop(task, 1))?.failed_rev).toBeNull();
+  await resumeNow(task);
+  const parked = await stop(task, 2);
+  expect(parked?.failed_rev).not.toBeNull();
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("**Stopped:**");
+  expect(await l.q("select 1 from core.effects where effect_key = $1", [`failed:${parked?.item}`])).toHaveLength(1);
+  // A run that changed something before it stalled again made progress: its item resumes.
+  const t2 = await l.task(agent, { title: "Tidy the backlog" });
+  await stop(t2, 1);
+  await resumeNow(t2);
+  const moved = await stop(t2, 2, { wrote: true });
+  expect([moved?.failed_rev, new Date(moved?.due_at).getTime() > Date.now()]).toEqual([null, true]);
+  expect(await l.comments(t2)).toEqual([]);
+}, 40_000);
+
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");

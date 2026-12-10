@@ -351,8 +351,8 @@ test("a box that shows no progress is stopped, its task told why; steps that mov
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
   await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
-  // The sixth run in a row the watchdog stops (legacy's MAX_RAN_TRIES): no retry is left, so its notice goes out.
-  await stoppedBefore(l, b, 5);
+  // The item's box before this one was stopped for no progress too: a second stop in a row parks, so its notice goes out.
+  await stoppedBefore(l, b, 1);
   // One millisecond apart, as a runner's lines are: the judge counts a step once per time and words.
   let ms = Date.now();
   const line = (text: string, step = true) => JSON.stringify({ at: new Date(ms++).toISOString(), line: text, ...(step ? { step: true } : {}) });
@@ -378,14 +378,12 @@ test("a box that shows no progress is stopped, its task told why; steps that mov
   expect(notice).toContain("Rethink the approach, or say **continue** to pick up where it stopped.");
 }, 40_000);
 
-test("a run the watchdog stopped resumes its item on legacy's backoff, saying nothing, until the sixth stop", async () => {
+test("a run the watchdog stopped for the first time resumes its item after a backoff, saying nothing", async () => {
   const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
   await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
-  // Two stops before this one: its retry is the third, due in 8 minutes (2, 4, 8, 16, then 30).
-  await stoppedBefore(l, b, 2);
   const lines = Array.from({ length: 20 }, (_, i) => JSON.stringify({ at: new Date(Date.now() + i).toISOString(), line: "aidenhq · gh_read: abc12345", step: true }));
   launcher.progress.set(b.id, lines);
   await until("the box is stopped", async () => (await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason === "progress");
@@ -393,10 +391,9 @@ test("a run the watchdog stopped resumes its item on legacy's backoff, saying no
   // The same item is due again, not parked, with no wake of its own.
   const due = await l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [task]);
   expect([due[0]?.failed_rev, due[0]?.item !== null]).toEqual([null, true]);
-  expect(Number(due[0]?.secs)).toBeGreaterThan(7 * 60);
-  expect(Number(due[0]?.secs)).toBeLessThanOrEqual(8 * 60);
+  expect(Number(due[0]?.secs)).toBeGreaterThan(0);
   expect(await l.q("select 1 from core.wakes where task_id = $1", [task])).toHaveLength(0);
-  // Nothing is said until the last try.
+  // Nothing is said: the first stop is the machinery's.
   expect((await l.comments(task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
   // Due, the same item runs again on a new box.
   await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
