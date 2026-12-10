@@ -31,7 +31,7 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 const backoffMin = (fails: number): number => Math.min(2 ** fails, 60);
 
-type Filing = { key: string; evidence: Record<string, unknown> };
+type Filing = { key: string; role: string; evidence: Record<string, unknown> };
 type Found = { task: string; number: number; status: string; labels: string[]; filings: Filing[]; created_at?: string };
 
 async function findTasks(host: HostApi["host"], by: { task: string } | { label: string }): Promise<Found[]> {
@@ -41,7 +41,7 @@ async function findTasks(host: HostApi["host"], by: { task: string } | { label: 
     const r = await host("tasks.find", { ...by, ...(after ? { after } : {}) });
     for (const t of isMap(r) && Array.isArray(r.tasks) ? r.tasks : []) {
       if (!isMap(t) || typeof t.task !== "string" || typeof t.status !== "string") continue;
-      const filings = (Array.isArray(t.filings) ? t.filings : []).flatMap((f) => (isMap(f) && typeof f.key === "string" ? [{ key: f.key, evidence: isMap(f.evidence) ? f.evidence : {} }] : []));
+      const filings = (Array.isArray(t.filings) ? t.filings : []).flatMap((f) => (isMap(f) && typeof f.key === "string" ? [{ key: f.key, role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : {} }] : []));
       out.push({ task: t.task, number: Number(t.number), status: t.status, labels: Array.isArray(t.labels) ? t.labels.map(String) : [], filings, ...(typeof t.created_at === "string" ? { created_at: t.created_at } : {}) });
     }
     after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
@@ -60,7 +60,7 @@ async function quiet(host: HostApi["host"]): Promise<{ days: number; timezone: s
 
 /** A waiting-on task becomes a row (or is refreshed): its origin and counterparty are the filing's evidence. */
 async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]): Promise<Out[]> {
-  const f = t.filings[0];
+  const f = t.filings.find((x) => x.role === "owner");
   // A task nobody filed (a plain agent made it) has no key to close it by: Open Loops files its own on it, and follows it from the next look.
   if (!f) return [{ kind: "create_task", owner: true, title: "Open Loops follows this", key: `open-loops:adopted:${t.task}`, attach: { task: t.task }, role: "owner", evidence: { adopted: true } }];
   // A replacement already holds this key open (the producer filed it again after this one closed): that one is the loop.
@@ -104,7 +104,34 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
   }
   const [t] = await findTasks(host, { task: e.taskId });
   if (!t || !isOpen(t) || !t.labels.includes(LABEL)) return [];
+  if (e.kind === "task.filed") {
+    const added = await fold(q, t, e);
+    if (added !== undefined) return added ? [{ kind: "emit", event: DUE, body: {} }] : [];
+  }
   return [...(await adopt(q, host, t, await chaseEntries(host))), { kind: "emit", event: DUE, body: {} }];
+}
+
+/**
+ * Another origin of the same obligation (an evidence filing: the same promise restated elsewhere) is evidence on its row, with
+ * where it came from as the producer filed it: the row is due now. Answers how many it added; undefined when the task has no
+ * open row yet (it is adopted).
+ */
+async function fold(q: Query, t: Found, e: Delivered): Promise<number | undefined> {
+  const { rows } = await q("select evidence from obligations where task_id = $1 and closed_at is null for update", [t.task]);
+  const r = rows[0];
+  if (!r) return undefined;
+  const seen = new Set((Array.isArray(r.evidence) ? r.evidence : []).flatMap((x) => (isMap(x) && typeof x.item === "string" ? [x.item] : [])));
+  const at = e.at ?? new Date().toISOString();
+  const added = t.filings
+    .filter((f) => f.role === "evidence" && !seen.has(f.key))
+    .map((f) => {
+      const o = isMap(f.evidence.origin) ? f.evidence.origin : {};
+      const party = isMap(f.evidence.counterparty) ? str(f.evidence.counterparty.address) : undefined;
+      const origin = Object.fromEntries(["connection", "account", "resource", "thread", "message", "url", "at"].flatMap((k) => (str(o[k]) ? [[k, String(o[k])]] : [])));
+      return { at, by: party?.toLowerCase() ?? "someone", kind: "origin", item: f.key, origin };
+    });
+  if (added.length) await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1", [t.task, JSON.stringify(added)]);
+  return added.length;
 }
 
 /** A later item in an obligation's conversation, by someone else (the counterparty when one is known), is evidence: the row is due now. */
