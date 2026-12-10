@@ -73,14 +73,18 @@ test("the receipt outlives the log: a re-read after the log is pruned is still a
   try {
     expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ position: 1n });
     expect(await db.store.tx((tx) => append(tx, ws, ev("b")))).toEqual({ position: 2n });
-    // The log forgets both (its 14 days), the receipts stay.
-    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '20 days' where workspace_id = $1", [ws]));
-    expect(await prune(db.store, ws, new Date(Date.now() - 14 * 86_400_000))).toBe(2);
+    // An imported event keeps its own past time; its receipt ages from when it was taken.
+    const old = new Date(Date.now() - 60 * 86_400_000);
+    expect(await db.store.tx((tx) => append(tx, ws, { ...ev("old"), at: old }))).toEqual({ position: 3n });
+    // The log forgets all three (its 14 days), the receipts stay.
+    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '20 days' where workspace_id = $1 and source_id <> 'old'", [ws]));
+    expect(await prune(db.store, ws, new Date(Date.now() - 14 * 86_400_000))).toBe(3);
     expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ duplicate: true });
+    expect(await db.store.tx((tx) => append(tx, ws, { ...ev("old"), at: old }))).toEqual({ duplicate: true });
     // A receipt past its own retention goes; the announcement can then be made again (an explicit replay), at the next position.
     await db.owner.tx((tx) => tx.query("update events.keys set at = at - interval '40 days' where workspace_id = $1 and source_id = 'a'", [ws]));
     expect(await pruneKeys(db.store, ws, new Date(Date.now() - 30 * 86_400_000), 1)).toBe(1);
-    expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ position: 3n });
+    expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ position: 4n });
     expect(await db.store.tx((tx) => append(tx, ws, ev("b")))).toEqual({ duplicate: true });
   } finally {
     await db.drop();

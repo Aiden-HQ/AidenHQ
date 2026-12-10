@@ -112,9 +112,11 @@ async function write(tx: Tx, ws: WorkspaceId, e: NewEvent, head?: HeldHead): Pro
   // The position is read from the row under that lock, so an item rolled back to its savepoint leaves no hole.
   if (!head) await lockHead(tx, ws);
   // One statement: the receipt (`events.keys`, the only dedupe) is taken first and the log row appended only when it was new.
+  // The receipt ages from when it was taken, never earlier: an imported event's own past time would let retention drop the
+  // receipt at once and a re-read announce the item again.
   const { rows } = await tx.query(
     `with k as (
-       insert into events.keys (workspace_id, source, source_id, at) values ($1, $2::text, $3::text, coalesce($8::timestamptz, now()))
+       insert into events.keys (workspace_id, source, source_id, at) values ($1, $2::text, $3::text, greatest(coalesce($8::timestamptz, now()), now()))
        on conflict do nothing returning workspace_id
      ), ins as (
        insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at)
