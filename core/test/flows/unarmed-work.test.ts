@@ -44,7 +44,8 @@ test("a run that ends with nothing armed tells its requester once; the safety ne
   await quiet();
   expect(await told(f.parent, f.ptask)).toHaveLength(1);
   const item = String((await w.q("select id from core.work_items where task_id = $1", [kid]))[0]?.id);
-  expect(await claims()).toEqual([expect.objectContaining({ effect_key: episodeKey(item) })]);
+  // The child's episode is claimed once (the parent's own may be too: it is a different item).
+  expect((await claims()).filter((c) => c.effect_key === episodeKey(item))).toHaveLength(1);
 });
 
 test("a report already made under the episode key (a parked failure's) is the report: nothing more is said", async () => {
