@@ -520,7 +520,7 @@ ${fence(r.reply, "answer")}`);
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
-          `select t.id, t.number, t.title, t.body, t.status, t.owner_decision, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
+          `select t.id, t.number, t.title, t.body, t.status, t.owner_decision, exists (select 1 from core.agents m where m.workspace_id = t.workspace_id and m.settler and m.enabled and m.reports_to = t.assignee_agent_id) as owner_decision_route, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
               where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
@@ -555,7 +555,7 @@ ${fence(r.reply, "answer")}`);
           return r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
         };
         return {
-          head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : ""}${
+          head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? (rows[0].owner_decision_route ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : "\nOwner decision: the Steward marked this task, but it is not assigned to the agent the Steward reports to, so an ask here goes back to the Steward.") : ""}${
             // The markers it carries (source:..., idempotency keys), as legacy's description showed them: where its item came from, and what task_search finds it by.
             markerLine(z.array(z.string()).parse(rows[0].markers))
           }${

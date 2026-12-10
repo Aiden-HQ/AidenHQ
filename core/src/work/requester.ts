@@ -61,7 +61,13 @@ export async function requesterOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, 
 export async function questionRoute(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, call: OwnerCall | undefined): Promise<{ ownerCall: boolean; ownerDecision?: boolean } | Refusal> {
   if (call?.class === "security") return refuse("alert_only", "a security signal goes to the owner as an alert (`notify`), never as a question that waits");
   if (call) return (await checkOwnerCall(w.tx, w.ws, call)) ?? { ownerCall: true };
-  const marked = Boolean((await w.tx.query("select owner_decision from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.owner_decision);
+  // The marker routes only while the task is still with the agent the Steward reports to: a reassigned task is no longer
+  // the manager's question, so it goes back through the ordinary fleet route.
+  const marked = Boolean((await w.tx.query(
+    `select t.owner_decision and exists (select 1 from core.agents m where m.workspace_id = t.workspace_id and m.settler and m.enabled and m.reports_to = t.assignee_agent_id) as applies
+     from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task],
+  )).rows[0]?.applies);
   const r = await requesterOf(w, task, { told: true, ownerCall: false, ...(marked ? { ownerDecision: true } : {}) });
   if (r.kind === "owner" && r.fleet) return refuse("not_owner_only", "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can");
   return marked ? { ownerCall: false, ownerDecision: true } : { ownerCall: false };
