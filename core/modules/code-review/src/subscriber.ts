@@ -2,17 +2,18 @@
 // tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
-import { deliverBatch, isMap, readTool, repoNumberArgs, text, type HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, isMap, readTool, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, label, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { need, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
-import { announce, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
+import { announce, CONTEXT, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
 import { DUE, postOwed, resolveThreads, settleFinished, startQueued, statusFor, storeTail, tickRoom, wake, type Emit } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
+import { stuckReviews } from "./stuck.ts";
 import { markDue, POST_CONFIRM_MS, prRuns, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -142,21 +143,36 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
  * The event path: the PR's row, a close's skipped runs, and the PR marked due for the work pass (`reviewDue`). One statement for
  * an ordinary event: the row before and after, the queued reviews of an older head skipped, and the due mark.
  */
-async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean; authorChanged: boolean }> {
+async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, authorAt: string, stateAt: string | null): Promise<{ retargeted: boolean; authorChanged: boolean }> {
   const p = prOf(e.body, e.kind);
   // A re-judged author re-reads the tier at this head, so the head's old success must not stand until it does.
   const authorChanged = e.kind === "pull_request.edited" && isMap(e.body) && isMap(e.body.data) && e.body.data.changed === "author";
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
   if (!p || !entry) return { retargeted: false, authorChanged: false };
+  // An event logged before the live read that last wrote the row tells of an older GitHub: only an opening's words are kept.
+  const was = (await tx.query("select state_pos, association, own, author_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0];
+  if (stateAt === null && was?.state_pos !== null && was?.state_pos !== undefined && BigInt(String(was.state_pos)) > BigInt(e.position)) {
+    const words = intentOf(e);
+    if (words) await tx.query("update prs set intent = coalesce(intent, $3) where repo = $1 and number = $2", [p.repo, p.number, words]);
+    // Its author judgement is still the feed's word, kept when newer than the row's (a live read has none of its own); a
+    // changed one re-reads the tier.
+    if (was.author_pos === null || BigInt(String(was.author_pos)) < BigInt(authorAt)) {
+      await tx.query("update prs set association = $3, own = $4, author_pos = $5::bigint where repo = $1 and number = $2", [p.repo, p.number, p.association, p.own, authorAt]);
+      if (was.association !== p.association || was.own !== p.own) await markDue(tx, p);
+    }
+    return { retargeted: false, authorChanged: false };
+  }
   // A PR reopened at the head its close cut short gets those reviews again.
   if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   const closed = e.kind === "pull_request.closed" || !p.open;
   const done = await tx.query(
     `with before as (select head, base_ref from prs where repo = $1 and number = $2),
      up as (
-       insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
-         association = excluded.association, own = excluded.own, open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
+       insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent, author_pos, state_pos) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15::bigint, $16::bigint)
+       on conflict (repo, number) do update set state_pos = coalesce(excluded.state_pos, prs.state_pos), head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
+         -- The author's kind is the feed's judgement, kept from the newest word on it by log position (an edge or a snapshot).
+         association = case when prs.author_pos > excluded.author_pos then prs.association else excluded.association end,
+         own = case when prs.author_pos > excluded.author_pos then prs.own else excluded.own end, author_pos = greatest(prs.author_pos, excluded.author_pos), open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
          intent = coalesce(excluded.intent, prs.intent), updated_at = now(),
          -- A retarget at the same head reads the tier again: until the pass does, the gate waits on no tier.
          tier_head = case when prs.head = excluded.head and prs.base_ref <> '' and prs.base_ref <> excluded.base_ref then null else prs.tier_head end
@@ -174,11 +190,13 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        insert into due (repo, number, retargeted)
        select $1, $2, coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false)
        where $14
-       on conflict (repo, number) do update set retargeted = due.retargeted or excluded.retargeted, ready_at = least(due.ready_at, now())
+       -- An event logged after the snapshot that marked the drift brings newer facts than it: no live read is owed.
+       on conflict (repo, number) do update set retargeted = due.retargeted or excluded.retargeted, ready_at = least(due.ready_at, now()),
+         drift = due.drift and coalesce(due.drift_pos >= $17::bigint, true)
        returning 1)
      select coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false) as retargeted`,
     // A head the batch's later event has already replaced is neither classified nor reviewed: the later event is the PR's head.
-    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken],
+    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, authorAt, stateAt, e.position],
   );
   if (closed) await closeRuns(tx, p);
   // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
@@ -314,6 +332,13 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   }
   if (!COMMAND.test(first)) return [];
   const got = await openPrTier(ctx, tx, entry, repo, d.number);
+  if (!got && !(await tx.query("select 1 from prs where repo = $1 and number = $2", [repo, d.number])).rowCount) {
+    // A PR the module has no row for yet (open before the repo's first snapshot reached it): read live by the drift pass, and
+    // the command waits a minute for its row.
+    await tx.query("insert into due (repo, number, drift) values ($1, $2, true) on conflict (repo, number) do update set drift = true, ready_at = least(due.ready_at, now())", [repo, d.number]);
+    await tx.query("insert into inbox (position, kind, body, ready_at) values ($1, $2, $3, now() + interval '1 minute') on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
+    return [];
+  }
   if (!got) return [];
   const pr = { repo, number: d.number, head: got.pr.head };
   await ask(tx, got.found.cfg, { ...pr, base_ref: got.pr.base_ref }, `command:${e.position}`);
@@ -466,8 +491,8 @@ const asWork = (x: unknown): Effect[] =>
     : [];
 
 /** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
-async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<CallEffect[]> {
-  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken);
+async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, live?: { authorAt: string; stateAt: string }): Promise<CallEffect[]> {
+  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken, live?.authorAt ?? e.position, live?.stateAt ?? null);
   const p = prOf(e.body, e.kind);
   // A retarget or a re-judged author clears the head's tier: its status says so at once, so an earlier success never stands while the work pass reads the stricter tier.
   if (!p) return [];
@@ -484,55 +509,131 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
   });
 }
 
+const STATUS_DRIFT = "its status is not the one set";
+const Snapshot = z.object({
+  position: z.string(),
+  body: z.object({
+    resource: z.string(),
+    data: z.object({
+      fingerprint: z.string(),
+      prs: z.array(z.object({ number: z.number().int(), head: z.string(), base_ref: z.string(), draft: z.boolean(), fork: z.boolean(), author: z.string(), author_kind: z.string(), statuses: z.record(z.string(), z.string()) }).loose()),
+    }).loose(),
+  }).loose(),
+}).loose();
+
 /**
- * A resync (the feed read the repo afresh: after a cutover, a lost state or a repo's first look) names the PRs open now, none of
- * them announced. Each one the module's rows don't match is handled as the event it missed: a PR it never saw as opened, a closed
- * one as reopened, a moved head as a push, a draft marked ready or made a draft again, a retarget (legacy's reconcile). So at a repo's first look (newly watched, or watched again) every open PR with no record gets its opening review once.
+ * `github.pr_state`, the feed's snapshot of every open PR of a repo (DB only, no GitHub read). It only marks PRs due: a PR
+ * whose row it shows drifted is marked `drift`, and the work pass reads it live before reconciling (`readDrift`), so a stale
+ * snapshot never writes a row. Drift: a PR with no row, a row closed here or still open but gone from the snapshot, another
+ * head, draft, base or author, or this module's status at the head not the state it last set. A snapshot at or before the
+ * last one taken (a replay) is skipped; one that drifts nothing and repeats the last fingerprint writes nothing.
  */
-async function onResync(tx: Tx, entry: Entry | undefined, e: Delivered): Promise<void> {
-  const b = isMap(e.body) ? e.body : {};
-  const repo = text(b.resource).toLowerCase();
-  const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
-  if (!entry || !open.length) return;
-  const rows = new Map((await tx.query("select number, head, open, draft, base_ref, author, association, own from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
-  for (const p of open) {
-    if (typeof p.number !== "number" || typeof p.head !== "string") continue;
-    const row = rows.get(p.number);
-    const facts = authorFacts(p.author_kind, p.fork === true);
-    const authorMoved = row !== undefined && (row.author !== text(p.author) || row.association !== facts.association || row.own !== facts.own);
-    const baseMoved = row !== undefined && row.base_ref !== text(p.base_ref);
-    const kind = !row ? "pull_request.opened"
-      : row.open !== true ? "pull_request.reopened"
-      : row.head !== p.head ? "pull_request.synchronize"
-      : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
-      : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
-      : baseMoved ? "pull_request.edited"
-      : authorMoved ? "pull_request.edited"
-      : undefined;
-    if (!kind) continue;
-    // An author-only change carries the same marker the feed's own event does; a head move or retarget still wins.
-    const data = kind === "pull_request.edited" && authorMoved && !baseMoved ? { ...p, changed: "author" } : p;
-    // A resync may name a thousand PRs: its retargets' statuses follow from the work pass, within a reply's effects.
-    await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data } }, false);
-    // A PR never seen opened gets its title and description as its opening event would carry them (read by the work pass): the review reads them as the PR's intent.
-    if (kind === "pull_request.opened") await tx.query("update due set intent = true where repo = $1 and number = $2", [repo, p.number]);
+async function onState(tx: Tx, cfg: Awaited<ReturnType<typeof loadConfig>>, raw: unknown): Promise<void> {
+  const p = Snapshot.safeParse(raw);
+  if (!p.success) throw new Error(`code-review: a github.pr_state it can't read: ${p.error.issues[0]?.message ?? "invalid"}`);
+  const repo = p.data.body.resource.toLowerCase();
+  const s = p.data.body.data;
+  if (!entryOf(cfg, repo)) return;
+  const prior = (await tx.query("select position, fingerprint from snapshots where repo = $1 for update", [repo])).rows[0];
+  if (prior && BigInt(String(prior.position)) >= BigInt(p.data.position)) return;
+  const prs = s.prs.map((pr) => ({ number: pr.number, head: pr.head, base_ref: pr.base_ref, draft: pr.draft, fork: pr.fork, author: pr.author, kind: pr.author_kind, ...authorFacts(pr.author_kind, pr.fork), status: pr.statuses[CONTEXT] ?? null }));
+  // A snapshot that changed is the feed's newest word on each listed author it agrees with: recorded on those rows, so an older
+  // event's other word never undoes it. Before any due mark, in the event path's lock order (the PR's row, then its due row);
+  // a heartbeat repeating the last fingerprint writes nothing.
+  if (prior?.fingerprint !== s.fingerprint) {
+    await tx.query(
+      `update prs p set author_pos = $3::bigint from jsonb_to_recordset($2::jsonb) as s(number integer, association text, own boolean)
+       where p.repo = $1 and p.number = s.number and p.association = s.association and p.own = s.own and (p.author_pos is null or p.author_pos < $3::bigint)`,
+      [repo, JSON.stringify(prs), p.data.position],
+    );
   }
+  const { rows } = await tx.query(
+    `with s as (select * from jsonb_to_recordset($2::jsonb) as x(number integer, head text, base_ref text, draft boolean, fork boolean, author text, kind text, association text, own boolean, status text)),
+     d as (
+       select s.number, s.kind, case
+         when p.number is null then 'not seen'
+         when not p.open then 'closed here, open on GitHub'
+         when p.head <> s.head then 'another head'
+         when p.draft <> s.draft then 'draft changed'
+         when p.base_ref <> s.base_ref then 'another base'
+         when p.fork <> s.fork or p.author <> s.author then 'author changed'
+         -- The feed's judgement of the author, when it is newer than the one the row holds.
+         when (p.association <> s.association or p.own <> s.own) and (p.author_pos is null or p.author_pos < $3::bigint) then 'author re-judged'
+         -- Only a head no other open PR shares: GitHub keeps one status per commit, and two PRs' verdicts would undo each other.
+         when ss.head = s.head and ss.state is distinct from s.status
+           and not exists (select 1 from prs o where o.repo = p.repo and o.open and o.number <> p.number and o.head = p.head) then '${STATUS_DRIFT}'
+       end as why
+       from s left join prs p on p.repo = $1 and p.number = s.number left join status_set ss on ss.repo = $1 and ss.number = s.number
+       union all
+       select p.number, null, 'no longer open' from prs p where p.repo = $1 and p.open and p.number > 0 and not exists (select 1 from s where s.number = p.number)),
+     -- The snapshot's judgement of each marked PR's author goes with the mark: the live read gives none (driftEvent).
+     marked as (
+       -- A status not the one set needs no live read: the ordinary pass sets it again.
+       insert into due (repo, number, drift, drift_pos, author_kind, author_pos) select $1, number, why <> '${STATUS_DRIFT}', $3::bigint, kind, case when kind is null then null else $3::bigint end from d where why is not null
+       on conflict (repo, number) do update set drift = due.drift or excluded.drift, drift_pos = greatest(due.drift_pos, excluded.drift_pos), ready_at = least(due.ready_at, now()),
+         author_kind = case when due.author_pos > excluded.author_pos or excluded.author_pos is null then due.author_kind else excluded.author_kind end,
+         author_pos = greatest(due.author_pos, excluded.author_pos)
+       returning number)
+     select d.number, d.why from d join marked m on m.number = d.number order by d.number`,
+    [repo, JSON.stringify(prs), p.data.position],
+  );
+  // Each mark is said, so a feed whose edges keep missing what its snapshot shows is visible.
+  for (const r of rows) console.log(`code-review: github.pr_state made ${repo}#${Number(r.number)} due: ${text(r.why)}`);
+  if (rows.length || prior?.fingerprint !== s.fingerprint) {
+    await tx.query("insert into snapshots (repo, position, fingerprint) values ($1, $2, $3) on conflict (repo) do update set position = excluded.position, fingerprint = excluded.fingerprint", [repo, p.data.position, s.fingerprint]);
+  }
+}
+
+const Live = z.object({ state: z.string(), head: z.string(), base: z.string().nullable(), base_ref: z.string(), draft: z.boolean(), fork: z.boolean(), author: z.string(), merged: z.boolean() }).loose();
+/** The author kind a row's facts name (authorFacts' inverse; an agent's fork reads as outside, the same facts). */
+const rowKind = (r: Record<string, unknown>) => (r.own === true ? "agent" : r.association === "MEMBER" ? "owner" : "outside");
+
+/**
+ * A drifted PR read live (github `pr_facts`; a failed read fails the item, which waits a minute) and compared with its row:
+ * the edge event it missed, carrying the live facts, or undefined when the row already agrees. The author's kind is the
+ * feed's judgement: the snapshot's when it is newer than the row's (`authorAt`, its log position), else the row's.
+ */
+async function driftEvent(ctx: HostApi, key: [string, number], row: Record<string, unknown> | undefined, d: Record<string, unknown>, position: string): Promise<{ event: Delivered; authorAt: string } | undefined> {
+  const live = Live.parse(await readTool(ctx, "github", "pr_facts", { repo: key[0], number: key[1] }));
+  const open = live.state === "OPEN";
+  const snapshot = typeof d.author_kind === "string" && d.author_pos !== null && d.author_pos !== undefined && (!row || row.author_pos === null || BigInt(String(row.author_pos)) < BigInt(String(d.author_pos)));
+  const kind = snapshot ? text(d.author_kind) : row ? rowKind(row) : "outside";
+  const facts = authorFacts(kind, live.fork);
+  const authorMoved = row !== undefined && (row.association !== facts.association || row.own !== facts.own);
+  const factsMoved = row !== undefined && (row.fork !== live.fork || row.author !== live.author);
+  // A PR never seen and already closed gets its row as closed, so what waits on it (a command) settles.
+  const event = !row ? (open ? "pull_request.opened" : "pull_request.closed")
+    : !open ? (row.open === true || row.merged !== live.merged ? "pull_request.closed" : undefined)
+    : row.open !== true ? "pull_request.reopened"
+    : row.head !== live.head ? "pull_request.synchronize"
+    : row.draft === true && !live.draft ? "pull_request.ready_for_review"
+    : row.draft !== true && live.draft ? "pull_request.converted_to_draft"
+    : row.base_ref !== live.base_ref || authorMoved || factsMoved ? "pull_request.edited"
+    : undefined;
+  if (!event) return undefined;
+  const data = { number: key[1], head: live.head, base: live.base, base_ref: live.base_ref, draft: live.draft, fork: live.fork, author_kind: kind, merged: live.merged, ...(event === "pull_request.edited" && authorMoved && row?.base_ref === live.base_ref ? { changed: "author" } : {}) };
+  return { event: { position, kind: event, body: { resource: key[0], author: live.author, data } }, authorAt: snapshot ? String(d.author_pos) : String(row?.author_pos ?? 0) };
+}
+
+/** The state-only subscription: each snapshot in one transaction, then the work pass asked for when a PR is due. */
+export async function onPrState(input: unknown, ctx: HostApi): Promise<Emit[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  const cfg = await loadConfig(ctx);
+  await ctx.db.tx(async (tx) => {
+    for (const e of events) await onState(tx, cfg, e);
+  });
+  return wake(ctx, events.at(-1)?.position);
 }
 
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Emit)[]> {
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const events = delivered.filter((e) => KINDS.has(e.kind) || e.kind === "github.resync");
+  const events = delivered.filter((e) => KINDS.has(e.kind));
   const cfg = await loadConfig(ctx);
   // Database work only: each event records what changed and what is due, and the work pass (`work`) does the reads and host calls.
   const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
   const out = await deliverBatch(ctx, events, stored, async (e, tx) => {
-    const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
-    const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
+    const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
     const entry = entryOf(cfg, repo ?? "");
-    if (e.kind === "github.resync") {
-      await onResync(tx, entry, e);
-      return [];
-    }
     if (!COMMENTS.has(e.kind)) return onEvent(tx, entry, e, overtaken(events, e));
     // A comment on a watched repo is handled by the work pass, in log order: an answer or `aiden review` may read GitHub.
     if (entry && entry.repo === repo) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
@@ -568,22 +669,40 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   await settleFinished(ctx, roomy);
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
   await drain(ctx, out, "due", async (tx) => {
+    // The claim takes the due row and its PR's row together, skipping a PR an event batch holds (which locks the PR row, then
+    // the due row); a due PR with no row yet (a snapshot's drift) is claimed alone.
     const d = (await tx.query(
-      `select d.repo, d.number, d.retargeted, d.intent, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.intent is null as wordless
+      `select d.repo, d.number, d.retargeted, d.intent, d.drift, d.drift_pos, d.author_kind, d.author_pos, true as has_row, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.author_pos as row_author_pos, p.intent is null as wordless
        from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now() order by d.ready_at limit 1 for update of d, p skip locked`,
+    )).rows[0] ?? (await tx.query(
+      "select d.repo, d.number, d.retargeted, d.intent, d.drift, d.drift_pos, d.author_kind, d.author_pos, false as has_row from due d where d.ready_at <= now() and not exists (select 1 from prs p where p.repo = d.repo and p.number = d.number) order by d.ready_at limit 1 for update of d skip locked",
     )).rows[0];
     if (!d) return undefined;
     const key: [string, number] = [text(d.repo), Number(d.number)];
+    const row: Record<string, unknown> | undefined = d.has_row === true ? { ...d, author_pos: d.row_author_pos } : undefined;
     return { key, run: async () => {
       await tx.query("delete from due where repo = $1 and number = $2", key);
       const entry = entryOf(cfg, key[0]);
-      if (!entry || d.open !== true) return [];
-      if (d.intent === true && d.wordless === true) {
+      if (!entry) return [];
+      // A PR a snapshot showed drifted is read live first: what it missed is handled as the event it missed, which writes the
+      // row and marks it due again, so the drain's next item reconciles it (carrying this mark's flags).
+      const missed = d.drift === true ? await driftEvent(ctx, key, row, d, position) : undefined;
+      // A live read that found the row right still fences the events logged before it.
+      // The live read is at least as new as the snapshot that asked for it, even when this pass's own position is older.
+      const readAt = String(BigInt(position) > BigInt(String(d.drift_pos ?? 0)) ? position : String(d.drift_pos));
+      if (d.drift === true && !missed && row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, readAt]);
+      if (missed) {
+        const effects = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt, stateAt: readAt });
+        await tx.query("update due set intent = intent or $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [...key, d.intent === true || missed.event.kind === "pull_request.opened", d.retargeted === true]);
+        return kept(tx, effects);
+      }
+      if (row?.open !== true) return [];
+      if (d.intent === true && row.wordless === true) {
         // A read that fails leaves the review without the PR's words rather than holding up its review.
         const said = await readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] }).catch(() => undefined);
         if (isMap(said) && typeof said.title === "string") await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
       }
-      const p: Pr = { repo: key[0], number: key[1], head: text(d.head), base: typeof d.base_sha === "string" ? d.base_sha : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: text(d.author), association: text(d.association), own: d.own === true, open: true, merged: false };
+      const p: Pr = { repo: key[0], number: key[1], head: text(row.head), base: typeof row.base_sha === "string" ? row.base_sha : null, base_ref: text(row.base_ref), draft: row.draft === true, fork: row.fork === true, author: text(row.author), association: text(row.association), own: row.own === true, open: true, merged: false };
       const next = await reconcile(ctx, tx, entry, p, d.retargeted === true);
       // The PR's next pass: when a backoff ends or a running review is looked at again (a fresh mark from an event wins).
       if (next) await markDue(tx, p, next);
@@ -685,6 +804,9 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
   }
   // The work pass runs once a batch, at the first tick or due event, so a retried batch keeps its position; an outcome above
   // marked its PR due, so the pass sees it.
+  // Once a tick, before the work pass so a busy queue never starves it: the reviews waiting past their bound are raised as
+  // incidents, and those that moved on resolved. A failure is said and tried again at the next tick; it never fails the pass.
+  if (events.some((e) => isMap(e) && e.kind === TICK)) await stuckReviews(ctx).catch((err: unknown) => console.error(`code-review: its stuck reviews could not be reconciled: ${err instanceof Error ? err.message : String(err)}`));
   const asks = events.filter((e) => isMap(e) && (e.kind === TICK || e.kind === DUE) && text(e.position));
   const first = asks[0];
   if (isMap(first)) out.push(...(await work(ctx, text(first.position))));

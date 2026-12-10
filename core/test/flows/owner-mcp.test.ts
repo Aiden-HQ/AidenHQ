@@ -649,7 +649,7 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 });
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
-  const files = Object.entries({ "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
   const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }], binary: [{ path: "logo.png", data: Buffer.from([0, 159, 146, 150]) }], many: Array.from({ length: 201 }, (_, i) => ({ path: `f${i}.md`, data: Buffer.from("x") })) }, notActivated: "pinning is off" }) });
   // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
   expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
@@ -720,7 +720,7 @@ test("build_kit hands an app's kit and starter down and proposes both, the app's
 
 test("build_kit with a module that names an app repository hands the repository's code down too", async () => {
   const seen: (string | undefined)[] = [];
-  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async (repo?: string) => (seen.push(repo), { base: "9".repeat(40), files: [{ path: "a.txt", text: "a" }] }) }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
@@ -740,7 +740,7 @@ test("build_kit with a module that names an app repository hands the repository'
 });
 
 test("build_kit with a module whose app is outside the agents org comes down without app/, and says so", async () => {
-  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async () => refuse("app_out_of_scope", "elsewhere/mine is outside the agents org") }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);

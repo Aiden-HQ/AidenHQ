@@ -31,7 +31,7 @@ can read, and makes each declaring app's (and preview's) login a member of it, r
 | `src_github` | github-mcp | Issues and PRs in the configured orgs (every `repo` is written `owner/name` in lowercase), and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass; columns and timestamp sources in [modules/github/README.md](../../modules/github/README.md#velocity-data-in-the-warehouse). |
 | `src_jira` | jira-mcp | Issues, sprints and boards for the configured site, and Confluence pages (metadata and a search excerpt). Runs inside jira-mcp so there is one OAuth token pair and one refresh. |
 | `src_hubspot` | hubspot-mcp | Contacts, companies, deals and activities. Runs inside hubspot-mcp, sharing its OAuth token pair. |
-| `src_docs` | google-workspace-mcp | Drive file metadata for the primary account (30-day baseline, then every change). A separate pass stores a short summary of Docs and Slides. |
+| `src_docs` | google (module) | Drive file metadata, one row per connected account and file (a file two accounts see is two rows; `listed_at` says when a listing last showed it): 30-day window, then every change. A recovery walk lists the user corpus, what was shared with the account (by share time) and each member shared drive; a listing Drive calls incomplete is read again and infers nothing, and after a complete one the files it did not return are asked of Drive (gone becomes a tombstone). Events are `drive_file` under the global key `drive/<file>/<revision>`. A separate pass stores a short summary of Docs and Slides. |
 | `src_meetings` | ops-mcp | Every published meeting note, read from ops-mcp's own records (full note, capped, with a tombstone if it disappears). |
 | `src_security` | security scanner | Findings in what the instance runs, by target. A finding reviewed as not affected is excluded from the `findings` view. |
 | `src_tasks` | warehouse search service | The task search index ([task-search.md](task-search.md)); not readable by `agents_open`. |
@@ -47,8 +47,28 @@ read the document live before quoting or acting. Document text is fenced as data
 ## Scopes and repair
 
 Each connection's account has a scope per table or feed it reads (`core.source_scopes`). A scope is `starting`, `history`,
-`live`, `needs_resync`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and
-whether it is behind or has a gap.
+`live`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and whether it is
+behind or has a gap.
+
+- **Coverage (C1).** A scope keeps three facts apart: activation (`live_since`, which a reconnect never moves), verified
+  coverage (`covered_to`, where the last complete, read live page sequence began) and owed (`owed_from`, one merged range
+  to now). Every gap widens the owed range from the last proven boundary: a disconnect or reconnect, a dead cursor (a fresh
+  cursor from now replaces it), a paused account, a connector's `sources.gap` signal, an owner's or agent's replay "from
+  T". The scope's own pass claims the debt into a recovery walk (a history walk with a frozen `[from, to]`, `resync.owed`)
+  before any vendor call; the walk pages the source's bounded history read, takes turns with live reads and backs off on
+  its own clock, announces every item in its range that was never announced (`events.keys` dedupes; the event carries
+  `recovered` and `occurred_at`), and clears only its own debt: a gap arriving during it starts the next walk. What the
+  vendor can no longer serve is a `window_expired` disposition with exact bounds (`Page.lost`).
+- **Where debt comes from.** Day 0: an account's first connect owes its history window (activation less the source's history
+  days), read back announcing with `recovered` and `day0`, for Intake to judge. A scope the vendor created during a gap
+  (`ScopeDecl.created` after activation) owes from its creation; a scope only newly kept starts silent at now. An account
+  pause owes from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A
+  reconnect keeps activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
+- **Receipts.** A connection's receipts (`events.keys`) are kept back to the oldest range its sources still owe or walk, so a
+  walk never announces twice; past that they age out after 30 days like any other.
+- **Identity (C2).** An event's key is `ns/id/revision`: the vendor namespace (the account, or the event's `ns` for a
+  source declaring `namespace: "event"`), the object and its transition, so push, poll, recovery and another account of
+  the same namespace announce an item once.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
   repository) runs only with bulk ingest on. A connection cut over from legacy whose source schemas held rows ends bulk-on;
@@ -61,9 +81,10 @@ whether it is behind or has a gap.
   `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The
   Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
   re-baselines it. A scope the source no longer declares stays retired.
-- **Resync.** On a running scope with an uncovered `window_expired` range, Resync walks only that range; on a
-  `needs_resync` or empty scope it re-baselines from the scope's own live cursor and the source's history walk, keeping the
-  cursor's position and module state so items that arrived since the last poll still reach their subscribers.
+- **Resync.** On a running scope, Resync owes from a given instant or the open `window_expired` range's start, and the
+  recovery walk reads it back announcing; on an empty scope it re-baselines (silently) from the scope's own live cursor and
+  the source's history walk, keeping the cursor's position and module state so items that arrived since the last poll still
+  reach their subscribers. An agent replays a scope "from T" with `core.source_replay` (an unreviewed write: a re-read).
 - **Cutover.** The pre-copy applies every loaded module's source schemas first, then refuses (rather than skips) a served
   source's legacy table that holds rows with no new-core target, so a declaration that fails stops the copy instead of
   leaving rows behind.

@@ -133,10 +133,12 @@ export function createAuth(o: {
           store.setKv("me", JSON.stringify(who));
         }
         setState("connected");
+        await o.dispatch(e);
         return;
       }
       case "disconnected":
         if (state === "connected") setState("connecting");
+        await o.dispatch(e); // the events handler owes what the dropped link could not prove
         return;
       case "logged_out":
       case "banned":

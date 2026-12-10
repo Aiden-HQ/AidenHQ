@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: "kit"
 title: Kit service
 description: A module whose worker reaches its own container, a service the kernel places beside it.

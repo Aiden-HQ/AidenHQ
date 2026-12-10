@@ -1,17 +1,16 @@
-// The `intake` connection's tools: the agent's reads and outcomes, day 0, and the owner's ignore list: intake_rule_add
+// The `intake` connection's tools: the agent's reads and outcomes, and the owner's ignore list: intake_rule_add
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
-import { asEv, base, teammateGap, find, isOpen, markers, refuser, storedRules, type Row } from "./store.ts";
-import { chatTask, contextFor, DECIDED, evidenceOf, findingMarkers, itemKey, owe, settleItem, type Op } from "./subscriber.ts";
+import { alertScope, fromOwner, matchOf, messageAt, type Ev } from "./rules.ts";
+import { asEv, base, teammateGap, find, isOpen, markers, storedRules, type Row } from "./store.ts";
+import { chatTask, DECIDED, evidenceOf, findingMarkers, itemKey, obKey, owe, type Op } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
-export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "closed"] as const;
+export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "waiting", "closed"] as const;
 type Outcome = (typeof OUTCOMES)[number];
 export const BATCH_ITEMS = 20;
-export const DAY0_MAX = 50;
 const PAGE_CHARS = 6000;
 // One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
 const ALERT_WINDOW_MS = 60 * 60_000;
@@ -43,26 +42,43 @@ async function answeredAfter(q: Query, c: string, self: Ev, o: { bots: boolean }
   return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
 }
 
-// Who holds a claim: the run's task. A task runs one attempt at a time, so a retry of an ended attempt takes its claims over.
-const claimOf = (ctx: HostApi): string => ctx.call.ref?.task ?? "owner";
-// Held by another task's run: claimed by it within the last 30 minutes.
-const HELD = "claim is not null and claim <> $2 and claim_at >= now() - interval '30 minutes'";
+/** The run reading items: its attempt and fence. Judgment items are read and decided only inside Intake's judgment run. */
+const runOf = (ctx: HostApi): { attempt: string; fence: number; owner: boolean } => {
+  const ref = ctx.call.ref ?? fail("Refused: Intake's items are read and decided in its judgment run.");
+  return { attempt: String(ref.attempt), fence: Number(ref.fence), owner: ref.authority === "owner" };
+};
+// What a run reads: an owner-authority run only the items whose sender the kernel attested as the owner; any other run every
+// claimed item (an attempt that took both classes' asks runs external, and an owner item judged there carries no owner authority).
+const CLASS = "(not $2 or (i.owner and i.position is not null))";
+// Open obligations one item's parties (its author too) already have: a later origin of the same promise names one with `same`.
+const PARTY_LOOKUPS = 10;
+
+async function waitingOn(host: HostApi["host"], ev: Ev): Promise<{ key: string; task: string; party: string }[]> {
+  const parties = [...new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string" && p.length > 0))].slice(0, PARTY_LOOKUPS);
+  const out: { key: string; task: string; party: string }[] = [];
+  for (const party of parties) {
+    for (const t of await find(host, { counterparty: party })) {
+      const f = t.filings.find((x) => x.role === "owner" && isMap(x.evidence) && isMap(x.evidence.counterparty) && x.evidence.counterparty.address === party);
+      if (f && isOpen(t) && !out.some((o) => o.key === f.key)) out.push({ key: f.key, task: String(t.number), party });
+    }
+  }
+  return out;
+}
+
+// Each open obligation's key with the party who owes it: `same` names one, and the same party.
+const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Map((await waitingOn(host, ev)).map((w) => [w.key, w.party]));
 
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
-  // The items this run may act on: unclaimed, its own, or held by a run that went quiet. Only the items it returns are
-  // claimed for it, in the same transaction that picks them, so two runs never read the same one.
-  const claim = claimOf(ctx);
+  const run = runOf(ctx);
+  // The items the dispatcher claimed for this run's class (an ask of the agent names them); the ones returned are bound to
+  // this attempt, so only it records their outcomes. A run of the same task after this one takes them over.
   return ctx.db.tx(async ({ query: q }) => {
     const { rows } = await q(
-      // A top-level Slack DM message is its own conversation, so a later one in the same DM looks for the DM's open task
-      // (same channel, same author where the marker names one): advisory only, the agent still judges whether it is the same ask.
-      // Live channel messages carry a thread, and a reaction names no sender: only a DM message without one uses this lookup.
       `select i.id, i.seq, i.conv, i.ev, i.hint
        from items i
-       where i.state = 'queued' and i.seq > $1 and not (${HELD}) and (i.owner or not $3) order by i.seq limit 100 for update of i skip locked`,
-      // A run with the owner's authority acts only on items that carried it; an external sender's wait for a run with theirs.
-      [after, claim, ctx.call.ref?.authority === "owner"],
+       where i.state = 'queued' and i.claim is not null and i.seq > $1 and ${CLASS} order by i.seq limit 100 for update of i skip locked`,
+      [after, run.owner],
     );
     const out: Row[] = [];
     let chars = 0;
@@ -78,22 +94,38 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const task = own?.open ? own.number : chat?.number;
       const closed = isMap(r.hint) && typeof r.hint.closed_task === "number" ? r.hint.closed_task : undefined;
       const missed = isMap(r.hint) && isMap(r.hint.missed) ? r.hint.missed : undefined;
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}) };
+      const open_waiting = await waitingOn(ctx.host, ev);
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
       chars += n;
       next = String(r.seq);
     }
-    await q("update items set claim = $2, claim_at = now() where id = any($1)", [out.map((i) => i.item), claim]);
+    await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [out.map((i) => i.item), run.attempt, run.fence]);
     const more = rows.length > out.length;
     return { items: out, ...(more && next ? { next } : {}), done: !more };
   });
 }
 
-type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; labels?: string[] };
+// One thing an item says the owner is waiting on: an ask the owner made of `party`, or a promise `party` made to them.
+type Waiting = { party: string; title: string; text: string; same?: string };
+type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; labels?: string[]; waiting?: Waiting[] };
+const WAITING_MAX = 5;
 const TITLE_MAX = 200;
 const BODY_MAX = 20_000;
+
+function waitingOf(item: string, v: unknown): Waiting[] {
+  const list = Array.isArray(v) ? v : [];
+  if (!list.length || list.length > WAITING_MAX) fail(`${item}: waiting lists the 1 to ${WAITING_MAX} things the owner waits on, each { party, title, text, same? }`);
+  return list.map((w) => {
+    const party = isMap(w) && typeof w.party === "string" ? w.party.trim() : "";
+    const title = isMap(w) && typeof w.title === "string" ? w.title.trim().slice(0, TITLE_MAX) : "";
+    const text = isMap(w) && typeof w.text === "string" ? w.text.trim().slice(0, BODY_MAX) : "";
+    if (!isMap(w) || !party || !title || !text) return fail(`${item}: each waiting entry gives party (one of the item's parties or author, else "unknown"), title and text`);
+    return { party, title, text, ...(typeof w.same === "string" && w.same ? { same: w.same } : {}) };
+  });
+}
 
 function decisionsOf(a: Record<string, unknown>): Decision[] {
   const ds = Array.isArray(a.decisions) ? a.decisions : fail("decisions is required: an array of { item, outcome } with at least one entry");
@@ -101,7 +133,7 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
   return ds.map((d) => {
     const outcome = OUTCOMES.find((o) => isMap(d) && d.outcome === o);
-    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|closed, agent?, title?, body?, labels?, task?, text?, changed? }");
+    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|waiting|closed, agent?, title?, body?, labels?, task?, text?, changed?, waiting? }");
     const agent = typeof d.agent === "string" ? d.agent : undefined;
     // A task by its number, as the core's task tools name it.
     const task = typeof d.task === "number" || (typeof d.task === "string" && /^\d+$/.test(d.task)) ? String(d.task) : undefined;
@@ -118,26 +150,28 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
     if (outcome === "alert" && !words) fail(`${d.item}: an alert gives its one-line text (what, who, what is needed)`);
     const text = outcome === "alert" ? words.slice(0, ALERT_TEXT_MAX) : outcome === "note" ? words.slice(0, BODY_MAX) : "";
     const labels = Array.isArray(d.labels) ? d.labels.filter((l): l is string => typeof l === "string" && l.trim().length > 0).map((l) => l.trim().slice(0, 60)).slice(0, 10) : [];
-    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(labels.length ? { labels } : {}) };
+    const waiting = outcome === "waiting" ? waitingOf(d.item, d.waiting) : [];
+    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(labels.length ? { labels } : {}), ...(waiting.length ? { waiting } : {}) };
   });
 }
 
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
+  const run = runOf(ctx);
   const r = await ctx.db.tx(async ({ query: q }) => {
     const c = await base(ctx, q);
     const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
     const out: { decided: number; already: string[]; unknown: string[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [] };
     let owed = false;
     for (const d of ds) {
-      const row = (await q(`select conv, ev, state, owner, position, hint, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
+      const row = (await q("select conv, ev, state, owner, position, hint, reader, reader_fence from items where id = $1 for update", [d.item])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
         out.unknown.push(d.item);
         continue;
       }
-      // Decided already, or now another run's (this run went quiet and lost it): this run's outcome changes nothing.
-      if (row.state !== "queued" || row.held === true || (ctx.call.ref?.authority === "owner" && row.owner !== true)) {
+      // Decided already, or not read by this attempt (a later attempt took it over): this run's outcome changes nothing.
+      if (row.state !== "queued" || row.reader !== run.attempt || Number(row.reader_fence) !== run.fence) {
         out.already.push(d.item);
         continue;
       }
@@ -177,7 +211,29 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         }
         ops.push({ op: "note", task: target.task, body: d.text });
       }
-      await q("update items set state = 'decided', outcome = $2, decided_at = now() where id = $1", [d.item, outcome]);
+      if (kept === "waiting" && d.waiting) {
+        const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
+        const open = await waitingOnKeys(ctx.host, ev);
+        const why = (w: Waiting) =>
+          w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
+          : w.same === undefined ? undefined
+          : !open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
+          : open.get(w.same) !== w.party ? `${w.same} is owed by ${open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
+          : undefined;
+        const bad = d.waiting.map(why).find((x) => x !== undefined);
+        if (bad) {
+          (out.refused ??= []).push({ item: d.item, why: bad });
+          continue;
+        }
+        const origin = evidenceOf(ev, c, cv);
+        for (const [i, w] of d.waiting.entries()) {
+          const key = obKey(d.item, i + 1);
+          const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
+          ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: findingMarkers(ev, [cv]), evidence });
+        }
+      }
+      // Decided: the claim, its reader and its lease go with it (an owed filing makes the item due again, for the filing).
+      await q("update items set state = 'decided', outcome = $2, decided_at = now(), claim = null, claim_until = null, reader = null, next_at = null, fails = 0 where id = $1", [d.item, outcome]);
       if (ops.length) {
         await owe(q, { id: d.item, conv: cv, ev, outcome, position }, ops);
         owed = true;
@@ -216,62 +272,13 @@ async function alert(q: Query, ctx: HostApi, out: { quiet?: string[] }, a: { ite
   return undefined;
 }
 
-type Day0Item = { resource: string; id: string; thread?: string; author?: string; author_name?: string; text: string; url?: string; at: string; open: "ask" | "waiting" };
-
-function day0Items(v: unknown): Day0Item[] {
-  if (!Array.isArray(v)) return fail("items is a list");
-  return v.map((i) => {
-    if (!isMap(i) || typeof i.resource !== "string" || typeof i.id !== "string" || typeof i.text !== "string" || typeof i.at !== "string" || (i.open !== "ask" && i.open !== "waiting")) return fail("each item is { resource, id, text, at, open: ask|waiting, thread?, author?, author_name?, url? }");
-    if (!Number.isFinite(Date.parse(i.at))) fail("each item's `at` is an ISO time");
-    const opt = (k: string, max: number) => (typeof i[k] === "string" ? { [k]: String(i[k]).slice(0, max) } : {});
-    return { resource: i.resource, id: i.id, text: i.text, at: i.at, open: i.open, ...opt("thread", 200), ...opt("author", 200), ...opt("author_name", 200), ...opt("url", 500) };
-  });
-}
-
-async function day0(a: Record<string, unknown>, ctx: HostApi) {
-  const connection = typeof a.connection === "string" ? a.connection : fail("connection is required");
-  const list = day0Items(a.items);
-  const found = Math.max(Number(a.found) || 0, list.length);
-  const r = await ctx.db.tx(async ({ query: q }) => {
-    const s = (await q("select done, first from day0 where connection = $1 for update", [connection])).rows[0];
-    if (!s) fail(`Refused: Intake has no day 0 waiting for ${connection}.`);
-    if (s?.done) fail(`Refused: ${connection}'s day 0 was already taken.`);
-    // Day 0 is the history before the source's first live event; everything since reaches Intake through its subscriber,
-    // routed first (a summoned line held for its teammate).
-    const since = ms(s?.first);
-    const history = list.filter((i) => Date.parse(i.at) < since);
-    const newest = [...history].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, DAY0_MAX);
-    const evs: Ev[] = newest.map((i) => ({ connection, resource: i.resource.slice(0, 200), id: i.id.slice(0, 300), kind: "message", text: i.text.slice(0, 2000), at: i.at, ...(i.thread ? { thread: i.thread } : {}), ...(i.author ? { author: i.author } : {}), ...(i.author_name ? { author_name: i.author_name } : {}), ...(i.url ? { url: i.url } : {}), data: { day0: i.open } }));
-    const b = await base(ctx, q, [connection]);
-    const done = new Set((await q("select object from processed where object = any($1)", [evs.map(objectOf)])).rows.map((r) => String(r.object)));
-    let queued = 0;
-    let owed = false;
-    for (const ev of evs) {
-      const c = await contextFor(ctx.host, b, ev);
-      // A conversation with an open task, or an item settled already, is in hand.
-      if (done.has(objectOf(ev)) || c.marker(conv(ev, c))?.open) continue;
-      const out = settle(ev, c);
-      const r = await settleItem(q, { ev, s: out, c, effects: false, owner: false });
-      if (r.queued || r.owed) queued++;
-      owed ||= r.owed;
-    }
-    const more = Math.max(0, found - (list.length - history.length) - newest.length);
-    await q("update day0 set done = now() where connection = $1", [connection]);
-    // Keyed per connection so a retried day 0 tells the owner once; the digest is informational, never an alert.
-    if (more) await ctx.notify(`Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, { key: `day0:${connection}`, kind: "info" });
-    return { out: { queued, set_aside: newest.length - queued, more }, owed };
-  });
-  if (r.owed) await ctx.events.append({ kind: DECIDED, sourceId: `decided:${ctx.call.id}`, body: { resource: "intake" } });
-  return r.out;
-}
-
 async function status(q: Query) {
-  // `deciding`: queued items a run holds right now (claimed in the last 30 minutes), the legacy page's "being decided".
-  const s = (await q("select count(*)::int as pending, count(*) filter (where claim is not null and claim_at >= now() - interval '30 minutes')::int as deciding, min(at) filter (where claim is null or claim_at < now() - interval '30 minutes') as oldest from items where state = 'queued'")).rows[0];
+  // `deciding`: queued items the dispatcher has asked the agent about (claimed), the legacy page's "being decided".
+  const s = (await q("select count(*)::int as pending, count(*) filter (where claim is not null)::int as deciding, min(at) filter (where claim is null) as oldest from items where state = 'queued'")).rows[0];
   const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
   const rejected = (await q("select key, target, reason, at from rejections order by at desc limit 10")).rows.map((r) => ({ key: String(r.key), target: String(r.target), reason: String(r.reason), at: new Date(ms(r.at)).toISOString() }));
   // The waiting items the page lists: who, where and when, never their text.
-  const oldest = (await q("select ev, at from items where state = 'queued' and (claim is null or claim_at < now() - interval '30 minutes') order by seq limit 10")).rows.map((r) => {
+  const oldest = (await q("select ev, at from items where state = 'queued' and claim is null order by seq limit 10")).rows.map((r) => {
     const e = isMap(r.ev) ? r.ev : {};
     const data = isMap(e.data) ? e.data : {};
     return { connection: e.connection, author: e.author, author_name: e.author_name, resource: e.resource, resource_name: data.resource_name, url: e.url, at: new Date(ms(r.at)).toISOString() };
@@ -354,7 +361,6 @@ export const intakeTools = {
   intake_items: (input: unknown, ctx: HostApi) => items(args(input), ctx),
   intake_rules: (_input: unknown, ctx: HostApi) => rules(ctx),
   intake_decide: (input: unknown, ctx: HostApi) => decide(args(input), ctx),
-  intake_day0: (input: unknown, ctx: HostApi) => day0(args(input), ctx),
   intake_decisions_recent: (input: unknown, ctx: HostApi) => decisionsRecent(args(input), ctx),
   intake_rule_add: (input: unknown, ctx: HostApi) => ruleAdd(args(input), ctx),
   intake_rule_undo: (input: unknown, ctx: HostApi) => ruleUndo(args(input), ctx),

@@ -81,6 +81,7 @@ function source(rest: string, input: unknown, ctx: HostApi): unknown {
 
 async function fetch(input: unknown, ctx: HostApi): Promise<unknown> {
   const from = isMap(input) && isMap(input.from) ? input.from : {};
+  if (isMap(input) && input.mode === "history") return history(from, ctx);
   const token = typeof from.token === "string" && /^\d+$/.test(from.token) ? from.token : "0";
   // Two kinds of candidate in one `rev` order: a published meeting's current row (changed by a publication, a calendar refresh
   // or a tombstone), and each publication, which announces itself once whatever has happened to the row since. A page never
@@ -117,6 +118,39 @@ async function fetch(input: unknown, ctx: HostApi): Promise<unknown> {
   }
   // A page cut by its size is not the last.
   return { page: { items, next: { kind: "token", token: last ?? token }, done: !cut && taken === page.length } };
+}
+
+// A history walk (a recovery or a replay) reads its window's candidates: each published meeting whose current row moved
+// inside it (an earlier state a later change replaced was read live as that later one) and each publication made inside it.
+// They come in time order, each page after the last one read, so a row edited out of the window between pages shifts
+// nothing. The cursor keeps the database's microseconds: a millisecond JS time would read its own candidate again.
+async function history(from: Record<string, unknown>, ctx: HostApi): Promise<unknown> {
+  if (typeof from.since !== "string" || typeof from.until !== "string") throw new Error("a history read names a window");
+  const [at, rev, kind] = typeof from.page === "string" ? from.page.split("|") : [];
+  const after = at && rev && /^\d+$/.test(rev) && (kind === "pub" || kind === "row") ? [at, rev, kind] : [from.since, "0", ""];
+  const { rows } = await ctx.db.query(
+    `select *, to_char(t at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as page_t from (
+       select changed_at as t, rev, 'row' as kind, id as meeting_id, null::timestamptz as at from meetings where published_at is not null
+       union all select at, rev, 'pub', meeting_id, at from publications) c
+     where t >= $1 and t < $2 and (t, rev, kind) > ($3::timestamptz, $4::bigint, $5::text)
+     order by t, rev, kind limit ${PAGE}`,
+    [from.since, from.until, ...after],
+  );
+  const items: unknown[] = [];
+  let size = 0;
+  let last: Record<string, unknown> | undefined;
+  for (const r of rows) {
+    const item = r.kind === "pub" ? await publicationItem(ctx, r) : await rowItem(ctx, r);
+    if (item) {
+      size += JSON.stringify(item).length;
+      if (items.length && size > PAGE_CHARS) break;
+      items.push(item);
+    }
+    last = r;
+  }
+  const done = rows.length < PAGE && last === rows.at(-1);
+  if (done || !last) return { page: { items, done: true } };
+  return { page: { items, done: false, next: { kind: "token", token: "history", page: `${String(last.page_t)}|${String(last.rev)}|${String(last.kind)}` } } };
 }
 
 /** One publication's announcement: an event-only item (no warehouse row), id `meeting:<id>:<rev>`, whatever the row says now. */

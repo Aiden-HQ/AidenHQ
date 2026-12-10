@@ -12,7 +12,7 @@ export type Deps = { now: () => Date };
 export type Ctx = Pick<HostApi, "http">;
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
-const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
+const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,sender,toRecipients,ccRecipients,bccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
 // Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
 const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
 const SEND_HEADER = "X-AidenHQ-Token";
@@ -54,7 +54,7 @@ const DriveItem = z.looseObject({
 });
 type DriveItem = z.infer<typeof DriveItem>;
 const Message = z.looseObject({
-  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(),
+  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), sender: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(), bccRecipients: z.array(Addr).optional(),
   isDraft: z.boolean().optional(), inferenceClassification: str, internetMessageHeaders: z.array(z.looseObject({ name: str, value: str })).optional(), uniqueBody: z.looseObject({ content: str }).optional(), webLink: str,
 });
 const Links = { "@odata.nextLink": str, "@odata.deltaLink": str };
@@ -133,14 +133,22 @@ function microsoftFns(http: Http, { now }: Deps) {
     const owner = folder === "sentitems";
     if (owner && h(SEND_HEADER)) return undefined;
     const from = String(m.from?.emailAddress?.address ?? "").toLowerCase();
+    // Who actually sent it: a delegate sending on the mailbox's behalf is `sender`, while `from` still names the mailbox.
+    const sender = String(m.sender?.emailAddress?.address ?? from).toLowerCase();
     const to = addresses(m.toRecipients);
     const cc = addresses(m.ccRecipients);
+    // Everyone the message names besides the sender: whom an owner's own mail asked.
+    const parties = [...new Set([...to, ...cc, ...addresses(m.bccRecipients)])].slice(0, 200);
     const auto = owner ? undefined : automated(h, from);
     const text = String(m.uniqueBody?.content ?? "").trim();
     const thread = short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`;
     const e: SourceEvent = {
       resource: email, id: `msg:${hash(email, m.id)}`, kind: "message", bot: false,
+      // The kernel attests this flag as the owner's own words: only a Sent Items message the mailbox itself sent (a delegate's
+      // send shows in the folder too, from the mailbox but with the delegate as its sender).
+      ...(owner && from === email && sender === email ? { from_owner: true } : {}),
       ...(from ? { author: from } : {}),
+      ...(parties.length ? { parties } : {}),
       ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
       // A clipped text says so: the reader opens the whole message with outlook_read_thread.
       ...(text ? { text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true } : {}) } : {}),
@@ -158,12 +166,17 @@ function microsoftFns(http: Http, { now }: Deps) {
   }
 
   // The files one delta page lists as events (a file changed twice in a page is listed once: its last listing stands).
-  function files(email: string, items: DriveItem[], since: number): Item[] {
-    const at = now().toISOString();
+  // A history read (`until` set) keeps the files modified inside the window and stamps each with the vendor's modification time.
+  function files(email: string, items: DriveItem[], since: number, until?: number): Item[] {
+    const fetched = now().toISOString();
     return [...new Map(items.filter((i) => i.id).map((i) => [i.id, i])).values()]
-      .filter((i) => i.file && !i.deleted && !i.folder && (!since || Date.parse(i.lastModifiedDateTime ?? "") >= since))
+      .filter((i) => {
+        if (!i.file || i.deleted || i.folder) return false;
+        const m = Date.parse(i.lastModifiedDateTime ?? "");
+        return until === undefined ? !since || m >= since : m >= since && m < until;
+      })
       .map((i) => ({
-        at,
+        at: until === undefined ? fetched : new Date(Date.parse(i.lastModifiedDateTime ?? "")).toISOString(),
         events: [
           {
             resource: email, id: `file:${hash(email, i.id, i.eTag ?? i.cTag ?? i.lastModifiedDateTime ?? "")}`, kind: "drive_file", bot: false,
@@ -190,13 +203,10 @@ function microsoftFns(http: Http, { now }: Deps) {
     },
     async start(_account: string, scope: string, since: Date | "now", at?: Date): Promise<StartResult> {
       if (scope === "drive") {
-        // `latest` is the feed's position now: a first connect posts no history. A repair lists the whole drive and keeps
-        // what changed since; the delta link it ends on is the new position.
-        if (since === "now") {
-          const r = await get(Latest, FROM_LATEST);
-          return { kind: "token", token: r["@odata.deltaLink"] };
-        }
-        return { kind: "token", token: DRIVE, repair: { since: since.toISOString() } };
+        // `latest` is the feed's position now: a first connect posts no history, and a gap is read back by the kernel's
+        // recovery walk (a history read of the owed window).
+        const r = await get(Latest, FROM_LATEST);
+        return { kind: "token", token: r["@odata.deltaLink"] };
       }
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
       const delta = mailSince(folderOf(scope), (since === "now" ? (at ?? now()) : since).toISOString());
@@ -210,33 +220,35 @@ function microsoftFns(http: Http, { now }: Deps) {
           // The owner's resync of an uncovered range: what changed in it, read as a plain listing (a drive's delta listing,
           // filtered to the window); the kernel writes it silently and the walk's end ignores any delta link.
           if (!("until" in from)) throw new Error("a history read names a window");
-          const filter = encodeURIComponent(`receivedDateTime ge ${from.since} and receivedDateTime lt ${from.until}`);
+          // Mail is enumerated and classified by the folder's own time: sent time in Sent Items, received time elsewhere.
+          const field = scope === "mail:sentitems" ? "sentDateTime" : "receivedDateTime";
+          const filter = encodeURIComponent(`${field} ge ${from.since} and ${field} lt ${from.until}`);
           const url = from.page ?? (scope === "drive" ? "/me/drive/root/delta" : `/me/mailFolders/${folderOf(scope)}/messages?$select=id&$filter=${filter}`);
           const items: Item[] = [];
           let next: string | undefined;
           if (scope === "drive") {
             const r = await get(DriveDelta, url);
-            items.push(...files(email, r.value, Date.parse(from.since)));
+            items.push(...files(email, r.value, Date.parse(from.since), Date.parse(from.until)));
             next = r["@odata.nextLink"];
           } else {
             const r = await get(MailDelta, url);
             next = r["@odata.nextLink"];
             for (const id of new Set(r.value.map((m) => m.id))) {
               const it = await message(email, id, folderOf(scope));
-              if (it) items.push(it);
+              // The listing is only a hint: a message whose own time lies outside the window is not part of it.
+              if (it && it.at >= new Date(from.since).toISOString() && it.at < new Date(from.until).toISOString()) items.push(it);
             }
           }
           return { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch };
         }
         if (!("token" in from)) throw new Error("the Microsoft source reads token cursors in a live walk");
-        const repair = "repair" in from ? from.repair : undefined;
-        const url = repair?.page ?? ("page" in from ? from.page : undefined) ?? from.token;
+        const url = from.page ?? from.token;
         const items: Item[] = [];
         let nextLink: string | undefined;
         let link: string | undefined;
         if (scope === "drive") {
           const r = await get(DriveDelta, url);
-          items.push(...files(email, r.value, repair ? Date.parse(repair.since) : 0));
+          items.push(...files(email, r.value, 0));
           nextLink = r["@odata.nextLink"];
           link = r["@odata.deltaLink"];
         } else {
@@ -250,7 +262,7 @@ function microsoftFns(http: Http, { now }: Deps) {
           link = r["@odata.deltaLink"];
         }
         if (nextLink) {
-          const next = repair ? { kind: "token" as const, token: from.token, repair: { since: repair.since, page: nextLink } } : { kind: "token" as const, token: from.token, page: nextLink };
+          const next = { kind: "token" as const, token: from.token, page: nextLink };
           return { items, next, done: false, ...patch };
         }
         if (!link) throw new Error("Graph's delta answer had neither a next nor a delta link");

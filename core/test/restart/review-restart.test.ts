@@ -39,7 +39,8 @@ test("a verdict bought on the second try is the one a rerun uses", async () => {
   expect(calls).toBe(2);
   expect(write?.state).toBe("delivered");
   const steps = await g?.q("select step, status from core.spend order by at");
-  expect(steps?.map((r) => [String(r.step).slice(-2), r.status])).toEqual([[":1", "settled"], [":2", "settled"]]);
+  // The provider's 500 is retried by the call's own owner, inside the reviewer's first step: two settled calls, one step.
+  expect(steps?.map((r) => [String(r.step).slice(-2), r.status])).toEqual([[":1", "settled"], [":1", "settled"]]);
 }, 60_000);
 
 test("reviewer call is bought once across a rerun", async () => {

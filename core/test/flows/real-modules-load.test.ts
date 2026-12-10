@@ -183,8 +183,8 @@ describe("on the real modules' boot", () => {
     expect(rows.map((r) => String(r.name)).sort()).toEqual(folders);
     // The 4-hourly check-ins are gone: unarmed work is reported by code, once.
     expect(await h.q("select 1 from core.schedules where key like '%-check-in%'")).toEqual([]);
-    // A routine's `slack?` is waited on because the slack module is loaded: owner-triage passes its slots while Slack is down.
-    expect((await h.q("select needs from core.schedules where key = 'fleet-steward.owner-triage'"))[0]?.needs).toEqual(["slack"]);
+    // Only a required need holds a routine: owner-triage's `slack?` is never waited on, the slack module loaded or not.
+    expect((await h.q("select needs from core.schedules where key = 'fleet-steward.owner-triage'"))[0]?.needs).toEqual([]);
     // chief-of-staff's optional grants on google's tools hold on the first start, and the meetings agent carries the tasks skill.
     expect((await h.q("select skills from core.agents where key = 'meetings'"))[0]?.skills).toContain("tasks.owner-triage");
   }, 120_000);
@@ -314,7 +314,7 @@ describe("on the real modules' boot", () => {
       "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
       "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
       "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description", "microsoft_365.calendar_respond": "comment",
-      "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_issue_state": "note", "github.github_pr_review": "body", "github.github_pr_line_comment": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_note": "body", "github.pr_note_put": "body", "github.pr_open": "body", "github.pr_setup": "body", "github.pr_update": "body",
+      "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_issue_verdict": "body", "github.github_issue_state": "note", "github.github_pr_review": "body", "github.github_pr_line_comment": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_note": "body", "github.pr_note_put": "body", "github.pr_open": "body", "github.pr_setup": "body", "github.pr_update": "body",
       "telegram_account.telegram_send": "text",
       "telegram_account.telegram_summon_reply": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
       "whatsapp_account.whatsapp_send": "text",

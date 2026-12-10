@@ -18,9 +18,8 @@ them), `conventions-safety-delivery.md` follows.
     window (one major), and the major ships a codemod that rewrites modules to the new form (as `core/scripts/port-module.ts`).
   - Bumping zod's major, or any SDK dependency whose types modules see, is a breaking change.
   - Every manifest names its `version` and the `core` range it works with. A local module written before module API 1.0.0
-    named them loads as `version: 1.0.0`, `core: ^1.0.0` until module API 2.0.0 (the loader's one deprecation window).
+    named them loads as `version: 1.0.0`, `core: ^2.0.0` (the current major's base: the legacy-header window ended with module API 2.0.0, which no longer keeps a `^1` default).
     `core/sdk/manifest.schema.json` is regenerated with the schema (`bun core/scripts/manifest-schema.ts --write`). Product-only keys stay on `PRODUCT_ONLY`, outside the contract.
-  - Deprecated, still accepted, and when they go: `sends.<tool>.readback` (no effect since the typed write proof; removed in module API 2.0.0, enforced by `core/sdk/test/manifest.test.ts`).
   - Enforced by: `core/sdk/test/manifest.test.ts`.
 - **[R:design.simplest]** Build the least code and fewest moving parts that meet the need.
   - Handle the main path and let rare cases fail loudly; add no speculative hardening or config knobs.

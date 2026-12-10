@@ -7,6 +7,11 @@ import { BASELINE_MIGRATION } from "../kinds/index.ts";
 export { setBySql } from "./set-by.ts";
 export { sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
+/** One lock for every change to a login's catalog rows (`grant connect on database`, `revoke create on schema public`, `alter role`):
+ * they update one shared tuple (the database's, `public`'s), so two provisioners at once fail with "tuple concurrently updated".
+ * Taken first in the transaction that makes them, held to its end. A table in `core`, not an advisory lock: app, module and
+ * source logins hold no privilege there, so a session running SQL in its own schema cannot take it and stall every provisioner. */
+export const lockCatalog = (q: { query(sql: string): Promise<unknown> }) => q.query("lock table core.catalog_lock in exclusive mode");
 export type Listener = { notify(payload: string): void; reconnected(): void };
 export type Store = {
   tx<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;

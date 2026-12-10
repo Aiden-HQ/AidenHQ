@@ -53,7 +53,16 @@ export default { tools: { github: {
   repo_permission: (a) => ({ member: a.login === "maya" }),
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
-  pr_facts: async (_a, ctx) => { const x = (await ans(ctx)).pr ?? {}; const pull = x.pull_request ?? {}; return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null }; },
+  // A PR the test names in \`live\` (\`{ "<number>": facts }\`, or "fail" for a failing read) answers as GitHub has it now; any other answers from \`pr\`.
+  pr_facts: async (a, ctx) => {
+    await ctx.db.query("insert into reads (tool) values ('pr_facts')");
+    const f = await ans(ctx);
+    const live = (f.live ?? {})[String(a.number)];
+    if (live === "fail") throw new Error("GitHub is down");
+    if (live) return { state: "OPEN", base: "e".repeat(40), base_ref: "main", draft: false, fork: false, author: "dev", merged: false, merge_parent: null, ...live };
+    const x = f.pr ?? {}; const pull = x.pull_request ?? {};
+    return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null };
+  },
   github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), github_pr_thread_resolve: () => ({}),
   // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
   pr_setup: async (_a, ctx) => { if ((await ans(ctx)).refuse_setup) throw new Error("nothing to add"); return {}; },
@@ -102,7 +111,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
       mkdirSync(join(dir, name, "migrations"), { recursive: true });
       writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n");
     }
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n"));
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
@@ -175,6 +184,19 @@ export async function workPass(h: HostWorld): Promise<unknown[]> {
   if (!("ok" in res)) throw new Error(res.why);
   const out = noEmit(res.value);
   return Array.isArray(out) ? out : [];
+}
+
+/** Sets what the github stand-in's `pr_facts` answers for each PR named (`{ <number>: facts | "fail" }`), GitHub's state now. */
+export async function setLive(h: HostWorld, live: Record<number, Record<string, unknown> | "fail">): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{live}', $1::jsonb)", [JSON.stringify(live)]);
+}
+
+/** A batch of `github.pr_state` snapshots on the state subscription, then the work pass: the effects of both. */
+export async function deliverState(h: HostWorld, events: unknown[]): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const first = noEmit(res.value);
+  return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
 }
 
 /** A batch of pull request events, then the work pass it asked for: the effects of both, the pass's after the batch's. */

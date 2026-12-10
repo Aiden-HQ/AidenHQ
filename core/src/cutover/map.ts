@@ -321,6 +321,7 @@ export const NOT_CARRIED: Record<string, string> = {
   "code-review.notice": "it is filed by the module's own code, which writes again from its own state",
   "code-review.status": "it is filed by the module's own code, which writes again from its own state",
   "apps-platform.run": "the new tool also needs the app's running generation, a reason and the task: ask for the run again",
+  "intake.intake_day0": "a source's Day 0 is the sources kernel's owe in the new core: its history arrives as recovered items Intake judges",
   "intake.rule": "its arguments are the expanded rule, not the agent's tool arguments: Intake proposes the rule again while its decisions agree",
   "slack.bind": "a pairing is carried by the pairings step",
   "server-manager.patch": "a maintenance run's arguments differ in the new core: the due slot files it again",

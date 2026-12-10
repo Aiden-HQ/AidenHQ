@@ -182,6 +182,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       if (v.call.ended) return { error: { code: ERR.cancelled, message: "the call ended" } };
       return { ok: out === undefined ? null : out };
     } catch (err) {
+      if (err instanceof HostUnauthorized) return { error: { code: ERR.unauthorized, message: err.message } };
       if (err instanceof HostRefused) return { error: { code: ERR.refused, message: err.message } };
       return { error: { code: ERR.failed, message: errText(err) } };
     }
@@ -538,3 +539,5 @@ const errorOf = (code: number): InvokeError => {
 
 // Thrown by a host function to refuse (a rule, not a fault): the worker gets `refused` with the reason.
 export class HostRefused extends Error {}
+// Thrown by a host function when the connection holds no usable credential for the account: the worker sees `NeedsAuthorization`.
+export class HostUnauthorized extends HostRefused {}

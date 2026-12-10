@@ -293,10 +293,14 @@ export function createModels(o: ModelsOptions): Models {
           // The caller stopping is not the provider's answer.
           if (x.signal.aborted) throw e;
           // The unread rest may have named (and billed) a generation: never a refusal that ran nothing.
+          await x.note?.(rec("ambiguous", res.status));
           throw new ModelError("ambiguous", "the model's error answer went quiet", { status: res.status });
         }
         // A body that went quiet says nothing about the refusal: it may follow work, and the hold stays.
-        if (cut.signal.aborted) throw new ModelError("ambiguous", "the model's error answer went quiet", { status: res.status });
+        if (cut.signal.aborted) {
+          await x.note?.(rec("ambiguous", res.status));
+          throw new ModelError("ambiguous", "the model's error answer went quiet", { status: res.status });
+        }
         const bodyGen = gen ? undefined : envelopeId(text);
         if (bodyGen) {
           named = true;
@@ -311,7 +315,10 @@ export function createModels(o: ModelsOptions): Models {
         if (kind === "model_unavailable") memory.set(scope, r.model, c.message);
         throw await failure(p.id, startedAt, kind, c, { status: res.status, retryAfter: res.headers.get("retry-after") });
       }
-      if (!res.body) throw new ModelError("ambiguous", "the model call answered without a body", { status: res.status });
+      if (!res.body) {
+        await x.note?.(rec("ambiguous", res.status));
+        throw new ModelError("ambiguous", "the model call answered without a body", { status: res.status });
+      }
       let streamGen: string | undefined;
       const s = await readStream(res.body, {
         model: r.model,
@@ -330,6 +337,12 @@ export function createModels(o: ModelsOptions): Models {
         ...(x.onText ? { onText: x.onText } : {}),
       });
       const generationId = gen ?? streamGen;
+      // Nothing came back that names a call, prices it or carries output: nothing ran, so it is a retryable pre-output failure,
+      // never an estimated row.
+      if (!generationId && !s.usage && s.costUsd === undefined && s.turn.kind === "final" && !s.produced && !s.turn.text && !s.turn.output.length) {
+        await x.release(rec("transient", res.status));
+        throw new ModelError("transient", "the model answered with nothing: no generation, no usage and no output", { unsent: true, status: res.status });
+      }
       // No usage reported means the cost is unknown: the reservation's estimate stands, never a zero.
       const costUsd = s.costUsd ?? (s.usage ? costOf(prices, r.model, s.tokens) : undefined);
       const receipt: Receipt = { model: s.model, tokens: s.tokens, call: rec("ok", res.status), ...(generationId ? { generationId } : {}), ...(costUsd === undefined ? {} : { costUsd }) };

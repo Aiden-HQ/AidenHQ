@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { AgentId, TaskId, type Actor, type WorkspaceId } from "../kinds/index.ts";
-import { conversationKey, eventSourceId, spawnSettle } from "../sources/index.ts";
+import { canonicalKey, conversationKey, spawnSettle } from "../sources/index.ts";
 import type { Tx } from "../store/index.ts";
 import { comment, enqueue } from "../work/index.ts";
 import { claimState, routeOfLegacy, type SeqMap } from "./decide.ts";
@@ -69,7 +69,7 @@ const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, route: string, task
 async function importOne(tx: Tx, ws: WorkspaceId, e: LegacyEvent, account: string): Promise<bigint> {
   const copy = e.release === "reoffer";
   const source = copy ? `release:${e.connection}` : e.connection;
-  const sourceId = eventSourceId(account, { id: e.id, revision: e.body.revision });
+  const sourceId = canonicalKey(account, { id: e.id, revision: e.body.revision });
   const actor: Actor = copy ? { kind: "system" } : { kind: "connector", connection: e.connection, externalId: e.author ?? "", attestedOwner: e.body.from_owner === true };
   const r = await append(tx, ws, { source, sourceId, kind: e.kind, actor, body: { ...e.body, connection: e.connection, account }, at: e.at });
   if ("position" in r) return r.position;
@@ -182,7 +182,7 @@ const Payload = z.looseObject({ id: z.string(), kind: z.string(), revision: z.st
  */
 async function ensureOriginal(tx: Tx, ws: WorkspaceId, connection: string, account: string, payload: unknown, at: Date): Promise<bigint> {
   const ev = Payload.parse(payload);
-  const have = await positionOf(tx, ws, connection, eventSourceId(account, ev));
+  const have = await positionOf(tx, ws, connection, canonicalKey(account, ev));
   if (have !== undefined) return have;
   const e: LegacyEvent = { seq: 0, connection, resource: "", id: ev.id, kind: ev.kind, author: ev.author ?? null, held: true, release: "", body: { ...ev }, at };
   const position = await importOne(tx, ws, e, account);
@@ -207,7 +207,7 @@ async function linkHandBacks(tx: Tx, ws: WorkspaceId, ctx: StepCtx, account: (c:
   }
   for (const r of rows) {
     const acct = account(r.connection);
-    const id = eventSourceId(acct, r.body);
+    const id = canonicalKey(acct, r.body);
     const copy = await positionOf(tx, ws, `release:${r.connection}`, id);
     const original = await positionOf(tx, ws, r.connection, id);
     if (copy === undefined || original === undefined) continue;
@@ -266,8 +266,8 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       // Outstanding work recovers a line the log lacks; finished history never recreates an event retention removed.
       for (const e of s.events) {
         // A refused claim's retained hand-back still needs its original, for the sender it hands back.
-        const copy = state === "released" && (await positionOf(tx, ws, `release:${s.connection}`, eventSourceId(acct, Payload.parse(e)))) !== undefined;
-        const at = state === "pending" || copy ? await ensureOriginal(tx, ws, s.connection, acct, e, s.at) : await positionOf(tx, ws, s.connection, eventSourceId(acct, Payload.parse(e)));
+        const copy = state === "released" && (await positionOf(tx, ws, `release:${s.connection}`, canonicalKey(acct, Payload.parse(e)))) !== undefined;
+        const at = state === "pending" || copy ? await ensureOriginal(tx, ws, s.connection, acct, e, s.at) : await positionOf(tx, ws, s.connection, canonicalKey(acct, Payload.parse(e)));
         if (at !== undefined) positions.push(at);
       }
       const agentId = AgentId.parse(agent.rows[0]?.id);
@@ -313,8 +313,8 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       if (ending === "released") {
         // Each refused line's hand-back copy is linked to its original, so a reader past the original gets the copy once.
         for (const e of s.events) {
-          const original = await positionOf(tx, ws, s.connection, eventSourceId(acct, e));
-          const copy = await positionOf(tx, ws, `release:${s.connection}`, eventSourceId(acct, e));
+          const original = await positionOf(tx, ws, s.connection, canonicalKey(acct, e));
+          const copy = await positionOf(tx, ws, `release:${s.connection}`, canonicalKey(acct, e));
           if (original !== undefined && copy !== undefined)
             await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4) on conflict do nothing", [ws, made.id, original.toString(), copy.toString()]);
         }
@@ -369,7 +369,7 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
         for (const h of pending) await tx.query("update core.summon_claims set events = case when events @> array[$3::bigint] then events else array_append(events, $3::bigint) end where workspace_id = $1 and id = $2", [ws, h.id, original.toString()]);
         await setRoute(tx, ws, original, "pending");
       } else {
-        const r = await append(tx, ws, { source: `release:${l.connection}`, sourceId: eventSourceId(acct, ev), kind: "message", actor: { kind: "system" }, body: { ...ev, connection: l.connection, account: acct }, at: l.at });
+        const r = await append(tx, ws, { source: `release:${l.connection}`, sourceId: canonicalKey(acct, ev), kind: "message", actor: { kind: "system" }, body: { ...ev, connection: l.connection, account: acct }, at: l.at });
         const link = held[0];
         if ("position" in r) {
           await setRoute(tx, ws, r.position, "released");

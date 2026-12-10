@@ -1,7 +1,7 @@
 // src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
 // committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
-// the history cursor's page). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
-import { callNow, feedPage, parseFeed, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+// the history cursor's page: the first backfill, silent, and the kernel's recovery walk of an owed range, announcing). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
+import { callNow, feedPage, splitFeed, raiseNotices, readOwn, readSetting, readTool, sourceGap, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
@@ -47,32 +47,39 @@ export const decl: SourceDecl = {
   cursor: "token",
   overlapMs: 0,
   historyDays: 30,
+  namespace: "account",
+  note: "Edits, deletes and reactions made to older messages while the feed was away cannot be listed: a recovery reads the messages of the range back, and compares those with what it holds.",
   // Chat is read in near real time: the feed is a local queue, so a pass costs one cheap call.
   everyMs: 30_000,
 };
 
-const HistoryAnswer = z.object({ updates: z.array(z.unknown()), next_page: z.string().optional(), pause_ms: z.number().int().min(0).optional(), rate_limited_ms: z.number().int().min(0).optional() });
+const HistoryAnswer = z.object({ chats: z.array(z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), muted: z.boolean() })).optional(), updates: z.array(z.unknown()), next_page: z.string().optional(), yield_ms: z.number().int().min(0).optional(), lost: z.array(z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }), why: z.string() })).optional() });
 const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]).catch("tagged").parse(await readSetting(ctx, "telegram_muted"));
 
 // One page's items: a chat's row only once per page, as the updates of one chat come in runs.
-async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<Item[]> {
+async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<{ items: Item[]; invalid: { ref: string; why: string }[] }> {
   const sent = new Map<string, string>();
   // Rows a page writes are not visible to a read of the warehouse until it commits: a delete sees what this page stored before it too.
   const pending = new Set<string>();
   const updates: Update[] = [];
-  for (const u of parseFeed(raw, Update, "telegram_updates")) {
+  const feed = splitFeed(raw, Update, "telegram_updates");
+  // The adapter's gap markers: what its feed could not prove is owed (core owes from its own coverage, or the earliest `from` named here).
+  const gaps = feed.ok.flatMap((u) => (u.kind === "gap" ? [u.from] : []));
+  if (gaps.length) await sourceGap(ctx, { ...(gaps.some((f) => f !== null) ? { from: new Date(Math.min(...gaps.flatMap((f) => (f === null ? [] : [Date.parse(f)])))) } : {}) });
+  for (const u of feed.ok) {
     if (u.kind === "message" && stores(u.chat, o.muted)) pending.add(`${u.chat.id}:${u.message_id}`);
     if (u.kind === "delete" && !stores(u.chat, o.muted)) {
       const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
       updates.push({ ...u, message_ids: u.message_ids.filter((id) => held.has(id) || pending.has(`${u.chat.id}:${id}`)) });
     } else updates.push(u);
   }
-  return updates.flatMap((u) => items(u, o)).filter((i) => {
+  const out = updates.flatMap((u) => items(u, o)).filter((i) => {
     if (i.table !== "chat") return true;
     const was = sent.get(String(i.row?.chat_id));
     sent.set(String(i.row?.chat_id), JSON.stringify(i.row));
     return was !== JSON.stringify(i.row);
   });
+  return { items: out, invalid: feed.invalid };
 }
 
 export function telegram(now: () => Date = callNow): SourceImpl {
@@ -81,8 +88,7 @@ export function telegram(now: () => Date = callNow): SourceImpl {
     async scopes() {
       return [{ scope: "chats", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE] }];
     },
-    // The whole queue is the live walk: what it holds from before the connect is older than the connect time, so it is stored as baseline and never posted.
-    // A history walk's position is its page, so its cursor's token is unused; a dead live cursor restarts from the queue's start, the same token.
+    // The whole queue is the live walk. A history walk's position is its page, so its cursor's token is unused; a dead live cursor restarts from the queue's start, the same token.
     async start(): Promise<Cursor> {
       return { kind: "token", token: "0" };
     },
@@ -92,14 +98,17 @@ export function telegram(now: () => Date = callNow): SourceImpl {
       const muted = await setting(ctx);
       if (mode === "history") {
         if (!("until" in from)) throw new Error("a history walk reads a window");
-        const h = HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...(from.page === undefined ? {} : { page: from.page }) })));
-        if (h.rate_limited_ms !== undefined) throw new RateLimited("Telegram asked the account to wait", h.rate_limited_ms);
+        const ask = async (more: Record<string, unknown>) => HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...more })));
+        // The walk reads only the chats the storage policy keeps (`stores`, the one rule): the adapter names its member chats, the policy picks.
+        const h = await (from.page === undefined ? ask({ plan: true }).then((p) => ask({ chats: (p.chats ?? []).filter((c) => stores({ type: c.type, muted: c.muted }, muted)).map((c) => c.id) })) : ask({ page: from.page }));
         const done = h.next_page === undefined;
-        return { items: await mapAll(ctx, h.updates, { muted, at }), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.pause_ms ? { retryAfterMs: h.pause_ms } : {}) };
+        // A walk waits on its own clock (`yieldMs`: a chat's flood wait or retry), never the account's: live reads go on.
+        // What a walk read back carries no queue number: the feed's record shape is kept with a place of zero.
+        return { ...(await mapAll(ctx, h.updates.map((u) => ({ seq: 0, ...(u as object) /* as: an update is an object */ })), { muted, at })), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.yield_ms ? { yieldMs: h.yield_ms } : {}), ...(h.lost?.length ? { lost: h.lost } : {}) };
       }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
       const f = await feedPage(ctx, CONNECTION, "telegram_updates", from.token);
-      return { items: await mapAll(ctx, f.updates, { muted, at }), done: !f.full, next: { kind: "token", token: f.next } };
+      return { ...(await mapAll(ctx, f.updates, { muted, at })), done: !f.full, next: { kind: "token", token: f.next } };
     },
   };
 }

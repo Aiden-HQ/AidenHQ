@@ -6,7 +6,7 @@ import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import { close, comment, createTask } from "../../../src/work/index.ts";
-import { attachFilingToTask } from "../../../src/work/tasks.ts";
+import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { loopsWorld, rows, scriptLoops } from "./world.ts";
@@ -74,6 +74,21 @@ test("a waiting-on task is a loop; its due check hands the agent the claim, the 
   const after = await obligation(x, "test:a");
   expect(after.claim).toBeNull();
   expect(new Date(after.next_at).getTime()).toBeGreaterThan(Date.now());
+}, 180_000);
+
+test("a Slack DM loop is read with message_ts: the thread comes back and the judgment is accepted", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "l", { origin: { connection: "slack", account: "", resource: "D0123456", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:l")));
+  expect(await obligation(x, "test:l")).toMatchObject({ resource: "D0123456", conv: "slack:D0123456:1700000000.000100" });
+  const claim = await handOff(x, "test:l", "1b");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const loop = (due?.loops as Dict[])[0] as Dict;
+  expect(loop.read_failed).toBeUndefined();
+  expect(JSON.stringify(loop.thread)).toContain("(D0123456:1700000000.000100)");
+  const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:l", outcome: "waiting" } }]);
+  expect(done?.settled).toBe(true);
 }, 180_000);
 
 test("new evidence invalidates an older run's answer, and a reply is never a close", async () => {
@@ -213,6 +228,35 @@ test("an adoption is refused on a task without the label, a closed task, and a s
   expect(await adopt(open, "open-loops:adopted:c")).toBe("adopted");
   expect(await adopt(open, "open-loops:adopted:c")).toBe("adopted");
   expect(await adopt(open, "open-loops:adopted:d")).toMatch(/already carries a filing of open-loops/);
+}, 180_000);
+
+test("the same promise restated elsewhere joins the loop: its origin is evidence and the loop is judged again", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "s");
+  await settled(x, "the task becomes a row", async () => Boolean(await obligation(x, "test:s")));
+  // Judged once: not due until the quiet days pass.
+  await rows(x, "update mod_open_loops.obligations set judged_at = now(), next_at = now() + interval '2 days' where key = $1", ["test:s"]);
+  const before = await obligation(x, "test:s");
+  // A producer's `same` decision: an evidence filing on the open obligation, with the later message's origin as the vendor gives it.
+  const origin = { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "owner@example.com:m9", url: "https://mail.example/t9", at: "2026-12-02T09:00:00Z" };
+  const attach = () => x.tx((w) => attachFiling(w, "test:s", { key: "test:s:again", filer: "test", role: "evidence", evidence: { origin, counterparty: { address: "U-SAM" }, action: "Sam restated the quote by email." } }, { kind: "system" }));
+  await attach();
+  await settled(x, "the origin is evidence and the loop is handed over", async () => Boolean((await obligation(x, "test:s"))?.claim));
+  const after = await obligation(x, "test:s");
+  expect(after.rev).toBe(before.rev + 1);
+  expect(after.evidence).toEqual([expect.objectContaining({ by: "u-sam", kind: "origin", item: "test:s:again", origin })]);
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim: after.claim } }]);
+  expect((due?.loops as Dict[])[0]).toMatchObject({ key: "test:s", new_evidence: [expect.objectContaining({ kind: "origin", origin })] });
+  // The same filing again adds nothing.
+  await attach();
+  await x.core.pass();
+  expect((await obligation(x, "test:s")).evidence).toHaveLength(1);
+  // Adopted later (Open Loops turned on after the second origin was filed): the origin is evidence from the start.
+  await rows(x, "delete from mod_open_loops.obligations where key = $1", ["test:s"]);
+  await tick(x, "readopt");
+  await settled(x, "the task is adopted again", async () => Boolean(await obligation(x, "test:s")));
+  expect((await obligation(x, "test:s")).evidence).toEqual([expect.objectContaining({ kind: "origin", item: "test:s:again" })]);
 }, 180_000);
 
 test("only a message answers an ask: a label change in its conversation does not make the loop due", async () => {

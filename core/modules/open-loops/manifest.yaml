@@ -4,7 +4,7 @@
 # connection contributes an `open-loops.chase?` entry.
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: open-loops
 title: Open loops
 description: Tracks what others owe you and drafts the follow-ups.
@@ -46,7 +46,7 @@ subscribes:
     filter: { resource: "*" }
   core:
     handler: on_task
-    filter: { kind: [task.created, task.reopened, task.done, task.cancelled, task.owner_replied] }
+    filter: { kind: [task.created, task.reopened, task.filed, task.done, task.cancelled, task.owner_replied] }
   open-loops:
     handler: own
     filter: { kind: [open-loops.due, open-loops.tick] }

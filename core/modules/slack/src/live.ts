@@ -1,7 +1,7 @@
 import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { isObj, str, type Obj } from "./map.ts";
 import { APP_ENTRY } from "./map.ts";
-import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
+import { decl, dmOf, fetchScope, groupOf, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
@@ -123,15 +123,13 @@ export async function ownerOf(ctx: Pick<Host, "db" | "host">): Promise<{ user?: 
   return { user, ...(channel ? { channel } : {}) };
 }
 
-// The owner with the bot's own user id, and the agents' own apps and the DM peers routing reads, for the source.
+// The owner with the bot's own user id and the agents' own apps, which routing reads, for the source.
 async function pairedOwner(ctx: Host): Promise<Paired> {
   const bot = (await botOf(ctx))?.user;
   // Every proven app, connected or between connections: a refresh must not make a DM to an agent's bot a plain one in the owner's
   // own stream. (Only a connected app takes deliveries; a row goes when its agent is taken off the list.)
   const apps = (await ctx.db.query("select agent, app_id, bot_user from mod_slack.agent_apps")).rows.map((r) => ({ agent: String(r.agent), app_id: String(r.app_id), bot_user: String(r.bot_user) }));
-  // The peers matter only while an agent has an app: a DM with that agent's bot is what they say.
-  const peers = apps.length ? new Map((await ctx.db.query("select channel, peer from mod_slack.dm_peers")).rows.map((r) => [String(r.channel), String(r.peer)] as const)) : undefined;
-  return { ...(await ownerOf(ctx)), ...(bot ? { bot } : {}), ...(apps.length ? { apps } : {}), ...(peers ? { peers } : {}) };
+  return { ...(await ownerOf(ctx)), ...(bot ? { bot } : {}), ...(apps.length ? { apps } : {}) };
 }
 
 // The Web API as an agent's own app (the bot token of its entry in the secret `slack_agent_apps`).
@@ -146,7 +144,15 @@ export const pushFor = (ctx: Host): Push => ({
     const held = str((await ctx.db.query(`select account from mod_slack.socket_holder where team = $1 and beat_at > now() - interval '${HOLD_SECONDS} seconds'`, [team])).rows[0]?.account);
     return held ?? str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by learned_at desc limit 1", [team])).rows[0]?.account);
   },
+  async signedIn(account) {
+    return str((await ctx.db.query("select user_id from mod_slack.teams where account = $1", [account])).rows[0]?.user_id);
+  },
   owner: () => pairedOwner(ctx),
+  ask: (account) => {
+    const env = envFor(ctx, account);
+    // A delivery is bound to no sign-in, so only the bot and the agents' apps can be asked here.
+    return (reader, method, params) => (reader === "user" ? Promise.reject(new SlackError(method, "no_credential")) : reader === "bot" ? env.botApi(method, params) : env.entryApi(reader, method, params));
+  },
   async read(name, params) {
     return readOf(ctx, name, params);
   },
@@ -184,4 +190,17 @@ export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
   if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));
   throw new Error(`slack has no source op ${op}`);
+}
+
+// What a DM's members are, asked as the account's own sign-in while the listen holds it (a delivery runs bound to no sign-in, so it
+// cannot): learned before the delivery is pushed, so its event names the same parties as the poll's copy.
+export async function learnDm(ctx: HostApi, account: string, payload: unknown): Promise<void> {
+  const ev = isObj(payload) && isObj(payload.event) ? payload.event : {};
+  const channel = str(ev.channel);
+  const type = str(ev.channel_type);
+  if (!channel || (type !== "im" && type !== "mpim")) return;
+  const env = envFor(ctx, account);
+  const ask = (reader: string, method: string, params: Record<string, string>) => (reader === "user" ? env.api(method, params) : reader === "bot" ? env.botApi(method, params) : env.entryApi(reader, method, params));
+  const paired = await pairedOwner(ctx);
+  await (type === "im" ? dmOf(ask, paired, channel, Date.now()) : groupOf(ask, paired, channel, Date.now()));
 }

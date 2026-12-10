@@ -569,10 +569,10 @@ export type Conversation = { key: string; channel?: string | undefined; thread?:
 // The conversation an event came in by: the router's key, from the connection and account the event carries and the body's
 // resource, thread and entry. Both the chat and the answer's notice take it from here, never re-deriving it apart.
 export function eventConversation(connection: string, body: unknown): Conversation | undefined {
-  const b = z.looseObject({ account: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), entry: z.unknown().optional(), url: z.string().optional() }).safeParse(body);
+  const b = z.looseObject({ account: z.string().optional(), ns: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), entry: z.unknown().optional(), url: z.string().optional() }).safeParse(body);
   if (!b.success || b.data.resource === undefined) return undefined;
   return {
-    key: conversationKey(connection, b.data.account ?? "", b.data.resource, b.data.thread, b.data.entry),
+    key: conversationKey(connection, b.data.ns ?? b.data.account ?? "", b.data.resource, b.data.thread, b.data.entry),
     channel: b.data.resource,
     ...(b.data.thread === undefined ? {} : { thread: b.data.thread }),
     ...(b.data.url === undefined ? {} : { url: b.data.url }),
@@ -784,6 +784,13 @@ export async function ownerWaitStarts(w: Pick<W, "tx" | "ws">, task: TaskId): Pr
 }
 
 // The sender's authority, loaded fresh: an agent's is that of the attempt that acted.
+/** SQL over task `t`: nothing is armed to wake it (no reminder, blocker, open child task, subscription or open fact wait). A wait a module holds is not here. */
+export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
+  and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+  and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
+  and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+  and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
+
 export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
   let role: "owner" | "member" | undefined;
   let attempt: Authority = "external";

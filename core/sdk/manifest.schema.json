@@ -1448,10 +1448,6 @@
                 "recheck": {
                   "type": "boolean",
                   "const": true
-                },
-                "readback": {
-                  "type": "boolean",
-                  "const": true
                 }
               },
               "additionalProperties": false
@@ -2441,6 +2437,10 @@
             "pattern": "^[a-z][a-z0-9_]{0,62}$"
           },
           "due": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "fails": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_]{0,62}$"
           },
@@ -3812,5 +3812,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 1.2.0)"
+  "title": "AidenHQ module manifest (module API 2.0.0)"
 }

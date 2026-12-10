@@ -28,6 +28,8 @@ document or an issue. Then decide it with `loop_decide` (its `claim` and `rev` c
 
 The owner writing on a loop's task (news, "not now", "ask me next week") arrives as `owner_note` evidence: read their comment on
 the task and decide accordingly; a decline stays quiet until the awaited thing arrives or the date they named.
+The same promise restated elsewhere (another thread, another source) arrives as `origin` evidence with where it came from:
+read that message with your read tools; it can move the date or settle the ask like any reply.
 
 ## Rules
 

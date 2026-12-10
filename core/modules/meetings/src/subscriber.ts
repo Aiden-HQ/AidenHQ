@@ -171,12 +171,16 @@ async function work(q: Query, host: HostApi, position: string): Promise<Out[]> {
   return out;
 }
 
+const DOC_MIME = "application/vnd.google-apps.document";
+// Meet's own names: the transcript and the Gemini notes (a Drive feed carries every file, so the name picks them out).
+const MEET_NAME = /transcript|notes by gemini/i;
+
 /** A Drive document the log announced: noted as owed (its `listed_at` newer than what was read), nothing read from Drive here. */
 async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   const data = isMap(b.data) ? b.data : {};
   const fileId = str(data.file_id) ?? str(b.object);
-  if (!fileId) return [];
+  if (!fileId || data.mime_type !== DOC_MIME || !MEET_NAME.test(str(b.text) ?? "")) return [];
   const listed = str(data.modified_time) ?? e.at ?? new Date().toISOString();
   await q(
     `insert into files (file_id, account, title, listed_at, next_at) values ($1, $2, $3, $4, '-infinity')

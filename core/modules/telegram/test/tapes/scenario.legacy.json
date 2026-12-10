@@ -233,8 +233,10 @@
   }
  },
  "events": [
+  "telegram_account:7:1",
+  "telegram_account:7:2",
   "telegram_account:7:10",
-  "telegram_account:7:10:edit:8:8",
+  "telegram_account:7:10:1796558820:ab12cd34",
   "telegram_account:7:14",
   "telegram_account:8:11:deleted",
   "telegram_account:8:12"
