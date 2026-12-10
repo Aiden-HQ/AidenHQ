@@ -214,6 +214,7 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/modules/primer/", fate: drop("Primer's documents and database: the cutover verb copies them into the release's Primer volumes") },
   { prefix: "data/apps-mcp/registry/", fate: drop("the apps platform's checkout of the instance repository it read the app registry from: the repository is the source") },
   { prefix: "data/apps-edge/", fate: drop("the tailnet sidecar's serve config and its own Tailscale state: the updater copies the state when it keeps the old app URLs (apps-node.ts); the new core's exposure makes the rest") },
+  { prefix: "data/caddy/", fate: drop("legacy Caddy's ACME account, certificates and its own bookkeeping: the new core's Caddy gets its own") },
   { prefix: "data/previews/", fate: drop("the running previews and their door ports, rebuilt from the apps the new core runs") },
   { prefix: "data/modules/github/cache/", fate: drop("the legacy GitHub service's caches: feed snapshots (the new feed's first read is a baseline; its outbox of events not yet logged is empty while legacy keeps up), merges asked, heads pushed, askers, backfill and churn cursors") },
   // Design's evidence files beside its store (its importer carries the runs, not the files).

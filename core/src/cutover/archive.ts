@@ -88,6 +88,7 @@ export function archiveLegacy(from: string, to: string): Item[] {
 }
 
 const CHIEF = "chief-of-staff";
+const ARCHIVE_TASK = "import:archive";
 const MAX_LISTED = 200;
 const human = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1 << 10 ? `${(n / (1 << 10)).toFixed(1)} KB` : `${n} bytes`);
 
@@ -132,7 +133,9 @@ export async function archiveTail(ctx: StepCtx): Promise<Counts> {
     const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, CHIEF]);
     const agent = rows[0]?.id;
     if (!agent) return listed(tx, ctx.ws, "tail", { kind: "archive-task", ref: CHIEF, why: "no enabled chief of staff to report the archived items: report them from the import report" });
-    await createTask({ ...work, tx, ws: ctx.ws }, { title: "Report legacy data the move to the new core archived", body, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key: "import:archive", item: "import:archive" } });
+    const task = await createTask({ ...work, tx, ws: ctx.ws }, { title: "Report legacy data the move to the new core archived", body, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key: ARCHIVE_TASK, item: ARCHIVE_TASK } });
+    // The import's own task, as the cutover gate is: verification reads it, its input and its queued turn as owned by an obligation.
+    await tx.query("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, 'core', 'archive', 'imported', $3, '{}') on conflict do nothing", [ctx.ws, ARCHIVE_TASK, task]);
   });
   return counts;
 }
