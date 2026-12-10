@@ -25,6 +25,7 @@ test("every image is pinned by digest and postgres binds no host port", () => {
     const { services } = render(e, true);
     for (const [name, s] of Object.entries(services)) expect([name, s.image]).toEqual([name, expect.stringMatching(/@sha256:[0-9a-f]{64}$/)]);
     expect(services.postgres?.ports).toBeUndefined();
+    expect(services.postgres?.stop_grace_period).toBe("120s");
     expect(services.postgres?.network_mode).toBeUndefined();
   }
 });
