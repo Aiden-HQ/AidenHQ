@@ -238,3 +238,11 @@ test("a filing's raw origin (resource and thread, no conversation) is read first
   await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ position: "9", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:1700000000.000200", thread: "abc=def+1", author: "u-sam", text: "x" } }] }, 20_000);
   expect((await obligation(x, "test:j")).rev).toBe(1);
 }, 180_000);
+
+test("a workspace-qualified Slack channel in the origin's conversation keeps its whole resource", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "k", { origin: { connection: "slack", account: "", conversation: "slack:T1:C9:1700000000.000100", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:k")));
+  expect(await obligation(x, "test:k")).toMatchObject({ resource: "T1:C9", conv: "slack:T1:C9:1700000000.000100" });
+}, 180_000);

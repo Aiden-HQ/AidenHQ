@@ -74,7 +74,13 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
   const raw = str(origin.conversation) ?? str(ev.conv);
   const entry = chase.find((c) => (str(origin.connection) ? c.connection === origin.connection : raw?.startsWith(`${c.prefix}:`) ?? false));
   const named = { ...(str(origin.resource) ? { resource: String(origin.resource) } : {}), ...(str(origin.thread) ? { thread: String(origin.thread) } : {}) };
-  const parts = { ...(entry && raw ? partsOf(entry, raw) : {}), ...named };
+  const fromConv = entry && raw ? partsOf(entry, raw) : {};
+  // A resource that holds a colon (a workspace-qualified Slack channel) is what precedes the thread in the key, not what precedes its first colon.
+  if (entry && raw && named.thread !== undefined && named.resource === undefined && entry.conv.includes("{resource}")) {
+    const rest = raw.startsWith(`${entry.prefix}:`) ? raw.slice(entry.prefix.length + 1) : raw;
+    if (rest.endsWith(`:${named.thread}`)) fromConv.resource = rest.slice(0, rest.length - named.thread.length - 1);
+  }
+  const parts = { ...fromConv, ...named };
   // Matching uses the key as Intake stores it, built from the raw parts; the raw parts stay for the read's arguments.
   const conv = (entry && parts.thread !== undefined ? convOf(entry, parts) : null) ?? (raw ? safe(raw) : undefined);
   const due = str(ev.due) ? Date.parse(String(ev.due)) : NaN;
