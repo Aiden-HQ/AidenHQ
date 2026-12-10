@@ -2,12 +2,12 @@
 // primer and tasks), whose own ports land in their phases: each stand-in declares only what Intake's manifest reaches.
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
-const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string; agent?: string; agents?: string[] }> = {
+const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string; agent?: string; agents?: string[]; files?: Record<string, string> }> = {
   // A Slack stand-in with a pushed source: its message table is Intake's (kept with bulk ingest off), its reaction
   // table nobody's (not written with bulk off); every item announces its event either way.
   slack: {
@@ -59,7 +59,10 @@ export default {
     transport: { kind: worker }
     tools: { read: [gmail_search, gmail_read_thread], write: [], destructive: [gmail_label], review: { gmail_label: none } }
     sends: { gmail_label: { none: "changes a label on the owner's own mail" } }
-worker: { entry: src/main.ts }`,
+worker: { entry: src/main.ts }
+points:
+  labels: { schema: schemas/labels.json }`,
+    files: { "schemas/labels.json": JSON.stringify({ type: "object", required: ["name"], properties: { id: { type: "string" }, name: { type: "string" } } }) },
     main: `export const labels = [];
 export default { tools: { google_workspace: { gmail_search: () => [], gmail_read_thread: () => ({}), gmail_label: (a) => ({ labelled: a }) } } };`,
   },
@@ -97,6 +100,10 @@ function root(): string {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
+    for (const [f, c] of Object.entries(s.files ?? {})) {
+      mkdirSync(join(dir, name, dirname(f)), { recursive: true });
+      writeFileSync(join(dir, name, f), c);
+    }
     for (const a of [...(s.agent ? [s.agent] : []), ...(s.agents ?? [])]) {
       mkdirSync(join(dir, name, "agents", a), { recursive: true });
       writeFileSync(join(dir, name, "agents", a, "AGENTS.md"), "A stand-in agent.\n");

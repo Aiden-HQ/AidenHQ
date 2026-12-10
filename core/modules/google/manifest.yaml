@@ -510,6 +510,9 @@ setup_flows:
         title: Client secret
         text: Paste the **Client secret** from the same dialog below.
       - *connect
+# Which Gmail labels become events: consumers contribute the labels they act on.
+points:
+  labels: { schema: schemas/labels.json }
 contributes:
   intake.sources?:
     - connection: google_workspace

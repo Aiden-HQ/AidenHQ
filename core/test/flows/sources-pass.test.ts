@@ -1379,3 +1379,18 @@ test("a receipt inside a range its connection still owes survives the receipt pr
     // Once nothing is owed, the receipt ages out as any other.
     expect(await pruneKeys(s.w.core.store, s.w.ws, new Date(Date.now() - 30 * DAY))).toBe(1);
   }), 30_000);
+
+test("a vendor that refuses even a fresh live cursor fails the pass once, never replacing it again and again", () =>
+  run({ cursor: "token" }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    // Every live read refuses its cursor; the recovery walk reads fine.
+    const refuse = (_: unknown, mode: "live" | "history") => (v.script.unshift(refuse), mode === "live" ? { cursorInvalid: true as const } : undefined);
+    v.script.push(refuse);
+    await until("the pass backs off", async () => (await s.scope()).fails === 1 || (await s.nextPass(), false));
+    v.script.length = 0;
+    const sc = await s.scope();
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
+    expect(sc.fails).toBe(1);
+    expect(sc.last_error).toBe("the vendor refused a fresh live cursor too");
+  }), 30_000);

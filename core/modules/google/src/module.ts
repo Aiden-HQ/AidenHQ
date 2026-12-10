@@ -8,7 +8,7 @@ import { fileWrites } from "./file-writes.ts";
 import { gmailReads } from "./gmail.ts";
 import { gmailWrites } from "./gmail-writes.ts";
 import { parseAddresses } from "./mail-map.ts";
-import { docsSource, gmailSource } from "./source.ts";
+import { docsSource, gmailSource, labelNames } from "./source.ts";
 import { SUMMARIES, summaryTools } from "./summaries.ts";
 
 // The google module's code: every tool of the `google_workspace` connection. A read runs here with the invocation's own
@@ -36,7 +36,7 @@ export function google(api: Api): ModuleDef {
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   // The two sources this connection feeds the runner: the mailbox's events and Drive's changes. The agent addresses are the owner's live setting.
   const sources = sourceOps({
-    gmail: gmailSource({ now: callNow, api, addresses: async (ctx) => parseAddresses(await readSetting(ctx, "google_agent_addresses")) }),
+    gmail: gmailSource({ now: callNow, api, addresses: async (ctx) => parseAddresses(await readSetting(ctx, "google_agent_addresses")), labels: async (ctx) => labelNames(await ctx.host("points.read", { point: "labels" })) }),
     docs: docsSource({ now: callNow, api }),
   });
   return defineModule({

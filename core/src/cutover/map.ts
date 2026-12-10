@@ -298,7 +298,7 @@ export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = 
   "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
   "hubspot.crm_write": { tool: "hubspot.manage_crm_objects" },
   "slack.post": { tool: "slack_bot.slack_post", omit: ["agent", "by_record"] },
-  "slack.memory": { tool: "slack_live.channel_memory", omit: ["agent", "provenance"], pending: "the note is written from the thread it was asked in, which the new core does not read from a resumed write: ask the agent to note it again" },
+  "slack.memory": { left: "Slack channel binding and its notes are gone (owner decision, 12-10)" },
   ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own", delete_incoming: "delete_incoming", block: "block_user" }).map(([k, t]): [string, Target] => [`telegram.${k}`, { tool: `telegram_account.telegram_${t}`, omit: chat }])),
   ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own" }).map(([k, t]): [string, Target] => [`whatsapp.${k}`, { tool: `whatsapp_account.whatsapp_${t}`, omit: [...chat, "source_text"] }])),
   "github.create_repo": { tool: "github.repo_create" },

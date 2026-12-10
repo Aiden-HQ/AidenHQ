@@ -6,7 +6,7 @@ import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
-import { accountLimit, emitsEvents, fetchFrom, gapFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
+import { accountLimit, emitsEvents, fetchFrom, gapFrom, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -100,6 +100,8 @@ const StepOut = z.object({
   measured: z.object({ total: z.number().optional(), fetched: z.number().optional() }).optional(),
   // When the live page sequence this step continues began (coverage moves to it once the sequence is done).
   seqFrom: z.string().optional(),
+  // The step replaced a dead live cursor: a second refusal in the same pass is the vendor refusing a fresh one.
+  relived: z.enum(["live", "history"]).optional(),
 });
 type StepOut = z.infer<typeof StepOut>;
 
@@ -343,6 +345,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
     let liveDone = false;
     let last: Walk | undefined;
     let seqFrom: string | undefined;
+    const relived: Walk[] = [];
     let stopped = false;
     let delayMs: number | undefined;
     let measured: StepOut["measured"];
@@ -351,9 +354,10 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
         await recordOverrun();
         return { rows };
       }
-      const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, { liveDone, last, seqFrom }, began, k === 0)));
+      const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, { liveDone, last, seqFrom, relived }, began, k === 0)));
       rows += out.rows;
       last = out.walk;
+      if (out.relived) relived.push(out.relived);
       seqFrom = out.walk === "live" && !out.done ? out.seqFrom : out.walk === "live" ? undefined : seqFrom;
       if (out.stop) {
         stopped = true;
@@ -430,7 +434,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
 // A live scope that owes and walks nothing: its next step claims the debt into a recovery walk.
 const claimable = (s: Pick<ScopeState, "state" | "owedFrom" | "resync">) => s.state === "live" && s.owedFrom !== null && s.resync === null;
 
-async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; seqFrom: string | undefined }, began: Date, first: boolean): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; seqFrom: string | undefined; relived: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
@@ -528,7 +532,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const r = res.data;
     if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs, r.rateLimited.why);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
-    if ("cursorInvalid" in r) return await repair(deps, ctx, ws, src, key, s, walk, deadline());
+    if ("cursorInvalid" in r) return await repair(deps, ctx, ws, src, key, s, walk, deadline(), turn.relived.includes(walk) || (walk === "live" && s.lastError === RELIVED));
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
     if (!page.done && !page.next) return (owedWalk ? walkFail : fail)("fetch answered an unfinished page with no next cursor");
@@ -586,13 +590,24 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
 
 // S4: a dead live cursor is replaced by a fresh one from now, and everything since the last proven boundary becomes owed (a
 // recovery walk reads it back); a dead history listing restarts its page inside the walk's frozen range.
-async function repair(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: ScopeState, walk: Walk, deadlineMs: number): Promise<StepOut> {
+async function repair(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: ScopeState, walk: Walk, deadlineMs: number, again: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const apply = (e: ScopeEvent) => passTx(deps, (tx) => transitionLocked(tx, ws, key, e, { decl: src.decl, now: deps.now() }));
+  // A cursor refused again in the same pass, after it was just replaced: the vendor refuses even a fresh one, so the pass backs
+  // off (a recovery walk on its own clock) instead of replacing it again and again.
+  if (again) {
+    const error = `the vendor refused a fresh ${walk} cursor too`;
+    if (walk === "history" && s.resync?.owed) {
+      await apply({ kind: "walkFailed", run: ctx.runId, error });
+      return { walk: "history", done: false, stop: false, rows: 0 };
+    }
+    await apply({ kind: "failed", run: ctx.runId, error });
+    return stop;
+  }
   if (walk === "history") {
     const { page: _page, ...fresh } = s.history ?? { kind: "time" as const, high: s.resync?.from ?? deps.now().toISOString() };
     await apply({ kind: "repaired", run: ctx.runId, cursor: fresh });
-    return { walk: "history", done: false, stop: false, rows: 0 };
+    return { walk: "history", done: false, stop: false, rows: 0, relived: "history" };
   }
   const c = await leased(ctx, () => startCursor(deps, src, key, "now", deadlineMs), deadlineMs);
   if ("windowExpired" in c) {
@@ -600,7 +615,7 @@ async function repair(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: Loa
     return stop;
   }
   const r = await apply({ kind: "relived", run: ctx.runId, live: c, gap: gapFrom(s, src.decl.overlapMs) });
-  return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
+  return "kind" in r ? stop : { done: false, stop: false, rows: 0, relived: "live" };
 }
 
 // A `start` the vendor refused for authorization only throws this, so every caller's own failure path sees it and a first

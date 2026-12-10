@@ -152,6 +152,9 @@ export function fetchFrom(s: ScopeState, src: SourceShape, walk: Walk): FetchFro
 
 // Where a gap starts: the last proven boundary, else activation.
 // Where a gap's debt starts: the last proven boundary less the source's overlap, the same margin a live read re-reads.
+/** The mark a replaced live cursor carries until a live page proves it: refused again before that, the pass backs off. */
+export const RELIVED = "the live cursor was refused and replaced from now";
+
 export const gapFrom = (s: Pick<ScopeState, "coveredTo" | "liveSince">, overlapMs: number): Date | null => {
   const at = s.coveredTo ?? s.liveSince;
   return at ? new Date(at.getTime() - overlapMs) : null;
@@ -267,7 +270,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // normal cadence. A live page that commits first does not clear a refusal of the history walk (it is a different read),
       // and a page the module read nothing for is no answer at all.
       const clear = s.auth === null || (s.auth.walk === e.walk && !e.unread);
-      let next: ScopeState = { ...s, fails: 0, lastError: null, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
+      // Only a live page proves a replaced live cursor; a walk's page leaves that mark.
+      let next: ScopeState = { ...s, fails: 0, lastError: e.walk === "history" && s.lastError === RELIVED ? RELIVED : null, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
       const lost = e.lost ?? [];
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
@@ -306,7 +310,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || !running(s)) return { refused: "superseded" };
       // The replacement reads forward from now; what the dead cursor had not proven is owed and read back by a walk.
       return {
-        state: { ...s, live: e.live, owedFrom: minDate(s.owedFrom, e.gap) },
+        state: { ...s, live: e.live, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the live cursor was refused and replaced; its gap is owed", detail: { walk: "live" } } },
           { kind: "ingest_run", status: "gap", detail: "live cursor refused; reading on from now and recovering the gap" },
