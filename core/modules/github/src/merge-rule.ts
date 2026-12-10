@@ -45,6 +45,8 @@ const Node = z.looseObject({
   createdAt: z.string().nullish(),
   // Whether the base branch's rules (rulesets or branch protection) require this check for the PR; GitHub's own answer, never cached here.
   isRequired: z.boolean().nullish(),
+  // The suite this run belongs to: GitHub judges a workflow by its newest suite, so a run that reported nothing is no verdict.
+  checkSuite: z.looseObject({ databaseId: z.number().nullish(), createdAt: z.string().nullish() }).nullish(),
 });
 type Node = z.infer<typeof Node>;
 const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(Node) }) }).nullish();
@@ -94,7 +96,7 @@ export const MergeState = z.looseObject({
 export type MergeState = z.infer<typeof MergeState>;
 type Pr = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
 
-type Check = { name: string; status: string | null; kind: "run" | "status"; required?: boolean; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped: boolean; at?: string };
+type Check = { name: string; status: string | null; kind: "run" | "status"; required?: boolean; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped: boolean; at?: string; suite?: number; suiteAt?: number };
 
 const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const PENDING = new Set(["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
@@ -118,7 +120,9 @@ function contextChecks(rollup: Rollup): Check[] {
     const status = statusOf(n);
     const rank = rankOf(n);
     const at = n.completedAt ?? n.createdAt;
-    return [{ name, status, kind: kindOf(n), ...(typeof n.isRequired === "boolean" ? { required: n.isRequired } : {}), ...(rank === undefined ? {} : { rank }), ...(at ? { at } : {}), ok: status !== null && PASS.has(status), success: status === "SUCCESS", pending: status === null || PENDING.has(status), skipped: status === "SKIPPED" }];
+    const suite = kindOf(n) === "run" ? n.checkSuite?.databaseId ?? undefined : undefined;
+    const suiteAt = kindOf(n) === "run" ? time(n.checkSuite?.createdAt) : undefined;
+    return [{ name, status, kind: kindOf(n), ...(typeof n.isRequired === "boolean" ? { required: n.isRequired } : {}), ...(rank === undefined ? {} : { rank }), ...(at ? { at } : {}), ...(suite === undefined ? {} : { suite }), ...(suiteAt === undefined ? {} : { suiteAt }), ok: status !== null && PASS.has(status), success: status === "SUCCESS", pending: status === null || PENDING.has(status), skipped: status === "SKIPPED" }];
   });
 }
 
@@ -147,10 +151,26 @@ function latestChecks(checks: Check[]): Check[] {
 /** The aggregate gate reporting it judged nothing: skipped or cancelled, under any of its spellings. GitHub counts a skip as a pass; nothing here does. */
 const gateJudgedNothing = (c: Check) => isGateCheck(c.name) && (c.status === "SKIPPED" || c.status === "CANCELLED");
 
-/** The runs that judged the head: a gate's skip or cancellation judged nothing, and a skip never replaces a real result of its name. A cancellation is no real result, so a newer skip over an older cancellation stands and the cancellation is no verdict; a name whose only run was cancelled keeps it (red, never pending). */
+/** The suites whose every check was skipped and that carry the aggregate gate: the run a same-base edit starts. It judged nothing, so it replaces no suite that did. A workflow that legitimately skips a job keeps its suite (a skipped check passes). */
+function noopSuites(checks: Check[]): Set<number> {
+  const suites = new Map<number, { skipped: boolean; gate: boolean }>();
+  for (const c of checks) {
+    if (c.suite === undefined) continue;
+    const s = suites.get(c.suite);
+    if (!s) suites.set(c.suite, { skipped: c.skipped, gate: isGateCheck(c.name) });
+    else {
+      if (!c.skipped) s.skipped = false;
+      if (isGateCheck(c.name)) s.gate = true;
+    }
+  }
+  return new Set([...suites].filter(([, s]) => s.skipped && s.gate).map(([id]) => id));
+}
+
+/** The runs that judged the head: a gate's skip or cancellation judged nothing, a skip never replaces a real result of its name, and neither does a suite that only skipped. A cancellation is no real result, so a newer skip over an older cancellation stands and the cancellation is no verdict; a name whose only run was cancelled keeps it (red, never pending). */
 function judgedRuns(checks: Check[]): Check[] {
+  const noop = noopSuites(checks);
   const real = new Set(checks.filter((c) => !c.skipped && c.status !== "CANCELLED").map((c) => c.name));
-  return checks.filter((c) => !gateJudgedNothing(c) && !(c.skipped && real.has(c.name)));
+  return checks.filter((c) => !(c.suite !== undefined && noop.has(c.suite)) && !gateJudgedNothing(c) && !(c.skipped && real.has(c.name)));
 }
 
 function judgedCheck(checks: Check[], name: string): Check | undefined {
@@ -158,6 +178,14 @@ function judgedCheck(checks: Check[], name: string): Check | undefined {
   const judged = latestChecks(judgedRuns(same));
   if (judged.length) return judged.find((c) => !c.ok && !c.pending) ?? judged.find((c) => c.pending) ?? judged[0];
   return latestChecks(same).find((c) => c.pending);
+}
+
+/** The newest suite of the gate's workflow judged nothing (a same-base edit) after the one that judged the head green: GitHub reads that empty suite as the head's gate, so it blocks though nothing failed. */
+function gateSuiteJudgedNothing(checks: Check[]): boolean {
+  const judged = judgedCheck(checks, GATE_CHECK);
+  const gateAt = judged?.suiteAt;
+  if (gateAt === undefined) return false;
+  return checks.some((c) => isGateCheck(c.name) && gateJudgedNothing(c) && (c.suiteAt ?? 0) > gateAt);
 }
 
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
@@ -252,6 +280,9 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
       // On a merge-queue branch a direct merge always reads BLOCKED and everything above passed: entering the queue is the
       // path, and GitHub's refusal of it is its own answer.
       if (path.queue) return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: "queue" };
+      // GitHub reads a workflow's newest suite as its required gate: one that judged nothing hid the suite that passed
+      // without failing anything, and the next run of the head replaces it.
+      if (gateSuiteJudgedNothing(all)) return { do: "wait", why: "GitHub still reads a run of this head that judged nothing as its `ci-required`: the next run of the head replaces it" };
       const landed = Math.max(0, ...(rollup?.contexts.nodes ?? []).map((c) => time(c.completedAt ?? c.createdAt) ?? 0));
       if (now - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
       return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };

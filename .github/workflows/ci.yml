@@ -15,8 +15,9 @@ name: ci
 on:
   pull_request:
     # edited: a retarget changes what CI must test (the base), so it re-runs in full. An edit that leaves the base alone (the
-    # title, the body) starts this workflow too, but every job is skipped (`if` below, `ci-required` included) and the run
-    # cancels nothing. The PR title is the `title` workflow's.
+    # title, the body) starts this workflow too, but every test job is skipped and only the gate runs (`ci-required` below):
+    # it reports the verdict of the run that judged the head, because GitHub reads the newest run of this workflow as the
+    # head's gate. The run cancels nothing. The PR title is the `title` workflow's.
     types: [opened, synchronize, reopened, edited]
   # The nightly full run: every suite, flow test and tier; a red one opens or updates an issue (`nightly-alert`).
   schedule:
@@ -567,20 +568,21 @@ jobs:
   # The one result a merge waits for, and the one the release cut reads on main: every job above passed (a job with nothing to do
   # passes; image-scan is skipped when no image could change, and fails only when it couldn't scan: its findings exit 0). Jobs
   # that need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
-  # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
+  # exist; the code host treats this check as required once the base branch has it.
   ci-required:
     # The nightly posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha, and the
     # nightly has no push range for the secret scan. core's merge rule matches this exact expression (the name a cancelled run leaves).
     name: ${{ github.event_name == 'schedule' && 'nightly-required' || 'ci-required' }}
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
-    # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
-    if: ${{ !cancelled() && (github.event.action != 'edited' || github.event.changes.base != null) }}
+    # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`. This job also runs
+    # on a same-base edit, where every other job is skipped: it posts the head's own verdict instead of nothing (below).
+    if: ${{ always() && !cancelled() }}
     needs: [images, policy, suites, core-pg, tiers, core-tier, image-scan]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 45
     permissions:
       contents: read
-      actions: write # cancel this run when a newer push superseded it (the step below; this job runs no PR code)
+      actions: write # cancel this run when a newer push superseded it, and read this head's runs (the steps below; this job runs no PR code)
       pull-requests: read # the PR's current head
     steps:
       # A newer push cancels this run's jobs, yet this job still runs and would post a red for the old head. When a job was
@@ -600,7 +602,34 @@ jobs:
           [ "$now" != "$HEAD_SHA" ] || [ "$newer" != 0 ] || exit 0
           gh run cancel "$RUN_ID" -R "$REPO" || exit 0
           sleep 60 # the cancel ends this job
-      - env:
+      # GitHub evaluates a workflow's newest run for its required check, so a run that judges nothing must still report the
+      # head's own verdict; posting nothing blocks a head whose earlier run passed. This path waits for any older run of this
+      # workflow on the head's branch to finish and posts that run's verdict: a pass only when the head's own CI passed. A
+      # newer run is the newest suite GitHub reads, so it replaces this one's verdict instead.
+      - if: ${{ github.event.action == 'edited' && github.event.changes.base == null }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          older() { jq -c --argjson self "$RUN_ID" --arg branch "$BRANCH" '[.workflow_runs[] | select(.id < $self and .head_branch == $branch)]'; }
+          pending=1
+          for _ in $(seq 1 160); do
+            runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100") \
+              || { echo "::error::this head's CI runs could not be read"; exit 1; }
+            pending=$(older <<< "$runs" | jq '[.[] | select(.status != "completed")] | length')
+            if [ "$pending" = 0 ]; then break; fi
+            sleep 15
+          done
+          if [ "$pending" != 0 ]; then echo "::error::CI is still running on this head: its verdict is not in yet"; exit 1; fi
+          # A skipped or cancelled run judged nothing: the newest one with a real conclusion is the verdict this edit reports.
+          verdict=$(older <<< "$runs" | jq -r '[.[] | select((.conclusion // "") | IN("success", "failure", "timed_out", "action_required", "startup_failure", "stale"))] | sort_by(.id) | last | (.conclusion // "none")')
+          if [ "$verdict" != success ]; then echo "::error::the head's CI has no passing verdict ($verdict): this edit reports that, not a pass"; exit 1; fi
+          echo "The head's CI passed: this edit adds no verdict of its own."
+      - if: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
+        env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'

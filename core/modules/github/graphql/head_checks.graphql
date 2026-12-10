@@ -16,7 +16,7 @@ query HeadChecks($owner: String!, $name: String!, $number: Int!, $headAfter: Str
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   __typename
-                  ... on CheckRun { databaseId name status conclusion startedAt completedAt isRequired(pullRequestNumber: $number) }
+                  ... on CheckRun { databaseId name status conclusion startedAt completedAt checkSuite { databaseId createdAt } isRequired(pullRequestNumber: $number) }
                   ... on StatusContext { context state description createdAt isRequired(pullRequestNumber: $number) }
                 }
               }

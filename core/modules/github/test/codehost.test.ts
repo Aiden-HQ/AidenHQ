@@ -57,8 +57,8 @@ function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: str
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null; required?: boolean }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean } = {}) {
-  const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", ...(c.required === undefined ? {} : { isRequired: c.required }) }));
+function mergeState(o: { checks?: { name: string; conclusion: string | null; required?: boolean; suite?: string }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean } = {}) {
+  const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", ...(c.suite ? { checkSuite: { databaseId: Math.trunc(Date.parse(c.suite) / 1000), createdAt: c.suite } } : {}), ...(c.required === undefined ? {} : { isRequired: c.required }) }));
   return {
     data: {
       repository: {
@@ -571,6 +571,35 @@ test("a cancelled check from a superseded run is no verdict: the raw-named aggre
   const shown = await w.call("pr_state", { repo: "acme/api", number: 7 });
   expect(shown).toMatchObject({ kind: "ok", result: { checks: expect.arrayContaining([{ name: "ci-required", status: "PENDING" }]), merge: { do: "wait" } } });
   expect((shown as { result: { checks: { name: string; status: string }[] } }).result.checks).not.toEqual(expect.arrayContaining([{ name: "ci-required", status: "CANCELLED" }]));
+}, 90_000);
+
+test("a same-base edit's all-skipped run replaces no verdict: the head keeps the gate its real run judged", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const edit = { suite: "2026-12-07T10:06:00Z" };
+  let state = mergeState({ merge: "BLOCKED", checks: [
+    { name: "ci-required", conclusion: "SUCCESS", suite: "2026-12-07T10:00:00Z" },
+    // The run a same-base edit starts: every check skipped, and it is the workflow's newest suite, which GitHub reads as its gate.
+    { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "SKIPPED", ...edit },
+    { name: "matrix.group == 'web' && 'core-web' || 'suites'", conclusion: "SKIPPED", ...edit },
+  ] });
+  w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: state };
+    return { status: 404 };
+  };
+  const shown = await w.call("pr_state", { repo: "acme/api", number: 7 });
+  expect(shown).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("judged nothing") } } });
+  // The skipped suite adds no context of its own: Ship's facts show the gate that judged the head, never the edit's raw names.
+  const checks = (shown as { result: { checks: { name: string; status: string }[] } }).result.checks;
+  expect(checks).toEqual(expect.arrayContaining([{ name: "ci-required", status: "SUCCESS" }]));
+  expect(checks.some((c) => c.status === "SKIPPED")).toBe(false);
+
+  // A head GitHub blocks for a branch rule (no run that judged nothing) still fails, not waits.
+  state = mergeState({ merge: "BLOCKED" });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("blocked by a branch rule") });
 }, 90_000);
 
 test("a PR over 100 files whose image scan was skipped merges unless a page of its files changes an image", async () => {
