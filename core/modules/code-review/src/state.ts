@@ -23,7 +23,7 @@ function runOf(r: Record<string, unknown>): Run {
     engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
     why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, claimed: r.post_position !== null && r.post_position !== undefined,
-    tries: num(r.post_tries) || 0, created: time(r.created_at), ended: r.ended_at ? time(r.ended_at) : null,
+    tries: num(r.post_tries) || 0, mandatory: r.mandatory === true, created: time(r.created_at), ended: r.ended_at ? time(r.ended_at) : null,
   };
 }
 
@@ -33,9 +33,9 @@ export async function markDue(tx: Tx, p: Ref, at?: Date): Promise<void> {
   await tx.query("insert into due (repo, number, ready_at) values ($1, $2, coalesce($3, now())) on conflict (repo, number) do update set ready_at = least(due.ready_at, excluded.ready_at)", [p.repo, p.number, at ?? null]);
 }
 
-/** The PR's mandatory runs as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
+/** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
 export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Promise<Run[]> {
-  const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'", [p.repo, p.number])).rows;
+  const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and kind <> 'oneoff'", [p.repo, p.number])).rows;
   return rows.map((r) => {
     const run = runOf(r);
     const other = run.head === head && typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef;
@@ -95,6 +95,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   if (failed.length || lost > 0) {
     const why = failed.length ? `the review did not finish: ${failed.join("; ")}` : `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`;
     await tx.query("update runs set status = 'failed', why = $2, review = $3, ended_at = now() where id = $1", [run, why.slice(0, 500), JSON.stringify(review)]);
+    await markDue(tx, { repo: text(r.repo), number: num(r.number) });
     return { filed: 0, fixed: 0 };
   }
   const at = { repo: text(r.repo), number: num(r.number) };

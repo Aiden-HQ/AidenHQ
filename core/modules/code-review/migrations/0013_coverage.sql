@@ -1,9 +1,6 @@
 -- One coverage decision (src/coverage.ts) read by the gate and the scheduler; the due table is the fair queue of PRs to
 -- reconcile, each row's ready_at the next time anything about the PR changes by itself (a backoff ends, a post's word is due).
 
--- The moment, push and move flags were the old scheduler's inputs: the coverage decision reads the rows instead.
-alter table due drop column moment, drop column pushed, drop column moved;
-
 -- Times a finished review's post was sent: the backoff of a refused post, and the fence on a late outcome (`run@tries`).
 alter table runs add column post_tries integer not null default 0;
 

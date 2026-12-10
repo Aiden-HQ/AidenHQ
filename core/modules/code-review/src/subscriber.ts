@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { deliverBatch, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { entryOf, label, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
+import { entryOf, label, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { need, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
@@ -215,7 +215,8 @@ async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: 
     if (slot.state === "missing") owed.push({ combo: slot.combo, moment: slot.moment });
     else if (slot.state === "failed" && r) {
       const due = (r.ended ?? now) + retryAfterMs(slot.failures);
-      if (due <= now) await queueRuns(tx, p, [{ combo: slot.combo, moment: slot.moment }], `command:retry-${slot.failures}`);
+      // Keyed by the failed attempt it retries, so each failure gets exactly one retry, replayed or not.
+      if (due <= now) await queueRuns(tx, p, [{ combo: slot.combo, moment: slot.moment }], `command:retry-${r.id}`);
       else at(due);
     } else if (slot.state === "post_refused" && r) {
       const claimed = Number((await tx.query("select extract(epoch from post_claimed_at) * 1000 as t from runs where id = $1", [r.id])).rows[0]?.t) || now;
@@ -234,13 +235,14 @@ async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: 
   if (moment && auto && (owed.length || !n.slots.length)) {
     const advisory = (moment === "open" ? found.cfg.on_open : found.cfg.on_push).filter((c) => !c.mandatory).map((combo) => ({ combo, moment }));
     const fresh = [];
-    for (const a of advisory) if (!(await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and moment = $4 and engine = $5 and model = $6 and effort = $7 and not mandatory limit 1", [p.repo, p.number, p.head, a.moment, a.combo.engine, a.combo.model, a.combo.effort])).rowCount) fresh.push(a);
+    for (const a of advisory) if (!runs.some((r) => r.mandatory === false && r.head === p.head && r.moment === a.moment && sameCombo(r, a.combo))) fresh.push(a);
     owed.push(...fresh);
   }
-  if (owed.length) await queueRuns(tx, p, owed, "auto");
+  // The base branch is part of an automatic review's identity: a retarget at the same head owes a review of its own.
+  if (owed.length) await queueRuns(tx, p, owed, `auto:${p.base_ref}`);
   // A mandatory run at this head that no owed review names any more (the tier changed) stops spending.
   const named = new Set(n.slots.map((x) => `${x.moment}|${label(x.combo)}`));
-  for (const r of runs) if (r.head === p.head && (r.status === "queued" || r.status === "running") && !named.has(`${r.moment}|${label(r)}`)) await skipRun(tx, r.id, "superseded: the tier changed");
+  for (const r of runs) if (r.mandatory && r.head === p.head && (r.status === "queued" || r.status === "running") && !named.has(`${r.moment}|${label(r)}`)) await skipRun(tx, r.id, "superseded: the tier changed");
   return next === null ? null : new Date(next);
 }
 
@@ -605,7 +607,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     await ctx.host("checks.stop", { id: text(r.check_id) }).catch((err: unknown) => console.warn(`code-review: check ${text(r.check_id)} could not be stopped: ${err instanceof Error ? err.message : String(err)}`));
     await ctx.db.query("delete from stops where check_id = $1", [r.check_id]);
   }
-  out.push(...(await postOwed(ctx, position, roomy)));
+  out.push(...(await postOwed(ctx, position, roomy, WORK_EFFECTS - out.length)));
   const started = await startQueued(ctx, roomy);
   if (started.length) out.push(...(await ctx.db.tx(async (tx) => kept(tx, await statusFor(ctx, started, position, tx)))));
   // A one-off ask the pass settled is told by the caller's `toldAsks` over the batch's positions, this one included.

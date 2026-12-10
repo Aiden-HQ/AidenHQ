@@ -10,6 +10,8 @@ import { gated, sameCombo, type Combo, type Moment, type TierCfg } from "./confi
 export type Run = {
   id: string; kind: string; engine: Combo["engine"]; model: string; effort: string; moment: Moment; head: string;
   status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
+  /** Whether it gates (a mandatory combo's run); an advisory one only tells the scheduler what the PR had. */
+  mandatory?: boolean;
   /** What a finished review left unread: the head still passes, said as partial coverage. */
   partial?: string | null;
   /** Whether its post was handed to GitHub (a send not yet settled may still land). */
@@ -38,7 +40,7 @@ const newest = (runs: Run[]) => [...runs].sort((a, b) => b.created - a.created)[
 
 /** The state of one owed review at the head, from its attempts there (skipped ones never count). */
 function slotOf(moment: Moment, combo: Combo, at: Run[], auto: boolean): Slot {
-  const tries = at.filter((r) => r.moment === moment && sameCombo(r, combo));
+  const tries = at.filter((r) => r.mandatory !== false && r.moment === moment && sameCombo(r, combo));
   const r = newest(tries);
   const lastGood = Math.max(-Infinity, ...tries.filter(good).map((x) => x.created));
   const failures = tries.filter((x) => x.status === "failed" && x.created > lastGood).length;
@@ -58,9 +60,13 @@ function slotOf(moment: Moment, combo: Combo, at: Run[], auto: boolean): Slot {
  */
 export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Need {
   const at = runs.filter((r) => r.head === head && r.status !== "skipped");
-  // A carried review (a bare rebase) spends no round: only a push review that ran and posted does.
-  const rounds = new Set(runs.filter((r) => r.head !== head && r.moment === "push" && r.kind !== "carried" && good(r)).map((r) => r.head)).size;
-  const holds = runs.filter((r) => r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");
+  // A head spends a round when every push reviewer's newest run there posted: a batch a newer head cut short spends none, nor
+  // a carried review (a bare rebase).
+  const pushed = new Map<string, Run[]>();
+  for (const r of runs) if (r.head !== head && r.moment === "push" && r.kind !== "carried" && (r.mandatory !== false || !gated(cfg))) pushed.set(r.head, [...(pushed.get(r.head) ?? []), r]);
+  const latest = (list: Run[]) => list.filter((r) => !list.some((x) => x !== r && sameCombo(x, r) && x.created > r.created));
+  const rounds = [...pushed.values()].filter((list) => latest(list).every(good)).length;
+  const holds = runs.filter((r) => r.mandatory !== false && r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");
   // The PR has an opening combo when one of its opening reviews was posted at any head, or one is under way at this head.
   const had = (c: Combo) => runs.some((r) => r.moment === "open" && sameCombo(r, c) && (good(r) || (r.head === head && live(r))));
   const ranHere = (c: Combo) => at.some((r) => r.moment === "open" && sameCombo(r, c));
@@ -72,7 +78,7 @@ export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Ne
   if (opening.length) return { moment: "open", slots: mandatory(opening).map((c) => slotOf("open", c, at, auto)), holds, rounds };
   // A head that already has a push review of its own keeps it; another needs a round left.
   const pushedHere = at.some((r) => r.moment === "push");
-  const standing = !decides(cfg.on_push).length || (!pushedHere && cfg.push_rounds !== null && rounds >= cfg.push_rounds);
+  const standing = !cfg.on_push.length || (!pushedHere && cfg.push_rounds !== null && rounds >= cfg.push_rounds);
   if (standing) return { moment: null, slots: [], holds, rounds };
   return { moment: "push", slots: mandatory(cfg.on_push).map((c) => slotOf("push", c, at, auto)), holds, rounds };
 }

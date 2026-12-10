@@ -61,6 +61,8 @@ async function baseline(tx: Tx, r: RunRow): Promise<{ head: string; base: string
   return typeof row?.head === "string" && typeof row.base === "string" && row.base ? { head: row.head, base: row.base } : undefined;
 }
 
+/** Under the 2 MiB a check input holds, with room for the wrapper. */
+const PREVIOUS_MAX = 1_900_000;
 const WORDS = new Set(["fixed", "disputed", "by design", "won't fix"]);
 
 /**
@@ -88,7 +90,18 @@ async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
     return [{ ...base, why: text(f.why).slice(0, 1000), evidence: text(f.evidence).slice(0, 1000), ...(f.gating === true ? { gating: true } : {}) }];
   });
   if (!findings.length) return "";
-  const content = JSON.stringify({ findings });
+  // A check input holds 2 MiB: gating findings first, then the other open ones, then the answered ones; what doesn't fit is
+  // counted (the review says so as a gap), never a refused start.
+  const order = [...findings.filter((f) => f.gating === true), ...findings.filter((f) => f.gating !== true && f.answered === undefined), ...findings.filter((f) => f.answered !== undefined)];
+  const kept: Record<string, unknown>[] = [];
+  let bytes = 0;
+  for (const f of order) {
+    const n = Buffer.byteLength(JSON.stringify(f)) + 1;
+    if (bytes + n > PREVIOUS_MAX) break;
+    kept.push(f);
+    bytes += n;
+  }
+  const content = JSON.stringify({ findings: kept, cut: order.length - kept.length });
   const up = await ctx.host("checks.input", { content });
   const sha = isMap(up) ? up.sha256 : undefined;
   if (typeof sha !== "string" || sha !== createHash("sha256").update(content, "utf8").digest("hex")) throw new Error("the earlier findings could not be handed to the review");
@@ -167,7 +180,12 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
       // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
-      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $4 returning status", [r.id, check.id, check.hash, r.created_at]));
+      const linked = await ctx.db.tx(async (tx) => {
+        const l = await tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $4 returning status", [r.id, check.id, check.hash, r.created_at]);
+        // The PR is looked at again in half an hour, in case the check's end is never delivered (reconcile's probe).
+        if (l.rowCount) await markDue(tx, r, new Date(Date.now() + 30 * 60_000));
+        return l;
+      });
       // A newer head superseded this run or a tier change re-queued it: its result belongs to no attempt here, so stop it and skip it.
       if (!linked.rowCount) {
         await ctx.host("checks.stop", { id: check.id });
@@ -244,10 +262,10 @@ const CONFIRM = "60 minutes";
  * of a head the PR has moved past is never sent (GitHub takes a review only at the current head): it is refused as such.
  * A marker read that fails is tried again in five minutes, the gate still waiting.
  */
-export async function postOwed(ctx: HostApi, position: string, room: () => boolean): Promise<CallEffect[]> {
+export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
   const rows = (await ctx.db.query(
-    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries > 0 as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
      where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${CONFIRM}')
      order by r.ended_at limit 50`,
   )).rows;
@@ -267,7 +285,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     }
     const moved = r.kind !== "oneoff" && text(r.current) !== run.head;
     let have: { reviews: Set<string>; comments: Set<string> } | undefined;
-    if (r.claimed === true) {
+    // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.
+    if (r.sent === true) {
       const key = `${run.repo}#${run.number}`;
       if (!marks.has(key)) marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
       const got = marks.get(key);
@@ -297,14 +316,19 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       });
       continue;
     }
-    out.push(...(await ctx.db.tx(async (tx) => {
-      const tries = (await tx.query("update runs set post_position = $2, post_claimed_at = now(), post_tries = post_tries + 1 where id = $1 and posted = 'pending' returning post_tries", [run.id, position])).rows[0]?.post_tries;
-      if (tries === undefined) return [];
-      const calls = (await postOf(ctx, run.id, position, Number(tries), tx)).filter((c) => c.tool !== "github_pr_line_comment" || !have?.comments.has(c.ref ?? ""));
+    const sent = await ctx.db.tx(async (tx) => {
+      const tries = Number((await tx.query("select post_tries from runs where id = $1 and posted = 'pending' for update", [run.id])).rows[0]?.post_tries ?? -1);
+      if (tries < 0) return [];
+      const calls = (await postOf(ctx, run.id, position, tries + 1, tx)).filter((c) => (c.tool === "github_pr_review" ? !have?.reviews.has(`${run.id}@${run.head}`) : !have?.comments.has(c.ref ?? "")));
+      // A reply holds a bounded number of effects: a post that doesn't fit waits for the next pass, unclaimed.
+      if (out.length + calls.length > budget) return undefined;
+      await tx.query("update runs set post_position = $2, post_claimed_at = now(), post_tries = post_tries + 1 where id = $1", [run.id, position]);
       await storeTail(tx, position, calls);
       await markDue(tx, run, new Date(Date.now() + 60 * 60_000));
       return calls;
-    })));
+    });
+    if (!sent) break;
+    out.push(...sent);
   }
   return out;
 }

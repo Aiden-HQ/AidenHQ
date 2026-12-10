@@ -383,6 +383,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     if (!text) return [];
     try {
       const j = JSON.parse(text);
+      if (Number(j?.cut) > 0) gaps.push(`${Number(j.cut)} earlier findings didn't fit in this check and were not rechecked`);
       return (Array.isArray(j?.findings) ? j.findings : []) as Record<string, unknown>[];
     } catch { gaps.push("earlier findings were unreadable and not rechecked"); return []; }
   })())
@@ -528,9 +529,13 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     for (const f of list) count.set(f.id, (count.get(f.id) ?? 0) + 1);
     return list.map((f) => (count.get(f.id)! > 1 || (known.has(f.id) && !restates(f, f.id)) ? { ...f, id: f.alt } : f));
   };
+  // With no `same_as`, a candidate restates an open finding only as the same problem: its title-based id (`alt`) is that
+  // finding's id, or it has that finding's id and title. A different problem on the same line is reported, under its `alt`.
+  const norm = (t: string) => t.toLowerCase().replace(/\W+/g, " ").trim();
+  const sameAs = (f: Placed) => (restates(f, f.alt) ? f.alt : restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title) ? f.id : undefined);
   let candidates = dedupe(place(fresh, ws, reviewedSet, own, out_));
-  for (const f of candidates) if (restates(f, f.id) && real(f)) restated.add(f.id);
-  candidates = settle(candidates.filter((f) => !restates(f, f.id)));
+  for (const f of candidates) { const id = sameAs(f); if (id && real(f)) restated.add(id); }
+  candidates = settle(candidates.filter((f) => !sameAs(f)));
   result.stale_guidance = [...new Set(good.filter(Boolean).flatMap((j) => (Array.isArray(j.stale_guidance) ? j.stale_guidance : [])).filter((s) => typeof s === "string" && s.trim()).map((s) => cap(s, 300)))].slice(0, 10);
 
   // The verifier keeps a finding only where it confirmed it at file:line; it may lower a severity, never raise one.
