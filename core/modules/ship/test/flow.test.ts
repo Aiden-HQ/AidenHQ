@@ -10,7 +10,11 @@ import { until } from "../../../test/until.ts";
 // a red check is re-run once and then becomes the Engineer's fix task. Synthetic data only.
 
 let g: GithubWorld | undefined;
+// Lets every Engineer run a test holds end, including one that starts during teardown.
+let release = () => {};
 afterEach(async () => {
+  release();
+  release = () => {};
   await g?.close();
   g = undefined;
   cur = HEAD;
@@ -260,11 +264,16 @@ test("a fix woken after the kernel's report is not closed by Ship's round on tha
   // Each Engineer run is held until the test lets it end, under a claim lease longer than the scenario.
   const w = await shipWorld(() => "FAILURE", { leaseSeconds: 600 });
   const gates: { resolve: () => void }[] = [];
+  let released = false;
+  release = () => {
+    released = true;
+    for (const x of gates) x.resolve();
+  };
   const engineer = String((await w.h.q("select id from core.agents where key = 'engineer'"))[0]?.id);
   w.h.bodies.set(engineer, async () => {
     const g = Promise.withResolvers<void>();
     gates.push(g);
-    await g.promise;
+    if (!released) await g.promise;
     return {};
   });
   try {
@@ -293,7 +302,7 @@ test("a fix woken after the kernel's report is not closed by Ship's round on tha
     expect((await w.h.q("select status from core.tasks where id = $1", [fix]))[0]?.status).toBe("open");
     expect(await w.h.q("select state from core.attempts where task_id = $1 and state = 'running'", [fix])).toEqual([{ state: "running" }]);
   } finally {
-    for (const g of gates) g.resolve();
+    release();
   }
 }, 240_000);
 
