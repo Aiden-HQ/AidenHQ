@@ -63,8 +63,8 @@ export const isEnvelope = (s: string) => `(${s}.parent_id is null and ${s}.compo
 
 // The day and month windows follow the owner's zone for the rest of the transaction; they are cut from each row's `at`,
 // so a timezone change re-buckets past spend instead of leaving it in its old day.
-async function inZone(tx: Tx, l: Limits): Promise<void> {
-  await tx.query("select set_config('timezone', $1, true)", [l.timezone ?? "UTC"]);
+async function inZone(tx: Tx, l: MeterLimits): Promise<void> {
+  if (l.timezone) await tx.query("select set_config('timezone', $1, true)", [l.timezone]);
 }
 
 /**
@@ -89,15 +89,22 @@ export async function readTotals(tx: Tx, l: MeterLimits): Promise<Totals> {
 // The limits' total: the kernel's meter (base + what it admitted since), or with no meter (a caller outside the kernel) the
 // database's now. An amount the meter's total would refuse gets one fresh read first (`refresh`), so only the database's
 // own total refuses.
-const totalsOf = (tx: Tx, l: Limits): Promise<Totals> => (l.meter ? l.meter.totals(tx, l) : readTotals(tx, l));
+// The owner's zone is set on the transaction either way: what the caller reads after the check (a day's window, a date) is
+// in that zone, as it always was.
+async function totalsOf(tx: Tx, l: Limits): Promise<Totals> {
+  await inZone(tx, l);
+  return l.meter ? l.meter.totals(tx, l) : readTotals(tx, l);
+}
 async function totalsFor(tx: Tx, l: Limits, usd: number): Promise<Totals> {
   const t = await totalsOf(tx, l);
   return fits(t, usd, l) || !l.meter ? t : l.meter.refresh(tx, l);
 }
 
 // Spend for today and this month across the install, as the limits see it: the one reading the caps, the gate and the board share.
-export async function spent(tx: Tx, ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
-  const t = await totalsOf(tx, l);
+export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
+  // The gate refuses a call once a total reaches its limit: as any refusal, only on a total read again first.
+  const first = await totalsOf(tx, l);
+  const t = l.meter && (first.day >= l.dayUsd || first.month >= l.monthUsd) ? await l.meter.refresh(tx, l) : first;
   return { spentDay: t.day, spentMonth: t.month, limitDay: l.dayUsd, limitMonth: l.monthUsd };
 }
 

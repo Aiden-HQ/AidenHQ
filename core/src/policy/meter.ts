@@ -21,7 +21,7 @@ export type SpendMeter = {
   /** Before a refusal: the database's total read again in the caller's transaction, so a stale or over-counted total never refuses alone. */
   refresh(tx: Tx, l: MeterLimits): Promise<Totals>;
 };
-export type ReadTotals = (tx: Tx, l: MeterLimits) => Promise<Totals>;
+type ReadTotals = (tx: Tx, l: MeterLimits) => Promise<Totals>;
 
 const EVERY_MS = 15 * 60_000;
 const NEAR_EVERY_MS = 60_000;
@@ -105,12 +105,12 @@ export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => numb
     async refresh(tx, l) {
       const st = state && state.zone === zoneOf(l) ? state : await (loading ?? load(tx, l));
       // A savepoint keeps a failed read from aborting the caller's transaction; the refusal then stands on the last total.
-      await tx.query("savepoint spend_refresh");
       try {
+        await tx.query("savepoint spend_refresh");
         apply(st, await readBase(tx, l));
         await tx.query("release savepoint spend_refresh");
       } catch (err) {
-        await tx.query("rollback to savepoint spend_refresh");
+        await tx.query("rollback to savepoint spend_refresh").catch(() => undefined);
         log("spend: reading the spend total before a refusal failed; the limits keep the last total", err);
       }
       return sum(st, l, false);
