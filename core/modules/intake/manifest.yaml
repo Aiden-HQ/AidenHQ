@@ -37,7 +37,7 @@ subscribes:
     filter: { resource: "*" }
   core:
     handler: on_task
-    filter: { kind: [task.assigned, task.done, task.cancelled] }
+    filter: { kind: [task.assigned, task.owner_replied, task.done, task.cancelled] }
   intake:
     handler: work
     filter: { kind: [intake.due, intake.decided, intake.tick, comment.outcome] }

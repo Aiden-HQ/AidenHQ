@@ -4,7 +4,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { append } from "../../../src/events/index.ts";
-import { close, createTask } from "../../../src/work/index.ts";
+import { close, comment, createTask } from "../../../src/work/index.ts";
 import { AgentId, AttemptId, type Actor } from "../../../src/kinds/index.ts";
 import { until } from "../../../test/until.ts";
 import { routeKey } from "../src/subscriber.ts";
@@ -78,7 +78,7 @@ test("an owed filing the core refuses stays owed and is asked again, never dropp
   // A teammate's filing for an agent the kernel does not know (removed since the rule decided): the kernel refuses it.
   const ev = { connection: "slack", resource: "C5", id: "C5:1765000000.000100", kind: "message", author: "U3" };
   const op = { op: "create", key, position: "1", agent: "ghost", title: "Slack from Sam", body: "Routed by a rule.", markers: ["source:slack:C5:1765000000.000100"], evidence: { conv: "slack:C5:1765000000.000100" } };
-  await rows(x, "insert into intake.items (id, conv, ev, state, outcome, filings, next_at) values ('route:slack:C5:1765000000.000100', 'slack:C5:1765000000.000100', $1, 'decided', 'agent:ghost', $2, '-infinity')", [JSON.stringify(ev), JSON.stringify([op])]);
+  await rows(x, "insert into intake.items (id, conv, ev, state, outcome, filings, next_at) values ('route:slack:C5:1765000000.000100', 'slack:C5:1765000000.000100', $1, 'decided', 'agent:ghost', $2, now())", [JSON.stringify(ev), JSON.stringify([op])]);
   const tick = (slot: string) => x.tx((w) => append(w.tx, w.ws, { source: "intake", sourceId: `tick:work:${slot}`, kind: "intake.tick", actor: { kind: "system" }, body: { name: "work", slot } }));
   const owed = () => rows(x, "select fails, filings from intake.items where id = 'route:slack:C5:1765000000.000100'");
   await tick("a");
@@ -92,6 +92,14 @@ test("an owed filing the core refuses stays owed and is asked again, never dropp
   await rows(x, "update intake.items set next_at = now() where id = 'route:slack:C5:1765000000.000100'");
   await tick("c");
   await settledOn(x, "and the filing settled", async () => ((await owed())[0]?.filings as unknown[]).length === 0);
+}, 120_000);
+
+test("the owner's comment on a task Intake filed wakes the inbox agent, as when the agent filed it", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const id = await x.tx((w) => createTask(w, { title: "Reply to Dana", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", markers: ["source:gmail:t5"], file: { key: "intake:conv:t5", filer: "intake" } }));
+  await x.tx((w) => comment(w, id, { body: "Done this already?", by: { kind: "user", user: x.ownerId } }));
+  await settledOn(x, "the inbox agent is asked to read it", async () => (await x.q("select 1 from core.inputs where body->'body'->>'kind' = 'intake.owner_replied'")).length === 1);
 }, 120_000);
 
 test("an agent's plain marker is no filing: it neither dedupes Intake's filing nor lets Intake close it", async () => {

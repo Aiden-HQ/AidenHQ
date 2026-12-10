@@ -14,7 +14,7 @@ update items set
   state = 'decided',
   outcome = case when hint->>'target' = 'owner' then 'owner' else 'agent:' || (hint->>'target') end,
   decided_at = now(),
-  next_at = '-infinity',
+  next_at = now(),
   filings = jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
     'op', 'create',
     'key', 'intake:route:' || substr(encode(sha256(convert_to(hint->>'marker', 'UTF8')), 'hex'), 1, 32),
@@ -33,7 +33,7 @@ update items set
   state = 'decided',
   outcome = 'closed',
   decided_at = now(),
-  next_at = '-infinity',
+  next_at = now(),
   filings = jsonb_build_array(
     jsonb_build_object('op', 'close', 'key', 'intake:route:' || substr(encode(sha256(convert_to('source:gmail:label:' || substr(conv, length('gmail:') + 1), 'UTF8')), 'hex'), 1, 32), 'why', coalesce(hint->>'why', 'Closed by Intake.')),
     jsonb_build_object('op', 'close', 'key', 'intake:conv:' || substr(encode(sha256(convert_to(conv, 'UTF8')), 'hex'), 1, 32), 'why', coalesce(hint->>'why', 'Closed by Intake.'))

@@ -93,8 +93,8 @@ async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Recor
 export async function owe(q: Query, row: { id: string; conv: string; ev: Ev; outcome: string; position?: string | null }, ops: Op[]): Promise<void> {
   if (!ops.length) return;
   await q(
-    `insert into items (id, conv, ev, state, outcome, decided_at, filings, next_at, position) values ($1, $2, $3, 'decided', $4, now(), $5, '-infinity', $6)
-     on conflict (id) do update set filings = items.filings || excluded.filings, next_at = '-infinity', fails = 0`,
+    `insert into items (id, conv, ev, state, outcome, decided_at, filings, next_at, position) values ($1, $2, $3, 'decided', $4, now(), $5, now(), $6)
+     on conflict (id) do update set filings = items.filings || excluded.filings, next_at = now(), fails = 0`,
     [row.id, row.conv, JSON.stringify(row.ev), row.outcome, JSON.stringify(ops), row.position ?? null],
   );
 }
@@ -257,6 +257,13 @@ async function filingsOf(host: HostApi["host"], task: string) {
 async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): Promise<Out[]> {
   if (!e.taskId) return [];
   const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
+  // The owner wrote on a task Intake filed for them: the inbox agent reads it, as it did when it filed the task itself.
+  if (e.kind === "task.owner_replied") {
+    const body = isMap(e.body) ? e.body : {};
+    const [t] = body.module === "intake" ? await find(host, { task: e.taskId }) : [];
+    if (!t || !isOpen(t)) return [];
+    return [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.owner_replied", task: t.number, ...(typeof body.comment === "string" ? { comment: body.comment } : {}), text: `The owner wrote on task #${String(t.number)}, which Intake filed for them. Read it (task_get) and its source; when the source shows it handled, close it as skill owner-triage says; otherwise answer with one task_comment on it saying what changed.` } }];
+  }
   if (e.kind === "task.assigned") {
     // When that teammate can take the sender's items the rule applies at once (undoable on the page); otherwise the refusal
     // is recorded with its reason.
@@ -278,6 +285,8 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
     const c = typeof f.conv === "string" ? f.conv : "";
     if (!c.startsWith("gmail:") || c.startsWith("gmail:label:") || seen.has(c)) continue;
     seen.add(c);
+    // Another open task Intake filed for the same thread still needs the label: its removal would close that one too.
+    if ((await find(host, { markers: [`source:${c}`] })).some((t) => t.task !== e.taskId && isOpen(t) && ownFilings(t).length > 0)) continue;
     out.push({ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: c.slice("gmail:".length), remove: [AIDEN], ...(typeof f.account === "string" ? { account: f.account } : {}) } });
   }
   return out;
@@ -316,6 +325,8 @@ async function work(q: Query, host: HostApi["host"]): Promise<Out[]> {
       const o: Op = ops[0];
       if (o.op === "note") {
         out.push({ kind: "comment", task: o.task, body: o.body, open_only: true });
+        // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item names its task.
+        await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, o.task]);
         ops = ops.slice(1);
         continue;
       }
@@ -347,7 +358,7 @@ async function noteRefused(q: Query, e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   if (b.outcome !== "refused" || typeof b.position !== "string") return [];
   const hint = { action: "judge", closed: typeof b.task === "string" ? b.task : null };
-  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_at = null where position = $1 and state = 'decided' and outcome = 'note'", [b.position, JSON.stringify(hint)]);
+  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_at = null where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $3)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
   return rowCount ? [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE }] : [];
 }
 

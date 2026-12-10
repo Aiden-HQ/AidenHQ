@@ -69,11 +69,11 @@ const drained = async (s: S, sub: string) => {
   throw new Error("the subscription never caught up");
 };
 
-test("a create_task marked once files one task per marker, ever", () =>
+test("a create_task under a filing key with dedupe_closed files one task per key, ever", () =>
   run(async (s) => {
     await s.w.agent("worker");
     const sub = await s.sub();
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", markers: ["finding:f1"], once: true }));
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", key: "finding:f1", dedupe_closed: true }));
     await s.post({ id: "o1" });
     await drained(s, sub);
     const filed = () => s.w.q("select t.id, t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'finding:f1'");
@@ -83,9 +83,9 @@ test("a create_task marked once files one task per marker, ever", () =>
     await s.post({ id: "o2" });
     await drained(s, sub);
     expect(await filed()).toEqual([{ id: expect.any(String), status: "done" }]);
-    // An agent's own task carrying the marker does not count: only one this module's subscriber filed.
+    // An agent's own task carrying the same string as a plain marker does not count: only a filing does.
     await s.w.q("update core.tasks set status = 'open' where id = $1", [(await filed())[0]?.id]);
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f2", markers: ["finding:f2"], once: true }));
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f2", key: "finding:f2", dedupe_closed: true }));
     const mine = await s.w.task(await s.w.agent("other"), { title: "an agent's note" });
     await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'finding:f2', $2)", [s.w.ws, mine]);
     await s.post({ id: "o3" });

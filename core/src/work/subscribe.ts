@@ -830,16 +830,20 @@ type ApplyCtx = {
 // event head: the order every transaction takes (a task, then the numbering, then the head). `close_keyed` and the
 // marked effects resolve their tasks here, so the set is what they act on; each applying case asserts its task is in it.
 class Prelocked {
-  readonly #ids: ReadonlySet<string>;
+  readonly #ids: Set<string>;
   // Only `prelock` makes one, right after taking the rows' locks.
-  private constructor(ids: ReadonlySet<string>) {
+  private constructor(ids: Set<string>) {
     this.#ids = ids;
   }
-  static taken(ids: ReadonlySet<string>): Prelocked {
+  static taken(ids: Set<string>): Prelocked {
     return new Prelocked(ids);
   }
   has(task: string): boolean {
     return this.#ids.has(task);
+  }
+  // A task this transaction inserted is its own from the insert on: a later marked effect in the batch may act on it.
+  made(task: string): void {
+    this.#ids.add(task);
   }
 }
 async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: ApplyCtx): Promise<{ locked: Prelocked; keyed: Map<string, TaskId[]> }> {
@@ -964,7 +968,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.owner ? "this install has no owner" : `no agent ${e.agent}`}`, position: BigInt(e.position) });
           break;
         }
-        await createTask(w, {
+        const made = await createTask(w, {
           route: agent !== undefined,
           title: e.title,
           ...(e.body === undefined ? {} : { body: e.body }),
@@ -978,6 +982,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           effect: { key: k, item },
           input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
         });
+        locked.made(made);
         break;
       }
       case "comment": {
@@ -1042,8 +1047,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // Resolved and locked before the head (prelock); rechecked here, under that lock, since an earlier effect may have closed it.
         for (const task of keyed.get(e.key) ?? []) {
           assertLocked(locked, task, "close_keyed");
-          const still = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') and waiting_on->>'kind' is distinct from 'delivery'", [w.ws, task]);
-          if (!still.rowCount) continue;
+          // Still open, and still this module's to end (its own filing, or a label it closes the owner may have removed since).
+          if (!(await closableByKey(w, s.module, e.key, ctx.closesLabelled)).includes(task)) continue;
           await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
           await close(w, task, e.as, { kind: "system" }, { key: `${k}:close:${task}`, item });
         }

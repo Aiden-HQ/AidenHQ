@@ -64,6 +64,8 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
       async run(call, args): Promise<{ tasks: FoundTask[]; next?: string }> {
         const a = Find.parse(args);
         const evidence = call.module.tier !== "third-party";
+        // A counterparty search matches on evidence, so it is evidence too.
+        if (a.counterparty !== undefined && !evidence) throw new Error("tasks.find: a counterparty search is for official and local modules");
         const after = a.after === undefined ? null : a.after;
         const { rows } = await d.store.pool.query(
           `select t.id, t.number, t.status, t.labels, t.created_at, g.key as agent, t.assignee_user_id is not null as owner,
