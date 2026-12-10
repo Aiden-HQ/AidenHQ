@@ -9,12 +9,14 @@ import { docsDecl, gmailSource, type Deps } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const AT = new Date("2030-06-01T00:00:00Z");
+// These flows pin labels, routing and recorded traffic, not the first-connect window (gmail-day0.test.ts).
+const noDay0 = (s: ReturnType<typeof gmailSource>): ReturnType<typeof gmailSource> => ({ ...s, decl: { ...s.decl, historyDays: 0 } });
 const MAIL = "owner@example.com";
 const tape = (name: string) => join(import.meta.dir, "tapes", `${name}.ndjson`);
 
 async function gmail(name: string, fn: (s: SourceWorld) => Promise<void>, o: Partial<Deps> & { summon?: boolean } = {}) {
   const { summon, ...deps } = o;
-  const s = await sourceWorld({ module: "google", connection: "google_workspace", attests: "google_workspace", impl: (now) => gmailSource({ now, ...deps }), http: tapedHttp(tape(name)), at: AT, pin: true, ...(summon ? { summon: {} } : {}) });
+  const s = await sourceWorld({ module: "google", connection: "google_workspace", attests: "google_workspace", impl: (now) => noDay0(gmailSource({ now, ...deps })), http: tapedHttp(tape(name)), at: AT, pin: true, ...(summon ? { summon: {} } : {}) });
   try {
     await fn(s);
   } finally {

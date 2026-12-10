@@ -61,10 +61,12 @@ export function items(u: Update, o: { at: string; read?: true }): Item[] {
       }];
     }
     case "edit": {
+      // An edit older than the text the message holds is not news: the warehouse already has the newer text, and an event would read as the newest revision.
+      if (u.stale) return [];
       const t = capText(u.text);
       // The message is the object; the edit's time and a hash of its text are the transition: a redelivered edit is the same event, a later one (or another in the same second) another.
       const event = { resource: c.jid, id: `${c.key}:${u.message_id}`, kind: "message", revision: u.revision, ...(c.type === "dm" ? { parties: [c.jid] } : {}), ...clipTruncated(u.text ?? "", 2000) };
-      return [{ at: o.at, ...(u.stale ? {} : { table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at } }), events: [event] }];
+      return [{ at: o.at, table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at }, events: [event] }];
     }
     case "revoke":
       // The message under every address the chat went by: rows written under a LID before the pair was known are blanked too.
