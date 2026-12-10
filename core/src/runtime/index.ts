@@ -17,8 +17,9 @@ import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDec
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
+import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -206,6 +207,7 @@ export async function startCore(
   await store.tx(async (tx) => {
     await installCoreTools(tx);
     await installFleetTools(tx);
+    await installSourceReplayTools(tx);
     await installLocalTools(tx);
     await installWebTools(tx);
   });
@@ -354,12 +356,15 @@ export async function startCore(
       ? sb.kit.codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? sb.kit.moduleFacts(host, sb.codeHost) : sb.kit.openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi && appTickets ? { app: { pulls: sb.kit.githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? sb.kit.publicationRecorder(host) : async () => undefined } } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
-  // The settler's fleet operations ride the `core` connection beside the settings tools; they act once the engine is up.
+  // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
+  let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
   const fleet = fleetOps({ store, work: () => fleetWork, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
+  const replayTool = sourceReplayOps({ store, now: deps.now ?? (() => new Date()), sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
-      c.connection === CORE_CONNECTION ? (c.tool === FLEET_OPERATE ? fleet.ports.prepare(ref, c) : settings.tools.prepare(ref, c))
+      c.connection === CORE_CONNECTION
+        ? c.tool === FLEET_OPERATE ? fleet.ports.prepare(ref, c) : c.tool === SOURCE_REPLAY ? replayTool.ports.prepare(ref, c) : settings.tools.prepare(ref, c)
       : c.connection === CODE ? (push ? push.prepare(ref, c) : Promise.resolve(noCode))
       : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args }),
     read: (ref, c) =>
@@ -369,14 +374,22 @@ export async function startCore(
     ...(hostTools?.render ? { render: (ref, c) => (c.connection === CORE_CONNECTION || !hostTools.render ? Promise.resolve({ rendered: undefined }) : hostTools.render(ref, c)) } : {}),
   };
   const vendor = deps.executor ?? host?.executor ?? unwired;
+  const coreStatus = async (w: { ws: WorkspaceId; connection: string; effectKey: string }) => {
+    // Each core write is proved by its own tool's record; the settings executor answers for every other core tool.
+    const fleetStatus = await fleet.executor.status(w);
+    if (fleetStatus !== undefined) return fleetStatus;
+    const replayStatus = await replayTool.executor.status(w);
+    if (replayStatus !== undefined) return replayStatus;
+    return (await settings.executor.status?.(w)) ?? "unknown";
+  };
   const executor: Executor = {
     execute: (w) =>
-      w.connection === CORE_CONNECTION ? (w.tool === FLEET_OPERATE ? fleet.executor.execute(w) : settings.executor.execute(w))
+      w.connection === CORE_CONNECTION
+        ? w.tool === FLEET_OPERATE ? fleet.executor.execute(w) : w.tool === SOURCE_REPLAY ? replayTool.executor.execute(w) : settings.executor.execute(w)
       : w.connection === CODE ? (push ? push.executor.execute(w) : Promise.resolve({ outcome: "failed" as const, error: noCode.why }))
       : vendor.execute(w),
     status: (w) =>
-      // The status names no tool: a fleet operation's write answers from its own proof, any other from its settings revision.
-      w.connection === CORE_CONNECTION ? fleet.executor.status(w).then((f) => f ?? settings.executor.status?.(w) ?? "unknown")
+      w.connection === CORE_CONNECTION ? coreStatus(w)
       : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
@@ -445,7 +458,6 @@ export async function startCore(
       : (deps.notices?.channels ?? []);
   // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
   const runSources = srcCfg;
-  let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
   // The attempt as an agent box's call acts for it (ADR 0024), set once the engine builds the attempt handler.
   let forBox: ((ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>) | undefined;
@@ -971,6 +983,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
     resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
+    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from?: string) => replay(d, ws, source, account, scope, from),
     due: () => dueSources(d),
     spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).

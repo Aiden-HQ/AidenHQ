@@ -6,6 +6,9 @@ import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
+const SESSION_TTL_MS = 15_000;
+const SESSION_CACHE_MAX = 256;
+
 export { capTokens };
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
@@ -67,7 +70,34 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     );
     return rowCount === 1;
   };
-  const signOut = (cookie: string) => auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
+  // A session is cached for seconds per cookie (one read for a burst of board requests); a revocation clears it here and, announced by pg_notify, in every other process, while a direct SQL change is seen within SESSION_TTL_MS.
+  const known = new Map<string, { until: number; session: BoardSession }>();
+  // A revocation bumps the epoch, so a read in flight across one is served once but never cached and cannot revive a revoked session.
+  let epoch = 0;
+  const forget = () => {
+    epoch++;
+    known.clear();
+  };
+  // Announce a revocation to every process, this one's listener included. In a transaction the notice fires at commit.
+  const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => console.error("identity: could not announce a revocation", e));
+  const announceIn = (tx: Tx) => tx.query("select pg_notify('identity', '')");
+  // A listener that failed to start is retried with backoff, so a revocation still reaches this process; the TTL bounds the gap meanwhile.
+  const listening = async (delay = 1000): Promise<void> => {
+    try {
+      await store.listen("identity", { notify: forget, reconnected: forget });
+    } catch (e) {
+      console.error("identity: could not listen for revocations", e);
+      if (!store.pool.ended) setTimeout(() => void listening(Math.min(delay * 2, 30_000)), delay).unref();
+    }
+  };
+  void listening();
+  const signOut = async (cookie: string) => {
+    forget();
+    const out = await auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
+    await announce();
+    forget();
+    return out;
+  };
   // The core API calls Better Auth directly, past its HTTP rate limiter, so password guesses are limited here.
   // Only existing accounts get a counter, so the table stays as small as the user list.
   const fails = new Map<string, number[]>();
@@ -227,11 +257,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         const { rows } = await tx.query("select id from core.users where email = $1 for update", [key]);
         if (!rows[0]) return undefined;
         const user = UserId.parse(rows[0].id);
+        forget();
         await tx.query(`delete from auth.session where "userId" = $1`, [user]);
         await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
         await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
+        await announceIn(tx);
         return user;
       });
+      // The transaction is committed: drop anything a read that overlapped it may have cached.
+      if (id !== undefined) forget();
       fails.delete(key);
       return id !== undefined;
     },
@@ -267,17 +301,22 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (password.length < min || password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
       return bounded(async () => {
         const hash = await (await auth.$context).password.hash(password);
-        return store.tx(async (tx) => {
+        const out = await store.tx(async (tx) => {
           const link = await tx.query("select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3 for update", [ws, claim.email, claim.issued]);
           if (!link.rowCount) return bad;
           const { rows } = await tx.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'member' and disabled_at is null for update", [ws, claim.email]);
           if (!rows[0]) return bad;
           await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [rows[0].id, hash]);
+          forget();
           await tx.query(`delete from auth.session where "userId" = $1`, [rows[0].id]);
           await tx.query("delete from core.invites where workspace_id = $1 and email = $2", [ws, claim.email]);
+          await announceIn(tx);
           fails.delete(claim.email);
           return { ok: true as const };
         });
+        // The transaction is committed: drop anything a read that overlapped it may have cached.
+        if (!("kind" in out)) forget();
+        return out;
       });
     },
 
@@ -327,10 +366,22 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
 
     async session(cookie: string): Promise<BoardSession | undefined> {
+      const hit = known.get(cookie);
+      if (hit && hit.until > Date.now()) return hit.session;
+      known.delete(cookie);
+      // A revocation that runs while these reads are in flight must not leave a stale row remembered: serve this one
+      // request, but cache the session only when no revocation has happened since the read began.
+      const at = epoch;
       const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
       if (!s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));
-      return u?.live ? { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role } : undefined;
+      if (!u?.live) return undefined;
+      const session = { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role };
+      if (epoch === at) {
+        if (known.size >= SESSION_CACHE_MAX) known.clear();
+        known.set(cookie, { until: Date.now() + SESSION_TTL_MS, session });
+      }
+      return session;
     },
 
     signOut: async (cookie: string): Promise<void> => {
@@ -348,10 +399,14 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       return rows.map((r) => SessionRow.parse(r)).map((r) => ({ id: r.id, created: r.created.toISOString(), seen: r.seen.toISOString(), expires: r.expires.toISOString(), agent: r.agent, current: r.id === mine?.session.id }));
     },
 
-    // Better Auth keeps no cookie cache here, so a deleted row ends that session on its next request.
+    // A deleted row ends that session on its next request (the remembered sessions are cleared here).
     async revokeSession(user: UserId, id: string): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
+      forget();
       const { rowCount } = await store.pool.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
+      await announce();
+      // The delete is committed: drop anything a read that overlapped it may have cached.
+      forget();
       return rowCount === 1;
     },
 
@@ -371,9 +426,13 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (b.password.length < min || b.password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
       return serial(key, refuse("invalid_credentials", "the password is wrong"), async () => {
         if (!(await begin(key, b.current))) return refuse("invalid_credentials", "the password is wrong");
+        forget();
         const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
         if (!r) return refuse("invalid_credentials", "the password is wrong");
         fails.delete(key);
+        await announce();
+        // The other sessions are gone: drop anything a read that overlapped the change may have cached.
+        forget();
         return { cookie: cookiesOf(r.headers) };
       });
     },
@@ -501,11 +560,14 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP tokens, devices and unused pairing codes. */
     async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
+      forget();
       await tx.query(`delete from auth.session where "userId" = $1`, [user]);
       await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
       await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
       await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
       await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
+      // Fires when the caller's transaction commits, so no other process accepts the account after it is disabled.
+      await announceIn(tx);
     },
 
     async revokeDevice(ws: WorkspaceId, id: string): Promise<void> {

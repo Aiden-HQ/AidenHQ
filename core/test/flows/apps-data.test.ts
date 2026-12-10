@@ -323,10 +323,12 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   await message(a, "C3", "5", "x".repeat(19_000));
   for (const ts of ["6", "7", "8"]) await message(a, "C3", ts, "y".repeat(19_000));
   await message(a, "C3", "9", "tail");
-  const big = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"], limit: 1 }, reader)) as { rows: unknown[]; cursor: string; more: boolean };
+  const big = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"], limit: 1 }, reader)) as { rows: unknown[]; cursor: string; more: boolean; rows_truncated: boolean; row_chars: number };
   expect(JSON.stringify(big).length).toBeLessThan(16_000);
   expect(big.rows).toHaveLength(1);
   expect(big.more).toBe(true);
+  expect(big.rows_truncated).toBe(true);
+  expect(big.row_chars).toBe(3_000);
   expect(big.cursor).toMatch(/^\d+\.[0-9a-f]{16}$/);
   const both = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"] }, reader)) as { rows: unknown[]; more: boolean };
   expect(JSON.stringify(both).length).toBeLessThan(16_000);
@@ -347,6 +349,83 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   const resumed = (await a.read("source_new", { view: "src_test.messages", limit: 1 }, fresh)) as { rows: { text: string }[]; cursor: string };
   expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
+}, 120_000);
+
+test("source_new delivers a bounded page inside a tool result, and its cursor reaches every row once", async () => {
+  const a = await dataWorld();
+  const agent = a.as("reader-bot");
+  // 120 rows are more than one 12,000-character page: a limit=500 ask is bounded by page_chars, not by the row maximum.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     select $1, 'C4', (1000 + i)::text, 'U1', 'row-' || lpad(i::text, 3, '0'), false, false from generate_series(0, 119) i`,
+    [a.ws],
+  );
+  const seen: string[] = [];
+  let first:
+    | { capped: boolean; page_chars: number; row_chars: number; byte_cap?: number; rows_truncated: boolean; more: boolean }
+    | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = (await a.read("source_new", { view: "src_test.messages", channels: ["C4"], limit: 500 }, agent)) as {
+      rows: { text: string }[];
+      cursor: string;
+      capped: boolean;
+      more: boolean;
+      page_chars: number;
+      row_chars: number;
+      byte_cap?: number;
+      rows_truncated: boolean;
+    };
+    first ??= page;
+    // The serialized answer stays beneath what the model keeps, so core's row-boundary truncation never runs.
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(16_000);
+    expect(page.page_chars).toBe(12_000);
+    expect(page.row_chars).toBe(3_000);
+    expect(page.rows_truncated).toBe(false);
+    expect(page.byte_cap).toBeUndefined();
+    seen.push(...page.rows.map((r) => r.text));
+    pages++;
+    if (!page.more) break;
+    expect(page.capped).toBe(true);
+    await a.write("source_ack", { view: "src_test.messages", cursor: page.cursor }, agent);
+    expect(pages).toBeLessThan(10);
+  }
+  expect(first?.capped).toBe(true);
+  expect(pages).toBeGreaterThan(1);
+  expect(seen).toEqual(Array.from({ length: 120 }, (_, i) => `row-${String(i).padStart(3, "0")}`));
+
+  // A page shorter than the requested limit ends at its last row: ack that cursor and the next read is empty.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     values ($1, 'C5', '2001', 'U1', 'short-a', false, false), ($1, 'C5', '2002', 'U1', 'short-b', false, false)`,
+    [a.ws],
+  );
+  const short = (await a.read("source_new", { view: "src_test.messages", channels: ["C5"], limit: 500 }, agent)) as { rows: { text: string }[]; cursor: string; capped: boolean; more: boolean };
+  expect(short.rows.map((r) => r.text)).toEqual(["short-a", "short-b"]);
+  expect(short.capped).toBe(false);
+  expect(short.more).toBe(false);
+  await a.write("source_ack", { view: "src_test.messages", cursor: short.cursor }, agent);
+  expect(((await a.read("source_new", { view: "src_test.messages", channels: ["C5"], limit: 500 }, agent)) as { rows: unknown[] }).rows).toEqual([]);
+
+  // A bytes-heavy page is ended by the internal fetch guard before page_chars, and says so with byte_cap.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     select $1, 'C6', (3000 + i)::text, 'U1', repeat($2, 2800), false, false from generate_series(0, 4) i`,
+    [a.ws, "漢"],
+  );
+  const guard = (await a.read("source_new", { view: "src_test.messages", channels: ["C6"], limit: 500 }, agent)) as {
+    rows: unknown[];
+    cursor: string;
+    capped: boolean;
+    more: boolean;
+    byte_cap?: number;
+  };
+  expect(guard.rows).toHaveLength(4);
+  expect(guard).toMatchObject({ capped: true, more: true, byte_cap: 40_000 });
+  await a.write("source_ack", { view: "src_test.messages", cursor: guard.cursor }, agent);
+  const rest = (await a.read("source_new", { view: "src_test.messages", channels: ["C6"], limit: 500 }, agent)) as { rows: unknown[]; more: boolean };
+  expect(rest.rows).toHaveLength(1);
+  expect(rest.more).toBe(false);
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {

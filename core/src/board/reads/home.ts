@@ -3,7 +3,7 @@ import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
 import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, Waiting } from "../contract.ts";
-import { recommended, roster } from "./agents.ts";
+import { recommended, teamStrip } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 
@@ -151,7 +151,7 @@ type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts |
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const b = await brief(tx, i.ws);
-  const team = (await roster(tx, i.ws)).filter((a) => a.state !== "paused").map((a) => ({ agent: { key: a.key, name: a.name }, state: a.state }));
+  const team = await teamStrip(tx, i.ws);
   return {
     asOf: iso(i.now),
     greeting: { needs: n.total },
