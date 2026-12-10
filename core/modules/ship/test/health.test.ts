@@ -32,7 +32,7 @@ async function hostOf() {
   const told: unknown[] = [];
   const ctx = {
     db: { query: (sql: string, args?: unknown[]) => c.query(sql, args) },
-    host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : fn === "settings.read" ? SETTINGS : undefined),
+    host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : fn === "settings.read" ? SETTINGS : fn === "incident.open" ? { open: [] } : undefined),
   } as unknown as HostApi;
   await c.query("insert into adoptions (repo, number, state, via, head) values ($1, 7, 'active', 'label', 'h1')", [REPO]);
   return { told, ctx, q: (sql: string) => c.query(sql) };
@@ -131,6 +131,7 @@ test("a kernel that refuses Ship's health report never breaks the round it follo
     ...ctx,
     host: async (fn: string, args: { state?: string }) => {
       if (fn === "settings.read") return SETTINGS;
+      if (fn === "incident.open") return { open: [] };
       if (fn !== "module.health") return undefined;
       asked.push(args);
       if (args.state === "ok") throw new Error('bad arguments for module.health: Unrecognized key: "evidence"');
