@@ -1,7 +1,7 @@
 // Compiles modules + an instance into the Paperclip config, module apps, compose services and the catalog. Pure: scripts/compile.ts writes.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { homedir, totalmem } from "node:os";
+import { availableParallelism, homedir, totalmem } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import YAML from "yaml";
 import { retireImages, validateImages } from "./computers.ts";
@@ -406,8 +406,8 @@ function settingRules(name: string, def: Obj) {
   }
 }
 
-/** settings.computers_max where unset: one box per 1.5 GB of RAM (boxes mostly wait on model calls: 0.3 to 0.45 GB each), 4 to 64. */
-export const defaultComputersMax = (totalBytes = totalmem()) => Math.min(64, Math.max(4, Math.floor(totalBytes / 2 ** 30 / 1.5)));
+/** settings.computers_max where unset: the smaller of one box per 1.5 GB of RAM (boxes mostly wait on model calls: 0.3 to 0.45 GB each) and one per usable vCPU, 4 to 64. */
+export const defaultComputersMax = (totalBytes = totalmem(), parallelism = availableParallelism()) => Math.max(4, Math.min(64, Math.floor(totalBytes / 2 ** 30 / 1.5), parallelism));
 
 function settingDefs(file: string, def: Obj) {
   const docs = settingDocs(file);

@@ -1,4 +1,4 @@
-import { totalmem } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
@@ -1047,7 +1047,6 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
   };
 }
 
-// `computers_max` as set, else the host's memory in GB divided by 1.5, within 4 to 64 (the setting's documented default).
 /** A local module's files at the instance repository's main, and that commit: what `build_kit` hands down, and the base its proposal names. */
 export async function instanceModule(git: GitCache, repo: string | undefined, name: string): Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal> {
   if (!repo) return refuse("no_instance_repo", "this install has no instance repository");
@@ -1081,7 +1080,8 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
   };
 }
 
-function computersMaxOf(v: unknown): number {
+/** `computers_max` as set, else the smaller of the host's memory in GB divided by 1.5 and its usable vCPUs, within 4 to 64 (the setting's documented default). */
+export function computersMaxOf(v: unknown, ramBytes = totalmem(), parallelism = availableParallelism()): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
-  return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
+  return Math.max(4, Math.min(64, Math.floor(ramBytes / 1024 ** 3 / 1.5), parallelism));
 }

@@ -165,7 +165,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   computers_max: {
     title: "Computers for agent jobs",
-    doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the host's RAM in GB divided by 1.5, within 4 to 64 (8 GB: 5, 16 GB: 10, 32 GB: 21, 64 GB: 42), worked out when the config is compiled.",
+    doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB divided by 1.5 and one computer per usable vCPU, within 4 to 64, worked out when the config is compiled.",
     min: 1,
     max: 64,
     whole: true,

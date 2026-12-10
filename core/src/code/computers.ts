@@ -48,7 +48,7 @@ export type SandboxOpts = {
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
   harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 4..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;

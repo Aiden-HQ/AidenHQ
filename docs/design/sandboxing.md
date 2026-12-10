@@ -61,7 +61,7 @@ with `computer: true` gets the handbook section about its computer. No repo code
   `/var/tmp`. A job that never ran, or asked for its workspace to
   go (`aidenhq cleanup`), destroys its box. A parked box goes after 30 minutes idle (`WARM_MS`). Check jobs use
   `POST /check`, one box per run, always destroyed.
-- **Pool.** `settings.computers_max` (1 to 64; unset, the host's RAM in GB divided by 1.5, 4 to 64, worked out at compile
+- **Pool.** `settings.computers_max` (1 to 64; unset, the smaller of the host's RAM in GB divided by 1.5 and one computer per usable vCPU, within 4 to 64, worked out at compile
   time: boxes mostly wait on model calls and use 0.3 to 0.45 GB each) is how many agent jobs run at once, and
   a fixed 32 computers how many check jobs (code review, CI checks) do: a check's box mostly
   waits on remote model calls (about 250 MB, no CPU). Compile writes both to `config/computers.json` (`max`, `checks`); the
