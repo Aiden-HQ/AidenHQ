@@ -1,0 +1,19 @@
+{
+  "title": "open-loops.chase: how Open Loops reads the conversation an obligation came from and files a chase draft for it. `prefix` names the conversation keys of the connection (<prefix>:<conv>); `conv` is the template that builds the part after it from {resource}, {thread} and {account}; `read` is the tool that reads the conversation, its arguments templated the same way; `draft` is the connection's tool that saves a draft the owner sends. A connection with no entry cannot be chased.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["connection", "prefix", "conv", "read", "draft"],
+  "properties": {
+    "id": { "type": "string" },
+    "connection": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,40}$" },
+    "prefix": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,30}$" },
+    "conv": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "args"],
+      "properties": { "tool": { "type": "string" }, "args": { "type": "object", "additionalProperties": { "type": "string" } } }
+    },
+    "draft": { "type": "string" }
+  }
+}

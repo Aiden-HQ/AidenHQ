@@ -33,7 +33,7 @@ test("upgrade mid run", async () => {
   // The drain's grace is short here: the latch holds B's step, so the kernel leaves at the limit (the drain test covers 20 s).
   kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: String(freePort()), DRAIN_MS: "1000" });
   await until("C unknown", async () => (await g?.q("select 1 from core.writes where task_id = $1 and state = 'unknown'", [c]))?.[0]);
-  await until("C waits on its delivery", async () => (await g?.q("select 1 from core.tasks where id = $1 and waiting_on->>'kind' = 'delivery'", [c]))?.length === 1, 30_000);
+  await until("C's run ended past its unknown write", async () => (await g?.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [c]))?.length === 1, 30_000);
 
   // A: suspended on an owner reply. B: mid-step in a model call held by a latch, with a comment adding revision r2.
   const a = await g.task("sendask a");
@@ -75,15 +75,14 @@ test("upgrade mid run", async () => {
   expect((await g.attempt(b)).filter((r) => r.state === "done")).toHaveLength(2);
   // model#1 ran in the interrupted run, again in its resume, and once more in r2's attempt.
   expect((await g.counts())["model#1"]).toBe(3);
-  // C stays unknown and its task still waits on the delivery.
+  // C stays unknown and nothing waits on the owner for it.
   expect(await g.q("select state from core.writes where task_id = $1", [c])).toEqual([{ state: "unknown" }]);
-  expect((await g.q("select 1 from core.tasks where id = $1 and waiting_on->>'kind' = 'delivery'", [c])).length).toBe(1);
+  expect((await g.q("select 1 from core.tasks where id = $1 and status = 'waiting_owner'", [c])).length).toBe(0);
   // The vendor saw exactly one send per effect key (C's and A's).
   expect(await g.q("select effect_key, count(*)::int as n from public.vendor_calls group by 1")).toEqual([
     { effect_key: expect.any(String), n: 1 },
     { effect_key: expect.any(String), n: 1 },
   ]);
-  // No attempt is left running once its lease has expired: what still reads `running` is parked on a wait (C's delivery).
-  await until("no attempt running", async () => ((await g?.q("select 1 from core.attempts where state = 'running' and waiting is null"))?.length === 0 ? true : undefined), 15_000);
-  expect((await g.q("select task_id from core.attempts where state = 'running'")).map((r) => r.task_id)).toEqual([c]);
+  // No attempt is left running once its lease has expired.
+  await until("no attempt running", async () => ((await g?.q("select 1 from core.attempts where state = 'running'"))?.length === 0 ? true : undefined), 15_000);
 }, 180_000);

@@ -68,7 +68,8 @@ description: "Sets how code is changed in any repository: starting the branch, P
   task works the kinds its brief names. The merge waits on each important finding (the wait reason, `code_review_findings`,
   or `github_pr_threads`, which lists the unresolved threads); answer each with `code_review_resolve` (`repo`, `number`, `id`,
   `word`, `reason`): `fixed` with `<what changed, commit>` after publishing the fix, or `disputed` with `<reason, file:line>`.
-  Each answer closes the finding at once. Code review posts the reply.
+  Each answer closes the finding at once, and code review resolves the finding's thread. A reply in that thread
+  (`fixed: what changed`) is the same answer.
   - Decide first: if the findings point at a design problem, change the architecture and simplify; otherwise fix.
   - Push one commit that fixes every finding, then mark each `fixed` or dispute it with `file:line`.
   - Answer a speculative important finding `by design:` with why it can't happen or already fails loudly; simplicity wins

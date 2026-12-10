@@ -14,10 +14,10 @@ export const ModelPicksSetting = z.record(z.string(), RolePicks);
 export function activeFromSettings(get: (key: string) => unknown): () => { provider: ProviderId; picks: Partial<Picks> } {
   return () => {
     const provider = Provider.safeParse(get("model_provider"));
-    if (!provider.success) throw new ModelError("refused", "the model_provider setting names no known provider");
+    if (!provider.success) throw new ModelError("request", "the model_provider setting names no known provider");
     const all = z.record(z.string(), z.unknown()).safeParse(get("model_picks") ?? {});
     const own = RolePicks.safeParse(all.success ? (all.data[provider.data] ?? {}) : undefined);
-    if (!own.success) throw new ModelError("refused", `the model_picks setting for ${provider.data} is malformed`);
+    if (!own.success) throw new ModelError("request", `the model_picks setting for ${provider.data} is malformed`);
     return { provider: provider.data, picks: own.data };
   };
 }

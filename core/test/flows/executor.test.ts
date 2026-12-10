@@ -291,7 +291,8 @@ test("session recovery never replays a write: a lost answer is unknown, and the 
   expect(v.calls).toHaveLength(1);
   await w.core.writes.reconcileSends();
   expect(v.calls).toHaveLength(1);
-  expect(result).toBeUndefined();
+  await w.settled(task);
+  expect(result).toEqual({ kind: "unknown" });
   const read = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
   expect(read.result).toEqual({ kind: "ok", result: "found it" });
   expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
@@ -304,7 +305,7 @@ test("session recovery never replays a write: a lost answer is unknown, and the 
 test("delivery is classified both ways", async () => {
   const { w, v, agent } = await setup();
   v.state.answer = (c) => ({ result: { content: [{ type: "text", text: z.object({ chat: z.string() }).parse(c.arguments).chat === "gone" ? "no such chat" : "rate limited" }], isError: true } });
-  // An unknown delivery holds its run until the owner says what happened, so only the write row is read here.
+  // An unknown delivery is recorded and the run goes on, so only the write row is read here.
   w.bodies.set(agent, async (a) => (await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } }), {}));
   const unknown = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, unknown))[0]?.state === "unknown");

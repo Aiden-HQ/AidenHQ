@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
+import { ModelErrorKind } from "../models/index.ts";
 import { catalogDigest, patchedSpec, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { holds, PolicyRefused } from "../policy/index.ts";
 import { lockNumbering, OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
@@ -47,6 +48,8 @@ export const RunState = z.object({
   stalled: z.string().optional(),
   // The provider refused a call for its limit or a lost sign-in (the box gateway): the run waits it out and goes on.
   paused: z.object({ kind: z.enum(["quota", "auth"]), resetAt: z.string().optional(), message: z.string() }).optional(),
+  // How the provider answered a call that ended the run for good (the box gateway's typed outcome): its kind and words.
+  provider: z.object({ kind: ModelErrorKind, message: z.string() }).optional(),
   // What a box that ran before the journal became rows (`core.sandbox_answers`) journaled here: read, never added to.
   applied: z.array(z.string()).optional(),
   answers: z.record(z.string(), z.object({ text: z.string(), isError: z.boolean() })).optional(),
