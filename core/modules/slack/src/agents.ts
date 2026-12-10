@@ -147,11 +147,13 @@ export class AppsHealth {
   // The apps last told stuck: ok needs each of them seen connected again.
   private reported: string[] = [];
 
-  private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
+  // `seen`: every app told stuck is in the table again, connected; an app removed instead clears the row with a bare ok, which closes nothing.
+  private async say(ctx: HostApi, stuck: string[], said: string, seen = true): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : seen ? { state: "ok", evidence: "every agent's own Slack app that worked is connected again" } : { state: "ok" });
       this.told = said;
-      this.reported = stuck;
+      // An app told stuck stays owed its reconnection until ok is said.
+      this.reported = stuck.length ? [...new Set([...this.reported, ...stuck])] : [];
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
     }
@@ -176,7 +178,7 @@ export class AppsHealth {
     // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
     // An app told stuck that is gone from the table was removed, not reconnected: that is no recovery to report.
     if (stuck.length) await this.say(ctx, stuck, said);
-    else if (!lost.size && said !== this.told && this.reported.every((a) => present.has(a))) await this.say(ctx, stuck, said);
+    else if (!lost.size && said !== this.told) await this.say(ctx, stuck, said, this.reported.every((a) => present.has(a)));
   }
 }
 

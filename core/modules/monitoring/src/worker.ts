@@ -1,6 +1,6 @@
 import { defineModule, isMap, objectSchema, str, z, type HostApi } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
-import { parseAlerts, taskFor, type Alert } from "./alerts.ts";
+import { fingerprintOf, parseAlerts, taskFor, type Alert } from "./alerts.ts";
 
 // The monitoring module's worker: the `alerts` source (Alertmanager polled through the module's own service), which raises each
 // firing alert as the fleet's incident and resolves it only on positive evidence, and the read tools. It holds no credential.
@@ -96,9 +96,7 @@ async function settle(ctx: HostApi, all: Alert[], complete: boolean): Promise<vo
   for (const a of all) {
     if (a.status !== "firing" || isOpen.has(cause(a))) continue;
     const t = taskFor(a);
-    // Its labels are kept with it: what Prometheus must no longer fire before it closes.
-    const facts = Object.fromEntries(Object.entries({ ...a.labels, alertname: a.alertname }).slice(0, 20).map(([k, v]) => [k.slice(0, 100), v.slice(0, 500)]));
-    await raise(ctx, { cause: cause(a), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts });
+    await raise(ctx, { cause: cause(a), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
   const why = await unvouched(ctx, now).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
   const pipeline = open.find((o) => o.cause === PIPELINE);
@@ -109,12 +107,14 @@ async function settle(ctx: HostApi, all: Alert[], complete: boolean): Promise<vo
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
   if (!complete) return;
   const listed = new Set(all.map(cause));
-  // What Prometheus itself fires or holds pending now: Alertmanager may have lost an alert (a restart) that is still firing.
+  // What Prometheus itself fires or holds pending now, by the same fingerprint: Alertmanager may have lost an alert (a restart) that
+  // is still firing. An answer that is not a whole list of label sets proves nothing.
   const rules = await prometheus(ctx, "/api/v1/alerts");
-  const firing = (isMap(rules) && Array.isArray(rules.alerts) ? rules.alerts.filter(isMap) : []).map((x) => (isMap(x.labels) ? x.labels : {}));
-  const stillFires = (facts: Record<string, string>) => firing.some((l) => Object.entries(facts).every(([k, v]) => l[k] === v));
+  const entries = isMap(rules) && Array.isArray(rules.alerts) ? rules.alerts : undefined;
+  if (!entries || !entries.every((x) => isMap(x) && isMap(x.labels) && Object.values(x.labels).every((v) => typeof v === "string"))) return;
+  const fires = new Set(entries.flatMap((x) => (isMap(x) && isMap(x.labels) ? [`alert:${fingerprintOf(Object.fromEntries(Object.entries(x.labels).map(([k, v]) => [k, String(v)])))}`] : [])));
   for (const o of open) {
-    if (!o.cause.startsWith("alert:") || listed.has(o.cause) || stillFires(o.facts)) continue;
+    if (!o.cause.startsWith("alert:") || listed.has(o.cause) || fires.has(o.cause)) continue;
     await resolve(ctx, { cause: o.cause, episode: o.episode, evidence: `Alertmanager no longer holds ${o.facts.alertname ?? "the alert"} and Prometheus, scraping and evaluating every rule, no longer fires it` });
   }
 }

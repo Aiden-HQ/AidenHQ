@@ -32,7 +32,8 @@ export type RunnerDeps = {
   /** Raises the fleet's incident that an org's runners are down or cannot register (legacy's CiRunnerBackoff and CiRunnersDown), one per
    * outage (`since`), so a repeat is a no-op; `recovered` resolves it once the org's runners stayed up. */
   alert(org: string, since: number, text: string): Promise<void>;
-  recovered(org: string, since: number): Promise<void>;
+  /** False while the incident cannot close yet (a delivery the owner settles first): the outage is kept and offered again. */
+  recovered(org: string, since: number): Promise<boolean>;
   /** The orgs whose runner incident is open, and its outage start: read once at the first pass. */
   outages(): Promise<{ org: string; since: number }[]>;
   /** The orgs whose line is up now and the outage start each carries (an earlier kernel's included), read once at the first pass so a stale line is cleared and an ongoing outage keeps its alert id. */
@@ -230,7 +231,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       const slots = want.filter((w) => w.org === org);
       if (since === undefined || !slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
       try {
-        await d.recovered(org, since);
+        if (!(await d.recovered(org, since))) continue;
         alerts.delete(key);
         startedAt.delete(key);
         outages.delete(key);

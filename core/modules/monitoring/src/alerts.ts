@@ -34,3 +34,25 @@ export function taskFor(a: Alert): { title: string; body: string } {
   };
 }
 
+
+/**
+ * Alertmanager's fingerprint of a label set (Prometheus `model.LabelSet.Fingerprint`, as `%016x`): FNV-1a 64 over the names in
+ * order, each name and value followed by a 0xff byte. The identity an alert has in Alertmanager and in Prometheus alike.
+ */
+export function fingerprintOf(labels: Record<string, string>): string {
+  const prime = 1099511628211n;
+  const mask = (1n << 64n) - 1n;
+  let h = 14695981039346656037n;
+  const add = (bytes: Uint8Array) => {
+    for (const b of bytes) h = ((h ^ BigInt(b)) * prime) & mask;
+  };
+  const sep = new Uint8Array([255]);
+  const enc = new TextEncoder();
+  for (const name of Object.keys(labels).sort()) {
+    add(enc.encode(name));
+    add(sep);
+    add(enc.encode(labels[name] ?? ""));
+    add(sep);
+  }
+  return h.toString(16).padStart(16, "0");
+}

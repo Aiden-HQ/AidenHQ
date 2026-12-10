@@ -55,7 +55,7 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
       need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
       alert: async (org, since, text) => void alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }),
-      recovered: async (org, since) => void recovered.push(`ci-runners-${org.toLowerCase()}-${since}`),
+      recovered: async (org, since) => (recovered.push(`ci-runners-${org.toLowerCase()}-${since}`), true),
       outages: async () => o.outages ?? [],
       raisedOrgs: async () => o.raised ?? [],
       whenOpen: async () => undefined,

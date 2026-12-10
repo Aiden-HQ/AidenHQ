@@ -30,10 +30,7 @@ test("a worked app that keeps failing for ten minutes is degraded, said again ea
   await h.report(ctx, 13 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("ada") });
   expect(told).toHaveLength(3);
-  // Removed from the table (the owner dropped the app) is not a reconnection: nothing is said.
   lost.value = [];
-  await h.report(ctx, 14 * MIN);
-  expect(told).toHaveLength(3);
   lost.connected = ["ada"];
   await h.report(ctx, 14 * MIN);
   expect(told.at(-1)).toEqual({ state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
@@ -80,4 +77,19 @@ test("an app whose socket never opens is reported even though it left no problem
   await h.report(ctx, 0);
   await h.report(ctx, 11 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("bo") });
+});
+
+test("an app the owner removed is no reconnection: a bare ok clears the row, and the incident stays", async () => {
+  const lost: { value: string[]; connected?: string[] } = { value: ["ada", "bo"] };
+  const { ctx, told } = world(lost);
+  const h = new AppsHealth();
+  await h.report(ctx, 0);
+  await h.report(ctx, 11 * MIN);
+  // bo removed; ada still lost and reported, then reconnects: bo never did, so this is no recovery.
+  lost.value = ["ada"];
+  await h.report(ctx, 12 * MIN);
+  lost.value = [];
+  lost.connected = ["ada"];
+  await h.report(ctx, 13 * MIN);
+  expect(told.at(-1)).toEqual({ state: "ok" });
 });
