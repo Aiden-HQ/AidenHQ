@@ -293,8 +293,8 @@ describe("a chat that doesn't exist yet", () => {
     expect(sent.some((s) => s.path === "/api/tasks/t-chat")).toBe(true);
   });
 
-  it("starts the chat with a file alone: the file name is the words, then the file attaches", async () => {
-    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "screenshot.png")] }) };
+  it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     stubGlobal("EventSource", FakeSource);
     const { el, sent } = await mountApp("#/", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
@@ -317,16 +317,47 @@ describe("a chat that doesn't exist yet", () => {
     const attachment = posts.indexOf("/api/tasks/t-chat/attachments");
     expect(chat).toBeGreaterThanOrEqual(0);
     expect(attachment).toBeGreaterThan(chat);
-    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toEqual({ body: "screenshot.png", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toEqual({ body: "Attached a file", request: expect.stringMatching(UUID) });
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
-    expect(el.querySelector("#ask-aiden")?.textContent).toContain("screenshot.png");
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Attached a file");
+    expect(el.querySelector("#ask-aiden")?.textContent).not.toContain("screenshot.png");
+  });
+
+  it("keeps the first-message composer, its file and the error when the chat appears mid-upload", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")] }) };
+    let release!: () => void;
+    const upload = new Promise<void>((r) => (release = r));
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 500));
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    FakeSource.all.find((s) => s.url === "/api/events")!.emit("chat", { task: "t-chat" });
+    await settle(14);
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
+    release();
+    await settle();
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
+    expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("Ask about anything");
   });
 
 });
 
 describe("a new chat from a teammate's page", () => {
-  it("starts it with a file alone: the file name is the words, then the file attaches and the chat opens", async () => {
-    const state = { thread: thread({ comments: [comment("n1", "me", "screenshot.png")] }) };
+  it("starts it with a file alone: fixed words open it, then the file attaches and the chat opens", async () => {
+    const state = { thread: thread({ comments: [comment("n1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
@@ -347,10 +378,11 @@ describe("a new chat from a teammate's page", () => {
     const attachment = posts.indexOf("/api/tasks/t-new/attachments");
     expect(chat).toBeGreaterThanOrEqual(0);
     expect(attachment).toBeGreaterThan(chat);
-    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "screenshot.png", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Attached a file", request: expect.stringMatching(UUID) });
     expect(sent.find((s) => s.path === "/api/tasks/t-new/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
     expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
-    expect(el.querySelector(".mate-chat")?.textContent).toContain("screenshot.png");
+    expect(el.querySelector(".mate-chat")?.textContent).toContain("Attached a file");
+    expect(el.querySelector(".mate-chat")?.textContent).not.toContain("screenshot.png");
   });
 });
 
