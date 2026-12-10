@@ -331,11 +331,11 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
   const requests = useRef(sendRequests());
   const send = async (text: string, files: File[]) => {
     if (intercept && (await intercept(text, files))) return;
-    if (!text.trim()) return;
+    if (!text.trim() && !files.length) return;
+    const body = text.trim() || files.map((f) => f.name).join(", ");
     try {
-      // Files attach to the chat task, which the first message makes: the box takes words only until a chat exists.
-      if (files.length) throw new Error("Send a message first; files can go with the next one.");
-      const r = await chatApi.send(agent.key, text, requests.current.idFor(text));
+      const r = await chatApi.send(agent.key, body, requests.current.idFor(body));
+      for (const f of files) await chatApi.attach(r.task, f);
       requests.current.landed();
       started(r.task);
     } catch (e) {
@@ -364,11 +364,11 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
     return () => void (here.current = false);
   }, []);
   const send = async (text: string, files: File[]) => {
-    if (!text.trim()) return;
+    if (!text.trim() && !files.length) return;
+    const body = text.trim() || files.map((f) => f.name).join(", ");
     try {
-      // Files attach to the chat task, which the first message makes: the box takes words only until a chat exists.
-      if (files.length) throw new Error("Send a message first; files can go with the next one.");
-      const made = await chatApi.start(agent.key, text, requests.current.idFor(text));
+      const made = await chatApi.start(agent.key, body, requests.current.idFor(body));
+      for (const f of files) await chatApi.attach(made.task, f);
       requests.current.landed();
       if (here.current) started(made.task);
     } catch (e) {

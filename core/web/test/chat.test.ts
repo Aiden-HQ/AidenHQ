@@ -293,6 +293,65 @@ describe("a chat that doesn't exist yet", () => {
     expect(sent.some((s) => s.path === "/api/tasks/t-chat")).toBe(true);
   });
 
+  it("starts the chat with a file alone: the file name is the words, then the file attaches", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "screenshot.png")] }) };
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return answer({ id: "f1" });
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
+    const chat = posts.indexOf("/api/agents/chief-of-staff/chat");
+    const attachment = posts.indexOf("/api/tasks/t-chat/attachments");
+    expect(chat).toBeGreaterThanOrEqual(0);
+    expect(attachment).toBeGreaterThan(chat);
+    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toEqual({ body: "screenshot.png", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("screenshot.png");
+  });
+
+});
+
+describe("a new chat from a teammate's page", () => {
+  it("starts it with a file alone: the file name is the words, then the file attaches and the chat opens", async () => {
+    const state = { thread: thread({ comments: [comment("n1", "me", "screenshot.png")] }) };
+    const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
+      if (path === "/api/tasks/t-new/attachments" && method === "POST") return answer({ id: "f1" });
+      if (path === "/api/tasks/t-new") return answer(state.thread);
+      return undefined;
+    });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('.mate-chat input[type="file"]')!;
+    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await enter(el.querySelector(".mate-chat textarea")!);
+    await settle();
+    const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
+    const chat = posts.indexOf("/api/chats");
+    const attachment = posts.indexOf("/api/tasks/t-new/attachments");
+    expect(chat).toBeGreaterThanOrEqual(0);
+    expect(attachment).toBeGreaterThan(chat);
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "screenshot.png", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/tasks/t-new/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
+    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
+    expect(el.querySelector(".mate-chat")?.textContent).toContain("screenshot.png");
+  });
 });
 
 describe("several chats", () => {
