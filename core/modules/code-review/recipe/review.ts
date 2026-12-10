@@ -36,7 +36,7 @@ import { checklistText, gitPath, globRe, matchChecklist } from "./review-checkli
 import type { ChecklistItem } from "./review-checklist.ts";
 import { changed, generatedRules, guidePaths, place, placeAll, scope } from "./scope.ts";
 import type { Changed } from "./scope.ts";
-import { asker, comboProblem, plan, runEngine } from "./engines.ts";
+import { asker, comboProblem, plan, REPAIR_MINUTES, runEngine } from "./engines.ts";
 import { setupPath } from "./deepsec.ts";
 import { engineError, plain, readSmall } from "./proc.ts";
 import { INSTRUCTIONS, matches, PROSE } from "./tiers.ts";
@@ -451,7 +451,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     const chunks = Array.from({ length: Math.ceil(ask.length / RECHECK_CHUNK) }, (_, i) => ask.slice(i * RECHECK_CHUNK, (i + 1) * RECHECK_CHUNK));
     for (let i = 0; i < chunks.length; i += RECHECK_PARALLEL) {
       // A wave that could outlast the check (a skill run takes up to 6 turn allowances) isn't started: the rest stay as they were.
-      if (Date.now() - started + (minutes + 5) * 60_000 > CHECK_MINUTES * 60_000) {
+      if (Date.now() - started + (minutes + 5 + REPAIR_MINUTES) * 60_000 > CHECK_MINUTES * 60_000) {
         const rest = chunks.slice(i).flat().map((f) => f.id);
         failed.push(...rest);
         gaps.push(`the check's time ran out before ${rest.length} earlier finding${rest.length > 1 ? "s were" : " was"} rechecked, so ${rest.length > 1 ? "they stay" : "it stays"} as ${rest.length > 1 ? "they were" : "it was"}`);
@@ -492,8 +492,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const answers = await Promise.all(Array.from({ length: n }, (_, i) => run(combo.engine, { prompt: finderPrompt(n === 1 ? LENSES.join("; ") : LENSES[i % LENSES.length]!), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, trusted: h.base, minutes: finderMinutes, scratch, own: true, check: check(FINDERS), files: priority(reviewed, tree ? spec.unseen : undefined), left: [...out_], ...engineSpec })
     .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }))));
   // A finder's answer counts only with its findings list (no list is no answer, never a clean one).
-  const good = answers.map((a) => (a.read ? answer(a.message, FINDERS.ok) : undefined));
-  const unfinished = answers.filter((a, i) => !good[i]);
+  const parsed = answers.map((a) => (a.read ? answer(a.message, FINDERS.ok) : undefined));
+  const good = parsed.filter((j): j is Record<string, unknown> => !!j);
+  const unfinished = answers.filter((_, i) => !parsed[i]);
   if (unfinished.length === n) throw new Error(`no finder finished: ${unfinished[0]!.cause ?? (unfinished[0]!.read ? `an answer that isn't the JSON asked for (${fault(unfinished[0]!.message, FINDERS.what, FINDERS.ok) ?? "no usable answer"})` : "it never read the diff")}`);
   if (unfinished.length) {
     const why = `${unfinished.length} of ${n} finders didn't finish (${unfinished[0]!.cause ?? "no usable answer"})`;
@@ -517,7 +518,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   if (missed.length) gaps.push(`${missed.length} reviewed file${missed.length > 1 ? "s" : ""} the engine didn't analyse (${missed.slice(0, 10).join(", ")}${missed.length > 10 ? ", …" : ""})`);
   const root = ws.replace(/\/$/, "");
   // A finding that restates one already reported (the finder says so, or it has the same id) isn't reported again: it is still there.
-  const down = downgrade(good.filter(Boolean).flatMap((j) => clean(j.findings, root)));
+  const down = downgrade(good.flatMap((j) => clean(j.findings, root)));
   result.downgraded += down.n;
   const cleaned = down.findings;
   // A finder's `same_as` naming an open finding counts as still there only at a line that exists at the head (it then skips that finding's recheck); one naming an answered finding is dropped only at that finding's anchor, else it is a new finding.
@@ -544,7 +545,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   let candidates = dedupe(place(fresh, ws, reviewedSet, own, out_));
   for (const f of candidates) { const id = sameAs(f); if (id && real(f)) restated.add(id); }
   candidates = settle(candidates.filter((f) => !sameAs(f)));
-  result.stale_guidance = [...new Set(good.filter(Boolean).flatMap((j) => (Array.isArray(j.stale_guidance) ? j.stale_guidance : [])).filter((s) => typeof s === "string" && s.trim()).map((s) => cap(s, 300)))].slice(0, 10);
+  result.stale_guidance = [...new Set(good.flatMap((j) => (Array.isArray(j.stale_guidance) ? j.stale_guidance : [])).filter((s) => typeof s === "string" && s.trim()).map((s) => cap(s, 300)))].slice(0, 10);
 
   // The verifier keeps a finding only where it confirmed it at file:line; it may lower a severity, never raise one.
   if (how.verify && candidates.length) {

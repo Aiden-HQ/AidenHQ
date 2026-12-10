@@ -576,6 +576,9 @@ test("an answer is found with prose around it, a fence in the middle, or text af
   assert.deepEqual(answer(`Here you go:\n\`\`\`json\n${J}\n\`\`\`\nHope that helps.`, shape), f, "a fenced block with text after it");
   assert.deepEqual(answer(`The shape is {"findings": "list"} and my answer:\n${J}`, shape), f, "the first object with the asked shape wins");
   assert.equal(answer(`{"findings": [{"path": "a.js"`, shape), undefined, "a cut-off answer is none, never its inner object");
+  assert.deepEqual(answer(`Example: \`\`\`json\n{"findings":[]}\n\`\`\`\nMy answer:\n${J}`, shape), f, "the final answer wins over an earlier example of the same shape");
+  assert.equal(answer(`[{"findings":[]}]`, shape), undefined, "an array is no answer, nor is an object inside one");
+  assert.equal(answer(`{"draft": 1, "findings": [{"path": "a"}], "more": [`, shape), undefined, "a cut-off answer is none");
   assert.equal(answer(`prose only {not json}`, shape), undefined);
   assert.equal(answer(`{"other": 1}`, shape), undefined, "the shape is not loosened");
   assert.match(fault("prose only", "\"findings\" list", shape), /no JSON object/);

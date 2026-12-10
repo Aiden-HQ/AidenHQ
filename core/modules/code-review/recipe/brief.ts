@@ -105,33 +105,39 @@ export function downgrade<T extends { severity: Severity; why?: unknown | undefi
 
 export type Placed = Cleaned & { id: string; anchor: string; alt: string; option?: string | undefined; lens?: string | undefined; place?: "line" | "file" | undefined };
 
-/** The balanced `{...}` starting at `from` (strings and escapes aware), or undefined when it never closes. */
+/** The balanced `{...}` or `[...]` starting at `from` (strings and escapes aware), or undefined when it never closes. */
 function balanced(text: string, from: number) {
+  const open = text[from], close = open === "{" ? "}" : "]";
   let depth = 0, str = false;
   for (let i = from; i < text.length; i++) {
     const c = text[i];
     if (str) { if (c === "\\") i++; else if (c === '"') str = false; continue; }
     if (c === '"') str = true;
-    else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) return text.slice(from, i + 1);
+    else if (c === open) depth++;
+    else if (c === close && --depth === 0) return text.slice(from, i + 1);
   }
   return undefined;
 }
 
-/** An engine's answer as the JSON object asked for: the whole message, a fenced block anywhere in it, or a balanced object after any prose and before any trailing text. `ok` is the answer's shape: the first object that has it wins, so prose braces and an example object never stand in for the answer. */
+/** An engine's answer as the JSON object asked for: the whole message, or the last top-level object of the asked shape in it, after any prose and before any trailing text (in a fence or not). `ok` is the answer's shape: an object without it (an example, a nested object) never stands in for the answer. */
 export function answer(message: unknown, ok: (j: Record<string, unknown>) => boolean = () => true) {
-  const object = (t: string) => { try { const j = JSON.parse(t.trim()); return j && typeof j === "object" && !Array.isArray(j) && ok(j) ? (j as Record<string, unknown>) : undefined; } catch { return undefined; } };
   const text = String(message ?? "").trim();
-  const fenced = [...text.matchAll(/```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/g)].map((m) => m[1]!);
-  for (const t of [text, ...fenced]) { const j = object(t); if (j) return j; }
-  // A model that wrote prose around the object: each `{` (at most 200) is tried as the start of one.
-  let tried = 0;
-  for (let at = text.indexOf("{"); at >= 0 && tried < 200; at = text.indexOf("{", at + 1), tried++) {
+  const parse = (t: string) => { try { return JSON.parse(t.trim()); } catch { return undefined; } };
+  const plain = (j: unknown) => (j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : undefined);
+  const whole = plain(parse(text));
+  if (whole) return ok(whole) ? whole : undefined;
+  // Top-level objects only, left to right: what a balanced span holds (an array, a nested object) is part of it, and an object that never closes is a cut-off answer, so nothing after it counts.
+  let found: Record<string, unknown> | undefined;
+  for (let at = text.search(/[{[]/); at >= 0 && at < text.length;) {
     const t = balanced(text, at);
-    const j = t && object(t);
-    if (j) return j;
+    if (!t) break;
+    const j = plain(parse(t));
+    if (j && ok(j)) found = j;
+    at += t.length;
+    const next = text.slice(at).search(/[{[]/);
+    at = next < 0 ? -1 : at + next;
   }
-  return undefined;
+  return found;
 }
 
 /** Why an engine's message isn't the answer asked for (the engine asks once more with it), or undefined when it is. */

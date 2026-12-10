@@ -136,6 +136,8 @@ const SKILL_TURNS = 3;
 const skillTurnMinutes = (until: number, minutes: string | number | undefined) => Math.max((until - Date.now()) / 60_000, Math.min(0.1, Number(minutes ?? 40) * SKILL_TURNS));
 /** The restate after a skill run and its one re-ask each get this long, so the whole skill run (120 + 2 x 20) stays inside the check's 180. */
 const RESTATE_MINUTES = 20;
+/** The one repair turn of an answer that isn't the shape asked for (it restates what it already found: no new reading). */
+export const REPAIR_MINUTES = 5;
 /** Where the computer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
 const SKILLS_ROOT = "/opt/review";
 
@@ -334,7 +336,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
   if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
-  else if (last.done && check && (last.thread ?? session)) { const problem = check(message); if (problem) { const again = await turn(repairAsk(problem), last.thread ?? session, RESTATE_MINUTES); const first = message; message = ""; read(); if (again.done && message) last = again; else message = first; } }
+  else if (last.done && check && (last.thread ?? session)) { const problem = check(message); if (problem) { const again = await turn(repairAsk(problem), last.thread ?? session, REPAIR_MINUTES); const first = message; message = ""; read(); if (again.done && message) last = again; else message = first; } }
   return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : codexCause(last.r, last.said) };
 }
 
@@ -445,7 +447,7 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
   let last = await turn(prompt, session, sk && own ? RESTATE_MINUTES : minutes);
   let message = String(last.end?.result ?? "");
   if (sk && own && last.ok && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.id ?? session, RESTATE_MINUTES); message = withSaid(first, last.end?.result); }
-  else if (last.ok && check && (last.id ?? session)) { const problem = check(message); if (problem) { const again = await turn(repairAsk(problem), last.id ?? session, RESTATE_MINUTES); if (again.ok && again.end?.result) { last = again; message = String(again.end.result); } } }
+  else if (last.ok && check && (last.id ?? session)) { const problem = check(message); if (problem) { const again = await turn(repairAsk(problem), last.id ?? session, REPAIR_MINUTES); if (again.ok && again.end?.result) { last = again; message = String(again.end.result); } } }
   if (!last.ok) return { message: "", read: calls.some((c) => c.tool === "diff"), calls, cause: stopped(last.r, last.end?.result ?? "") };
   return { message, read: calls.some((c) => c.tool === "diff"), calls };
 }
