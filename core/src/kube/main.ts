@@ -2,15 +2,16 @@
 // and serves the private updater API (bearer) the kernel and the platform call: the seven verbs of createApi, the instance's
 // hold and resume, offboarding, and `/release` (200 only when the desired release is settled and every object reconciled).
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Pool } from "pg";
 import { z } from "zod";
-import { CoreManifest, untrustedImage, Config, createApi, type ConfigResult, Refused } from "../updater/index.ts";
+import { Config, CoreManifest, Refused, createApi, runningOf, settled, untrustedImage, type ConfigResult } from "../updater/index.ts";
 import { reserveBytes } from "../kinds/index.ts";
-import { apply, inCluster, type KubeClient } from "./client.ts";
+import { Conflict, apply, inCluster, type KubeClient } from "./client.ts";
 import { kubeHost, type Cli, type KubeHost } from "./host.ts";
 import { annotated } from "./pods.ts";
-import { HOSTED_RESERVED, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
+import { HOSTED_RESERVED, HOST_KEYS_SECRET, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
 import { hosted, mutex, type Desired, type Hosted } from "./reconcile.ts";
 import { configMapStore, configMemory, type KubeStore } from "./store.ts";
 
@@ -34,9 +35,12 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 /** The host's HTTP surface: `/healthz` answers anyone; `/release` needs the instance's ops key; the rest the updater key. */
 export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; rec: Hosted; desired: () => Desired; key: () => string; opsKey: () => string; disk: () => Promise<{ free: number; total: number }> }) {
   const { k, store, host, rec } = o;
+  // The release that runs now (after a failed upgrade, the one that kept running): a settings push applies to it alone.
   const running = async () => {
     const s = await store.read();
-    return s?.phase === "good" ? s.to : o.desired().manifest;
+    const now = s && settled(s) ? runningOf(s) : null;
+    if (!now) throw new Refused("no release is running yet: the settings apply once the install settles");
+    return now;
   };
   const api = createApi({
     store,
@@ -69,6 +73,7 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
     },
     moduleServices: async () => (await k.list("deployments", { "aidenhq.ai/owner": "host", "aidenhq.ai/part": "release" })).map((d) => d.metadata.name).filter((n) => !new Set<string>(HOSTED_RESERVED).has(n)).sort(),
     async restart(service) {
+      if (await rec.held()) throw new Refused("the instance is held (paused, upgrading or offboarded)");
       const d = await k.get("deployments", service);
       if (!d) throw new Refused(`no module service ${service}`);
       await apply(k, "deployments", annotated(d, { "aidenhq.ai/restarted": new Date().toISOString() }));
@@ -89,7 +94,9 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
         const why = await rec.release();
         return json({ release: o.desired().manifest.release, settled: why === null, ...(why ? { why } : {}) }, why ? 503 : 200);
       }
-      if (!authed(req)) return json({ error: "unauthorized" }, 401);
+      // The kernel (updater key) or the platform (ops key, the kernel may be stopped) pauses, resumes and offboards.
+      const platform = ["/hold", "/resume", "/offboard", "/holds"].includes(pathname) && authed(req, o.opsKey);
+      if (!platform && !authed(req)) return json({ error: "unauthorized" }, 401);
       if (req.method === "POST" && pathname === "/hold") {
         const b = Hold.safeParse(await req.json().catch(() => null));
         if (!b.success) return json({ error: "bad_request" }, 400);
@@ -124,14 +131,17 @@ const need = (env: Env, name: string): string => {
   return v;
 };
 
-export async function hostMain(env: Env): Promise<void> {
+/** `once`: one reconcile pass and its outcome (the updater's `reconcile` verb), with no API served. */
+export async function hostMain(env: Env, o: { once?: boolean } = {}): Promise<boolean> {
   const desired = desiredOf(readFileSync(need(env, "AIDENHQ_RELEASE_FILE"), "utf8"), need(env, "AIDENHQ_RELEASE_SHA256"));
   const selfImage = need(env, "AIDENHQ_HOST_IMAGE");
   const k = inCluster();
   const store = configMapStore(k);
-  const pool = new Pool({ connectionString: need(env, "DATABASE_URL"), max: 2 });
+  // The database login from the platform's Secret, each part encoded: a password may hold any URL delimiter.
+  const databaseUrl = `postgres://${encodeURIComponent(need(env, "POSTGRES_USER"))}:${encodeURIComponent(need(env, "POSTGRES_PASSWORD"))}@postgres:5432/${encodeURIComponent(need(env, "POSTGRES_DB"))}`;
+  const pool = new Pool({ connectionString: databaseUrl, max: 2 });
   const cli: Cli = async (args, x = {}) => {
-    const p = Bun.spawn(["aidenhq", ...args], { env: { ...process.env, ...x.env }, stdin: x.stdin !== undefined ? new TextEncoder().encode(x.stdin) : "ignore", stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn(["aidenhq", ...args], { env: { ...process.env, DATABASE_URL: databaseUrl, ...x.env }, stdin: x.stdin !== undefined ? new TextEncoder().encode(x.stdin) : "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { code, out, err };
   };
@@ -146,19 +156,49 @@ export async function hostMain(env: Env): Promise<void> {
     sql: async (text) => (await pool.query(text)).rows,
     settings: env.AIDENHQ_SETTINGS_FILE ? z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(env.AIDENHQ_SETTINGS_FILE, "utf8"))) : {},
     inputsSecret: env.AIDENHQ_INPUTS_SECRET ?? "aidenhq-inputs",
-    ...(env.AIDENHQ_INSTALL_ID ? { installId: env.AIDENHQ_INSTALL_ID } : {}),
   });
   const rec = hosted({ host, store, desired: () => desired, lock: mutex() });
-  // The instance record's `paused`: the same operator hold, set at the start.
-  if (env.AIDENHQ_PAUSED === "true") await store.hold("operator", "the instance record is paused");
-  const fetch = hostApi({ k, store, host, rec, desired: () => desired, key: () => readFileSync(env.AIDENHQ_UPDATER_KEY_FILE ?? UPDATER_KEY_FILE, "utf8").trim(), opsKey: () => readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim(), disk: () => host.disk() });
+  await recordPaused(store, env.AIDENHQ_PAUSED === "true");
+  const keys = await hostKeys(k, env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE));
+  const fetch = hostApi({ k, store, host, rec, desired: () => desired, key: () => keys.updater, opsKey: () => readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim(), disk: () => host.disk() });
+  if (o.once) {
+    const s = await rec.reconcile();
+    return Boolean(s && settled(s) && s.phase === "good");
+  }
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
   Bun.serve({ port: UPDATER_PORT, hostname: "0.0.0.0", development: false, fetch: (req, srv) => (srv.timeout(req, 0), fetch(req)) });
   console.error(`host: serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
-  // The start reconciles; a pass that stopped short (Postgres not up yet, a rollout that timed out) is tried again each minute.
+  // The start reconciles; until a release runs (Postgres not up yet, a first install that failed) it is tried again each minute.
   for (;;) {
-    const ok = await rec.reconcile().then(() => true, (e: unknown) => (console.error("host: reconciling failed (tried again in a minute):", e instanceof Error ? e.message : e), false));
-    if (ok) break;
+    const s = await rec.reconcile().catch((e: unknown) => (console.error("host: reconciling failed (tried again in a minute):", e instanceof Error ? e.message : e), null));
+    if (s && settled(s) && runningOf(s)) return true;
     await Bun.sleep(60_000);
   }
+}
+
+/** The instance record's `paused`: the same operator hold, set at the start, and cleared at a start once the record no longer says so. */
+const RECORD_PAUSED = "the instance record is paused";
+export async function recordPaused(store: KubeStore, paused: boolean): Promise<void> {
+  const held = (await store.holds()).operator;
+  if (paused) await store.hold("operator", RECORD_PAUSED);
+  else if (held?.reason === RECORD_PAUSED) await store.unhold("operator", held.rev);
+}
+
+/** The host's own keys (its updater API, the launcher's control listener): a Secret it makes once and keeps, so a chart render
+ * never rotates them under the kernel. Written as files for the launcher, which reads its key from one. */
+async function hostKeys(k: KubeClient, dir: string): Promise<{ updater: string; launcher: string }> {
+  const fresh = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+  if (!(await k.get("secrets", HOST_KEYS_SECRET))) {
+    await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: HOST_KEYS_SECRET, labels: { "aidenhq.ai/owner": "host" } }, type: "Opaque", stringData: { updater: fresh(), launcher: fresh() } }).catch((e: unknown) => {
+      if (!(e instanceof Conflict)) throw e;
+    });
+  }
+  const s = await k.get("secrets", HOST_KEYS_SECRET);
+  const read = (key: string) => Buffer.from(s?.data?.[key] ?? "", "base64").toString("utf8");
+  const keys = { updater: read("updater"), launcher: read("launcher") };
+  if (!keys.updater || !keys.launcher) throw new Error(`the Secret ${HOST_KEYS_SECRET} holds no updater or launcher key`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "updater"), keys.updater, { mode: 0o600 });
+  writeFileSync(join(dir, "launcher"), keys.launcher, { mode: 0o600 });
+  return keys;
 }

@@ -45,9 +45,18 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
   let stopped: Promise<void> = Promise.resolve();
 
   async function pass(): Promise<UpdaterState | null> {
-    if ((await store.host()).offboarded) throw new Refused("this instance is offboarded: nothing starts again");
     const { manifest: want, sha256 } = o.desired();
+    // Before anything changes: this host runs the desired release's own image (the platform rolls it there first).
+    host.checkImage(want);
+    // An upgrade hold an earlier host process left (killed before it could clear it): this process is the only one, so it is stale.
+    const stale = (await store.holds()).upgrade;
+    if (stale) await store.unhold("upgrade", stale.rev);
     let s = await store.read();
+    // Offboarded: everything stays stopped, whatever the state says.
+    if ((await store.host()).offboarded) {
+      await host.pause();
+      return s;
+    }
     if (s && !settled(s)) s = await resume(host, store);
     if (s?.phase === "failed_hard") s = await repair(host, store);
     const running = s && settled(s) ? runningOf(s) : null;
@@ -61,7 +70,9 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
       return s;
     }
     if (running?.release === want.release) {
-      // Settled here already: the recorded release is applied again on this node (a host that moved node, or a restart).
+      // Settled here already: the recorded release is applied again on this node (a host that moved node, or a restart),
+      // Postgres first (a node move scaled it to 0) since every later step reads the database.
+      await host.bootstrap(running);
       await host.up(running);
       await host.ready(180_000);
       refused = null;
@@ -69,7 +80,8 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
     }
     const rev = await store.hold("upgrade", `reconciling ${want.release}`);
     try {
-      await host.bootstrap(want);
+      // The running release's Postgres serves until the engine's own switch (a first install starts the desired one).
+      await host.bootstrap(running ?? want);
       s = await runUpgrade(host, store, want, { origin: "install", manifestSha256: sha256 });
       refused = null;
     } catch (e) {
@@ -86,7 +98,7 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
   return {
     lock,
     reconcile: () => lock.serial(pass),
-    held: async () => Object.keys(await store.holds()).length > 0,
+    held: async () => Object.keys(await store.holds()).length > 0 || (await store.host()).offboarded !== null,
     /** Sets the operator's hold at once (launches and settings pushes are refused from now) and returns its revision; the work stops
      * once nothing else runs (`stopped`), so the kernel that asked gets its answer before it is stopped. */
     async pause(reason: string): Promise<number> {
@@ -105,8 +117,10 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
         await pass();
       });
     },
+    /** Recorded at once (nothing starts again after this), then every workload is stopped. */
     async offboard(): Promise<void> {
       await store.setHost((h) => ({ ...h, offboarded: h.offboarded ?? new Date().toISOString() }));
+      await lock.serial(() => host.pause());
     },
     /** null when the desired release is settled, open and every object reconciled; else why not. */
     async release(): Promise<string | null> {

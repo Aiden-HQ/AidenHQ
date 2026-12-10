@@ -37,11 +37,23 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The pods it renders follow it onto its node (the claims are ReadWriteOnce): a restarted host goes back to that node when
+      # it can. A node that is gone is the provisioner's to clear (docs/hosting/kubernetes.md).
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { aidenhq.ai/owner: host }
       initContainers:
         # Each folder's owner set explicitly (no fsGroup): root with only CHOWN and FOWNER.
         - name: folders
           image: {{ .Values.release.image }}
           command: [sh, -c, "mkdir -p /data/dumps /data/launcher /data/kernel /data/volumes /data/modules && chown 10001:10001 /data/kernel && chmod 0700 /data/dumps"]
+          resources:
+            {{- toYaml .Values.host.resources | nindent 12 }}
           securityContext:
             runAsUser: 0
             runAsNonRoot: false
@@ -77,10 +89,10 @@ spec:
             - { name: AIDENHQ_OPS_KEY_FILE, value: /run/aidenhq/inputs/ops_key }
             - { name: AIDENHQ_MASTER_KEY_FILE, value: /run/aidenhq/master/key }
             - { name: AIDENHQ_SECRETS, value: /run/aidenhq/files }
-            - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: {{ .Values.secrets.postgres }}, key: POSTGRES_USER } } }
-            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ .Values.secrets.postgres }}, key: POSTGRES_PASSWORD } } }
-            - { name: POSTGRES_DB, valueFrom: { secretKeyRef: { name: {{ .Values.secrets.postgres }}, key: POSTGRES_DB } } }
-            - { name: DATABASE_URL, value: "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)" }
+            - { name: AIDENHQ_KEYS_DIR, value: /run/aidenhq/keys }
+            - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_USER } } }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_PASSWORD } } }
+            - { name: POSTGRES_DB, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_DB } } }
           # Ready = the process answers: the kernel reaches this API during an upgrade. Release health is GET /release.
           readinessProbe:
             httpGet: { path: /healthz, port: 8300 }
@@ -95,7 +107,7 @@ spec:
             - { name: data, mountPath: /var/lib/aidenhq }
             - { name: files, mountPath: /run/aidenhq/files }
             - { name: release, mountPath: /run/aidenhq/release, readOnly: true }
-            - { name: keys, mountPath: /run/aidenhq/keys, readOnly: true }
+            - { name: keys, mountPath: /run/aidenhq/keys }
             - { name: master, mountPath: /run/aidenhq/master, readOnly: true }
             - { name: inputs, mountPath: /run/aidenhq/inputs, readOnly: true }
       volumes:
@@ -103,8 +115,9 @@ spec:
         # The vault files a release's pods mount, projected here in memory and copied into each pod's own Secret: never on the claim.
         - { name: files, emptyDir: { medium: Memory, sizeLimit: 16Mi } }
         - { name: release, configMap: { name: aidenhq-release } }
-        - { name: keys, secret: { secretName: aidenhq-host-keys, defaultMode: 0400 } }
-        - { name: master, secret: { secretName: {{ .Values.secrets.masterKey }}, defaultMode: 0400 } }
+        # The host's own keys, written here from the Secret it makes once (aidenhq-host-keys).
+        - { name: keys, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
+        - { name: master, secret: { secretName: aidenhq-master-key, defaultMode: 0400 } }
         - { name: inputs, secret: { secretName: {{ .Values.secrets.inputs }}, defaultMode: 0400, items: [{ key: ops_key, path: ops_key }] } }
 ---
 # `host:8300` the private updater API (the kernel's updater client, the provisioner's /release); 8201 the launcher's control

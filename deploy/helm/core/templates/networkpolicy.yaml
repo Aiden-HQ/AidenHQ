@@ -93,7 +93,7 @@ spec:
     - from: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [host, kernel, gate, oneshot] }] } }]
       ports: [{ protocol: TCP, port: 5432 }]
 ---
-# Module services: reached by the kernel and the gate (any port they serve).
+# Module services: reached by the kernel, the gate and other module services (a module's server reaches its own database).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -108,6 +108,11 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [kernel, gate] } ] } }]
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/component, operator: NotIn, values: [host, kernel, gate, postgres, oneshot] }
+              - { key: aidenhq.ai/part, operator: In, values: [release] }
 ---
 # Egress: the host reaches the Kubernetes API and its own namespace; core pods reach each other and the internet (outbound is
 # free); boxes reach the host's box listener and the internet, never the node's metadata server or another namespace's pods.

@@ -7,6 +7,7 @@
 //   restore-dump                               restore the one pre-upgrade dump
 //   backup                                     dump the database now (with its roles and release record) into the dumps folder
 //   restore <folder>                           restore a backup from another server: its dump, roles, record and master key
+//   reconcile                                  hosted (Kubernetes): one pass to the release the platform names, then exit (`aidenhq host` serves and reconciles at its start)
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
 //   cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]
 //                                              move a legacy install onto the new core, or resume or roll back one
@@ -21,7 +22,7 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
-const usage = "usage: aidenhq-updater install | serve | link | reset <email> | status | update <release> | restore-dump | backup | restore <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
+const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | restore-dump | backup | restore <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
@@ -75,6 +76,9 @@ if (cmd === "selftest") {
     throw e;
   });
   process.exit(code);
+} else if (cmd === "reconcile") {
+  const { hostMain } = await import("../src/kube/index.ts");
+  process.exit((await hostMain(process.env, { once: true })) ? 0 : 1);
 } else if (cmd === "serve") {
   const { serve } = await import("../src/updater/serve.ts");
   await serve();

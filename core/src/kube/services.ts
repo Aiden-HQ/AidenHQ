@@ -67,20 +67,21 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
   for (const spec of svc.volumes ?? []) {
     const [src = "", dst = "", mode] = spec.split(":");
     const readOnly = mode === "ro";
-    if (src === `${HOSTED_PATHS.run}/updater`) continue;
+    // The updater's socket folder (hosted uses HTTP) and a server's resolver file (pod DNS is the kubelet's) have no place here.
+    if (src === `${HOSTED_PATHS.run}/updater` || dst === "/etc/resolv.conf") continue;
     if (src === FILES_DIR) {
       volumes.set("files", { name: "files", emptyDir: { medium: "Memory" } });
       mounts.push({ name: "files", mountPath: dst });
     } else if (src.startsWith(`${FILES_DIR}/`)) {
       const key = secretKey(posix.relative(FILES_DIR, src));
       files[key] = ctx.read(src);
-      volumes.set("own-files", { name: "own-files", secret: { secretName: filesSecret, defaultMode: 0o440 } });
+      volumes.set("own-files", { name: "own-files", secret: { secretName: filesSecret, defaultMode: 0o444 } });
       mounts.push({ name: "own-files", mountPath: dst, subPath: key, readOnly: true });
     } else if (src === masterKeyFile(HOSTED_PATHS)) {
-      volumes.set("master-key", { name: "master-key", secret: { secretName: MASTER_KEY_SECRET, defaultMode: 0o440 } });
+      volumes.set("master-key", { name: "master-key", secret: { secretName: MASTER_KEY_SECRET, defaultMode: 0o444 } });
       mounts.push({ name: "master-key", mountPath: dst, subPath: "key", readOnly: true });
     } else if (src === `${DATA_ROOT}/launcher/key`) {
-      volumes.set("host-keys", { name: "host-keys", secret: { secretName: HOST_KEYS_SECRET, defaultMode: 0o440 } });
+      volumes.set("host-keys", { name: "host-keys", secret: { secretName: HOST_KEYS_SECRET, defaultMode: 0o444 } });
       mounts.push({ name: "host-keys", mountPath: dst, subPath: "launcher", readOnly: true });
     } else if (src === `${DATA_ROOT}/postgres`) {
       volumes.set("pg", { name: "pg", persistentVolumeClaim: { claimName: PG_CLAIM } });
@@ -96,7 +97,7 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
     }
   }
   (ctx.mounts?.[name] ?? []).forEach((m, n) => {
-    volumes.set(`extra-${n}`, { name: `extra-${n}`, secret: { secretName: m.secret, defaultMode: 0o440 } });
+    volumes.set(`extra-${n}`, { name: `extra-${n}`, secret: { secretName: m.secret, defaultMode: 0o444 } });
     mounts.push({ name: `extra-${n}`, mountPath: m.path, subPath: m.key, readOnly: true });
   });
   (svc.tmpfs ?? []).forEach((t, n) => {

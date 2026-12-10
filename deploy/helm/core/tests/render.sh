@@ -6,16 +6,17 @@ here="$(cd "$(dirname "$0")" && pwd)"
 chart="$(dirname "$here")"
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
-helm template aidenhq-mudit "$chart" --namespace aidenhq-mudit -f "$here/values-polygon.yaml" > "$out"
-kubeconform -strict -summary \
-  -schema-location default \
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+helm template aidenhq-example "$chart" --namespace aidenhq-example -f "$here/values-platform.yaml" > "$out"
+# Schemas at fixed commits, so the same chart always meets the same check.
+kubeconform -strict -summary -kubernetes-version 1.33.0 \
+  -schema-location 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/8f3a9bddccbbf525cf0ec3580f752659011e1fa8/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json' \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
   - < "$out"
 fail() { echo "render.sh: $*" >&2; exit 1; }
 # No fsGroup anywhere: folders get explicit owners.
 ! grep -q "fsGroup:" "$out" || fail "an fsGroup is set"
 # Both claims are kept when the release goes.
-[ "$(grep -c 'helm.sh/resource-policy: keep' "$out")" -ge 3 ] || fail "the claims (and host keys) are not all kept"
+[ "$(grep -c 'helm.sh/resource-policy: keep' "$out")" -eq 2 ] || fail "the two claims are not both kept"
 # Only the host pod mounts a Kubernetes token.
 [ "$(grep -c 'automountServiceAccountToken: true' "$out")" -eq 1 ] || fail "a pod other than the host mounts a token"
 grep -q 'automountServiceAccountToken: true' <(awk '/^kind: Deployment/,/^---/' "$out") || fail "the host has no token"
@@ -27,9 +28,11 @@ grep -B3 'port: 9464' "$out" | grep -q 'kubernetes.io/metadata.name: monitoring'
 grep -B3 'port: 8300 }]' "$out" | grep -q 'kubernetes.io/metadata.name: aiden-system' || fail "the host's /release is not open to aiden-system"
 # paused: true sets the operator hold at the host's start.
 grep -A1 'name: AIDENHQ_PAUSED' "$out" | grep -q '"true"' || grep -q 'AIDENHQ_PAUSED, value: "true"' "$out" || fail "paused does not reach the host"
+# The quota's limits have defaults for every container that names none.
+grep -q 'kind: LimitRange' "$out" || fail "no LimitRange gives the quota's limits defaults"
 # Every tenant pod on the sandbox class under gVisor.
 grep -q 'runtimeClassName: gvisor' "$out" || fail "the host is not under gVisor"
 grep -q 'cloud.google.com/compute-class: aiden-sandbox' "$out" || fail "the host is not on aiden-sandbox"
 # A reserved handle is refused by the schema.
-if helm template x "$chart" -f "$here/values-polygon.yaml" --set handle=auth >/dev/null 2>&1; then fail "the reserved handle auth rendered"; fi
+if helm template x "$chart" -f "$here/values-platform.yaml" --set handle=auth >/dev/null 2>&1; then fail "the reserved handle auth rendered"; fi
 echo "render.sh: ok"

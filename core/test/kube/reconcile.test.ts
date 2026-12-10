@@ -1,7 +1,7 @@
 // The hosted host end to end on the fake API: a first install in the installer's order, an upgrade through the updater's own
 // phases, a kill at each step resuming to the same end, holds, node moves and the private API's refusals.
 import { afterEach, describe, expect, test } from "bun:test";
-import { STORE_FORMAT } from "../../src/kube/index.ts";
+import { STORE_FORMAT, recordPaused } from "../../src/kube/index.ts";
 import { R1, R2, call, world, Killed, type World } from "./world.ts";
 
 let open: World[] = [];
@@ -33,7 +33,7 @@ describe("first install", () => {
     // The kernel reaches the updater and launcher on the host, at the board's own origin; its database login is a Secret.
     const kernel = w.k.must("deployments", "kernel").spec.template.spec;
     const env = Object.fromEntries(kernel.containers[0].env.map((e: { name: string; value: string }) => [e.name, e.value]));
-    expect(env).toMatchObject({ AIDENHQ_UPDATER_URL: "http://host:8300", AIDENHQ_BOARD_ORIGIN: "https://mudit.aidenhq.polygon.tools", AIDENHQ_APP_ORIGIN: "https://{app}.mudit.aidenhq.polygon.tools", AIDENHQ_RELEASE: R1.release });
+    expect(env).toMatchObject({ AIDENHQ_UPDATER_URL: "http://host:8300", AIDENHQ_BOARD_ORIGIN: "https://example.aidenhq.example.com", AIDENHQ_APP_ORIGIN: "https://{app}.example.aidenhq.example.com", AIDENHQ_RELEASE: R1.release });
     expect(kernel.containers[0].envFrom).toEqual([{ secretRef: { name: "aidenhq-kernel-env" } }]);
     expect(kernel.runtimeClassName).toBe("gvisor");
     expect(kernel.automountServiceAccountToken).toBe(false);
@@ -98,6 +98,31 @@ describe("upgrade", () => {
     expect(w.k.writes.length).toBe(before);
   });
 
+  test("a host on another image than the desired release's changes nothing", async () => {
+    const w = make();
+    await w.rec.reconcile();
+    const before = w.k.writes.length;
+    // The platform named R2 but the host still runs R1's image.
+    const wrong = w.restart({ desired: R2, selfImage: R1.images.aidenhq ?? "" });
+    open.push(wrong);
+    await expect(wrong.rec.reconcile()).rejects.toThrow("the platform rolls the host to the release's image first");
+    expect(w.k.writes.length).toBe(before);
+  });
+
+  test("a held kernel that fails its gate rolls back: the dump is restored and the running release starts again", async () => {
+    const w = make();
+    await w.rec.reconcile();
+    const next = w.restart({ desired: R2 });
+    open.push(next);
+    next.host.prepared = async () => {
+      throw new Error("the held kernel failed its gate");
+    };
+    expect(await next.rec.reconcile()).toMatchObject({ phase: "failed", from: { release: R1.release } });
+    expect(next.log).toContain("pod restore");
+    expect(next.k.must("deployments", "kernel").spec.template.spec.containers[0].env).toContainEqual({ name: "AIDENHQ_RELEASE", value: R1.release });
+    expect(await status(next)).toBe(503);
+  });
+
   test("a module rollout that fails keeps /release non-200", async () => {
     const w = make();
     await w.rec.reconcile();
@@ -133,6 +158,22 @@ describe("holds", () => {
     expect(await status(next)).toBe(200);
   });
 
+  test("the platform pauses and resumes with the ops key; the record's pause clears once the record does", async () => {
+    const w = make();
+    await w.rec.reconcile();
+    const r = await call(w, "POST", "/hold", { owner: "operator", reason: "kill switch" }, "ops");
+    expect(r.status).toBe(200);
+    await w.rec.paused();
+    expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
+    expect((await call(w, "POST", "/resume", { owner: "operator" }, "ops")).status).toBe(200);
+    expect(w.k.must("deployments", "kernel").spec.replicas).toBe(1);
+    expect((await call(w, "POST", "/hold", { owner: "operator", reason: "x" }, "wrong")).status).toBe(401);
+    await recordPaused(w.store, true);
+    expect((await w.store.holds()).operator?.reason).toBe("the instance record is paused");
+    await recordPaused(w.store, false);
+    expect((await w.store.holds()).operator).toBeUndefined();
+  });
+
   test("pause and resume through the API; offboarded refuses every restart", async () => {
     const w = make();
     await w.rec.reconcile();
@@ -143,6 +184,8 @@ describe("holds", () => {
     expect((await call(w, "POST", "/hold", { owner: "operator", reason: "again" }).then((x) => x.json())) as unknown).toEqual({ hold: "operator", revision });
     expect((await call(w, "POST", "/offboard")).status).toBe(200);
     expect((await call(w, "POST", "/resume", { owner: "operator", revision })).status).toBe(409);
+    expect((await call(w, "PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "gateway", foreign_enabled: [] })).status).toBe(409);
+    await w.restart().rec.reconcile();
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
   });
 });
@@ -151,6 +194,13 @@ describe("node moves and restarts", () => {
   test("a settled tenant whose host moved node reconciles its recorded release onto the new node", async () => {
     const w = make();
     await w.rec.reconcile();
+    // The provisioner's rescue scaled every host-owned Deployment to 0, Postgres included, before the host moved.
+    for (const d of ["postgres", "kernel", "gate"]) {
+      const o = w.k.objects.get(`deployments/${d}`);
+      if (o) w.k.objects.set(`deployments/${d}`, { ...o, spec: { ...o.spec, replicas: 0 } });
+    }
+    // An upgrade hold the old host left (killed before it cleared it) does not outlive it.
+    await w.store.hold("upgrade", "left by a killed host");
     const moved = w.restart({ node: "node-b" });
     open.push(moved);
     await moved.rec.reconcile();
@@ -159,6 +209,7 @@ describe("node moves and restarts", () => {
       expect(terms[0].matchExpressions[0].values).toEqual(["node-b"]);
     }
     expect(moved.log.filter((l) => l.startsWith("migrate"))).toHaveLength(1);
+    expect(await moved.store.holds()).toEqual({});
     expect(await status(moved)).toBe(200);
   });
 

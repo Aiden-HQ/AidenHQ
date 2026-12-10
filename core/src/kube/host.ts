@@ -2,14 +2,14 @@
 // image, so the steps that need it (migrate, provision, open, the vault's named inputs, the settings seed) run as its child
 // processes; the database steps that need Postgres's own tools (dump, restore) and the image check run as one-shot pods on the
 // person's node; everything a release runs is rendered from the shared plan (services.ts).
-import { mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles } from "../updater/index.ts";
+import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
 import { BASELINE_MIGRATION } from "../kinds/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
-import { DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
+import { COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
 import { annotated, owned, placed, rewriteImage } from "./pods.ts";
 import { HOSTED_PATHS, KERNEL_ENV_SECRET, renderServices, type Rendered } from "./services.ts";
 import type { Placement } from "./seam.ts";
@@ -38,8 +38,6 @@ type KubeHostOpts = {
   /** The Secret whose keys are vault names imported once (oidc_client_secret, relay_key, ops_key, metrics_key, openrouter_key, …). */
   inputsSecret: string;
   kernelUrl?: string;
-  /** The install id the board's /ready must name (the platform's record), when the platform gives one. */
-  installId?: string;
   /** Where the data claim is mounted here, and where the vault files are projected (tests: temporary folders). */
   dataRoot?: string;
   filesDir?: string;
@@ -70,6 +68,8 @@ export type KubeHost = Host & {
   pause(): Promise<string[]>;
   /** Whether each workload the last apply rendered is rolled out, and the board answers with `release` ready. */
   reconciled(release: string): Promise<string | null>;
+  /** Throws unless this host runs `release`'s own `aidenhq` image: checked before anything changes. */
+  checkImage(release: CoreManifest): void;
   render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered>;
 };
 
@@ -152,10 +152,20 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   const dumps = join(root, "dumps");
   const pgImage = (m: CoreManifest) => m.images.postgres ?? "";
 
+  // The install's workspace (an adapter's container names it): kept once read, so a render before Postgres is up still has it.
+  async function workspaceId(): Promise<string | undefined> {
+    const known = (await store.host()).workspace;
+    if (known) return known;
+    const id = await o.sql("select id::text as id from core.workspaces order by created_at limit 1").then((r) => (typeof r[0]?.id === "string" ? r[0].id : undefined), () => undefined);
+    if (id) await store.setHost((h) => ({ ...h, workspace: id }));
+    return id;
+  }
+
   // The release's objects for this host: the kernel reaches the updater, launcher and box listener on the host pod.
   async function render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered> {
     const cfg = (await store.host()).config;
-    const doc = planCompose(release, { mode: "cloudflare", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true }, HOSTED_PATHS);
+    const workspace = await workspaceId();
+    const doc = planCompose(release, { mode: "cloudflare", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
     return renderServices(doc, {
       placement: o.placement,
       gen,
@@ -202,6 +212,13 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     const keep = (name: string) => (x.only ? x.only.includes(name) : x.core ? HOSTED.has(name) : true);
     const r = await render(release, gen, keep);
     const deps = r.deployments;
+    // A module volume whose image user is not root is made and owned before its pod starts (the kubelet would make it root's).
+    for (const v of volumeOwners(release, (await store.host()).config?.foreign_enabled ?? [])) {
+      const dir = join(root, "volumes", dnsLabel(v.volume));
+      mkdirSync(dir, { recursive: true });
+      const [uid, gid] = v.owner.split(":").map(Number);
+      if (process.getuid?.() === 0) chownSync(dir, uid ?? 0, gid ?? uid ?? 0);
+    }
     const names = new Set(deps.map((d) => d.metadata.labels?.["aidenhq.ai/name"]));
     for (const s of r.secrets.filter((s) => names.has(s.metadata.labels?.["aidenhq.ai/name"]))) await apply(k, "secrets", s);
     for (const s of r.services.filter((s) => names.has(s.metadata.labels?.["aidenhq.ai/name"]))) await apply(k, "services", s);
@@ -262,19 +279,28 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await scale("kernel", 0);
       await rollout(["kernel"]);
     },
+    // Every writer gone, not only asked to go: a terminating pod still writes until its container exits.
     async quiesce(x = {}) {
       const all = (await deployments()).filter((n) => n !== "postgres");
       for (const n of all) await scale(n, 0);
-      await rollout(all);
       if (x.all) for (const p of await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" })) await k.delete("pods", p.metadata.name, { graceSeconds: 10 });
+      await waitFor("the stopped pods to exit", wait, async () => {
+        const left = [...(await k.list("pods", RELEASE)), ...(x.all ? await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" }) : [])];
+        return left.every((p) => p.metadata.labels?.[COMPONENT_LABEL] === "postgres");
+      });
     },
     // No app runs on this host yet (apps arrive with their own lane).
     resumeApps: async () => [],
     async dbReady(ms) {
       return waitFor("postgres to accept connections", ms, async () => o.sql("select 1").then(() => true, () => false)).then(() => true, () => false);
     },
+    // A restore pod a killed host left behind: once it has ended it is removed (the engine's own step decides what comes next).
     async restoreEnded() {
-      await waitFor("an earlier restore to end", wait, async () => !(await k.get("pods", "aidenhq-restore")));
+      await waitFor("an earlier restore to end", wait, async () => {
+        const p = await k.get("pods", "aidenhq-restore");
+        if (p && (p.status?.phase === "Succeeded" || p.status?.phase === "Failed")) await k.delete("pods", "aidenhq-restore");
+        return !p || p.status?.phase === "Succeeded" || p.status?.phase === "Failed";
+      });
     },
     async heldChecks(release, force) {
       const want = (await deployments()).filter((n) => HOSTED.has(n) && n !== "kernel");
@@ -335,6 +361,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await provision(release);
       await applyRelease(release, {});
     },
+    checkImage: (release) => own(release),
     async bootstrap(release) {
       await applyRelease(release, { only: ["postgres"] });
       if (!(await host.dbReady(120_000))) throw new Error("postgres did not accept connections within 120 s");
@@ -380,8 +407,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       if (!h.applied.ok) return `the last apply failed: ${h.applied.why ?? "no reason"}`;
       for (const d of await k.list("deployments", RELEASE)) if (!rolledOut(d) || (d.spec?.replicas ?? 1) < 1) return `${d.metadata.name} is not rolled out`;
       const r = await fetch(new URL("/ready", kernel), { signal: AbortSignal.timeout(5_000) }).then(async (x) => ({ status: x.status, body: (await x.text()).trim() }), () => ({ status: 0, body: "" }));
-      const want = `aidenhq-ready ${release}${o.installId ? ` ${o.installId}` : ""}`;
-      if (r.status !== 200 || !(r.body === want || (!o.installId && r.body.startsWith(`${want} `)))) return `the board answers ${r.status} ${r.body.slice(0, 80) || "nothing"}`;
+      const want = `aidenhq-ready ${release}`;
+      if (r.status !== 200 || !(r.body === want || r.body.startsWith(`${want} `))) return `the board answers ${r.status} ${r.body.slice(0, 80) || "nothing"}`;
       return null;
     },
   };

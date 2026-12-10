@@ -28,7 +28,7 @@ export type Obj = { apiVersion: string; kind: string; metadata: Meta; spec?: Spe
 /** A write that lost to another (a stale resourceVersion, or a create of a name that exists). */
 export class Conflict extends Error {}
 
-export type ExecIo = { stdin: WritableStream<Uint8Array> | null; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; exit: Promise<number>; close(): void };
+export type ExecIo = { stdin: WritableStream<Uint8Array> | null; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; exit: Promise<number | null>; close(): void };
 
 export interface KubeClient {
   readonly namespace: string;
@@ -128,9 +128,10 @@ function execOver(u: string, token: string, ca: string, withStdin: boolean): Pro
     let err!: ReadableStreamDefaultController<Uint8Array>;
     const stdout = new ReadableStream<Uint8Array>({ start: (c) => void (out = c) });
     const stderr = new ReadableStream<Uint8Array>({ start: (c) => void (err = c) });
-    let done!: (code: number) => void;
-    const exit = new Promise<number>((r) => (done = r));
-    let code = 0;
+    let done!: (code: number | null) => void;
+    const exit = new Promise<number | null>((r) => (done = r));
+    // Unknown until the status channel says: a socket that drops first is not a success.
+    let code: number | null = null;
     ws.on("message", (data: Buffer) => {
       const ch = data[0];
       const body = new Uint8Array(data.subarray(1));

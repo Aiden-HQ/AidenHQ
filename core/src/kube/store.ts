@@ -28,6 +28,8 @@ const HostRecord = z.object({
   paused: z.array(z.string()).default([]),
   /** The platform's settings were seeded (once: an owner's later edit is never seeded over). */
   seeded: z.boolean().default(false),
+  /** The install's workspace id, once Postgres has it (an adapter's container names it). */
+  workspace: z.string().nullable().default(null),
 });
 type HostRecord = z.infer<typeof HostRecord>;
 

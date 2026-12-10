@@ -277,13 +277,13 @@ switch (cmd) {
     break;
   case "settings": {
     if (args[0] !== "seed") throw new Error(usage);
-    const { seedSettings } = await import("../src/lifecycle/seed-settings.ts");
+    const { seedSettings } = await import("../src/lifecycle/index.ts");
     const values = z.record(z.string(), z.unknown()).parse(JSON.parse(await Bun.stdin.text()));
     console.log(JSON.stringify(await seedSettings(process.env, values)));
     break;
   }
   case "host": {
-    const { hostMain } = await import("../src/kube/main.ts");
+    const { hostMain } = await import("../src/kube/index.ts");
     await hostMain(process.env);
     break;
   }

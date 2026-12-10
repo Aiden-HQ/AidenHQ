@@ -32,8 +32,8 @@
     },
     "secrets": {
       "type": "object",
-      "required": ["postgres", "masterKey", "inputs"],
-      "properties": { "postgres": { "type": "string" }, "masterKey": { "type": "string" }, "inputs": { "type": "string" } }
+      "required": ["inputs"],
+      "properties": { "inputs": { "type": "string", "minLength": 1 } }
     },
     "settings": { "type": "object" },
     "installId": { "type": "string" },

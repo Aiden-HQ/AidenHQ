@@ -85,8 +85,8 @@ export function fakeApi(namespace = "aidenhq-test"): FakeApi {
       let out!: ReadableStreamDefaultController<Uint8Array>;
       const stdout = new ReadableStream<Uint8Array>({ start: (c) => void (out = c) });
       const stderr = new ReadableStream<Uint8Array>({ start: (c) => (r.err ? c.enqueue(new TextEncoder().encode(r.err)) : undefined, c.close()) });
-      let done!: (n: number) => void;
-      const exit = new Promise<number>((res) => (done = res));
+      let done!: (n: number | null) => void;
+      const exit = new Promise<number | null>((res) => (done = res));
       if (r.out) out.enqueue(new TextEncoder().encode(r.out));
       const finish = () => (out.close(), done(r.code ?? 0));
       const stdin = o.stdin

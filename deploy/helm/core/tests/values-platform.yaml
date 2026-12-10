@@ -1,25 +1,25 @@
-handle: mudit
-domain: aidenhq.polygon.tools
+handle: example
+domain: aidenhq.example.com
 release:
   manifest: '{"release":"core-2026.12.20"}'
   sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-  image: europe-docker.pkg.dev/polygon-aidenhq/aidenhq/aiden-hq/aidenhq@sha256:1111111111111111111111111111111111111111111111111111111111111111
+  image: europe-docker.pkg.dev/example-project/aidenhq/aiden-hq/aidenhq@sha256:1111111111111111111111111111111111111111111111111111111111111111
 registry:
-  prefix: europe-docker.pkg.dev/polygon-aidenhq/aidenhq
+  prefix: europe-docker.pkg.dev/example-project/aidenhq
 placement:
   computeClass: aiden-sandbox
   runtimeClass: gvisor
   tolerations:
     - { key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule }
 storage: { className: balanced-ha-storage, data: 50Gi, pg: 20Gi }
-secrets: { postgres: aidenhq-postgres, masterKey: aidenhq-master-key, inputs: aidenhq-inputs }
+secrets: { inputs: aidenhq-inputs }
 settings:
   exposure: gateway
   login: oidc
-  oidc_issuer: https://polygon.okta.com
+  oidc_issuer: https://idp.example.com
   oidc_client_id: "0oa-example"
   oidc_owner_subject: "00u-example"
-  oidc_redirect_uri: https://auth.aidenhq.polygon.tools/callback
+  oidc_redirect_uri: https://auth.aidenhq.example.com/callback
 paused: true
 gateway:
   namespace: gateway-system

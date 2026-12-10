@@ -29,13 +29,13 @@ Labels the platform's policies select on: `app.kubernetes.io/component` (`host`,
 | `kernel` | 3000 | the platform Gateway (the board), the host, the gate |
 | `kernel` | 9464 | the monitoring namespace (`/metrics`, bearer `metrics_key`) |
 | `gate` | 3130 / 3131 / 3132 | the Gateway (visitors) / apps / a canary's job |
-| `host` | 8300 | the kernel (updater API, bearer: the host's updater key), the platform namespace (`GET /release`, bearer: the instance's `ops_key`) |
+| `host` | 8300 | the kernel (updater API, bearer: the host's updater key), the platform namespace (`GET /release`, `/hold`, `/resume`, `/offboard`, bearer: the instance's `ops_key`) |
 | `host` | 8201, 8200 | the kernel (launcher control), boxes (box listener) |
 
 Release health for the provisioner and Kargo:
 `GET http://host.aidenhq-<handle>.svc.cluster.local:8300/release` with `Authorization: Bearer <ops_key>`: 200
 `{release, settled: true}` only when the desired release is settled (`good`), every host-rendered Deployment is rolled
-out and the board's `/ready` names that release (and `installId` when set); else 503 with `why`. Process readiness is
+out and the board's `/ready` names that release; else 503 with `why`. Process readiness is
 `/healthz`.
 
 ## Values
@@ -43,14 +43,16 @@ out and the board's `/ready` names that release (and `installId` when set); else
 `values.schema.json` is the contract. The platform sets: `handle`, `domain`; `release.manifest` (the published core
 manifest's exact bytes), `release.sha256` (its hash: the host refuses anything else) and `release.image` (that manifest's
 `aidenhq` image at the registry prefix); `registry.prefix`; `placement`; `storage`; the Secret names
-(`secrets.postgres` with `POSTGRES_USER/PASSWORD/DB`, `secrets.masterKey` with `key`, `secrets.inputs` whose every key is a
-vault name imported once: `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
+(fixed: `aidenhq-postgres` with `POSTGRES_USER/PASSWORD/DB`, `aidenhq-master-key` with `key`; `secrets.inputs` whose every
+key is a vault name imported once: `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
 names); `settings` (core settings saved once with install authority, e.g. `exposure: gateway`, `login: oidc`, `oidc_*`,
-`owner_email`; an owner's later edit is kept); `paused`; `gateway`.
+`owner_email`, and official modules' own such as `slack_events: http` and `primer_callback: board`; an owner's later edit
+is kept); `paused`; `gateway`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container
+the quota's limits when it names none.
 
 ## First boot and upgrades
 
-The host's start runs `reconcile`: with no release installed, the installer's order through the engine's own phases:
+The host's start runs `reconcile` (also `aidenhq-updater reconcile`, one pass): with no release installed, the installer's order through the engine's own phases:
 Postgres (bootstrap), the (empty) dump, `migrate`, then at `started` the provision of the vault files (into the host's
 in-memory folder, then each pod's own Secret), the named inputs and `auth_secret` into the vault, the settings seed,
 the held kernel, `open`, ready. A failed first install replays from the start at the next host start (each minute
@@ -58,17 +60,19 @@ until it settles).
 
 A newer `release` (Argo rolls the host to the release's image) runs the same upgrade every server runs: quiesce, one
 verified dump with roles (a one-shot pod on the `data` disk), migrate (in the host, one transaction), start held,
-held checks, open, ready. A host killed at any phase resumes from the ConfigMap `aidenhq-updater`. A host whose image is
-not the desired manifest's `aidenhq` image stops before acting; one that reads a newer state format acts on nothing.
+held checks, open, ready. A host killed at any phase resumes from the ConfigMap `aidenhq-updater`. A failed held kernel
+rolls back: the dump is restored and the running release starts again (its pods provisioned by the newer host image
+against the restored schema). A host whose image is not the desired manifest's `aidenhq` image stops before acting; one that reads a newer state format acts on nothing.
 The kernel's own updates are off: `/update` answers "updated by its platform". A desired release older than the running
 one is refused (a rollback is a restore of the pre-upgrade dump, by the operator).
 
 ## Pause, resume, offboarding
 
-The kernel's instance pause forwards to the host (the kernel is stopped by it): `POST /hold {owner: "operator", reason}`
+The kernel's instance pause forwards to the host (the kernel is stopped by it), and the platform calls the same routes with
+the `ops_key` (the kernel may be down): `POST /hold {owner: "operator", reason}`
 answers `{revision}` at once and then stops every Deployment but Postgres and every box; `POST /resume {owner:
 "operator", revision?}` starts what runs again (even with the kernel down); `POST /offboard` records offboarding, after
-which nothing restarts. While any hold is set, settings pushes are refused (the kernel pushes again later). `paused:
+which every workload is stopped and nothing restarts. While any hold is set, settings pushes are refused (the kernel pushes again later). `paused:
 true` sets the operator hold at the host's start. An upgrade that ends while the operator's hold is set leaves
 everything stopped.
 

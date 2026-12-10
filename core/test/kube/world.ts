@@ -26,11 +26,11 @@ export type World = {
   /** Throw Killed when this step starts: a command name, `pod dump`, or `phase <p>` right after that phase is recorded. */
   killAt: string | null;
   /** The next host: same API and store, maybe another node or release. */
-  restart(o?: { node?: string; desired?: CoreManifest }): World;
+  restart(o?: { node?: string; desired?: CoreManifest; selfImage?: string }): World;
   stop(): void;
 };
 
-export function world(o: { desired?: CoreManifest; node?: string; settings?: Record<string, unknown>; inputs?: Record<string, string> } = {}, shared?: { k: FakeApi; root: string; log: string[]; db: World["db"]; vault: Map<string, string> }): World {
+export function world(o: { desired?: CoreManifest; selfImage?: string; node?: string; settings?: Record<string, unknown>; inputs?: Record<string, string> } = {}, shared?: { k: FakeApi; root: string; log: string[]; db: World["db"]; vault: Map<string, string> }): World {
   const k = shared?.k ?? fakeApi();
   const root = shared?.root ?? mkdtempSync(join(tmpdir(), "kube-host-"));
   const log = shared?.log ?? [];
@@ -82,10 +82,10 @@ export function world(o: { desired?: CoreManifest; node?: string; settings?: Rec
     k, store,
     placement: { class: "aiden-sandbox", runtimeClass: "gvisor", tolerations: [], node: o.node ?? "node-a" },
     registry: "",
-    selfImage: desired.images.aidenhq ?? "",
+    selfImage: o.selfImage ?? desired.images.aidenhq ?? "",
     desired: () => desired,
-    origin: "https://mudit.aidenhq.polygon.tools",
-    appDomain: "mudit.aidenhq.polygon.tools",
+    origin: "https://example.aidenhq.example.com",
+    appDomain: "example.aidenhq.example.com",
     settings: o.settings ?? { exposure: "gateway", login: "oidc" },
     inputsSecret: "aidenhq-inputs",
     kernelUrl: `http://127.0.0.1:${kernel.port}`,
@@ -117,7 +117,7 @@ export function world(o: { desired?: CoreManifest; node?: string; settings?: Rec
       return [{ n: 1_000_000 }];
     },
   });
-  const wrapped: KubeHost = { ...host, dump: async (m) => (kill("pod dump"), log.push("pod dump"), host.dump(m)), migrate: async (i) => (kill("migrate-step"), host.migrate(i)) };
+  const wrapped: KubeHost = { ...host, dump: async (m) => (kill("pod dump"), log.push("pod dump"), host.dump(m)), restoreDump: async (x) => (log.push("pod restore"), host.restoreDump(x)) };
   const want = (): Desired => ({ manifest: desired, sha256: h("9") });
   const rec = hosted({ host: wrapped, store, desired: want });
   const api = hostApi({ k, store, host: wrapped, rec, desired: want, key: () => "updater-key", opsKey: () => "ops", disk: async () => ({ free: 1e11, total: 2e11 }) });
@@ -129,7 +129,7 @@ export function world(o: { desired?: CoreManifest; node?: string; settings?: Rec
     set killAt(v) {
       self.killAt = v;
     },
-    restart: (x = {}) => (kernel.stop(true), world({ ...o, ...(x.node ? { node: x.node } : {}), ...(x.desired ? { desired: x.desired } : {}) }, { k, root, log, db, vault })),
+    restart: (x = {}) => (kernel.stop(true), world({ ...o, ...(x.node ? { node: x.node } : {}), ...(x.desired ? { desired: x.desired } : {}), ...(x.selfImage ? { selfImage: x.selfImage } : {}) }, { k, root, log, db, vault })),
     stop: () => {
       kernel.stop(true);
       if (!shared) rmSync(root, { recursive: true, force: true });

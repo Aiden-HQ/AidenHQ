@@ -15,7 +15,7 @@ const placement = { class: "aiden-sandbox", runtimeClass: "gvisor", tolerations:
 const opts = { launcher: true, foreignEnabled: ["monitoring", "primer"], foreignEnv: { primer: { primer_mode: "self-host" } }, runsc: true };
 
 test("the same settings give the same services on both hosts; node mounts are refused by name; no secret value in a workload", () => {
-  const doc = planCompose(release, { mode: "cloudflare", domain: "mudit.aidenhq.polygon.tools" }, opts, HOSTED_PATHS);
+  const doc = planCompose(release, { mode: "cloudflare", domain: "example.aidenhq.example.com" }, opts, HOSTED_PATHS);
   const rendered0 = renderServices(doc, { placement, gen: 4, registry: "", env: {}, read: (f) => `SECRET-${f}` });
   const r: ReturnType<typeof JSON.parse> = JSON.parse(JSON.stringify(rendered0));
   const rendered = r.deployments.map((d: { metadata: { name: string } }) => d.metadata.name).sort();
@@ -34,7 +34,7 @@ test("the same settings give the same services on both hosts; node mounts are re
   const pg = r.deployments.find((d: { metadata: { name: string } }) => d.metadata.name === "postgres");
   expect(pg?.spec.template.spec.volumes).toEqual(expect.arrayContaining([{ name: "pg", persistentVolumeClaim: { claimName: "pg" } }]));
   const kernel = r.deployments.find((d: { metadata: { name: string } }) => d.metadata.name === "kernel");
-  expect(kernel?.spec.template.spec.volumes).toEqual(expect.arrayContaining([{ name: "master-key", secret: { secretName: "aidenhq-master-key", defaultMode: 0o440 } }]));
+  expect(kernel?.spec.template.spec.volumes).toEqual(expect.arrayContaining([{ name: "master-key", secret: { secretName: "aidenhq-master-key", defaultMode: 0o444 } }]));
   for (const d of r.deployments) {
     expect(d.metadata.labels?.["aidenhq.ai/gen"]).toBe("4");
     expect(d.spec.template.metadata.labels["aidenhq.ai/gen"]).toBeUndefined();
@@ -44,7 +44,7 @@ test("the same settings give the same services on both hosts; node mounts are re
 });
 
 test("rendering twice is the same: a replay after a restart converges to the same objects", () => {
-  const doc = () => planCompose(release, { mode: "cloudflare", domain: "mudit.aidenhq.polygon.tools" }, opts, HOSTED_PATHS);
+  const doc = () => planCompose(release, { mode: "cloudflare", domain: "example.aidenhq.example.com" }, opts, HOSTED_PATHS);
   const ctx = { placement, gen: 2, registry: "europe-docker.pkg.dev/p/aidenhq", env: {}, read: (f: string) => `v-${f}` };
   expect(renderServices(doc(), ctx)).toEqual(renderServices(doc(), ctx));
 });

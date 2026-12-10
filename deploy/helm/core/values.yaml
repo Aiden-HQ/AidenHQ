@@ -22,10 +22,9 @@ storage:
   data: 50Gi
   pg: 20Gi
 
-# Secrets the platform provides (ESO from Secret Manager). The host keys are made by the chart once and kept.
+# Secrets the platform provides (ESO from Secret Manager), by fixed name: `aidenhq-postgres` (POSTGRES_USER, POSTGRES_PASSWORD,
+# POSTGRES_DB) and `aidenhq-master-key` (key). The host makes its own keys once (`aidenhq-host-keys`).
 secrets:
-  postgres: aidenhq-postgres    # POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
-  masterKey: aidenhq-master-key # key: key
   inputs: aidenhq-inputs        # each key a vault name imported once: oidc_client_secret, relay_key, ops_key, metrics_key, openrouter_key, …
 
 # Core settings seeded once with install authority (an owner's later edit is kept).
@@ -47,6 +46,8 @@ quota:
   enabled: true
   limits: { cpu: "24", memory: 48Gi }
   requestsStorage: 100Gi
+  defaultLimits: { cpu: "2", memory: 4Gi }
+  defaultRequests: { cpu: 50m, memory: 128Mi }
 
 host:
   resources:
