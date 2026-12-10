@@ -1,6 +1,6 @@
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { ModelError, backoffMs, modelCall, retryable, Turn, type CallRecord, type Models, type TurnRequest } from "../models/index.ts";
-import { noteCall, releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
+import { holds, noteCall, releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { BilledCall } from "./core-kit.ts";
 
@@ -38,12 +38,19 @@ type TurnOpts = {
   signal?: AbortSignal;
 };
 
-const pause = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((done) => {
-    if (signal?.aborted) return done();
-    const t = setTimeout(done, ms);
-    signal?.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
-  });
+const WATCH_MS = 5_000;
+/** Waits `ms`, ending early (false) when the caller's signal aborts or its attempt no longer holds its task (stopped, reassigned, closed). */
+async function wait(ms: number, alive: () => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+  for (let left = ms; left > 0; left -= WATCH_MS) {
+    if (signal?.aborted) return false;
+    await new Promise<void>((done) => {
+      const t = setTimeout(done, Math.min(left, WATCH_MS));
+      signal?.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
+    });
+    if (left > WATCH_MS && !(await alive())) return false;
+  }
+  return !signal?.aborted && (await alive());
+}
 
 /**
  * One model turn, priced and settled by the policy under `step`, and the one owner of its retries: a call proven to have run
@@ -67,7 +74,7 @@ export async function billedTurn(d: TurnDeps, ref: AttemptRef, step: string, req
       ports.rethrow();
       if (!(err instanceof ModelError)) throw err;
       if (!retryable(err.kind) || o.signal?.aborted) return err;
-      await pause(backoffMs(n, err.retryAfterMs), o.signal);
+      if (!(await wait(backoffMs(n, err.retryAfterMs), () => d.store.tx((tx) => holds(tx, ref)), o.signal))) return err;
     }
   }
 }

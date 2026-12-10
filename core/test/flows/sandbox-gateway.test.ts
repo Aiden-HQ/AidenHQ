@@ -1516,6 +1516,31 @@ test("a stream that sent an event and then ended with no output is ambiguous eve
   expect((await w2.records()).map((x) => x.outcome)).toEqual(["transient", "ok"]);
 });
 
+test("an announced empty item is not the first token: the first-output deadline keeps running", async () => {
+  const slow = upstream(() => new Response(new ReadableStream({ async start(c) {
+    c.enqueue(frame({ type: "response.created", response: { id: "gen-slow" } }));
+    c.enqueue(frame({ type: "response.output_item.added", item: { type: "message", role: "assistant", content: [] } }));
+    await Bun.sleep(900);
+    c.enqueue(frame({ type: "response.output_text.delta", delta: "late" }));
+    c.enqueue(frame({ type: "response.completed", response: { id: "gen-slow", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }));
+    c.close();
+  } }), { headers: { "content-type": "text/event-stream" } }));
+  const w = await world({ upstream: slow.url, gw: { firstTokenMs: 5_000, idleMs: 300 } });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toContain("late");
+});
+
+test("a box that goes away while an upstream answers with a deferral refusal gets no corrected second call", async () => {
+  const up = upstream(async () => (await Bun.sleep(500), new Response(JSON.stringify({ error: { code: 400, message: "No endpoint supports deferred tools for this model." } }), { status: 400 })));
+  const w = await world({ upstream: up.url });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 150);
+  await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [{ type: "function", name: "exec_command" }] }, w.headers(), stop.signal).catch(() => undefined);
+  await Bun.sleep(1_000);
+  expect(up.count()).toBe(1);
+});
+
 test("a call that was sent and got no answer is ambiguous: asked once, never replayed, its hold stays", async () => {
   const up = upstream(() => new Promise<Response>(() => undefined));
   const w = await world({ upstream: up.url, gw: { firstTokenMs: 300 } });

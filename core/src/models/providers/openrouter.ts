@@ -81,7 +81,8 @@ function classifyOpenRouter(status: number, text: string): Classified {
   const message = said || `OpenRouter answered ${at}`;
   // The key's room frees as its own calls end; credit does not come back by waiting.
   if (e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
-  if (ONE_REQUEST.test(said)) return { kind: "quota", message };
+  // Credit that cannot buy this request's output bound: waiting does not change the request, and a smaller one could run.
+  if (ONE_REQUEST.test(said)) return { kind: "request", message };
   if (at === 402 || KEY_SPENT.test(said)) {
     return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
   }

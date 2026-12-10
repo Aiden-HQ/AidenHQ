@@ -136,6 +136,7 @@ export async function readStream(
   let stamped = false;
   let produced = false;
   let started = false;
+  let tokened = false;
 
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -150,8 +151,10 @@ export async function readStream(
     const e = parsed.data;
     const failed = e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type);
     if (!failed) started = true;
-    if (!produced && (e.delta !== undefined || e.item !== undefined)) {
-      produced = true;
+    if (!produced && (e.delta !== undefined || e.item !== undefined)) produced = true;
+    // The first-output deadline ends at a delta or a finished item, not at an announced one.
+    if (!tokened && (e.delta !== undefined || (e.item !== undefined && e.type !== "response.output_item.added"))) {
+      tokened = true;
       o.onOutput();
     }
     if (e.type === "response.output_text.delta" && typeof e.delta === "string") {

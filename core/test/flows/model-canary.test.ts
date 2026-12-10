@@ -53,7 +53,7 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
   const gateway: GatewayDeps = {
     store: db.store,
     limits: () => ({ ...limits, ...(o.dayUsd === undefined ? {} : { dayUsd: o.dayUsd }) }),
-    price: (m) => (m.startsWith("vendor/") ? { ...PRICE(m), ...(o.priceIn === undefined ? {} : { in: o.priceIn, out: o.priceIn }) } : "unlisted"),
+    price: (m) => (m === "vendor/cold" ? "cold" : m.startsWith("vendor/") ? { ...PRICE(m), ...(o.priceIn === undefined ? {} : { in: o.priceIn, out: o.priceIn }) } : "unlisted"),
     openrouterKey: () => "or-key",
     upstream: or.url,
     classify: o.classify ?? ((_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text)),
@@ -238,3 +238,11 @@ test("configured models carry each code-review target's engine and its engine's 
   expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "codex", route: "responses" });
 });
 
+
+test("a model whose price list never loaded is skipped, not reported: no request reached a provider", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [on("vendor/cold")]);
+  expect(report.problems).toEqual([]);
+  expect(report.checked).toBe(0);
+  expect(w.or.requests).toHaveLength(0);
+});

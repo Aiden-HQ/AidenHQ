@@ -96,6 +96,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   const checked = new Set<string>();
   // Events that are not a failure: a stream that sent any may be running at the vendor, ids or no ids (a plan names none of ours).
   let started = 0;
+  let tokened = false;
   let failedData: string | undefined;
   const unbilled = () => refused && !produced;
   let ended: Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> | undefined;
@@ -135,6 +136,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     const errored = failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])));
     // A failure event is not output, whatever else it carries; a role-only or empty delta is none either.
     if (mayOutput && !errored && emitted(j)) produced = true;
+    if (mayOutput && !errored && emitted(j) && j["type"] !== "response.output_item.added") tokened = true;
     // A call is checked once, whether its item event or the final output (a whole body's, a stream's last event) lists it.
     const calls: unknown[] = [];
     if (j["type"] === "response.output_item.done") calls.push(j["item"]);
@@ -180,6 +182,8 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       return n;
     },
     output: () => produced,
+    // The model began to answer: a delta or a finished item (an announced item is not yet an answer), which is what the first-output deadline waits for.
+    token: () => tokened,
     started: () => started,
     usage: () => usage,
     // Usage was reported, or a Messages stream's input at `message_start`: the call billed something.
@@ -342,7 +346,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   const listed = d.price(model, provider);
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
   // No list ever loaded for this provider and account (a first start that could not reach it): said loudly, never waited on.
-  if (listed === "cold") return typed("model_unavailable", `no model list for ${LABEL[provider]} has ever loaded, so ${model} has no known price or output bound: the call fails until the provider's list loads`);
+  if (listed === "cold") return typed("model_unavailable", `no model list for ${LABEL[provider]} has ever loaded, so ${model} has no known price or output bound: the call fails until the provider's list loads`, { cold: true });
   const scope = (topic: string) => `${provider}:${d.account?.(provider) ?? ""}:${topic}`;
   const memory = d.memory ?? PROCESS_MEMORY;
   // What the install already learned: this model has no route for this account now.
@@ -365,7 +369,10 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     const out = await attempt();
     if ("res" in out) return out.res;
     // The request's shape was corrected: asked again at once.
-    if ("reask" in out) continue;
+    if ("reask" in out) {
+      if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
+      continue;
+    }
     await pause(backoffMs(n++, out.retry.afterMs), req.signal);
     if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
   }
@@ -529,7 +536,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           }
           queue.push(r.value);
           if (await tap.feed(r.value)) limit.progress();
-          if (tap.output()) {
+          if (tap.token()) {
             firstAt ??= Date.now();
             limit.output();
           }
@@ -605,7 +612,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           return undefined;
         }
         if (await tap.feed(value)) limit.progress();
-        if (streamed && tap.output()) {
+        if (streamed && tap.token()) {
           firstAt ??= Date.now();
           limit.output();
         }

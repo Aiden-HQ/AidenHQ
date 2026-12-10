@@ -2,8 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { Turn, createChatGPT, createModels, createOpenRouter, disposition, modelCall, ModelError, type CatalogStore, type Provider, type TurnRequest } from "../../src/models/index.ts";
-import { modelStep, noteCall, reconcileSpend, releaseUnstarted, stampGeneration, type ModelAttempt } from "../../src/policy/index.ts";
+import { billedCall, modelStep, noteCall, reconcileSpend, releaseUnstarted, stampGeneration, type ModelAttempt } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
+import { billedTurn } from "../../src/loop/billing.ts";
 import { withDb } from "../harness.ts";
 import { answer, fakeServer, listed } from "../fake-openrouter.ts";
 
@@ -165,3 +166,22 @@ test("an abort settles the reservation: released when it never started, closed b
   await reconcileSpend(db.store);
   expect((await spend(db.store, a.ref.ws))[1]?.status).not.toBe("reserved");
 });
+
+test("a side call waiting out a Retry-After stops when its attempt stops holding the task, and makes no further call", async () => {
+  const db = await withDb();
+  const or = fakeServer({ models: { data: [listed("m")] } });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: or.url })], active: () => undefined, log: () => undefined });
+  stop.push(async () => {
+    models.close();
+    await or.stop();
+    await db.drop();
+  });
+  await models.refresh();
+  const a = await attempt(db.store);
+  const effectKey = (item: string, name: string) => `${item}:${name}`;
+  or.reply({ status: 429, headers: { "retry-after": "120" }, body: JSON.stringify({ error: { message: "slow down", code: 429 } }) });
+  setTimeout(() => void db.store.tx((tx) => tx.query("update core.attempts set state = 'failed' where workspace_id = $1 and id = $2", [a.ref.ws, a.ref.attempt])), 500);
+  const out = await billedTurn({ store: db.store, models, billedCall: (ref, step, o) => billedCall(ref, step, o, { store: db.store, limits, effectKey }) }, a.ref, "side#1", req("m"));
+  expect(out).toBeInstanceOf(ModelError);
+  expect(or.requests).toHaveLength(1);
+}, 30_000);

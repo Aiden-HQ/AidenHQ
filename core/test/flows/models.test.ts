@@ -142,7 +142,7 @@ describe("models: the OpenRouter provider", () => {
       kinds.push(e instanceof ModelError ? e.kind : "none");
     }
     // A 5xx naming a generation may have run: ambiguous, never asked again. A refusal ran nothing, whatever it named.
-    expect(kinds).toEqual(["quota", "auth", "transient", "quota", "ambiguous", "transient"]);
+    expect(kinds).toEqual(["quota", "auth", "transient", "request", "ambiguous", "transient"]);
     // The 5xx answer with a generation id began: it is stamped for the true-up and never released. A refusal ran nothing,
     // whatever it named.
     expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9", "stamp:gen-10", "release"]);

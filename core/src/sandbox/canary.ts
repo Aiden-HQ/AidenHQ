@@ -85,10 +85,11 @@ export function problemOf(model: string, provider: BoxProvider, route: ModelRout
   // take, or a model with no route, is the release's to answer for (a 402 is the gateway's own spend refusal, never the model's).
   if (a.status !== 400) return undefined;
   const t = Typed.safeParse(safeJson(a.text));
-  if (!t.success || !["request", "model_unavailable", "model_not_allowed"].includes(t.data.error.type)) return undefined;
+  // A catalog that never loaded says nothing about the model: no request reached any provider.
+  if (!t.success || t.data.error.cold === true || !["request", "model_unavailable", "model_not_allowed"].includes(t.data.error.type)) return undefined;
   return { model, provider, route, status: a.status, error: t.data.error.message.slice(0, MESSAGE_MAX) };
 }
-const Typed = z.looseObject({ error: z.looseObject({ type: z.string(), message: z.string() }) });
+const Typed = z.looseObject({ error: z.looseObject({ type: z.string(), message: z.string(), cold: z.boolean().optional() }) });
 const safeJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
