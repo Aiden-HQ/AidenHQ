@@ -105,6 +105,8 @@ const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => 
 const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): string | undefined =>
   need.url ?? (deps.connectLink ? deps.connectLink(src.connection) : undefined);
 const HEARTBEAT_MS = 20_000;
+// Whether a scope's run (`s.live_run`) still holds the engine's lease, as a lookup by run so the view is read for one run only.
+const ALIVE = "coalesce((select l.alive from core.engine_run_liveness l where l.run = s.live_run), false)";
 class Deadline extends Error {}
 class PassDeadline extends Deadline {}
 
@@ -606,8 +608,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   const orphans = await deps.store.pool.query(
     `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s
      left join core.engine_runs t on t.run = s.live_run
-     left join core.engine_run_liveness l on l.run = s.live_run
-     where s.live_run is not null and (t.run is null or t.outcome is not null or not coalesce(l.alive, false)) limit 500`,
+     where s.live_run is not null and (t.run is null or t.outcome is not null or not ${ALIVE}) limit 500`,
   );
   for (const o of orphans.rows.map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
     const src = deps.source(o.source);
@@ -621,9 +622,8 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
         const locked = await tx.query(
           `select (t.run is not null and t.outcome is null) as retryable from core.source_scopes s
             left join core.engine_runs t on t.run = s.live_run
-            left join core.engine_run_liveness l on l.run = s.live_run
             where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = $4 and s.live_run = $5
-              and (t.run is null or t.outcome is not null or not coalesce(l.alive, false))
+              and (t.run is null or t.outcome is not null or not ${ALIVE})
             for update of s skip locked`,
           [o.workspace_id, o.source, o.account, o.scope, o.live_run],
         );

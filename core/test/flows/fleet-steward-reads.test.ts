@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, RecheckSlice } from "../../src/work/index.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
@@ -198,6 +199,97 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).long_runs.items).toEqual([]);
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
+
+test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
+  w = await world();
+  // Three subscriptions on one connection, each a different resource, so one event cannot age two.
+  await w.tx((x) =>
+    syncModuleSubscriptions(x.tx, x.ws, "watcher", [
+      { handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } },
+      { handler: "on_new", filter: { connection: "github", resource: ["new"], kind: ["pull_request.opened"] } },
+      { handler: "on_behind", filter: { connection: "github", resource: ["behind"], kind: ["pull_request.opened"] } },
+    ]),
+  );
+  const now = new Date("2026-12-10T04:30:00Z");
+  const event = (id: string, resource: string, minsAgo: number) =>
+    w!.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: id, kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource, id }, at: new Date(now.getTime() - minsAgo * 60_000) }));
+  await event("old-1", "old", 11);
+  await event("new-1", "new", 1);
+  // Retention took events this subscription never read: it stopped, and the row stays until a resync.
+  const behind = String((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_behind'"))[0]?.id);
+  await w.q("update core.subscriptions set state = 'behind' where id = $1", [behind]);
+  await w.q("insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, at) values ($1, 'subscription', $2, 'window_expired', 'retention removed events this subscription had not read', $3)", [w.ws, `subscription:${behind}`, new Date(now.getTime() - 30 * 60_000)]);
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([
+    { subscription: expect.any(String), reader: "module:watcher:on_behind", connection: "github", position: expect.any(String), waiting: 0, state: "behind", since: new Date(now.getTime() - 30 * 60_000) },
+    { subscription: expect.any(String), reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, state: "active", since: new Date(now.getTime() - 11 * 60_000) },
+  ]);
+}, 30_000);
+
+test("fleet_status feed_lag applies delivery's read gate and released-copy route", async () => {
+  w = await world();
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "intake", [{ handler: "batch", filter: { connection: "slack", resource: "*", kind: ["message"] } }]));
+  const now = new Date("2026-12-10T04:30:00Z");
+  const ago = (mins: number) => new Date(now.getTime() - mins * 60_000);
+  const actor = { kind: "connector" as const, connection: "slack", externalId: "u", attestedOwner: false };
+  await w.tx((x) => append(x.tx, x.ws, { source: "slack", sourceId: "m-1", kind: "message", actor, body: { resource: "chan", text: "hi" }, at: ago(11) }));
+  const copy = await w.tx((x) => append(x.tx, x.ws, { source: "release:slack", sourceId: "copy-1", kind: "message", actor, body: { resource: "chan", text: "held" }, at: ago(21) }));
+  if ("duplicate" in copy) throw new Error("the released copy was not logged");
+  // Slack is a source connection whose owner is another module: Intake reads it only as its `calls.as` agent, with a read grant.
+  const gate = {
+    readsOf: (c: string) => (c === "slack" ? ["slack_read_channel"] : undefined),
+    ownerOf: (c: string) => (c === "slack" ? "slack" : undefined),
+    callsOf: (m: string) => (m === "intake" ? { as: "inbox-agent", tools: {} } : undefined),
+  };
+  const inbox = await w.agent("inbox-agent", false, "intake");
+  let s = await w.tx((x) => fleetStatus(x.tx, x.ws, now, 0, { gate }));
+  expect(s.feed_lag.items).toEqual([]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack', 'slack_read_channel')", [w.ws, inbox]);
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now, 0, { gate }));
+  expect(s.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:intake:batch", connection: "slack", waiting: 1, state: "active", since: ago(11) })]);
+  // A hand-back reaches module code only once the router marks it released; until then delivery would drop it.
+  await w.q("insert into core.event_routes (workspace_id, position, route) values ($1, $2, 'released')", [w.ws, copy.position.toString()]);
+  s = await w.tx((x) => fleetStatus(x.tx, x.ws, now, 0, { gate }));
+  expect(s.feed_lag.items).toEqual([expect.objectContaining({ waiting: 2, since: ago(21) })]);
+}, 30_000);
+
+test("fleet_status feed_lag finds a match past the scan bound and marks a cut scan", async () => {
+  // Held: nothing delivers, so the subscription's backlog is exactly what the test logs (a live consumer would move it).
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "needle", filter: { connection: "github", resource: ["needle"], kind: ["pull_request.opened"] } }]));
+  const now = new Date("2026-12-10T04:30:00Z");
+  const old = new Date(now.getTime() - 20 * 60_000).toISOString();
+  // A fresh workspace has no head row until something appends; pin it, and put the test's events well above any startup
+  // append so their positions stand alone.
+  await w.q("insert into events.heads (workspace_id, position) values ($1, 0) on conflict (workspace_id) do nothing", [w.ws]);
+  const base = 1_000_000n;
+  const actor = JSON.stringify({ kind: "connector", connection: "github", externalId: "u", attestedOwner: false });
+  // The scan bound's own 50,000 earlier same-kind events the selector's resource filter rejects, then the match (as in the
+  // review finding): the SQL prefilter skips them, so the match is found without reading them one by one.
+  await w.q(
+    `insert into events.log (workspace_id, position, source, source_id, kind, actor, body, at)
+     select $1, $2::bigint + g, 'github', 'filler-' || g, 'pull_request.opened', $3::jsonb, '{"resource":"other"}'::jsonb, $4::timestamptz from generate_series(1, 50000) g`,
+    [w.ws, base.toString(), actor, old],
+  );
+  await w.q(
+    `insert into events.log (workspace_id, position, source, source_id, kind, actor, body, at)
+     values ($1, $2, 'github', 'needle-1', 'pull_request.opened', $3::jsonb, '{"resource":"needle"}'::jsonb, $4::timestamptz)`,
+    [w.ws, (base + 50001n).toString(), actor, new Date(now.getTime() - 11 * 60_000).toISOString()],
+  );
+  await w.q("update events.heads set position = $2 where workspace_id = $1", [w.ws, (base + 50001n).toString()]);
+  let lists = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(lists.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:watcher:needle", waiting: 1, state: "active", since: new Date(now.getTime() - 11 * 60_000) })]);
+  // One more than the budget: the walk stops at 50,000, so the row says its count is a lower bound and keeps the oldest candidate.
+  await w.q("delete from events.log where workspace_id = $1 and source_id = 'needle-1'", [w.ws]);
+  await w.q(
+    `insert into events.log (workspace_id, position, source, source_id, kind, actor, body, at)
+     select $1, $2::bigint + g - 1, 'github', 'more-' || g, 'pull_request.opened', $3::jsonb, '{"resource":"needle"}'::jsonb, $4::timestamptz from generate_series(1, 50001) g`,
+    [w.ws, (base + 50001n).toString(), actor, old],
+  );
+  await w.q("update events.heads set position = $2 where workspace_id = $1", [w.ws, (base + 100001n).toString()]);
+  lists = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(lists.feed_lag.items).toEqual([expect.objectContaining({ reader: "module:watcher:needle", waiting: 50_000, state: "active", scan: "cut", since: new Date(now.getTime() - 20 * 60_000) })]);
+}, 30_000);
 
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {
   w = await world();
