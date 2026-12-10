@@ -169,6 +169,11 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
     { conv: "slack:D12:1796229458.000100", task: "31", author: "U_DANA", open: true },
     { conv: "slack:D12:1796305163.000200", task: "31", author: "U_DANA", open: true },
   ]);
+  // A day-zero channel item may arrive without a thread; it is still its own conversation, not the channel's open task.
+  await sql(h, "insert into intake.markers (conv, task, author) values ('slack:C12:1796229000.000100', '32', 'U_DANA')");
+  await seedItem(h, "slack:C12:1796305166.000500", { connection: "slack", resource: "C12", id: "C12:1796305166.000500", kind: "message", author: "U_DANA", at: T0, data: { day0: "ask" } }, "slack:C12:1796305166.000500");
+  const day0 = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(day0.items.find((i) => i.item === "slack:C12:1796305166.000500")?.open_task).toBeUndefined();
 }, 60_000);
 
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {

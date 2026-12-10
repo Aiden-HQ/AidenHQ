@@ -57,11 +57,13 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     const { rows } = await q(
       // A top-level Slack DM message is its own conversation, so a later one in the same DM looks for the DM's open task
       // (same channel, same author where the marker names one): advisory only, the agent still judges whether it is the same ask.
+      // Live channel messages carry a thread, so only a day-zero item can be unthreaded outside a DM; those stay exact.
       `select i.id, i.seq, i.conv, i.ev, i.hint,
          coalesce(
            (select m.task from markers m where m.conv = i.conv and m.open),
            (select m.task from markers m
              where m.open and i.ev->>'connection' = 'slack' and coalesce(i.ev->>'thread', '') = ''
+               and coalesce(i.ev->'data'->>'day0', '') = ''
                and starts_with(m.conv, 'slack:' || (i.ev->>'resource') || ':')
                and (m.author is null or m.author = i.ev->>'author')
              order by (m.author is not null and m.author = i.ev->>'author') desc, m.at desc
