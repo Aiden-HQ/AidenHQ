@@ -321,6 +321,17 @@ export function updateFeed(db: DatabaseSync) {
     head: db.prepare("select coalesce((select seq from sqlite_sequence where name = 'updates'), 0) as head"),
   };
   const Row = z.object({ seq: z.number(), body: z.string() });
+  const stored = (seq: number, body: string): { seq: number } & Record<string, unknown> => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return { seq, invalid: "the stored update is not JSON" };
+    }
+    const obj = z.record(z.string(), z.unknown()).safeParse(parsed);
+    // `invalid` is the adapter's own marker: a stored body never carries one through.
+    return obj.success ? { ...obj.data, invalid: undefined, seq } : { seq, invalid: "the stored update is not a JSON object" };
+  };
   return {
     push: (update: unknown): void => void q.add.run(JSON.stringify(update)),
     page(after: number, limit: number): { updates: unknown[]; next: string; reset?: true } {
@@ -328,7 +339,8 @@ export function updateFeed(db: DatabaseSync) {
       if (after > head) return { updates: [], next: String(head), reset: true };
       q.trim.run(after);
       const rows = z.array(Row).parse(q.page.all(after, limit));
-      return { updates: rows.map((r) => ({ seq: r.seq, ...z.record(z.string(), z.unknown()).parse(JSON.parse(r.body)) })), next: String(rows.at(-1)?.seq ?? after) };
+      // A body that is not a JSON object comes back as `{ seq, invalid }` on its trusted sequence, so one corrupt row never fails the page.
+      return { updates: rows.map((r) => stored(r.seq, r.body)), next: String(rows.at(-1)?.seq ?? after) };
     },
   };
 }

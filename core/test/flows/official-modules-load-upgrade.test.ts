@@ -16,7 +16,7 @@ function skillStubs(): string {
   const modules = { engineering: ["engineering-standards", "supply-chain", "write-code"], tasks: ["delegate-work", "look-first", "owner-triage"] };
   for (const [name, skills] of Object.entries(modules)) {
     mkdirSync(join(root, name), { recursive: true });
-    writeFileSync(join(root, name, "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} skills for a load test.`, ""].join("\n"));
+    writeFileSync(join(root, name, "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} skills for a load test.`, ""].join("\n"));
     for (const skill of skills) {
       mkdirSync(join(root, name, "skills", skill), { recursive: true });
       writeFileSync(join(root, name, "skills", skill, "SKILL.md"), `---\ndescription: ${name} ${skill} for a load test.\n---\n`);
@@ -63,7 +63,7 @@ test("a consumer whose required connection's provider fails after it publishes i
       writeFileSync(join(local, module, path), text);
     }
   };
-  const header = (name: string, extra: string[]) => ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ...extra, ""].join("\n");
+  const header = (name: string, extra: string[]) => ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ...extra, ""].join("\n");
   // A cycle: alpha requires zeta's connection, while zeta's agent reports to alpha's. Alpha publishes first and reads
   // zeta's prospective manifest; zeta then fails its own publish, so alpha's required connection is left unmade.
   write("alpha", {

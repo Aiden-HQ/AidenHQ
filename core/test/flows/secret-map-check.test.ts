@@ -14,7 +14,7 @@ afterEach(async () => {
 
 const MANIFEST = `protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: mapped
 title: Mapped
 description: A module whose one connection is signed by a secret map.

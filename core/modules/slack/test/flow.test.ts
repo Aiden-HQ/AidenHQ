@@ -86,7 +86,7 @@ test("a signed button press becomes one slack.action event", async () => {
   expect((await post(url, button)).status).toBe(200);
   await until("the action event is logged", async () => (await events("slack.action")).length === 1);
   const [action] = await events("slack.action");
-  expect(action).toMatchObject({ source_id: "default/action:789.012.def", actor: { externalId: "UOWNER", attestedOwner: true } });
+  expect(action).toMatchObject({ source_id: "default/action:789.012.def/", actor: { externalId: "UOWNER", attestedOwner: true } });
   expect(action?.actor).toMatchObject({ externalId: "UOWNER" });
   expect(action?.body).toMatchObject({
     connection: "slack",

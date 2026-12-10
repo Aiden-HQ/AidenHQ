@@ -213,13 +213,13 @@ describe("the instance's socket", () => {
     sendTo("instance", { type: "events_api", envelope_id: "env-1", accepts_response_payload: false, payload: message("1701000300.000100", "hello team") });
     await until("the first envelope is acked", async () => acks.some((a) => a.envelope_id === "env-1"));
     // The row was in the event log when the ack arrived.
-    expect(acks.find((a) => a.envelope_id === "env-1")?.stored).toContain(`${ACCOUNT}/T1:C1:1701000300.000100`);
-    expect((await logged(x, "message")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000300.000100`]);
+    expect(acks.find((a) => a.envelope_id === "env-1")?.stored).toContain(`${ACCOUNT}/T1:C1:1701000300.000100/`);
+    expect((await logged(x, "message")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000300.000100/`]);
     // Slack redelivers an envelope it saw no ack for (a new envelope id, a retry): acked again, stored once.
     sendTo("instance", { type: "events_api", envelope_id: "env-2", retry_attempt: 1, retry_reason: "timeout", payload: message("1701000300.000100", "hello team") });
     sendTo("instance", { type: "events_api", envelope_id: "env-1", payload: message("1701000300.000100", "hello team") });
     await until("both redeliveries are acked", async () => acks.filter((a) => ["env-1", "env-2"].includes(a.envelope_id)).length === 3);
-    expect(await logged(x, "message", "%T1:C1:1701000300.000100")).toHaveLength(1);
+    expect(await logged(x, "message", "%T1:C1:1701000300.000100/")).toHaveLength(1);
     expect(JSON.stringify(await x.q("select * from events.log where source = 'slack'"))).not.toContain("secret-ticket");
   });
 
@@ -274,8 +274,8 @@ describe("the instance's socket", () => {
     await until("a third connection is opened", async () => sockets.filter((s) => s.name === "instance").length === first + 2 && api.opened.length === before + 2, 15_000);
     sendTo("instance", { type: "events_api", envelope_id: "after-drop", payload: message("1701000500.000100", "after the drop") });
     await until("the third connection delivers", async () => acks.some((a) => a.envelope_id === "after-drop"));
-    expect((await logged(x, "message", "%17010004%")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000400.000100`]);
-    expect((await logged(x, "message", "%17010005%")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000500.000100`]);
+    expect((await logged(x, "message", "%17010004%")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000400.000100/`]);
+    expect((await logged(x, "message", "%17010005%")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000500.000100/`]);
   });
 
   // Last: it ages the holder's beat, so the account's own listen can no longer renew its claim.

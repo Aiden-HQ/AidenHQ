@@ -164,8 +164,9 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, ownerOf: () => undefined };
   const now = Date.now();
   const at = (minutes: number) => new Date(now - minutes * 60_000);
-  const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object = {}, account = "") =>
-    x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account, ...body }, at: at(minutesAgo) }));
+  // Each event carries its own id in its body, as a source's events do; an account's events are keyed under the account.
+  const ev = (source: string, id: string, kind: string, minutesAgo: number, body: object = {}, account = "") =>
+    x.tx((t) => append(t.tx, x.ws, { source, sourceId: account ? `${encodeURIComponent(account)}/${id}/` : id, kind, actor: { kind: "system" }, body: { id, account, ...body }, at: at(minutesAgo) }));
   // PR 1 merged after 60 minutes, PR 2 closed after 20, PR 3 is still open; the feed's own ids end in what happened and when.
   await ev("github", "acme/api#1:opened", "pull_request.opened", 300, { url: "https://github.com/acme/api/pull/1", text: "Fix the export\n\nlong body" });
   await ev("github", "acme/api#1:merged:abc123", "pull_request.closed", 240);
@@ -177,7 +178,7 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   // and another connector's events with the same ids are not these.
   await ev("ghfeed", "acme/api#5:opened", "pull_request.opened", 20);
   await ev("github", "acme/api#9:merged:def456", "pull_request.closed", 5);
-  await ev("github", "work%40acme.test/acme/api#4:opened", "pull_request.opened", 50, {}, "work@acme.test");
+  await ev("github", "acme/api#4:opened", "pull_request.opened", 50, {}, "work@acme.test");
   await ev("other", "acme/api#3:closed:2026-12-07T12:00:00Z", "pull_request.closed", 2);
   const flow = z.object({ lifecycles: z.array(z.object({ module: z.string(), name: z.string(), open: z.number(), finished: z.number(), medianMs: z.number().nullable(), rows: z.array(z.object({ subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), endedAt: z.string().nullable() })) })) }).parse((await x.call("GET", "/api/flow", { input: { days: 1 } })).body);
   // Two modules declaring a journey of one name are two journeys, each its own module's.

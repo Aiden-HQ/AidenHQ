@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { deliverEach, deliverOnce, isMap, readTool, REPO_NAME, retryAtOf, type HostApi } from "../src/index.ts";
+import { deliverEach, deliverOnce, isMap, NeedsAuthorization, readTool, REPO_NAME, retryAtOf, sourceOps, type HostApi, type SourceImpl } from "../src/index.ts";
 
 test("REPO_NAME is owner/name", () => {
   expect(["acme/api", "a-b.c/d_e.f"].every((r) => REPO_NAME.test(r))).toBe(true);
@@ -75,4 +75,25 @@ test("readTool turns a rate-limit failure that names its reset into a RetryAt, a
   const past = await readTool(failing("rate_limited: used up; resets at 2020-01-01T00:00:00.000Z"), "github", "pr_state", {}).catch((e: unknown) => e);
   expect(retryAtOf(past)).toBeUndefined();
   expect(retryAtOf(await readTool(failing("not found"), "github", "pr_state", {}).catch((e: unknown) => e))).toBeUndefined();
+});
+
+test("an unauthorized tool answer is NeedsAuthorization, and sourceOps answers it from start and fetch as needsAuthorization", async () => {
+  const ctx = { tools: { call: async () => ({ kind: "failed", error: "github has no credential for acct", unauthorized: true }) } } as never;
+  const err = await readTool(ctx, "github", "t", {}).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(NeedsAuthorization);
+  expect((err as NeedsAuthorization).need).toMatchObject({ cause: "expired", message: expect.stringContaining("no credential") });
+  const refuse = async () => readTool(ctx, "github", "t", {});
+  const impl = { decl: {}, scopes: refuse, start: refuse, fetch: refuse } as unknown as SourceImpl;
+  const ops = sourceOps({ s: impl }) as (rest: string, input: unknown, ctx: HostApi) => Promise<unknown>;
+  expect(await ops("s.start", { account: "a", scope: "c", since: "now" }, ctx as never)).toMatchObject({ needsAuthorization: { cause: "expired" } });
+  expect(await ops("s.fetch", { account: "a", scope: "c", from: { since: "2026-12-01T00:00:00Z" }, mode: "live" }, ctx as never)).toMatchObject({ needsAuthorization: { cause: "expired" } });
+});
+
+test("sourceOps reads a rejected page token as a dead cursor", async () => {
+  const dead = async () => {
+    throw new Error("invalid page token");
+  };
+  const impl = { decl: {}, scopes: dead, start: dead, fetch: dead } as unknown as SourceImpl;
+  const ops = sourceOps({ s: impl }) as (rest: string, input: unknown, ctx: HostApi) => Promise<unknown>;
+  expect(await ops("s.fetch", { account: "a", scope: "c", from: { token: "t", page: "p" }, mode: "live" }, {} as never)).toEqual({ cursorInvalid: true });
 });

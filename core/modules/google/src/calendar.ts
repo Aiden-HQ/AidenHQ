@@ -1,4 +1,4 @@
-import { z, DAY_MS, isoZ } from "@aidenhq/core-sdk";
+import { z, DAY_MS, isoZ, NeedsAuthorization } from "@aidenhq/core-sdk";
 import { GoogleApiError, type Google } from "./client.ts";
 import { compactEvent, eventsUrl, EVENT_FIELDS, GEvent, normalizeEvent, rawEvents, type NormalizedEvent } from "./events.ts";
 import {
@@ -158,7 +158,7 @@ async function personViews(c: Ctx, emails: string[], localIn: LocalIn, win: [str
       for (const e of r.hidden) state.set(e, "not_visible");
     } catch (err) {
       // Google refuses the whole call when the account lacks the free/busy scope; any other failure leaves the calendars unseen.
-      const refused = err instanceof GoogleApiError && (err.status === 401 || err.status === 403);
+      const refused = err instanceof NeedsAuthorization || (err instanceof GoogleApiError && err.status === 403);
       for (const e of others) state.set(e, refused ? "not_granted" : "not_visible");
     }
   }
