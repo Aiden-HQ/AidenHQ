@@ -795,14 +795,36 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     effectsTail = run.catch(() => undefined);
     return run;
   };
+  // One replay of an event at a time, across processes: a manual replay cannot deliver alongside the automatic one.
+  const withReplayLock = async <T>(key: string, fn: () => Promise<T>): Promise<T | Refusal> => {
+    const client = await store.pool.connect();
+    try {
+      const lock = await client.query("select pg_try_advisory_lock(hashtextextended($1, 0)) as ok", [key]);
+      if (lock.rows[0]?.ok !== true) return refuse("in_flight", "another replay of this event is running");
+      try {
+        return await fn();
+      } finally {
+        await client.query("select pg_advisory_unlock(hashtextextended($1, 0))", [key]);
+      }
+    } finally {
+      client.release();
+    }
+  };
   // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
   // subscription would not be handed is refused. The `replayed` record commits with the delivery.
-  const replayAt = async (ws: WorkspaceId, sub: string, at: bigint, o: { by: Actor; keyOf?: KeyOf }): Promise<void | Refusal> => {
+  type ReplayResult = void | (Refusal & { retryAt?: number });
+  const replayAt = (ws: WorkspaceId, sub: string, at: bigint, o: { by: Actor; keyOf?: KeyOf }): Promise<ReplayResult> =>
+    withReplayLock(`subscription-replay:${ws}:${sub}:${at}`, () => replayLocked(ws, sub, at, o));
+  const replayLocked = async (ws: WorkspaceId, sub: string, at: bigint, o: { by: Actor; keyOf?: KeyOf }): Promise<ReplayResult> => {
     const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
     const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
     if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
     if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
-    // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
+    // A replay offered for a poison is spent once that poison is settled: the loser of a race with another replay, or a
+    // stale Board view, must not deliver the event again under fresh keys.
+    const poison = await store.pool.query("select resolved_at from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' order by at desc limit 1", [ws, `subscription:${sub}`, at.toString()]);
+    if (poison.rows[0] !== undefined && poison.rows[0].resolved_at !== null) return refuse("resolved", "that poisoned event was already replayed");
+    // A Board replay is a new request and gets its own key; the replay lock keeps two of them from running at once.
     const k = randomUUID();
     // A delivered replay settles the poison it answers, so the Board stops offering the same replay.
     const record = async (tx: Tx) => {
@@ -862,7 +884,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // call it already sent is found, not sent again.
     const keyOf: KeyOf = o.keyOf ?? ((p, n) => `sub:${s.id}:${p}:r${k}:${n}`);
     const done = await runHandler(s, events, calls, keyOf);
-    if ("error" in done) return refuse("handler_failed", done.error);
+    if ("error" in done) return done.retryAt !== undefined ? { ...refuse("handler_failed", done.error), retryAt: done.retryAt } : refuse("handler_failed", done.error);
     if (done.effects.some((x) => x.result?.kind === "refused" && x.result.code === "in_flight")) return refuse("in_flight", "a call this event names is still being sent");
     await oneAtATime(() => store.tx(async (tx) => {
       await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
@@ -875,6 +897,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // failing does not hold back the ones after it.
   const replayBackoff = new Map<string, { readyAt: number; fails: number }>();
   const replayKey = (id: string, at: bigint): string => `${id}:${at}`;
+  // Each subscription's automatic replay still running; the pass starts no second one, and close waits for them.
+  const replaying = new Map<string, Promise<void>>();
   // A poison the log can never produce again is resolved where it stands, with the reason, rather than retried forever.
   const resolveUnrecoverable = async (ws: WorkspaceId, sub: string, at: bigint, outcome: "window_expired" | "resynced", why: string): Promise<void> => {
     await store.tx(async (tx) => {
@@ -886,18 +910,21 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     replayBackoff.set(key, { readyAt: deps.now().getTime() + Math.min(REPLAY_BASE_MS * 2 ** (fails - 1), REPLAY_MAX_MS), fails });
   };
   // Before news, one poisoned event is delivered again from its durable disposition (so a restart finds it too), oldest
-  // first among those not backing off, through the Board's replay path and serialized with live effects.
+  // first among those not backing off, through the Board's replay path and serialized with live effects. A poison's
+  // backoff lives in memory, so the query excludes the backed-off positions itself: a page of 100 backed-off poisons
+  // cannot hide the one after them.
   const autoReplay = async (s: z.infer<typeof ModuleSub>): Promise<void> => {
-    const { rows } = await store.pool.query(
-      "select position from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and subject = $2 and outcome = 'poison' and resolved_at is null and position is not null order by position limit 100",
-      [s.workspace_id, `subscription:${s.id}`],
-    );
     const now = deps.now().getTime();
-    const at = rows.map((r) => z.coerce.bigint().parse(r.position)).find((p) => (replayBackoff.get(replayKey(s.id, p))?.readyAt ?? 0) <= now);
+    const backingOff = [...replayBackoff].filter(([key, gate]) => key.startsWith(`${s.id}:`) && gate.readyAt > now).map(([key]) => key.slice(s.id.length + 1));
+    const { rows } = await store.pool.query(
+      "select position from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and subject = $2 and outcome = 'poison' and resolved_at is null and position is not null and position <> all($3::bigint[]) order by position limit 1",
+      [s.workspace_id, `subscription:${s.id}`, backingOff],
+    );
+    const at = rows[0] === undefined ? undefined : z.coerce.bigint().parse(rows[0].position);
     if (at === undefined) return;
     const key = replayKey(s.id, at);
     const gate = replayBackoff.get(key);
-    let result: void | Refusal;
+    let result: ReplayResult;
     try {
       result = await replayAt(s.workspace_id, s.id, at, { by: { kind: "system" }, keyOf: (p, n) => `sub:${s.id}:${p}:${n}` });
     } catch (err) {
@@ -909,6 +936,16 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     }
     if (!result) {
       replayBackoff.delete(key);
+      return;
+    }
+    if (result.code === "resolved") {
+      replayBackoff.delete(key);
+      return;
+    }
+    if (result.code === "in_flight") return;
+    // The handler named its own reset: wait exactly until then, and count no failure for it.
+    if (result.retryAt !== undefined) {
+      replayBackoff.set(key, { readyAt: Math.max(result.retryAt, now), fails: gate?.fails ?? 0 });
       return;
     }
     if (result.code === "pruned" || result.code === "not_deliverable") {
@@ -926,7 +963,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const until = parked.get(s.id);
     if (until !== undefined && until > deps.now().getTime()) return false;
     parked.delete(s.id);
-    await autoReplay(s);
+    // A replay can take the handler's whole deadline; it must not hold the pass (and every subscription sharing its lane)
+    // until then. One per subscription at a time; the replay lock keeps a manual one from joining it.
+    if (!replaying.has(s.id)) {
+      const run = autoReplay(s).catch((err: unknown) => console.error(`consumer: replay of subscription ${s.id} failed`, err));
+      replaying.set(s.id, run.finally(() => replaying.delete(s.id)));
+    }
     const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
     if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
@@ -1106,6 +1148,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     async close() {
       await (await listening).close();
       await loop.close();
+      await Promise.allSettled([...replaying.values()]);
     },
   };
 }

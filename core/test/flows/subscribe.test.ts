@@ -720,8 +720,8 @@ test("an unresolved poison auto-replays on a later pass and from a freshly start
     broken = false;
     const before = calls;
     await first.w.core.pass();
-    expect(calls - before).toBe(1);
-    expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
+    await until("the automatic replay asks the handler", async () => calls - before === 1);
+    await until("the automatic replay settles the poison", async () => (await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
     expect(await first.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
     // Poison again, then stop the core: the disposition is the only intent the next process gets.
     broken = true;
@@ -729,11 +729,12 @@ test("an unresolved poison auto-replays on a later pass and from a freshly start
     await drained(first, sub);
     expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
     await first.w.stop();
-    second = await setup({ db: first.w.db, ws: first.w.ws, ownerId: first.w.ownerId });
-    await second.w.core.pass();
-    expect(second.handled.flatMap(ids)).toContain("r2");
-    expect(await second.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
-    expect(await second.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [String(await second.position("r2"))])).toHaveLength(1);
+    const restarted = await setup({ db: first.w.db, ws: first.w.ws, ownerId: first.w.ownerId });
+    second = restarted;
+    await restarted.w.core.pass();
+    await until("the restarted consumer replays r2", async () => restarted.handled.flatMap(ids).includes("r2"));
+    await until("the restarted consumer settles the poison", async () => (await restarted.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+    expect(await restarted.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [String(await restarted.position("r2"))])).toHaveLength(1);
   } finally {
     if (second) await second.w.close();
     else await first.w.close();
@@ -754,20 +755,22 @@ test("a failed auto-replay backs off instead of spinning", () =>
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
     // One replay right away, then nothing until its backoff passes.
     await s.w.core.pass();
-    expect(calls).toBe(4);
+    await until("the first replay attempt", async () => calls === 4);
     for (let i = 0; i < 6; i++) await s.w.core.pass();
     expect(calls).toBe(4);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
     s.w.clock.offsetMs += 30_000;
     await s.w.core.pass();
-    expect(calls).toBe(5);
+    await until("the next attempt after the backoff", async () => calls === 5);
   }));
 
 test("a poison that keeps failing does not block a later one", () =>
   run(async (s) => {
     const sub = await s.sub();
     let failAll = true;
+    let calls = 0;
     s.ref.handle = async (events) => {
+      calls++;
       if (failAll || ids(events).includes("a1")) throw new Error("down");
       return [];
     };
@@ -780,11 +783,85 @@ test("a poison that keeps failing does not block a later one", () =>
     // a1 still breaks; its own backoff leaves a2 free to be replayed on the next pass.
     failAll = false;
     s.w.clock.offsetMs += 30_000;
+    const before = calls;
     await s.w.core.pass();
+    await until("a1's replay attempt", async () => calls === before + 1);
     await s.w.core.pass();
+    await until("a2's replay settles", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [at2.toString()])).length === 1);
     expect((await s.w.q("select position from core.dispositions where outcome = 'poison' and resolved_at is null")).map((r) => String(r.position))).toEqual([at1.toString()]);
-    expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [at2.toString()])).toHaveLength(1);
   }));
+
+test("an automatic replay waits for the handler's reset instead of its own backoff", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let recovered = false;
+    let calls = 0;
+    let reset = 0;
+    s.ref.handle = async () => {
+      calls++;
+      if (!recovered) throw new Error("down");
+      if (s.w.clock.offsetMs + Date.now() < reset) throw new HandlerRetry("failed: pr_state failed: rate_limited: used up", reset);
+      return [];
+    };
+    await s.post({ id: "d1" });
+    await drained(s, sub);
+    expect(calls).toBe(3);
+    recovered = true;
+    reset = s.w.clock.offsetMs + Date.now() + 600_000;
+    const before = calls;
+    await s.w.core.pass();
+    await until("the automatic replay asks the handler", async () => calls === before + 1);
+    // The handler named a reset ten minutes out: the replay waits for it, not the 30 s failure backoff.
+    for (let i = 0; i < 3; i++) {
+      s.w.clock.offsetMs += 40_000;
+      await s.w.core.pass();
+    }
+    expect(calls).toBe(before + 1);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
+    s.w.clock.offsetMs += 600_000;
+    await s.w.core.pass();
+    await until("the reset passes and the replay settles the poison", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+  }));
+
+test("a manual replay refuses while an automatic replay is in flight, and one after it settles delivers nothing", async () => {
+  const s = await setup();
+  try {
+    const sub = await s.sub();
+    let broken = true;
+    let calls = 0;
+    s.ref.handle = async () => {
+      calls++;
+      if (broken) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "h1" });
+    await drained(s, sub);
+    const at = await s.position("h1");
+    expect(calls).toBe(3);
+    broken = false;
+    let entered!: () => void;
+    const started = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    s.ref.handle = async () => {
+      calls++;
+      entered();
+      await hold;
+      return [];
+    };
+    await s.w.core.pass();
+    await started;
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner)).toMatchObject({ code: "in_flight" });
+    release();
+    await until("the automatic replay settles the poison", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+    const before = calls;
+    // A stale Board view after the automatic replay settled the poison is refused rather than delivered again.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner)).toMatchObject({ code: "resolved" });
+    expect(calls).toBe(before);
+  } finally {
+    await s.w.close();
+  }
+});
 
 test("a poison whose event was pruned resolves as window_expired without failing the pass", () =>
   run(async (s) => {
@@ -799,6 +876,7 @@ test("a poison whose event was pruned resolves as window_expired without failing
     await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
     s.ref.handle = async () => [];
     await s.w.core.pass();
+    await until("the pruned poison resolves", async () => (await s.w.q("select resolved_at is not null as resolved from core.dispositions where subject = $1 and position = $2", [`subscription:${sub}`, at.toString()]))[0]?.resolved === true);
     const row = (await s.w.q("select outcome, resolved_at is not null as resolved, why from core.dispositions where subject = $1 and position = $2", [`subscription:${sub}`, at.toString()]))[0];
     expect(row?.resolved).toBe(true);
     expect(row?.outcome).toBe("window_expired");
