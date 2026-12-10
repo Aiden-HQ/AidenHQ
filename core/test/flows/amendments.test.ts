@@ -150,7 +150,8 @@ test("keyed reservation bills once", async () => {
   expect(await settledRows(db.store, f.ws)).toEqual([{ status: "settled", usd: 0.05, attempt_id: null }]);
   expect(await embed("embed:q:1")).toMatchObject({ fresh: false, status: "settled" });
   expect(provider).toBe(1);
-  // The keyed path and a model call race for the last room: exactly one gets through.
+  // The keyed path and a model call race for the last room. The cap is approximate (no lock, ADR 0032):
+  // at least one gets through, and the overshoot is at most the other's estimate.
   await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.75)", [f.ws]));
   let calls = 0;
   const gate = latch();
@@ -161,8 +162,14 @@ test("keyed reservation bills once", async () => {
   gate.resolve();
   const [k, m] = await both;
   const keyedWon = k?.status === "fulfilled" && "fresh" in k.value && k.value.fresh;
-  expect([keyedWon, m?.status === "fulfilled"].filter(Boolean)).toHaveLength(1);
-  expect(calls).toBe(keyedWon ? 0 : 1);
+  const through = [keyedWon, m?.status === "fulfilled"].filter(Boolean).length;
+  expect(through).toBeGreaterThanOrEqual(1);
+  expect(calls).toBe(m?.status === "fulfilled" ? 1 : 0);
+  const held = await db.store.pool.query<{ usd: number }>(
+    "select coalesce(sum(case when status = 'reserved' then reserved_usd when status = 'estimated' then 0 else cost_usd end), 0)::float8 usd from core.spend where workspace_id = $1",
+    [f.ws],
+  );
+  expect(held.rows[0]?.usd ?? 0).toBeLessThanOrEqual(limits.dayUsd + 0.15 + 1e-9);
 });
 
 test("the spend limit is one cap across workspaces", async () => {
