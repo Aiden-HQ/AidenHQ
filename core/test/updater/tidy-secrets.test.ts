@@ -1,7 +1,7 @@
 // The move off the old encrypted vault folder, once a release keeps its secrets in the database: the order of the host steps (on a
 // recording exec), never deleting the old vault before the release runs again on the files the database vault writes.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
@@ -29,6 +29,9 @@ function world(o: {
   startFails?: boolean;
   mountedCipher?: "core" | "legacy";
   parentMount?: boolean;
+  execSpecifier?: boolean;
+  execVariable?: boolean;
+  startAlwaysFails?: boolean;
 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
@@ -58,8 +61,12 @@ function world(o: {
   if (o.viewAlias) symlinkSync(paths.secrets, alias);
   const viewToken = o.viewAlias ? alias : o.trailingSlash ? `${paths.secrets}/` : paths.secrets;
   const quote = (text: string) => (o.quoted ? `"${text}"` : text);
-  if (!o.noUnit) writeFileSync(files.unit, o.trailingExec
-    ? "[Service]\nExecStart=/usr/bin/gocryptfs \\"
+  if (!o.noUnit) writeFileSync(files.unit, o.execSpecifier
+    ? `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc %h/../data/secrets\n`
+    : o.execVariable
+      ? `[Service]\nEnvironment=AIDENHQ_CIPHER=${paths.data}/vault.enc AIDENHQ_VIEW=${paths.secrets}\nExecStart=/usr/bin/gocryptfs \${AIDENHQ_CIPHER} \${AIDENHQ_VIEW}\n`
+      : o.trailingExec
+        ? "[Service]\nExecStart=/usr/bin/gocryptfs \\"
     : o.noView
       ? "[Service]\nExecStart=/usr/bin/gocryptfs --help\n"
       : o.cipherOnly
@@ -88,6 +95,10 @@ function world(o: {
   const log: string[] = [];
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
+    if (argv[0] === "systemctl" && argv[1] === "show") {
+      if (!o.execSpecifier && !o.execVariable) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
+      return { code: 0, out: `{ path=/usr/bin/gocryptfs ; argv[]=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`, err: "" };
+    }
     if (argv[0] === "findmnt") {
       if (!mounted) return { code: 1, out: "", err: "" };
       const source = o.mountedCipher === "legacy" ? legacyCipher : cipher;
@@ -124,11 +135,15 @@ function world(o: {
       return { code: 0, out: "", err: "" };
     }
     if (argv[0] === "systemctl" && argv[1] === "enable") {
-      if (startFails > 0) {
-        startFails--;
+      if (o.startAlwaysFails || startFails > 0) {
+        if (startFails > 0) startFails--;
+        for (const name of argv.slice(3)) failed.add(name);
         return { code: 1, out: "", err: "gocryptfs: mountpoint is not empty" };
       }
-      for (const name of argv.slice(3)) active.add(name);
+      for (const name of argv.slice(3)) {
+        active.add(name);
+        failed.delete(name);
+      }
       mounted = true;
       return { code: 0, out: "", err: "" };
     }
@@ -142,7 +157,7 @@ function world(o: {
     return { code: 0, out: "", err: "" };
   };
   const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
-  return { host, log, files, paths, home, units, sleeps, failed, active, gone: () => {
+  return { host, log, files, paths, home, units, sleeps, failed, active, cutover: () => JSON.parse(readFileSync(join(paths.opt, "secrets-cutover.json"), "utf8")) as { state: string; detail: string }, gone: () => { // as: the test wrote this state file
     const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
     return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
   } };
@@ -153,6 +168,8 @@ test("the old vault goes only after the release runs again on the database vault
   const backup = async () => void w.log.push("backup");
   const line = await w.host.tidySecrets(backup);
   expect(line).toContain("removed");
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+  expect(w.cutover().detail).toContain("removed");
   // Every path reports: the line names the unit, the ciphertext it served and what happened to them.
   expect(line).toMatch(/aidenhq-core-vault\.service from .*vault\.enc/);
   expect(w.log.filter((l) => !["mounted?", "table?"].includes(l))).toEqual([
@@ -180,6 +197,8 @@ test("the old vault goes only after the release runs again on the database vault
   w.log.length = 0;
   expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
+  // A no-op never replaces the last real cutover outcome.
+  expect(w.cutover().state).toBe("complete");
   // An empty marker from an older updater does not name what it dumped: the vault left behind is opened and taken in again before
   // it goes, since the parser that wrote the marker may not have recognized it (a view spelled with a trailing slash).
   const oldMarker = world({ unmounted: true });
@@ -414,4 +433,46 @@ test("a vault left with no unit that serves it is reported, never silently done"
   const legacy = world({ noUnit: true, legacyVault: true });
   await expect(legacy.host.tidySecrets(async () => undefined)).rejects.toThrow(/\.local\/share\/aidenhq\/vault\.enc/);
   expect(existsSync(join(legacy.home, ".local/share/aidenhq/vault.enc", "gocryptfs.conf"))).toBe(true);
+});
+
+test("a unit whose ExecStart uses a systemd specifier or a variable is matched by its effective command line", async () => {
+  for (const options of [{ execSpecifier: true }, { execVariable: true }]) {
+    const w = world(options);
+    const line = await w.host.tidySecrets(async () => undefined);
+    expect(line).toContain("removed");
+    expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
+    expect(w.cutover()).toMatchObject({ state: "complete" });
+    expect(w.cutover().detail).toContain("removed");
+  }
+});
+
+test("a plain non-empty view is moved aside so the old vault mounts, then rebuilt from the database", async () => {
+  const w = world({ unmounted: true, failed: true });
+  writeFileSync(join(w.paths.secrets, "delivered"), "x");
+  const line = await w.host.tidySecrets(async () => void w.log.push("backup"));
+  expect(line).toContain("removed");
+  const started = w.log.indexOf("systemctl enable --now aidenhq-core-vault.service");
+  expect(started).toBeGreaterThan(-1);
+  const provisioned = w.log.indexOf("provision");
+  const rebuilt = w.log.indexOf("provision --prune");
+  expect(provisioned).toBeGreaterThan(started);
+  expect(rebuilt).toBeGreaterThan(provisioned);
+  expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+  expect(readdirSync(dirname(w.paths.secrets)).filter((f) => f.startsWith("secrets.plain-"))).toEqual([]);
+});
+
+test("a vault that cannot mount over a plain view is reset and its exact reason is reported", async () => {
+  const w = world({ unmounted: true, failed: true, startAlwaysFails: true });
+  writeFileSync(join(w.paths.secrets, "delivered"), "x");
+  const error = await w.host.tidySecrets(async () => undefined).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toContain("could not mount");
+  expect(String(error)).toContain("mountpoint is not empty");
+  // The unit is no longer failed, and the plain folder is back because the vault never took the view.
+  expect(w.failed.size).toBe(0);
+  expect(existsSync(join(w.paths.secrets, "delivered"))).toBe(true);
+  expect(w.cutover().state).toBe("failed");
+  expect(w.cutover().detail).toContain("mountpoint is not empty");
+  expect(readdirSync(dirname(w.paths.secrets)).filter((f) => f.startsWith("secrets.plain-"))).toEqual([]);
 });

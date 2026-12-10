@@ -16,7 +16,7 @@ import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
@@ -491,6 +491,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // on its own slower loop so a large Docker store never holds the round.
   const dockerDf: DockerDfState = {};
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
+    cutover: () => readSecretsCutover(secretsCutoverFile(paths)),
     // The kernel's route timings, behind the probe key like the canary.
     timings: async () => {
       const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");

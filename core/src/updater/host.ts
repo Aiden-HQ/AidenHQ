@@ -166,8 +166,26 @@ const unitExec = (file: string): { argv: string[]; raw: string } => {
  *  still name the same path. A unit whose view words do not resolve is still the holder when `source` (the cipher findmnt says
  *  is mounted at the view) is one of them, whatever spelling the unit wrote for the view. */
 type UnitWords = { argv: string[]; raw: string; namesView: boolean; namesSource: boolean; cipher: string | null };
-const unitWords = (file: string, view: string, source: string | null): UnitWords => {
-  const { argv, raw } = unitExec(file);
+/** The command systemd would run, which has already expanded `%h`, `%S` and `${VAR}` the unit file's text leaves as words. A unit
+ *  systemd cannot describe falls back to its file. */
+const effectiveExec = async (name: string, file: string, run: Exec): Promise<{ argv: string[]; raw: string }> => {
+  const shown = await run(["systemctl", "show", "-p", "ExecStart", "--value", name]);
+  if (shown.code === 0) {
+    const text = shown.out.trim();
+    // `--value` prints one `{ path=... ; argv[]=... ; ignore_errors=... }` per ExecStart, oldest first: the last one is the file's.
+    const argvText = [...text.matchAll(/argv\[\]=([\s\S]*?)(?=\s*;\s*(?:ignore_errors|start_time|stop_time|pid|code|status)=)/g)].at(-1)?.[1]?.trim();
+    if (argvText) {
+      const argv = splitExec(argvText);
+      if (argv.length) return { argv, raw: argvText };
+    } else if (text && !text.startsWith("{")) {
+      const argv = splitExec(text);
+      if (argv.length) return { argv, raw: text };
+    }
+  }
+  return unitExec(file);
+};
+const unitWords = async (name: string, file: string, view: string, source: string | null, run: Exec): Promise<UnitWords> => {
+  const { argv, raw } = await effectiveExec(name, file, run);
   const words = argv.map(inodePath);
   const viewAt = words.lastIndexOf(inodePath(view));
   const namesSource = source !== null && words.includes(source);
@@ -265,6 +283,20 @@ export const buildCachePruneFile = (paths: Pick<Paths, "data">) => join(paths.da
 export function readBuildCachePrune(path: string): BuildCachePrune | null {
   try {
     return BuildCachePruneState.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return null;
+  }
+}
+
+/** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
+ *  check needs no host shell. */
+const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
+export type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
+/** Where `tidySecrets` records its outcome. */
+export const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
+export function readSecretsCutover(path: string): SecretsCutoverState | null {
+  try {
+    return SecretsCutoverState.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch {
     return null;
   }
@@ -778,6 +810,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
 
     async tidySecrets(backup) {
+      const record = (state: SecretsCutoverState["state"], detail: string) => {
+        try {
+          writeWhole(secretsCutoverFile(paths), `${JSON.stringify({ state, detail: detail.replace(/\s+/g, " ").trim().slice(0, 500), at: Math.floor(now() / 1000) })}\n`);
+        } catch (e) {
+          console.error("updater: recording the secrets cutover failed:", errText(e));
+        }
+      };
+      const tidySecretsNow = async (): Promise<string | null> => {
       const etc = o.etc ?? "/etc";
       const home = o.home ?? "/root";
       const view = inodePath(paths.secrets);
@@ -803,15 +843,16 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const source = exact ? inodePath(exact.source) : null;
       // A legacy installer's unit of the same name mounts its own folder: only a unit that serves this view (or the cipher mounted
       // at it) holds it, and its ciphertext is wherever that ExecStart mounts from (an earlier core could use another folder).
-      const written = VAULT_UNITS.flatMap((name) => {
+      const written: (UnitWords & { name: string; file: string })[] = [];
+      for (const name of VAULT_UNITS) {
         const file = join(etc, "systemd", "system", name);
-        if (!existsSync(file)) return [];
+        if (!existsSync(file)) continue;
         try {
-          return [{ name, file, ...unitWords(file, paths.secrets, source) }];
+          written.push({ name, file, ...(await unitWords(name, file, paths.secrets, source, run)) });
         } catch (e) {
           throw new Error(`${name} (${file}) cannot be read: ${errText(e)}`);
         }
-      });
+      }
       // The core's own unit is ours: when neither its words nor the mount resolve it, reading it went wrong and it says so.
       const core = written.find((u) => u.name === VAULT_UNIT);
       let units = written.filter((u) => u.namesView || u.namesSource);
@@ -850,6 +891,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
       // The release keeps its secrets in the database only once it made the table; before that the vault cannot be taken in.
       if (!(await vaultTable())) throw new Error(`the release has no core.secrets table, so the old vault at ${paths.secrets} cannot be taken in: ${await diagnose()}`);
+      record("running", "moving the old vault's secrets into the database");
       const headless = units.find((u) => !u.cipher);
       if (headless) throw new Error(`${headless.name} (${headless.file}) serves ${paths.secrets} but names no cipher before it: ExecStart=${headless.raw}`);
       const candidates = units;
@@ -916,7 +958,49 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           await start();
         } catch {
           await poll("the old vault's view to clear", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
-          await start();
+          try {
+            await start();
+          } catch (e) {
+            // A start that still cannot mount must not leave the unit failed forever: the reason is in the thrown error.
+            await resetFailed(names);
+            throw e;
+          }
+        }
+      };
+      // A plain folder is what renders write while the old vault unit is down. gocryptfs refuses to mount over one that holds
+      // files, so it is moved aside and the vault mounts on an empty view; the database rebuilds the plain folder after the unmount.
+      let aside: string | null = null;
+      const setAside = async (): Promise<void> => {
+        if (await mounted()) return;
+        try {
+          if (!statSync(paths.secrets).isDirectory() || readdirSync(paths.secrets).length === 0) return;
+        } catch {
+          return;
+        }
+        let to = `${paths.secrets}.plain-${now()}`;
+        for (let i = 1; existsSync(to); i++) to = `${paths.secrets}.plain-${now()}-${i}`;
+        renameSync(paths.secrets, to);
+        mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+        aside = to;
+      };
+      const discardAside = (): void => {
+        if (!aside) return;
+        rmSync(aside, { recursive: true, force: true });
+        aside = null;
+      };
+      const restoreAside = async (): Promise<void> => {
+        if (!aside) return;
+        // A partial start may already have mounted the vault at the view: never remove a mountpoint's contents.
+        if (await mounted()) {
+          discardAside();
+          return;
+        }
+        try {
+          rmSync(paths.secrets, { recursive: true, force: true });
+          renameSync(aside, paths.secrets);
+          aside = null;
+        } catch (e) {
+          console.error(`updater: restoring the plain secrets folder from ${aside} failed:`, errText(e));
         }
       };
       // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
@@ -926,12 +1010,28 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         ?? units.find((u) => u.cipher && existsSync(join(u.cipher, "gocryptfs.conf")));
       if (!wasMounted && marker === undefined && serving) {
         restore = [serving.name];
-        await startAgain(restore);
-        if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
+        await setAside();
+        try {
+          await startAgain(restore);
+          if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
+        } catch (e) {
+          // A vault that still cannot mount is reported with its exact reason, and its unit is reset so UnitFailed stops firing.
+          await restoreAside();
+          await resetFailed(units.map((u) => u.name));
+          throw new Error(`the old vault could not mount at ${paths.secrets}: ${errText(e)}`);
+        }
         wasMounted = true;
       }
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
-      if (wasMounted) await again();
+      if (wasMounted) {
+        try {
+          await again();
+        } catch (e) {
+          discardAside();
+          throw e;
+        }
+        discardAside();
+      }
       if (wasMounted) for (const u of units) if (u.cipher) covered.add(u.cipher);
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
       // restore never brings back a database whose secrets lived only in that vault. Made again while the old vault is still
@@ -1037,6 +1137,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const took = removed.map((u) => (u.cipher ? `${u.name} from ${u.cipher}` : u.name));
       const keptLine = kept.map((u) => `${u.name} (${u.cipher ?? "no cipher"})`).join(", ");
       return `the secrets now live in the database; removed ${took.length} ${took.length === 1 ? "vault unit" : "vault units"}${took.length ? ` (${took.join(", ")})` : ""}${kept.length ? `; left ${keptLine} in place` : ""}`;
+      };
+      try {
+        const line = await tidySecretsNow();
+        if (line) record("complete", line);
+        return line;
+      } catch (e) {
+        record("failed", errText(e));
+        throw e;
+      }
     },
 
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `dump` and `rolesFile`

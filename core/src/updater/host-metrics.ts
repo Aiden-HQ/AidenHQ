@@ -7,7 +7,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";
-import type { BuildCachePrune, Result } from "./host.ts";
+import type { BuildCachePrune, Result, SecretsCutoverState } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 import { moduleVolume } from "./module-services.ts";
 import { renderReclaim, type ReclaimState } from "./reclaim.ts";
@@ -20,6 +20,8 @@ type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
 // Label values come from systemd and Docker names: keep [A-Za-z0-9_.@:/ -] only, so none can break out of its quotes.
 const clean = (s: string) => s.replace(/[^A-Za-z0-9_.@:/ -]/g, "_");
+/** A Prometheus label value: backslash, quote and newline are the only characters the text format needs escaped. */
+const labelValue = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
 
 /** The unit lines of `systemctl list-units --all --plain --no-legend`: the name and its active state. */
 function unitRows(out: string): { unit: string; active: string }[] {
@@ -47,6 +49,15 @@ export function renderUnits(listed: string, enabled: string): string {
   const declared = new Set(enabled.split("\n").map((l) => l.trim().split(/\s+/)[0] ?? "").filter((u) => u && !u.includes("@.")).map(clean));
   for (const unit of [...declared].sort()) lines.push(`aidenhq_unit_declared{scope="system",unit="${unit}"} 1`);
   return `${lines.join("\n")}\n`;
+}
+
+/** `secrets.prom`: the old vault's last cutover state and its one-line reason, so a live check needs no host shell. */
+function renderSecretsCutover(state: SecretsCutoverState | null): string {
+  return [
+    "# HELP aidenhq_secrets_cutover 1 for the last state the secrets cutover recorded.",
+    "# TYPE aidenhq_secrets_cutover gauge",
+    `aidenhq_secrets_cutover{state="${labelValue(state?.state ?? "none")}",detail="${labelValue(state?.detail ?? "no cutover recorded").slice(0, 300)}"} 1`,
+  ].join("\n") + "\n";
 }
 
 const Inspect = z.array(
@@ -239,6 +250,8 @@ export type HostMetricsDeps = {
   reclaim?(): Promise<ReclaimState | null>;
   /** The kernel's route timings as Prometheus text (`GET /v1/http-timings`), null when it did not answer. */
   timings?(): Promise<string | null>;
+  /** The last secrets cutover outcome (`secrets-cutover.json`), null before one was recorded. */
+  cutover?(): SecretsCutoverState | null;
 };
 
 /** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
@@ -290,6 +303,10 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
     const text = await d.timings().catch(() => null);
     d.write(dir, "http.prom", text ?? "# the kernel did not answer\n");
     wrote.push("http.prom");
+  }
+  if (d.cutover) {
+    d.write(dir, "secrets.prom", renderSecretsCutover(d.cutover()));
+    wrote.push("secrets.prom");
   }
   if (problems.length) throw new Error(`host metrics: ${problems.join("; ")}`);
   return wrote;
