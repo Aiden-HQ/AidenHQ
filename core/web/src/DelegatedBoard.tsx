@@ -5,7 +5,7 @@ import { Fragment, useState } from "react";
 import { AssignTrigger } from "./AssignTrigger";
 import { BUCKETS, type Board, type Card, type WorkCard } from "./kernel-tasks";
 import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waitingOf } from "./own-tasks";
-import { Button, Monogram, Segmented } from "./ui";
+import { Button, Monogram, Segmented, Tag } from "./ui";
 import { hueClass } from "./ui/hue";
 import { Icon } from "./ui/icons";
 import { ago } from "./util";
@@ -41,7 +41,7 @@ const Project = ({ board, c }: { board: Board; c: Card }) => {
 };
 
 /** An agent's task: its lane's words (a failed one offers Try again), who holds it, and how long. */
-export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRetry }: { c: WorkCard; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onRetry: () => void }) {
+export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRetry, queuedBadge }: { c: WorkCard; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onRetry: () => void; queuedBadge?: boolean }) {
   const who = personOf(board.assignees, c.assignee, c.assigneeName);
   const done = c.lane === "done_today";
   const tone = done ? "done" : c.failed || c.lane === "blocked" ? "bad" : c.lane === "working" ? "working" : c.lane === "needs_you" ? "wait" : "idle";
@@ -49,7 +49,7 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
   const at = c.attention;
   const parent = c.parent ? [...board.work, ...BUCKETS.flatMap((b) => board.buckets[b]), ...board.done].find((x) => x.id === c.parent) : undefined;
   return (
-    <article className={`aw-card p-${c.priority}${done ? " done" : ""}${active ? " active" : ""}`} data-row={c.id} title={c.identifier} onClick={onOpen}>
+    <article className={`aw-card p-${c.priority}${done ? " done" : ""}${c.lane === "needs_you" ? " wait" : ""}${active ? " active" : ""}`} data-row={c.id} title={c.identifier} onClick={onOpen}>
       {c.projectId && <div className="aw-top"><Project board={board} c={c} /></div>}
       <button type="button" className="aw-title" data-open onClick={(e) => (stop(e), onOpen())}>
         {c.title}
@@ -57,6 +57,7 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
       <div className={`aw-status ${tone}`}>
         <i className={c.lane === "working" ? "live" : undefined} aria-hidden />
         <span>{progressOf(c)}</span>
+        {queuedBadge && c.lane === "queued" && <Tag>Queued</Tag>}
         {c.failed && <Button size="sm" className="aw-retry" onClick={(e) => (stop(e), onRetry())}>Try again</Button>}
       </div>
       {(at?.approval || at?.run || at?.blocker || parent) && (
@@ -142,7 +143,7 @@ const placeIn = (e: React.DragEvent<HTMLElement>, keep: string | null | undefine
 
 /** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them
  * and, in a column `ranks` names, to a place among its cards. */
-export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop, ranks }: {
+export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop, droppable, ranks }: {
   columns: Column<C>[];
   /** The column a phone shows now (tasks.css, one at a time below 861px), owned by the page so J/K can move it with the
    * selection and the keys never act on a card in a hidden column. */
@@ -155,6 +156,8 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
   card: (c: C) => React.ReactNode;
   /** A dragged card's id landed on this column; `at` is the column's header, where a follow-up question can open. `before`: the card it was dropped above (null: last), only in a ranked column. */
   onDrop?: (card: string, to: string, at: HTMLElement, before: string | null | undefined) => void;
+  /** Which columns take a drop; every column when left out. */
+  droppable?: (column: string) => boolean;
   /** Whether cards in this column keep an order the owner sets by dropping between them. */
   ranks?: (column: string) => boolean;
 }) {
@@ -175,14 +178,15 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
       <div className="aw-lanes">
         {columns.map(({ id, name, cards, hint, add, note }) => {
           const cut = !expanded.has(id) && !narrowed && cards.length > limit;
+          const drops = onDrop && (!droppable || droppable(id)) ? onDrop : undefined;
           return (
             <section
               key={id}
               className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
               aria-label={name}
-              onDragOver={onDrop && ((e) => (e.preventDefault(), setOver(id), setGap((g) => (ranks?.(id) ? placeIn(e, g) : undefined))))}
-              onDragLeave={onDrop && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && (setOver(null), setGap(undefined)))}
-              onDrop={onDrop && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), onDrop(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e, gap) : undefined)))}
+              onDragOver={drops && ((e) => (e.preventDefault(), setOver(id), setGap((g) => (ranks?.(id) ? placeIn(e, g) : undefined))))}
+              onDragLeave={drops && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && (setOver(null), setGap(undefined)))}
+              onDrop={drops && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), drops(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e, gap) : undefined)))}
             >
               <header className="aw-lane-h">
                 <h2>{name}</h2>
