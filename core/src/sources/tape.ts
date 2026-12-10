@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
-import { MASK, maskSecrets } from "./mask.ts";
+import { MASK, TRACKED, maskSecrets, maskValues } from "./mask.ts";
 
 // Vendor traffic tapes for the replay gate. A tape is NDJSON, one `{ key, req, res }` line per vendor exchange, in call
 // order (gzipped when its path ends in .gz). `openTape` is the generic recorder and player: a seam (the kernel's HTTP
@@ -34,22 +34,6 @@ const Line = z.object({ key: z.string(), req: z.unknown(), res: z.unknown() });
 // A member named like a credential (the capture's rule, without its whole-`headers` redaction: a tape keeps the vendor's
 // caching headers) is redacted whole, whatever its value looks like.
 const SECRET_KEY = /authori[sz]ation|cookie|passw|secret|credential|api[_-]?key|private[_-]?key|bearer|^(?:access_|refresh_|auth_|id_)?token$/i;
-
-// Values shorter than this are never tracked as secrets: they are ordinary words ("false", "none") as often as not, and
-// a short secret sent back by a replayed mapper misses its recorded answer loudly.
-const TRACKED = 8;
-
-// Replaces each value of `values` in `text` with the mask, in its plain and its JSON-escaped spelling, longest first (a
-// short one may sit inside a longer one). Text is never re-serialized, so a vendor's numbers and spelling stay exact.
-function replaceValues(text: string, values: Iterable<string>): string {
-  let out = text;
-  for (const m of [...values].filter((x) => x.length >= TRACKED).sort((x, y) => y.length - x.length)) {
-    out = out.split(m).join(MASK);
-    const escaped = JSON.stringify(m).slice(1, -1);
-    if (escaped !== m) out = out.split(escaped).join(MASK);
-  }
-  return out;
-}
 
 type Found = (original: string) => void;
 
@@ -95,7 +79,7 @@ function scrubText(text: string, found?: Found): string {
     found?.(original);
   });
   // A credential-named member's own value is masked where it stands, at any length; other found values by replacing them.
-  const replaced = replaceValues(maskMembers(text, inner), local);
+  const replaced = maskValues(maskMembers(text, inner), local);
   // A value the text spells another way (`\/`, `\uXXXX`), or a short one nested deeper under a credential name, survives:
   // then the JSON is written out again, exactness yielding to the mask.
   const left = jsonOf(replaced);
@@ -222,7 +206,7 @@ export function openTape(mode: TapeMode): Tape {
     const found = (original: string) => {
       if (original.length >= TRACKED) masked.add(original);
     };
-    const subst = (text: string) => replaceValues(text, masked);
+    const subst = (text: string) => maskValues(text, masked);
     return {
       subst,
       async call(key, req, live, keep) {

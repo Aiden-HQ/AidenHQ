@@ -33,6 +33,8 @@ export type SandboxOpts = {
   price: GatewayDeps["price"];
   resolve?: GatewayDeps["resolve"];
   openrouterKey(): string | undefined;
+  // The values the install's vault holds, masked out of a run log before a model reads it (run_log); absent, token shapes only.
+  secrets?(): Iterable<string>;
   // The ChatGPT plan's provider, which an agent run on that plan calls through the box gateway.
   chatgpt?: GatewayDeps["chatgpt"];
   // The Claude plan's provider, which an agent run's box tools (self-review) call on that plan.

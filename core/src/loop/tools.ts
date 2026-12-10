@@ -71,7 +71,8 @@ function runLogText(v: RunLogView, asked: "events" | "harness" | undefined, from
   const head = `Run ${v.run} (task #${v.task})`;
   if (asked === "events") return `${head}\n\n${part("Events", v.files.events)}`;
   if (asked === "harness") return `${head}\n\n${part("Harness", v.files.harness)}`;
-  return `${head}\n\n${part("Events", v.files.events)}\n\n${part("Harness", v.files.harness)}`;
+  const harness = v.withheld ? `Harness: withheld — ${v.withheld}` : part("Harness", v.files.harness);
+  return `${head}\n\n${part("Events", v.files.events)}\n\n${harness}`;
 }
 
 // `task_get`'s markers line: whole markers only (each is an exact `task_search` key), at most this many characters, then how many more there are.
@@ -596,14 +597,14 @@ ${fence(r.reply, "answer")}`);
   }),
   run_log: coreTool({
     access: "read", fenced: true,
-    text: "Read another run's session log by the run id `task_get` shows. Without `file`, both logs' first pages: `events` (the run's events.jsonl, or progress.jsonl when it has none) and `harness` (harness.log). With `file`, page that one from `from`, the offset the last page named. Only runs of tasks in your workspace; filenames are fixed, and every page is masked and capped at 8,000 characters.",
+    text: "Read another run's session log by the run id `task_get` shows. Without `file`, both logs' first pages: `events` (the run's events.jsonl, or progress.jsonl when it has none) and `harness` (harness.log). With `file`, page that one from `from`, the offset the last page named. Only runs of tasks in your workspace, and the harness only when you hold every read grant the run's agent held. Every page is masked against the install's secrets and known token shapes and capped at 8,000 characters; a run whose session folder was removed no longer keeps its logs.",
     schema: z.object({ run: z.string().min(1).max(200), file: z.enum(["events", "harness"]).optional(), from: z.number().int().min(0).optional() }),
     run: async ({ e, a }, p) => {
       const log = e.runLog;
       if (!log) return error("unavailable", "this install reads no run logs");
       const view = await log(a, p.run, p.file, p.file ? (p.from ?? 0) : 0, p.file ? RUN_LOG_PAGE : RUN_LOG_BOTH);
       if ("kind" in view) return error(view.code, view.why);
-      if (p.file && !view.files[p.file]) return error("unknown_file", `run ${p.run} has no ${p.file} log`);
+      if (p.file && !view.files[p.file]) return p.file === "harness" && view.withheld ? error("not_allowed", view.withheld) : error("unknown_file", `run ${p.run} has no ${p.file} log`);
       return ok(runLogText(view, p.file, p.file ? (p.from ?? 0) : 0));
     },
   }),

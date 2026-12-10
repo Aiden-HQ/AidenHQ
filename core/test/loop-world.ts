@@ -85,6 +85,8 @@ export async function loopWorld(
     // Files the stub launcher serves, keyed `<sandbox>/<name>`; `launcherReads` hears each ranged GET's query.
     launcherFiles?: Map<string, Uint8Array>;
     launcherReads?: string[];
+    // Values the install's vault holds, masked out of a run log as the live core does.
+    secrets?: () => Iterable<string>;
     sources?: WorldOpts["sources"];
     attests?: (connection: string) => boolean;
   } = {},
@@ -149,6 +151,7 @@ export async function loopWorld(
     image: () => "aidenhq-computer:test",
     backstopMs: 60_000,
     ...o.sandbox,
+    ...(o.secrets ? { secrets: o.secrets } : {}),
   };
   const w = await world({
     loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),

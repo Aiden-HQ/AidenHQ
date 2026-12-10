@@ -4,6 +4,40 @@
 // request's key passes it before it is looked up, so both sides match.
 export const MASK = "[secret masked]";
 
+// Values shorter than this are never tracked as secrets: they are ordinary words ("false", "none") as often as not, and
+// a short secret sent back by a replayed mapper misses its recorded answer loudly.
+export const TRACKED = 8;
+
+/** Replaces each known value in `text` with the mask, in its plain and its JSON-escaped spelling, longest first (a short
+ *  one may sit inside a longer one). Text is never re-serialized, so a vendor's numbers and spelling stay exact. */
+export function maskValues(text: string, values: Iterable<string>): string {
+  let out = text;
+  for (const m of [...new Set(values)].filter((x) => x.length >= TRACKED).sort((x, y) => y.length - x.length)) {
+    out = out.split(m).join(MASK);
+    const escaped = JSON.stringify(m).slice(1, -1);
+    if (escaped !== m) out = out.split(escaped).join(MASK);
+  }
+  return out;
+}
+
+/** The values a stored secret holds: a JSON document's string leaves, or the value itself (a plain one, or a number no
+ *  leaf carries). */
+export function secretValues(raw: string): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) walk(x);
+    else if (v !== null && typeof v === "object") for (const x of Object.values(v)) walk(x);
+  };
+  try {
+    walk(JSON.parse(raw));
+  } catch {
+    out.push(raw);
+  }
+  if (!out.length) out.push(raw);
+  return out;
+}
+
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
