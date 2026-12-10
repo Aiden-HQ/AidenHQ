@@ -5,6 +5,7 @@ import { z } from "zod";
 import { RESERVED } from "./compose.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { StateStore } from "./state.ts";
+import { checkPhases, inDarkPhase } from "./overdue.ts";
 
 const DISK_MS = 15 * 60_000;
 /** The share of the disk used from which the breakdown is measured: where the monitoring module's DiskSpaceLow also fires on a disk that is filling fast. */
@@ -38,6 +39,8 @@ export type HealthDeps = {
   networks?(): Promise<void>;
   /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
+  /** The route recheck while an update's route incident is open (overdue.ts routeWatch). */
+  route?(now: number): Promise<void>;
   /** The kernel's model canary for the release it runs (a minimal request per configured model): the models whose endpoint refused it. Undefined until it has run or when it cannot be read. */
   canary?(): Promise<z.infer<typeof CanaryReport> | undefined>;
 };
@@ -94,14 +97,20 @@ export function createHealth(d: HealthDeps) {
         await d.reclaim().catch((e: unknown) => console.error("updater: reclaiming Docker failed", e));
       }
       await d.networks?.().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
-      if (await d.live()) downSince = null;
+      // An update in progress: a phase stuck past its deadline is raised (overdue.ts), and the down alerts below wait while the
+      // update has the kernel and services stopped on purpose.
+      await checkPhases(d.store, t).catch((e: unknown) => console.error("updater: checking the update's phases failed", e));
+      const updating = inDarkPhase(await d.store.read().catch(() => null));
+      await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route again failed", e));
+      if (updating) stopped.clear();
+      if (updating || (await d.live())) downSince = null;
       else {
         downSince ??= t;
         if (t - downSince >= LIVE_DOWN_MS) await once(`live:${downSince}`, "The kernel has not answered for 5 minutes. Docker is restarting it; if it stays down, check `docker compose logs kernel`.");
       }
       // A service stopped for 5 minutes is told once per episode (`service:<name>:<since>`: the kernel files it for the fleet's
       // operator, a core service as critical). A listing that fails changes nothing: an unknown state is not a stopped one.
-      const list = await d.services?.().catch(() => undefined);
+      const list = updating ? undefined : await d.services?.().catch(() => undefined);
       if (list) {
         for (const name of [...stopped.keys()]) if (!list.some((x) => x.name === name && !x.running)) stopped.delete(name);
         for (const x of list) {

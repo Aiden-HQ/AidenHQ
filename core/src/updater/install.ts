@@ -103,19 +103,23 @@ function captured(host: InstallDeps["host"], detail: string[]): InstallDeps["hos
     stop: () => note(host.stop()),
     dump: (of) => note(host.dump(of)),
     restoreDump: () => note(host.restoreDump()),
+    quiesce: () => note(host.quiesce()),
+    resumeApps: () => note(host.resumeApps()),
+    dbReady: (timeoutMs) => note(host.dbReady(timeoutMs)),
+    restoreEnded: () => note(host.restoreEnded()),
+    heldChecks: (release, force) => note(host.heldChecks(release, force)),
     migrate: (image) => note(host.migrate(image)),
     migrationEnded: () => note(host.migrationEnded()),
     installedSchema: () => note(host.installedSchema()),
-    up: (release) => note(host.up(release)),
+    up: (release, o) => note(host.up(release, o)),
     prepared: (timeoutMs) => note(host.prepared(timeoutMs)),
     open: (release) => note(host.open(release)),
     ready: (timeoutMs) => note(host.ready(timeoutMs)),
     verifyRoute: () => note(host.verifyRoute()),
-    exposeLocal: () => note(host.exposeLocal()),
     disk: () => note(host.disk()),
     dbBytes: () => note(host.dbBytes()),
     missingImageBytes: (images) => note(host.missingImageBytes(images)),
-    prune: (keep) => note(host.prune(keep)),
+    prune: (keep, o) => note(host.prune(keep, o)),
     capBuildCache: () => note(host.capBuildCache()),
     selfDigest: () => note(host.selfDigest()),
     selfReplace: (release, sha256) => note(host.selfReplace(release, sha256)),
@@ -233,16 +237,24 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   const current = d.exposure.read();
   // Unset (`auto`) picks the default only for an install that never finished; a rerun keeps the stored mode (a board someone put on
   // local never opens to the internet unasked). Only an explicit mode switches it.
-  const first = before === null || !settled(before);
+  // An install that never had a release running (a first run, or one cut short before its first `good`); an unfinished upgrade of
+  // an existing install is not one.
+  const first = before === null || (before.from === null && before.phase !== "good");
   const mode = f.exposure !== "auto" ? f.exposure : first ? chooseDefault(await d.exposure.facts()) : current.mode;
   let live = current;
   let failed: string | undefined;
+  // A switch that failed and could not put the previous mode back either (switchExposure's own recovery): only then, or on a first
+  // install, does the board fall back to local.
+  let unrestored = false;
   if (mode !== current.mode || f.domain !== undefined) {
     try {
       const next = await d.exposure.resolve(mode, f.domain);
       const r = await d.exposure.switch(current, next);
       if (r.ok) live = next;
-      else failed = r.hop;
+      else {
+        failed = r.hop;
+        unrestored = !r.restored;
+      }
     } catch (e) {
       failed = errText(e);
     }
@@ -260,7 +272,14 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       return 1;
     }
     const retry = `Run the installer again with --exposure ${mode}${f.domain ? ` --domain ${f.domain}` : ""} to retry.`;
-    // The board stays on the route that verified: the restored previous one, else local (switched to and verified, never assumed).
+    // A rerun keeps the configured exposure: a route that fails here (a certificate, DNS or a tunnel) is said with its hop and the
+    // installer exits non-zero, never moving an existing board to local. Only a first install, or a switch whose previous mode could
+    // not be restored, falls back to local (switched to and verified, never assumed).
+    if (!route.ok && !first && !unrestored) {
+      await told(`${mode} did not verify (${failed}): the board keeps its ${live.mode} address. ${retry}`);
+      d.say(`the board keeps its ${live.mode} address; fix the failed hop and run the installer again`);
+      return 1;
+    }
     if (!route.ok) {
       const home: Exposure = { mode: "local", lan: false };
       const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));

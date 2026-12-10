@@ -92,6 +92,11 @@ const Run = z.object({
   replaced: z.boolean(),
   why: z.string().nullable(),
   at: z.string(),
+  /** When each phase of this attempt started (ISO), first entry only: a resumed phase keeps its start. `good` is the first
+   * `/ready` after reopen, so `good - stopped` is the time the board was dark. Absent from a state an older updater wrote. */
+  phases: z.record(z.string(), z.string()).optional(),
+  /** The hop the route check after `good` failed on (the exposure is left as configured); null once it verified. */
+  routeHop: z.string().nullable().optional(),
 });
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
@@ -102,7 +107,7 @@ export const UpdaterState = z.discriminatedUnion("phase", [
 export type UpdaterState = z.infer<typeof UpdaterState>;
 
 /** `as`: the failure belongs to an earlier check, run late (the pull's dump-space check is preflight's): never a pull failure. */
-export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean } | { ok: false; why: string; as?: "preflight" };
+export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean; routeHop?: string | null } | { ok: false; why: string; as?: "preflight" };
 
 /** Done: nothing is left to run for this state. */
 export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.settled : Failure.safeParse(s.phase).success);
@@ -137,7 +142,7 @@ const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", sto
 /** The state after the current phase's step returned `r`. */
 export function next(s: UpdaterState, r: StepResult): UpdaterState {
   // A failed finish (its alert could not be recorded) stays unsettled for the next start to finish.
-  if (s.phase === "good") return r.ok ? { ...s, settled: true } : s;
+  if (s.phase === "good") return r.ok ? { ...s, settled: true, ...(r.routeHop !== undefined ? { routeHop: r.routeHop } : {}) } : s;
   if (s.phase === "failed" || s.phase === "failed_forward" || s.phase === "failed_hard") return s;
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
@@ -156,6 +161,22 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (to === "good") return { ...s, phase: "good", settled: false };
   if (to === "failed") return { ...s, phase: "failed", why: s.why ?? "the update failed", last: s.phase };
   return { ...s, phase: to };
+}
+
+/** Each recorded phase's seconds (to the next recorded start, the last to `end`), plus `total` and, once it reopened, `dark`:
+ * stopped to the first `/ready`. Read by `/status` and the CLI; the durable replacement of legacy's `apply timing:` lines. */
+export function phaseSeconds(s: UpdaterState, end: string): Record<string, number> {
+  const at = Object.entries(s.phases ?? {}).map(([p, t]) => [p, Date.parse(t)] as const).sort((a, b) => a[1] - b[1]);
+  const out: Record<string, number> = {};
+  const stop = Date.parse(end);
+  at.forEach(([p, t], i) => {
+    out[p] = Math.max(0, Math.round(((at[i + 1]?.[1] ?? stop) - t) / 1000));
+  });
+  const first = at[0]?.[1];
+  if (first !== undefined) out.total = Math.max(0, Math.round((stop - first) / 1000));
+  const stopped = s.phases?.stopped, good = s.phases?.good;
+  if (stopped && good) out.dark = Math.max(0, Math.round((Date.parse(good) - Date.parse(stopped)) / 1000));
+  return out;
 }
 
 /** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`,

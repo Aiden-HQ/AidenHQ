@@ -15,15 +15,16 @@ import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposure
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
+import { routeWatch } from "./overdue.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
 import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
-import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, unfinished, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -117,10 +118,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
-    },
-    exposeLocal: async () => {
-      const r = await switchExposure(ops, verifyExposure, expo, expo.read(), LOCAL);
-      if (!r.ok) throw new Error(r.hop);
     },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
   });
@@ -260,7 +257,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       new Promise((resolveLock) => {
         let free!: () => void;
         const held = new Promise<void>((r) => (free = r));
-        withLock(dir, async () => {
+        withSettled(dir, store, async () => {
           resolveLock(free);
           await held;
         }).catch(() => resolveLock(null));
@@ -349,6 +346,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const health = createHealth({
     store,
     now: () => Date.now(),
+    route: routeWatch(store, () => host.verifyRoute()),
     disk: apiDeps.disk,
     usage: () => {
       const s = statfsSync(paths.data);
@@ -358,12 +356,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     prune: async () => {
       const keep = ["manifest.json", "manifest.prev.json"].flatMap((f) => (existsSync(join(paths.opt, f)) ? [CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, f), "utf8")))] : []));
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await withLock(dir, () => host.prune(keep)).catch((e: unknown) => {
+      await withSettled(dir, store, () => host.prune(keep)).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
     cache: async () => {
-      await withLock(dir, () => host.capBuildCache()).catch((e: unknown) => {
+      await withSettled(dir, store, () => host.capBuildCache()).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
@@ -372,7 +370,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // reads the image's build time, so a busy lock skips the round rather than race the upgrade. Written beside state.json for
     // the reclaim textfile.
     reclaim: async () => {
-      await withLock(dir, async () => {
+      await withSettled(dir, store, async () => {
         const out = await reclaimDocker({ run: exec, now: Date.now });
         const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
         writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
@@ -406,7 +404,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
     // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
     networks: () =>
-      withLock(dir, async () => {
+      withSettled(dir, store, async () => {
         // A placement that failed does not keep the kernel from its networks; it is still told.
         let failed: unknown;
         await host.reconcilePlacement().catch((e: unknown) => void (failed = e));

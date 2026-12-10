@@ -11,7 +11,7 @@ const host = (exec: Exec, data = Paths.data) => {
     exec,
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-    exposeLocal: async () => undefined,
+
     selfReplace: async () => undefined,
   };
   return dockerHost(o);

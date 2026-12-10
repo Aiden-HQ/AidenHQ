@@ -67,7 +67,7 @@ const installedSchema = (url: string) =>
     pg: { db: new URL(url).pathname.slice(1) },
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-    exposeLocal: async () => undefined,
+
     selfReplace: async () => undefined,
   }).installedSchema();
 

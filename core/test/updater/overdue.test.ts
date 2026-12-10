@@ -1,0 +1,76 @@
+// An update stuck in a phase is raised for the fleet by the updater's own health loop (it works while the kernel is down), and
+// resolved once state.json records the phase ended; while the update has the services down on purpose, no down alert fires.
+import { expect, test } from "bun:test";
+import { checkPhases, createHealth, fileStore, routeWatch, withSettled, type HealthDeps, type UpdaterState } from "../../src/updater/index.ts";
+import { memFs, state } from "./world.ts";
+
+const DIR = "/var/lib/aidenhq/updater";
+const T0 = Date.parse("2026-12-06T00:00:00.000Z");
+const iso = (min: number) => new Date(T0 + min * 60_000).toISOString();
+
+function setup(at: UpdaterState) {
+  const fs = memFs([]);
+  fs.files.set(`${DIR}/state.json`, JSON.stringify(at));
+  return { fs, store: fileStore(DIR, fs) };
+}
+
+test("a phase past its deadline is raised once for its attempt, and resolved when the state records it ended", async () => {
+  const w = setup(state("migrated", { dumpDue: true, dumped: true, phases: { stopped: iso(0), dumped: iso(1), migrated: iso(2) } }));
+  await checkPhases(w.store, T0 + 20 * 60_000);
+  expect(await w.store.alerts()).toEqual([]);
+  await checkPhases(w.store, T0 + 33 * 60_000);
+  await checkPhases(w.store, T0 + 40 * 60_000);
+  const raised = await w.store.alerts();
+  expect(raised.map((a) => a.id)).toEqual([`phase:migrated:${state("migrated").attempt}`]);
+  expect(raised[0]?.text).toMatch(/at migrated for 31 minutes/);
+  // The migration finished: the next phase's start is the evidence.
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("started", { dumpDue: true, dumped: true, phases: { stopped: iso(0), dumped: iso(1), migrated: iso(2), started: iso(41) } })));
+  await checkPhases(w.store, T0 + 42 * 60_000);
+  await checkPhases(w.store, T0 + 43 * 60_000);
+  expect((await w.store.alerts()).map((a) => a.id)).toEqual([`phase:migrated:${state("migrated").attempt}`, `phase:migrated:${state("migrated").attempt}:resolved`]);
+});
+
+test("while an update has the kernel and services down, the health loop raises no down alert; once it settles they watch again", async () => {
+  const w = setup(state("migrated", { dumpDue: true, dumped: true, phases: { migrated: iso(0) } }));
+  let t = T0;
+  const deps: HealthDeps = {
+    store: w.store, now: () => t,
+    disk: async () => ({ free: 100e9, reserve: 15e9, total: 200e9 }),
+    prune: async () => undefined, live: async () => false, ready: async () => false, deadman: async () => null, ping: async () => undefined,
+    services: async () => [{ name: "caddy", running: false, core: true }],
+  };
+  const health = createHealth(deps);
+  for (let i = 0; i <= 10; i++, t += 60_000) await health.tick();
+  expect((await w.store.alerts()).filter((a) => /^(live|service):/.test(a.id))).toEqual([]);
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { settled: true })));
+  for (let i = 0; i <= 6; i++, t += 60_000) await health.tick();
+  expect((await w.store.alerts()).filter((a) => /^(live|service):/.test(a.id)).map((a) => a.id.split(":")[0])).toEqual(["live", "service"]);
+});
+
+test("no settings push, module restart or prune lands while an update is unfinished", async () => {
+  const dir = (await import("node:fs")).mkdtempSync(`${(await import("node:os")).tmpdir()}/ahq-settled-`);
+  const w = setup(state("migrated", { dumpDue: true, dumped: true }));
+  let ran = false;
+  await expect(withSettled(dir, w.store, async () => void (ran = true))).rejects.toThrow(/unfinished \(migrated\): it resumes first/);
+  expect(ran).toBe(false);
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { settled: true })));
+  await withSettled(dir, w.store, async () => void (ran = true));
+  expect(ran).toBe(true);
+});
+
+test("an open route incident is checked again every 15 minutes and resolved by the first route that verifies", async () => {
+
+  const w = setup(state("good", { settled: true }));
+  await w.store.alert("update:route:A1", "route failed", "alert", { cause: "update:route", episode: "A1" });
+  let ok = false;
+  let asked = 0;
+  const watch = routeWatch(w.store, async () => (asked++, ok ? { ok: true } : { ok: false, hop: "tailscale: no certificate" }));
+  await watch(T0);
+  await watch(T0 + 5 * 60_000);
+  expect(asked).toBe(1);
+  ok = true;
+  await watch(T0 + 16 * 60_000);
+  expect((await w.store.alerts()).map((a) => a.id)).toEqual(["update:route:A1", "update:route:A1:resolved"]);
+  await watch(T0 + 40 * 60_000);
+  expect(asked).toBe(2);
+});
