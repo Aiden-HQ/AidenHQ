@@ -91,6 +91,16 @@ describe("agent page", () => {
     expect(el.querySelector("a[href^='#/approvals/']")).toBeNull();
   });
 
+  it("keeps a task waiting on another agent in Waiting, not as a need", async () => {
+    const now = new Date().toISOString();
+    const tasks = [{ task: { id: "t-wait", identifier: "WOR-8", title: "Reply from Sam" }, status: "waiting_owner", updatedAt: now }];
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    expect(el.textContent).not.toContain("Needs you");
+    expect(el.textContent).toContain("Waiting");
+    expect(el.querySelector<HTMLAnchorElement>("a[href='#/t/t-wait']")?.textContent).toContain("Reply from Sam");
+  });
+
   it("saves a field at once on its revision, and Undo restores it", async () => {
     const sent = kernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));

@@ -22,7 +22,7 @@ import "./agent-work.css";
 
 export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
-const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Needs you", done: "Done", cancelled: "Stopped" };
+const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Waiting", done: "Done", cancelled: "Stopped" };
 const TASK_TONE = { open: "working", waiting_owner: "needs", done: "done", cancelled: "idle" } as const;
 
 export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: AgentTab; go?: (hash: string) => void; onSignIn: () => void }) {
@@ -52,6 +52,8 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
   const neededTasks = new Set(needs.flatMap((n) => (n.task ? [n.task.id] : [])));
   const tasks = page.tasks.filter((t) => !neededTasks.has(t.task.id));
   const open = tasks.filter((t) => t.status === "open");
+  // A task waiting on another agent is not the owner's need, but it stays on the page.
+  const waiting = tasks.filter((t) => t.status === "waiting_owner");
   const finished = tasks.filter((t) => t.status === "done" || t.status === "cancelled");
   const status =
     paused ? <StatusDot tone="idle">Paused</StatusDot>
@@ -94,8 +96,9 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
           {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} onSignIn={onSignIn} />}
           {needs.length > 0 && <Section title="Needs you" count={needTotal}><NeedRows rows={needs} /></Section>}
           {open.length > 0 && <Section title="Open tasks" count={open.length}><Rows rows={open} /></Section>}
+          {waiting.length > 0 && <Section title="Waiting" count={waiting.length}><Rows rows={waiting} /></Section>}
           <Section title="Finished tasks" count={finished.length || undefined}>
-            {finished.length ? <Rows rows={finished} /> : <EmptyState>{needTotal + open.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
+            {finished.length ? <Rows rows={finished} /> : <EmptyState>{needTotal + open.length + waiting.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
           </Section>
         </div>
         <Week agentKey={agentKey} onSignIn={onSignIn} />
