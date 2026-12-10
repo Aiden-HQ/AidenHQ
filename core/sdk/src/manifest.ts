@@ -614,6 +614,11 @@ export type RoutineDecl = z.infer<typeof Routine>;
 // module's own subscriber (`subscribes: { <module>: { handler, filter: { kind: [<module>.tick] } } }`). One schedule line.
 const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional() });
 
+// A worklist: rows a module's own dispatcher owes work on, `due` (a timestamptz column of `table` in the module's own schema)
+// null when nothing is owed. Fleet status lists the module when a row has been due past `grace_min` (default 10) minutes.
+const SqlIdent = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a plain lowercase SQL identifier");
+const Worklist = z.strictObject({ table: SqlIdent, due: SqlIdent, grace_min: z.number().int().min(1).max(1440).default(10) });
+
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
   .refine((p) => (p.file === undefined) !== (p.text === undefined), "a prompt has exactly one of file or text");
@@ -902,6 +907,11 @@ export const Manifest = z.strictObject({
   agents: z.record(name, Agent).optional(),
   routines: z.record(name, Routine).optional(),
   ticks: z.record(name, Tick).optional(),
+  worklist: z.array(Worklist).max(10).optional(),
+  // Task labels whose open tasks this module may end by a filing key it did not file (`close_keyed`), and attach an owner
+  // filing to (an adoption): the module that owns those tasks' lifecycle (Open Loops: `waiting-on`). Honoured for official
+  // and local modules only.
+  closes_labelled: z.array(z.string().trim().min(1).max(60)).max(10).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
   // Skills this module adds to other agents' lists, by agent key: how a local `library` module's skills reach the agents that use them.
@@ -938,6 +948,7 @@ export const Manifest = z.strictObject({
   journeys: Journeys.optional(),
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
   if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   if (m.kind === "recipe") {
@@ -1187,7 +1198,7 @@ export const KEY_HOMES: Record<string, Home> = {
   connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
   license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
+  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, worklist: { to: "worklist" }, closes_labelled: { to: "closes_labelled" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
   group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "sources.<name>.summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },

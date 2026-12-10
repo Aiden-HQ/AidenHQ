@@ -9,6 +9,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { AppMints, Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
+import { secretValues } from "../sources/index.ts";
 
 type Env = Record<string, string | undefined>;
 // The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
@@ -33,6 +34,8 @@ export type SandboxOpts = {
   price: GatewayDeps["price"];
   resolve?: GatewayDeps["resolve"];
   openrouterKey(): string | undefined;
+  // The values the install's vault holds, masked out of a run log before a model reads it (run_log); absent, token shapes only.
+  secrets?(): Iterable<string>;
   // The ChatGPT plan's provider, which an agent run on that plan calls through the box gateway.
   chatgpt?: GatewayDeps["chatgpt"];
   // The Claude plan's provider, which an agent run's box tools (self-review) call on that plan.
@@ -138,6 +141,7 @@ export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataD
     // A review combo may name a role (`role:checker`): the box asks the gateway for it, and its allowlist holds the id it resolves to.
     resolve: roleModel(o.models),
     openrouterKey: () => o.vault.get("openrouter_key"),
+    secrets: () => o.vault.list().flatMap((name) => secretValues(o.vault.get(name) ?? "")),
     ...(o.chatgpt ? { chatgpt: o.chatgpt } : {}),
     ...(o.claude ? { claude: o.claude } : {}),
     ...(o.classify ? { classify: o.classify } : {}),

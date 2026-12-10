@@ -370,11 +370,14 @@ export function sourceReader(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vaul
 }
 
 const AGENT_ROWS = 1_001;
+// A bulk export asks past the delivered-page cap (one page's 1,001 plus a row to prove more remain).
+const AGENT_ROWS_MAX = 20_001;
 
 /**
  * The read agents' SQL runs as (`warehouse_query`, `source_new`: the apps platform's warehouse tools): a login of its own and
  * a member of `agents_open`, so it reads exactly the views granted to agents (and `src_meta.ingest_run`) and nothing else.
- * One read-only statement under the call's deadline, at most 1,001 rows. The connection is destroyed afterwards, never
+ * One read-only statement under the call's deadline, at most 1,001 rows unless the caller names a bounded `rows` (a bulk
+ * export, never a model-facing page). The connection is destroyed afterwards, never
  * pooled: session state a statement left behind (an advisory lock a rollback keeps) reaches no later query. `searchPath`
  * names schemas a module granted agents_open (its own tables); an identifier that is not plain is refused.
  */
@@ -400,7 +403,9 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
     return { role, password };
   };
   return {
-    async query(sql: string, values: unknown[], o: { timeoutMs: number; searchPath?: string[] }): Promise<Record<string, unknown>[]> {
+    async query(sql: string, values: unknown[], o: { timeoutMs: number; searchPath?: string[]; rows?: number }): Promise<Record<string, unknown>[]> {
+      const limit = o.rows ?? AGENT_ROWS;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > AGENT_ROWS_MAX) throw new Error(`a read asks for 1 to ${AGENT_ROWS_MAX} rows`);
       login ??= provision();
       const { role, password } = await login.catch((err: unknown) => {
         login = undefined;
@@ -419,7 +424,7 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
         await c.query("begin transaction read only");
         await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(o.timeoutMs))}`);
         if (path.length) await c.query(`set local search_path = ${path.map(ident).join(", ")}`);
-        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${AGENT_ROWS}`, values, queryMode: "extended" };
+        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${limit}`, values, queryMode: "extended" };
         const r = await c.query(q);
         return r.rows;
       } finally {

@@ -73,8 +73,8 @@ test("a scan files one fix task per new finding", async () => {
   expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("openssl 3.0.1") });
   expect(String(effects[0]?.body)).toContain("Fixed in 3.0.2 for openssl 3.0.1");
   // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for nothing more:
-  // the vulnerability's task was decided (and the kernel files nothing twice for the same marker).
-  expect(effects.every((e) => e.once === true)).toBe(true);
+  // the vulnerability's task was decided (and the kernel files nothing twice under the same group's filing key, a closed task included).
+  expect(effects.every((e) => typeof e.key === "string" && e.key.startsWith("finding-group:") && e.dedupe_closed === true)).toBe(true);
   expect(await op(h, "subscriber:security.on_security", { events: batch })).toEqual(effects);
   const again = (await op(h, "subscriber:security.on_security", { events: page.items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
   expect(again).toEqual([]);
@@ -136,7 +136,7 @@ test("a per-vulnerability claim from before the source key no longer blocks its 
   expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
   // The claim cannot prove a task exists, so this possible no-op spends no slot.
   expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([]);
-  // The finding's own task marker is what the kernel's `once` uses, so a legacy task that does exist still files nothing twice.
+  // The group's filing key is what the kernel dedupes by, so a legacy task that does exist still files nothing twice.
   // Another CVE in the same source version is covered by this one task.
   const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
   expect(await op(h, "subscriber:security.on_security", { events: [next] })).toEqual([]);
