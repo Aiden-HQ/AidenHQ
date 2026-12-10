@@ -6,7 +6,7 @@ import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, HandlerTimeout, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -18,7 +18,7 @@ setDefaultTimeout(30_000);
 const CONN = "attesting";
 
 type Handle = (events: Delivered[], handler?: string) => Promise<unknown>;
-async function setup() {
+async function setup(restart?: NonNullable<Parameters<typeof world>[0]>["restart"]) {
   const sent: { tool: string; args: unknown }[] = [];
   const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
@@ -26,6 +26,7 @@ async function setup() {
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
+    ...(restart ? { restart } : {}),
     sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
     consumer: {
       subscribers: { handle: async (_m, h, events) => (handled.push(events), ref.handle(events, h)) },
@@ -605,6 +606,203 @@ test("replay re-delivers one poisoned event once", () =>
     expect(s.handled.length - before).toBe(1);
     expect((await inputsOf(s, task)).map((i) => String(i.key).replace(/:r[0-9a-f-]{36}:/, ":r:"))).toEqual([`sub:${sub}:${at}:r:0`]);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
+  }));
+
+test("a handler timeout keeps the event and cursor, shrinks a multi-event batch to one, records no poison, and drains after the handler recovers", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const start = BigInt((await s.subRow(sub)).position);
+    let recovered = false;
+    const seen: string[] = [];
+    s.ref.handle = async (events) => {
+      if (!recovered) throw new HandlerTimeout("timeout: no answer before the call's deadline");
+      seen.push(...ids(events));
+      return [];
+    };
+    await s.postAll([{ id: "t1" }, { id: "t2" }, { id: "t3" }]);
+    await s.w.core.pass();
+    // The whole batch timed out: cursor and tries stay on the first event, with no poison.
+    expect(BigInt((await s.subRow(sub)).position)).toBe(start);
+    expect((await s.subRow(sub)).tries).toBe(1);
+    expect(s.handled[0]).toHaveLength(3);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    // The retry reads one event at a time, as a failed batch does.
+    s.w.clock.offsetMs += 1_000;
+    await s.w.core.pass();
+    expect(BigInt((await s.subRow(sub)).position)).toBe(start);
+    expect((await s.subRow(sub)).tries).toBe(2);
+    expect(s.handled.at(-1)).toHaveLength(1);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    recovered = true;
+    s.w.clock.offsetMs += 300_000;
+    await drained(s, sub);
+    expect(seen).toEqual(["t1", "t2", "t3"]);
+    expect((await s.subRow(sub)).tries).toBe(0);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+  }));
+
+test("timeout attempts are bounded and exhaustion records a poison the replay path still resolves", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let broken = true;
+    s.ref.handle = async () => {
+      if (broken) throw new HandlerTimeout("timeout: no answer before the call's deadline");
+      return [];
+    };
+    await s.post({ id: "x1" });
+    const at = await s.position("x1");
+    // Twelve attempts, one per backoff window: the ordinary three-try rule never applies to a deadline.
+    for (let i = 1; i <= 11; i++) {
+      s.w.clock.offsetMs += 300_000;
+      await s.w.core.pass();
+      expect((await s.subRow(sub)).tries).toBe(i);
+      expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    }
+    s.w.clock.offsetMs += 300_000;
+    await s.w.core.pass();
+    const poison = await s.w.q("select position, why from core.dispositions where outcome = 'poison'");
+    expect(poison).toHaveLength(1);
+    expect(String(poison[0]?.position)).toBe(at.toString());
+    expect(String(poison[0]?.why)).toContain("timed out 12 consecutive times");
+    expect((await s.subRow(sub)).tries).toBe(0);
+    // The one event is dead-lettered, not dropped: the replay path settles it once the handler answers.
+    broken = false;
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner)).toBeUndefined();
+    expect((await s.w.q("select outcome, resolved_at is not null as resolved from core.dispositions where subject = $1 order by at", [`subscription:${sub}`])).map((r) => [r.outcome, r.resolved])).toEqual([["poison", true], ["replayed", false]]);
+  }));
+
+test("a timeout streak does not shorten the ordinary failure count", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let mode: "timeout" | "error" | "ok" = "timeout";
+    s.ref.handle = async () => {
+      if (mode === "timeout") throw new HandlerTimeout("timeout: no answer before the call's deadline");
+      if (mode === "error") throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "m1" });
+    const at = await s.position("m1");
+    // Two timeouts, then one ordinary failure: the ordinary count starts again instead of poisoning at its third.
+    await s.w.core.pass();
+    s.w.clock.offsetMs += 1_000;
+    await s.w.core.pass();
+    expect((await s.subRow(sub)).tries).toBe(2);
+    mode = "error";
+    s.w.clock.offsetMs += 2_000;
+    await s.w.core.pass();
+    expect((await s.subRow(sub)).tries).toBe(1);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    // Its own third failure still poisons it.
+    await s.w.core.pass();
+    expect((await s.subRow(sub)).tries).toBe(2);
+    await s.w.core.pass();
+    const poison = await s.w.q("select position from core.dispositions where outcome = 'poison'");
+    expect(poison).toHaveLength(1);
+    expect(String(poison[0]?.position)).toBe(at.toString());
+  }));
+
+test("an unresolved poison auto-replays on a later pass and from a freshly started consumer, marking it resolved", async () => {
+  const first = await setup();
+  let second: S | undefined;
+  try {
+    const sub = await first.sub();
+    let broken = true;
+    let calls = 0;
+    const handler = async () => {
+      calls++;
+      if (broken) throw new Error("down");
+      return [];
+    };
+    first.ref.handle = handler;
+    await first.post({ id: "r1" });
+    await drained(first, sub);
+    expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
+    broken = false;
+    const before = calls;
+    await first.w.core.pass();
+    expect(calls - before).toBe(1);
+    expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
+    expect(await first.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
+    // Poison again, then stop the core: the disposition is the only intent the next process gets.
+    broken = true;
+    await first.post({ id: "r2" });
+    await drained(first, sub);
+    expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
+    await first.w.stop();
+    second = await setup({ db: first.w.db, ws: first.w.ws, ownerId: first.w.ownerId });
+    await second.w.core.pass();
+    expect(second.handled.flatMap(ids)).toContain("r2");
+    expect(await second.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
+    expect(await second.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [String(await second.position("r2"))])).toHaveLength(1);
+  } finally {
+    if (second) await second.w.close();
+    else await first.w.close();
+  }
+}, 30_000);
+
+test("a failed auto-replay backs off instead of spinning", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let calls = 0;
+    s.ref.handle = async () => {
+      calls++;
+      throw new Error("down");
+    };
+    await s.post({ id: "b1" });
+    await drained(s, sub);
+    expect(calls).toBe(3);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
+    // One replay right away, then nothing until its backoff passes.
+    await s.w.core.pass();
+    expect(calls).toBe(4);
+    for (let i = 0; i < 6; i++) await s.w.core.pass();
+    expect(calls).toBe(4);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
+    s.w.clock.offsetMs += 30_000;
+    await s.w.core.pass();
+    expect(calls).toBe(5);
+  }));
+
+test("a poison that keeps failing does not block a later one", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let failAll = true;
+    s.ref.handle = async (events) => {
+      if (failAll || ids(events).includes("a1")) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "a1" });
+    await drained(s, sub);
+    await s.post({ id: "a2" });
+    await drained(s, sub);
+    const [at1, at2] = [await s.position("a1"), await s.position("a2")];
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(2);
+    // a1 still breaks; its own backoff leaves a2 free to be replayed on the next pass.
+    failAll = false;
+    s.w.clock.offsetMs += 30_000;
+    await s.w.core.pass();
+    await s.w.core.pass();
+    expect((await s.w.q("select position from core.dispositions where outcome = 'poison' and resolved_at is null")).map((r) => String(r.position))).toEqual([at1.toString()]);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [at2.toString()])).toHaveLength(1);
+  }));
+
+test("a poison whose event was pruned resolves as window_expired without failing the pass", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    s.ref.handle = async () => {
+      throw new Error("down");
+    };
+    await s.post({ id: "q1" });
+    await drained(s, sub);
+    const at = await s.position("q1");
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
+    s.ref.handle = async () => [];
+    await s.w.core.pass();
+    const row = (await s.w.q("select outcome, resolved_at is not null as resolved, why from core.dispositions where subject = $1 and position = $2", [`subscription:${sub}`, at.toString()]))[0];
+    expect(row?.resolved).toBe(true);
+    expect(row?.outcome).toBe("window_expired");
+    expect(String(row?.why)).toContain("no longer retained");
   }));
 
 test("expired replay window shows resync", () =>

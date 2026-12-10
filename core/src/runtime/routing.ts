@@ -2,7 +2,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
+import { dropParked, HandlerRetry, HandlerTimeout, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -64,6 +64,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
         const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, deadlineMs);
         if ("ok" in r) return r.value;
         if (r.retryAt !== undefined) throw new HandlerRetry(`${r.error}: ${r.why}`, r.retryAt);
+        if (r.error === "timeout") throw new HandlerTimeout(`${r.error}: ${r.why}`);
         throw new Error(`${r.error}: ${r.why}`);
       },
     },

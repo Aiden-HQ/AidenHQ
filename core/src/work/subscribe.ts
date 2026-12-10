@@ -304,6 +304,14 @@ const SLOW_HANDLER_MS = 50;
 const SLOW_PASS_MS = 1000;
 const HANDLE_MS = 30_000;
 const POISON_TRIES = 3;
+// A handler deadline is transient, so it has its own budget: twelve consecutive attempts, 1 s doubling to five minutes.
+// Only an exhausted budget dead-letters the event, and the poison replay path still retries that one.
+const TIMEOUT_TRIES = 12;
+const TIMEOUT_BASE_MS = 1_000;
+const TIMEOUT_MAX_MS = 300_000;
+// A replay that keeps failing waits longer each time (in memory: a restart costs one extra attempt).
+const REPLAY_BASE_MS = 30_000;
+const REPLAY_MAX_MS = 300_000;
 
 /** A handler's failure that cannot succeed before `at` (epoch ms), as the module said it (the SDK's `RetryAt`): the subscription waits for it, and no try is counted. */
 export class HandlerRetry extends Error {
@@ -313,6 +321,9 @@ export class HandlerRetry extends Error {
     this.at = at;
   }
 }
+
+/** A handler that did not answer before its call's deadline: transient, so it parks and retries on its own budget, never the poison rule. */
+export class HandlerTimeout extends Error {}
 export const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
 const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
@@ -713,11 +724,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const moduleReads = (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => moduleReadable(tx, ws, module, connection, ports);
 
   // Also the source connections it was never granted, for the transaction that moves its checkpoint to record.
-  const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<{ events: Delivered[]; refused: Set<string>; granted: Set<string> }> => {
+  const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<{ events: Delivered[]; refused: Set<string>; off: Set<string>; granted: Set<string> }> => {
     const routes = await routesOf(tx, ws, rows);
     const originals = await originalsOf(tx, ws, rows);
     const events: Delivered[] = [];
     const refused = new Set<string>();
+    const off = new Set<string>();
     const granted = new Set<string>();
     const access = new Map<string, Access>();
     for (const e of rows) {
@@ -733,6 +745,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const a = access.get(source) ?? (await moduleAccess(tx, ws, s.module, source, ports));
         access.set(source, a);
         if (a === "ungranted") refused.add(source);
+        if (a === "off") off.add(source);
         if (a !== "read") continue;
         granted.add(source);
       }
@@ -751,18 +764,26 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         ...(copy ? { released: true as const } : {}),
       });
     }
-    return { events, refused, granted };
+    return { events, refused, off, granted };
   };
 
   // Q2-Q3: the batch runs in the module's worker outside any transaction; its effects and the checkpoint then commit
   // together. A failure shrinks the batch to its first event, and a third failure on one event records it as poison and
   // moves past it, so a subscription never stalls.
-  // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
+  // Each parked subscription's resume time, for a handler's own reset or a deadline's backoff. In memory: a restart asks the module again.
   const parked = new Map<string, number>();
   // After a failed batch, its rows are read one at a time until the cursor is past them: a batch that fails only as a whole (too
   // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
   // each time a single event succeeds. In memory: a restart meets the failure once more first.
   const shrunk = new Map<string, bigint>();
+  // The last failure's kind, so a timeout budget and the ordinary failure count never share a streak. In memory: after a
+  // restart the persisted count carries on, which only means one failure is judged by the count before it.
+  const attemptKind = new Map<string, "timeout" | "error">();
+  const streak = (id: string, kind: "timeout" | "error", persisted: number): number => {
+    const changed = attemptKind.get(id) !== undefined && attemptKind.get(id) !== kind;
+    attemptKind.set(id, kind);
+    return changed ? 1 : persisted + 1;
+  };
   // Handlers run side by side, but their effects commit one at a time: two batches writing the same tasks and the log's
   // head in different orders would otherwise deadlock and roll one back.
   let effectsTail: Promise<unknown> = Promise.resolve();
@@ -771,6 +792,130 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     effectsTail = run.catch(() => undefined);
     return run;
   };
+  // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
+  // subscription would not be handed is refused. The `replayed` record commits with the delivery.
+  const replayAt = async (ws: WorkspaceId, sub: string, at: bigint, o: { by: Actor; keyOf?: KeyOf }): Promise<void | Refusal> => {
+    const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
+    const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
+    if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
+    if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
+    // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
+    const k = randomUUID();
+    // A delivered replay settles the poison it answers, so the Board stops offering the same replay.
+    const record = async (tx: Tx) => {
+      await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null", [ws, `subscription:${sub}`, at.toString()]);
+      await subscriptionDisposition(tx, ws, sub, { outcome: "replayed", why: `replayed by ${o.by.kind}`, position: at, detail: { resolved: true } });
+    };
+    // Only what the router has routed, as the live pass reads.
+    const one = async (tx: Tx) => {
+      const through = await ceiling(tx, ws);
+      if (through === undefined || at > through) return undefined;
+      const r = await read(tx, ws, at - 1n, { limit: 1 });
+      const e = r.rows[0];
+      return e && e.position === at ? e : undefined;
+    };
+    if (kind.data === "agent") {
+      return store.tx(async (tx) => {
+        const e = await one(tx);
+        if (!e) return refuse("pruned", "the event is not in the routed log");
+        // The live pass's guards, on the row read under its lock: an active subscription whose routine may run, or
+        // whose fixed standing task is still its agent's, and its own kind and source filters.
+        // Locked first, then read in a fresh statement, so the schedule columns are as current as the row.
+        await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 for update", [ws, sub]);
+        const live = await tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
+        if (!live.rowCount) return refuse("unknown_subscription", "no such subscription");
+        const s = AgentSub.parse(live.rows[0]);
+        const conn = connectionOf(e);
+        const kindOk = !s.kinds.length || s.kinds.includes(e.kind);
+        const sourceOk = !s.sources.length || s.sources.includes(e.source) || (conn !== undefined && e.source.startsWith(RELEASE) && s.sources.includes(conn));
+        if (s.state !== "active" || s.held || !kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
+        const w: W = { ...deps, tx, ws };
+        const current = s;
+        const fixed = current.routine ? undefined : await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [ws, current.task_id, s.agent_id]);
+        if (fixed && !fixed.rowCount) return refuse("not_deliverable", "this subscription is not handed that event");
+        const [d] = (await agentInputs(w, s, [e])).owed;
+        if (!d) return refuse("not_deliverable", "this subscription is not handed that event");
+        const task = current.routine ? await routineTask(w, current) : (current.task_id ?? undefined);
+        if (!task) return refuse("not_deliverable", "this subscription is not handed that event");
+        await enqueue(w, { ...d, task, key: `sub:${sub}:${at}:r${k}`, input: { ...d.input, body: { ...(typeof d.input.body === "object" ? d.input.body : {}), replayed: true } } });
+        await record(tx);
+        return undefined;
+      });
+    }
+    const calls = ports.subscribers;
+    if (!calls) return refuse("not_wired", "no module subscribers in this build");
+    const s = ModuleSub.parse(row.rows[0]);
+    const delivered = await store.tx(async (tx) => {
+      const e = await one(tx);
+      if (!e) return undefined;
+      const { events, refused, off } = await moduleEvents(tx, ws, s, [e]);
+      return { events, access: refused.size > 0 || off.size > 0 };
+    });
+    if (!delivered) return refuse("pruned", "the event is not in the routed log");
+    const events = delivered.events;
+    // A source whose module is unloaded, or whose read agent is off, is temporary: keep the poison and retry later.
+    if (!events.length) return delivered.access ? refuse("not_readable", "this subscription cannot read that source now") : refuse("not_deliverable", "this subscription is not handed that event");
+    // The Board's replay is a new request and gets its own keys; an automatic retry keeps the live attempt's keys, so a
+    // call it already sent is found, not sent again.
+    const keyOf: KeyOf = o.keyOf ?? ((p, n) => `sub:${s.id}:${p}:r${k}:${n}`);
+    const done = await runHandler(s, events, calls, keyOf);
+    if ("error" in done) return refuse("handler_failed", done.error);
+    if (done.effects.some((x) => x.result?.kind === "refused" && x.result.code === "in_flight")) return refuse("in_flight", "a call this event names is still being sent");
+    await oneAtATime(() => store.tx(async (tx) => {
+      await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
+      await record(tx);
+    }));
+    return undefined;
+  };
+  const replayOne = (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => replayAt(ws, sub, at, { by });
+  // Each poison's next allowed replay. In memory: a restart costs at most one extra attempt, and a poison that keeps
+  // failing does not hold back the ones after it.
+  const replayBackoff = new Map<string, { readyAt: number; fails: number }>();
+  const replayKey = (id: string, at: bigint): string => `${id}:${at}`;
+  // A poison the log can never produce again is resolved where it stands, with the reason, rather than retried forever.
+  const resolveUnrecoverable = async (ws: WorkspaceId, sub: string, at: bigint, outcome: "window_expired" | "resynced", why: string): Promise<void> => {
+    await store.tx(async (tx) => {
+      await tx.query("update core.dispositions set outcome = $4, why = $5, resolved_at = now() where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null", [ws, `subscription:${sub}`, at.toString(), outcome, why]);
+    });
+  };
+  const settleReplay = (key: string, gate: { fails: number } | undefined): void => {
+    const fails = (gate?.fails ?? 0) + 1;
+    replayBackoff.set(key, { readyAt: deps.now().getTime() + Math.min(REPLAY_BASE_MS * 2 ** (fails - 1), REPLAY_MAX_MS), fails });
+  };
+  // Before news, one poisoned event is delivered again from its durable disposition (so a restart finds it too), oldest
+  // first among those not backing off, through the Board's replay path and serialized with live effects.
+  const autoReplay = async (s: z.infer<typeof ModuleSub>): Promise<void> => {
+    const { rows } = await store.pool.query(
+      "select position from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and subject = $2 and outcome = 'poison' and resolved_at is null and position is not null order by position limit 100",
+      [s.workspace_id, `subscription:${s.id}`],
+    );
+    const now = deps.now().getTime();
+    const at = rows.map((r) => z.coerce.bigint().parse(r.position)).find((p) => (replayBackoff.get(replayKey(s.id, p))?.readyAt ?? 0) <= now);
+    if (at === undefined) return;
+    const key = replayKey(s.id, at);
+    const gate = replayBackoff.get(key);
+    let result: void | Refusal;
+    try {
+      result = await replayAt(s.workspace_id, s.id, at, { by: { kind: "system" }, keyOf: (p, n) => `sub:${s.id}:${p}:${n}` });
+    } catch (err) {
+      // A replay whose effects are refused (for instance a constraint the event always breaks) must not stall live news:
+      // the poison stays for the Board and the next attempt waits out the backoff.
+      console.error(`consumer: replay of subscription ${s.id} failed`, err);
+      settleReplay(key, gate);
+      return;
+    }
+    if (!result) {
+      replayBackoff.delete(key);
+      return;
+    }
+    if (result.code === "pruned" || result.code === "not_deliverable") {
+      const why = result.code === "pruned" ? `the poisoned event ${at} is no longer retained: ${result.why}` : `the poisoned event ${at} can no longer be delivered: ${result.why}`;
+      await resolveUnrecoverable(s.workspace_id, s.id, at, result.code === "pruned" ? "window_expired" : "resynced", why);
+      replayBackoff.delete(key);
+      return;
+    }
+    settleReplay(key, gate);
+  };
   // Resolves true when the subscription moved its cursor over a full page, so more may be waiting for it.
   const modulePass = async (s: z.infer<typeof ModuleSub>): Promise<boolean> => {
     const calls = ports.subscribers;
@@ -778,6 +923,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const until = parked.get(s.id);
     if (until !== undefined && until > deps.now().getTime()) return false;
     parked.delete(s.id);
+    await autoReplay(s);
     const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
     if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
@@ -801,6 +947,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const advance = async (tx: Tx) => {
       await refuseUngranted(tx, s.workspace_id, s.id, batch.refused, batch.granted);
       await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, batch.reached.toString()]);
+      attemptKind.delete(s.id);
     };
     if (!last || !batch.events.length) {
       const moved = await store.tx(async (tx) => {
@@ -814,18 +961,38 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       oneAtATime(() => store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
         if (last.position > (shrunk.get(s.id) ?? -1n)) shrunk.set(s.id, last.position);
-        const tries = s.tries + 1;
+        const tries = streak(s.id, "error", s.tries);
         const first = batch.rows[0];
         if (tries >= POISON_TRIES && batch.rows.length === 1 && first) {
           await subscriptionDisposition(tx, s.workspace_id, s.id, { outcome: "poison", why: `${s.module}.${s.handler} failed ${tries} times: ${error}`, position: first.position, sourceId: first.sourceId, detail: { module: s.module, handler: s.handler } });
           await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, first.position.toString()]);
         } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
       }));
+    // A deadline is transient: no poison at three tries, just a longer wait on the timeout budget. An exhausted budget
+    // dead-letters the one event (as a poison the replay path still retries), never silently dropping it.
+    const timedOut = (error: string) =>
+      oneAtATime(() => store.tx(async (tx) => {
+        if (!(await stillAt(tx, s))) return;
+        if (last.position > (shrunk.get(s.id) ?? -1n)) shrunk.set(s.id, last.position);
+        const tries = streak(s.id, "timeout", s.tries);
+        const first = batch.rows[0];
+        if (tries >= TIMEOUT_TRIES && batch.rows.length === 1 && first) {
+          await subscriptionDisposition(tx, s.workspace_id, s.id, { outcome: "poison", why: `${s.module}.${s.handler} timed out ${tries} consecutive times: ${error}`, position: first.position, sourceId: first.sourceId, detail: { module: s.module, handler: s.handler, timeout: true } });
+          await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, first.position.toString()]);
+        } else {
+          await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
+          parked.set(s.id, deps.now().getTime() + Math.min(TIMEOUT_BASE_MS * 2 ** (tries - 1), TIMEOUT_MAX_MS));
+        }
+      }));
     const done = await runHandler(s, batch.events, calls);
     if ("error" in done) {
       // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the event.
       if (done.retryAt !== undefined) {
         parked.set(s.id, done.retryAt);
+        return false;
+      }
+      if (done.timeout === true) {
+        await timedOut(done.error);
         return false;
       }
       await failed(done.error);
@@ -854,13 +1021,13 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
   // checkpoint commits, so a re-run batch files each once.
-  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number }> => {
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; timeout?: true }> => {
     let raw: unknown;
     const started = performance.now();
     try {
       raw = await calls.handle(s.module, s.handler, events, HANDLE_MS);
     } catch (err) {
-      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}) };
+      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerTimeout ? { timeout: true as const } : {}) };
     } finally {
       // The event path's cost per handler, to find the ones doing slow work inline.
       const ms = Math.round(performance.now() - started);
@@ -932,74 +1099,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
     pass: loop.run,
-    // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
-    // subscription would not be handed is refused. The `replayed` record commits with the delivery.
-    replay: async (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => {
-      const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
-      const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
-      if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
-      if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
-      // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
-      const k = randomUUID();
-      // A delivered replay settles the poison it answers, so the Board stops offering the same replay.
-      const record = async (tx: Tx) => {
-        await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null", [ws, `subscription:${sub}`, at.toString()]);
-        await subscriptionDisposition(tx, ws, sub, { outcome: "replayed", why: `replayed by ${by.kind}`, position: at, detail: { resolved: true } });
-      };
-      // Only what the router has routed, as the live pass reads.
-      const one = async (tx: Tx) => {
-        const through = await ceiling(tx, ws);
-        if (through === undefined || at > through) return undefined;
-        const r = await read(tx, ws, at - 1n, { limit: 1 });
-        const e = r.rows[0];
-        return e && e.position === at ? e : undefined;
-      };
-      if (kind.data === "agent") {
-        return store.tx(async (tx) => {
-          const e = await one(tx);
-          if (!e) return refuse("pruned", "the event is not in the routed log");
-          // The live pass's guards, on the row read under its lock: an active subscription whose routine may run, or
-          // whose fixed standing task is still its agent's, and its own kind and source filters.
-          // Locked first, then read in a fresh statement, so the schedule columns are as current as the row.
-          await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 for update", [ws, sub]);
-          const live = await tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
-          if (!live.rowCount) return refuse("unknown_subscription", "no such subscription");
-          const s = AgentSub.parse(live.rows[0]);
-          const conn = connectionOf(e);
-          const kindOk = !s.kinds.length || s.kinds.includes(e.kind);
-          const sourceOk = !s.sources.length || s.sources.includes(e.source) || (conn !== undefined && e.source.startsWith(RELEASE) && s.sources.includes(conn));
-          if (s.state !== "active" || s.held || !kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
-          const w: W = { ...deps, tx, ws };
-          const current = s;
-          const fixed = current.routine ? undefined : await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [ws, current.task_id, s.agent_id]);
-          if (fixed && !fixed.rowCount) return refuse("not_deliverable", "this subscription is not handed that event");
-          const [d] = (await agentInputs(w, s, [e])).owed;
-          if (!d) return refuse("not_deliverable", "this subscription is not handed that event");
-          const task = current.routine ? await routineTask(w, current) : (current.task_id ?? undefined);
-          if (!task) return refuse("not_deliverable", "this subscription is not handed that event");
-          await enqueue(w, { ...d, task, key: `sub:${sub}:${at}:r${k}`, input: { ...d.input, body: { ...(typeof d.input.body === "object" ? d.input.body : {}), replayed: true } } });
-          await record(tx);
-          return undefined;
-        });
-      }
-      const calls = ports.subscribers;
-      if (!calls) return refuse("not_wired", "no module subscribers in this build");
-      const s = ModuleSub.parse(row.rows[0]);
-      const events = await store.tx(async (tx) => {
-        const e = await one(tx);
-        return e ? (await moduleEvents(tx, ws, s, [e])).events : undefined;
-      });
-      if (!events) return refuse("pruned", "the event is not in the routed log");
-      if (!events.length) return refuse("not_deliverable", "this subscription is not handed that event");
-      const keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:r${k}:${n}`;
-      const done = await runHandler(s, events, calls, keyOf);
-      if ("error" in done) return refuse("handler_failed", done.error);
-      await store.tx(async (tx) => {
-        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
-        await record(tx);
-      });
-      return undefined;
-    },
+    replay: replayOne,
     async close() {
       await (await listening).close();
       await loop.close();
