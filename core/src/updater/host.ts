@@ -102,8 +102,28 @@ export const masterKeyNote = (file: string) =>
 
 /** The pre-upgrade dump's roles, kept beside it. */
 export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.roles.sql");
-/** The old encrypted vault's unit (the core's own name; legacy's is `aidenhq-vault`). */
-const VAULT_UNIT = "aidenhq-core-vault.service";
+/** The old encrypted vault's units: the core's own name, and the name earlier cores and legacy gave the same view. */
+const VAULT_UNITS = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
+const VAULT_UNIT = VAULT_UNITS[0];
+/** The ciphertext directory a vault unit's `ExecStart` mounts at `view`: the argument before the view, never an option. */
+const unitCipher = (file: string, view: string): string | null => {
+  const lines = readFileSync(file, "utf8").split("\n");
+  const at = lines.map((line) => line.trimStart().startsWith("ExecStart=")).lastIndexOf(true);
+  if (at < 0) return null;
+  const argv: string[] = [];
+  for (let i = at; i < lines.length; i++) {
+    const line = lines[i]!.trimEnd();
+    const text = i === at ? line.trimStart().slice("ExecStart=".length) : line;
+    argv.push(...text.replace(/\\$/, "").split(/\s+/).filter(Boolean));
+    if (!line.endsWith("\\")) break;
+  }
+  const viewAt = argv.lastIndexOf(view);
+  const cipher = viewAt > 0 ? argv[viewAt - 1] : undefined;
+  return cipher && cipher !== view && !cipher.startsWith("-") ? cipher : null;
+};
+/** How long the old vault's unmount may take before the cutover rolls back, and how often it is checked. */
+const UNMOUNT_WAIT_MS = 30_000;
+const UNMOUNT_POLL_MS = 200;
 
 /** `pg_dumpall --roles-only` made safe to apply on another server: the superuser's own lines left out (the new server has its own,
  * with its own password), and each role created only where it does not exist yet (its attributes and password are set either way). */
@@ -142,6 +162,8 @@ export type DockerHostOpts = {
   daemonFile?: string;
   /** The wait after a failed pull attempt (default 1 s then 2 s, each with up to 50% jitter); tests replace the sleep. */
   pullBackoff?: (attempt: number) => Promise<void>;
+  /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
+  sleep?: (ms: number) => Promise<void>;
   now?(): number;
 } & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
 
@@ -201,6 +223,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const run = o.exec ?? exec;
   let published: TrustedWeb[] = [];
   const now = o.now ?? (() => Date.now());
+  const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
   // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
   const capBuildCache = async () => {
@@ -481,12 +504,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
   // Each probe gets what is left of the deadline (at least a second) as its own bound: a hung `docker compose exec` is killed
   // rather than holding the wait past it.
-  const poll = async (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>) => {
+  const poll = async (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>, intervalMs = POLL_MS) => {
     const end = now() + timeoutMs;
     for (;;) {
       if (await probe(Math.max(end - now(), 1_000))) return;
       if (now() > end) throw new Error(`${what} did not happen within ${Math.round(timeoutMs / 1000)} s`);
-      await Bun.sleep(POLL_MS);
+      await sleep(intervalMs);
     }
   };
 
@@ -617,31 +640,84 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     async tidySecrets(backup) {
       const etc = o.etc ?? "/etc";
-      const unit = join(etc, "systemd", "system", VAULT_UNIT);
+      // A legacy installer's unit of the same name mounts its own folder: only a unit whose ExecStart mounts this view holds it,
+      // and its ciphertext is wherever that ExecStart mounts from (an earlier core could use another folder).
+      const units = VAULT_UNITS.flatMap((name) => {
+        const file = join(etc, "systemd", "system", name);
+        const cipher = existsSync(file) ? unitCipher(file, paths.secrets) : null;
+        return cipher ? [{ name, file, cipher }] : [];
+      });
       // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
-      if (!existsSync(unit) || !(await vaultTable())) return null;
+      if (!units.length || !(await vaultTable())) return null;
+      // One view can only be one vault: taking in the mounted one and deleting the other's folder would lose what only it
+      // holds, so a host with two is left alone for a person to reconcile.
+      const ciphers = [...new Set(units.map((u) => u.cipher).filter((c) => existsSync(join(c, "gocryptfs.conf"))))];
+      if (ciphers.length > 1) throw new Error(`more than one vault serves ${paths.secrets}: ${ciphers.join(", ")}; reconcile them before the cutover`);
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
       const s = await o.state();
       const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
+      // Which unit was holding the view before the stop: the rollback starts that one again, not the one whose start lost.
+      let restore: readonly string[] = units.some((u) => u.name === VAULT_UNIT) ? [VAULT_UNIT] : [units[0]!.name];
+      const unitState = async (names: readonly string[]) => {
+        const active = await run(["systemctl", "is-active", ...names]);
+        const states = active.out.trim().split("\n");
+        return names.map((name, i) => `${name}=${states[i]?.trim() || "unknown"}`).join(", ");
+      };
+      const resetFailed = async (names: readonly string[]) => {
+        for (const name of names) await run(["systemctl", "reset-failed", name]);
+      };
+      // gocryptfs refuses a view that is still an old mount: wait for it to clear before starting, and retry the start once.
+      const startAgain = async (names: readonly string[]) => {
+        await resetFailed(units.map((u) => u.name));
+        const start = async () => {
+          for (const name of names) await ok(["systemctl", "enable", "--now", name], `starting ${name} again`);
+        };
+        await poll("the old vault's view to clear", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
+        try {
+          await start();
+        } catch {
+          await poll("the old vault's view to clear", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
+          await start();
+        }
+      };
+      const backedUp = join(paths.opt, "secrets-moved.dumped");
+      // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
+      // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.
+      let wasMounted = await mounted();
+      const serving = units.find((u) => u.name === VAULT_UNIT && existsSync(join(u.cipher, "gocryptfs.conf")))
+        ?? units.find((u) => existsSync(join(u.cipher, "gocryptfs.conf")));
+      if (!wasMounted && !existsSync(backedUp) && serving) {
+        restore = [serving.name];
+        await startAgain(restore);
+        if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
+        wasMounted = true;
+      }
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
-      const wasMounted = await mounted();
       if (wasMounted) await again();
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
       // restore never brings back a database whose secrets lived only in that vault. Made again while the old vault is still
       // there (it may have taken in more); marked done, so a run resumed after the unmount skips it.
-      const backedUp = join(paths.opt, "secrets-moved.dumped");
       if (wasMounted || !existsSync(backedUp)) {
         await backup();
         writeFileSync(backedUp, "");
       }
       // Docker's requirement that the old vault be up: put back when a move rolls back, so a reboot never starts Docker without it.
-      const dropin = join(etc, "systemd", "system", "docker.service.d", "aidenhq-core-vault.conf");
-      const savedDropin = existsSync(dropin) ? readFileSync(dropin, "utf8") : undefined;
-      const restoreDropin = async () => {
-        if (savedDropin === undefined) return;
-        mkdirSync(dirname(dropin), { recursive: true });
-        writeWhole(dropin, savedDropin);
+      // Removed before the stop: stopping a required unit stops Docker even when another unit holds the view.
+      const dropins = units.map(({ name }) => join(etc, "systemd", "system", "docker.service.d", name.replace(/\.service$/, ".conf")));
+      const savedDropins = dropins.filter((f) => existsSync(f)).map((f) => [f, readFileSync(f, "utf8")] as const);
+      const restoreDropins = async () => {
+        if (!savedDropins.length) return;
+        for (const [f, text] of savedDropins) {
+          mkdirSync(dirname(f), { recursive: true });
+          writeWhole(f, text);
+        }
+        await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      };
+      const removeDropins = async () => {
+        const present = dropins.filter((f) => existsSync(f));
+        if (!present.length) return;
+        for (const f of present) rmSync(f, { force: true });
         await ok(["systemctl", "daemon-reload"], "reloading systemd");
       };
       if (await mounted()) {
@@ -649,15 +725,28 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // the vault writes. The launcher's boxes mount none of them and keep running (a stopped app stays down: `unless-stopped`).
         await stopCompose();
         try {
-          // Docker no longer requires the vault (or stopping it would stop Docker), then the view goes.
-          rmSync(dropin, { force: true });
-          await ok(["systemctl", "daemon-reload"], "reloading systemd");
-          await ok(["systemctl", "disable", "--now", VAULT_UNIT], "stopping the old vault");
-          if (await mounted()) throw new Error(`the old vault is still mounted at ${paths.secrets}`);
+          // Docker no longer requires either vault (or stopping it would stop Docker), then the view goes.
+          await removeDropins();
+          const active: string[] = [];
+          for (const { name } of units) if ((await run(["systemctl", "is-active", "--quiet", name])).code === 0) active.push(name);
+          if (active.length) restore = active;
+          for (const { name } of units) await ok(["systemctl", "disable", "--now", name], `stopping ${name}`);
+          try {
+            await poll("the old vault to unmount", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
+          } catch {
+            throw new Error(`the old vault is still mounted at ${paths.secrets} after ${UNMOUNT_WAIT_MS / 1000} s (${await unitState(units.map((u) => u.name))})`);
+          }
         } catch (e) {
-          // Still mounted: everything starts again as it was, Docker's requirement included.
-          await restoreDropin();
+          // Still mounted: the vault and everything starts again as it was, Docker's requirement included.
+          let startError: unknown;
+          try {
+            await startAgain(restore);
+          } catch (x) {
+            startError = x;
+          }
+          await restoreDropins();
           if (await mounted()) await run([...compose, "up", "-d"]);
+          if (startError) throw new Error(`${errText(e)}; starting the old vault again failed (${errText(startError)})`);
           throw e;
         }
       }
@@ -668,20 +757,33 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         await again();
       } catch (e) {
         // The files could not be written: the old vault is mounted again and everything starts on it as before (a service never
-        // starts on a missing file, which Docker would make a folder).
+        // starts on a missing file, which Docker would make a folder). A failed start is reset and retried once the view is clear.
         for (const f of readdirSync(paths.secrets)) rmSync(join(paths.secrets, f), { recursive: true, force: true });
-        await run(["systemctl", "enable", "--now", VAULT_UNIT]);
-        await restoreDropin();
+        let startError: unknown;
+        try {
+          await startAgain(restore);
+        } catch (x) {
+          startError = x;
+        }
+        await restoreDropins();
         if (await mounted()) await run([...compose, "up", "-d"]);
+        if (startError) throw new Error(`${errText(e)}; starting the old vault again failed (${errText(startError)})`);
         throw e;
       }
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
-      // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.
-      for (const f of [unit, join(etc, "credstore.encrypted", "aidenhq-core-vault"), join(o.home ?? "/root", "aidenhq-core-vault-recovery.txt")]) rmSync(f, { force: true });
-      rmSync(join(paths.data, "vault.enc"), { recursive: true, force: true });
+      // Docker must not require a unit that is about to be deleted, even when the view was already unmounted at the start.
+      await removeDropins();
+      // Last, so a run cut short is done again: each unit that held the view, its sealed password, the encrypted folder and its recovery key.
+      for (const { name } of units) {
+        const vault = name.replace(/\.service$/, "");
+        for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(o.home ?? "/root", `${vault}-recovery.txt`)]) rmSync(f, { force: true });
+      }
+      // Only a folder that holds a vault's config is a ciphertext dir: an `ExecStart` option's own path is not one, and is left alone.
+      for (const dir of ciphers) rmSync(dir, { recursive: true, force: true });
       rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      await resetFailed(units.map((u) => u.name));
       return "the secrets now live in the database; the old encrypted vault folder and its unit are removed";
     },
 

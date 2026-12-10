@@ -7,37 +7,100 @@ import { join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
-function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean } = {}) {
+function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean; legacy?: boolean; otherLegacy?: boolean; legacyCipher?: boolean; legacyConfig?: boolean; trailingExec?: boolean; mountChecks?: number; failed?: boolean; startFails?: boolean } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const etc = join(tmp, "etc");
   const home = join(tmp, "root");
-  for (const d of [paths.opt, paths.secrets, join(paths.data, "vault.enc"), join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
+  for (const d of [paths.opt, paths.secrets, join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
+  const cipher = o.legacyCipher ? join(home, ".local/share/aidenhq/vault.enc") : join(paths.data, "vault.enc");
+  mkdirSync(cipher, { recursive: true });
+  writeFileSync(join(cipher, "gocryptfs.conf"), "x");
   writeFileSync(join(paths.opt, "manifest.json"), JSON.stringify(manifest({ images: { ...manifest().images, gate: `ghcr.io/aiden-hq/gate@sha256:${"9".repeat(64)}` } })));
   writeFileSync(join(paths.data, "master.key"), "k");
-  const files = { unit: join(etc, "systemd/system/aidenhq-core-vault.service"), dropIn: join(etc, "systemd/system/docker.service.d/aidenhq-core-vault.conf"), sealed: join(etc, "credstore.encrypted/aidenhq-core-vault"), recovery: join(home, "aidenhq-core-vault-recovery.txt") };
-  for (const f of Object.values(files)) writeFileSync(f, "x");
+  const files = {
+    unit: join(etc, "systemd/system/aidenhq-core-vault.service"),
+    dropIn: join(etc, "systemd/system/docker.service.d/aidenhq-core-vault.conf"),
+    sealed: join(etc, "credstore.encrypted/aidenhq-core-vault"),
+    recovery: join(home, "aidenhq-core-vault-recovery.txt"),
+    legacyUnit: join(etc, "systemd/system/aidenhq-vault.service"),
+    legacyDropIn: join(etc, "systemd/system/docker.service.d/aidenhq-vault.conf"),
+    legacyConfig: join(etc, "gocryptfs.conf"),
+  };
+  writeFileSync(files.unit, o.trailingExec
+    ? "[Service]\nExecStart=/usr/bin/gocryptfs \\"
+    : `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}\n`);
+  for (const f of [files.dropIn, files.sealed, files.recovery]) writeFileSync(f, "x");
+  if (o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig) {
+    const view = o.otherLegacy ? join(home, ".config/aidenhq") : paths.secrets;
+    if (o.legacyConfig) writeFileSync(files.legacyConfig, "x");
+    writeFileSync(files.legacyUnit, o.legacyConfig
+      ? `[Service]\nExecStart=/usr/bin/gocryptfs -config ${files.legacyConfig} ${view}\n`
+      : `[Service]\nExecStart=/usr/bin/gocryptfs ${join(home, ".local/share/aidenhq/vault.enc")} ${view}\n`);
+    writeFileSync(files.legacyDropIn, "x");
+  }
+  const units = o.legacy || o.legacyCipher || o.legacyConfig ? ["aidenhq-core-vault.service", "aidenhq-vault.service"] : ["aidenhq-core-vault.service"];
   let mounted = !o.unmounted;
+  const active = new Set<string>(o.unmounted ? [] : ["aidenhq-core-vault.service"]);
+  const failed = new Set<string>(o.failed ? ["aidenhq-core-vault.service"] : []);
+  if (o.failed) active.delete("aidenhq-core-vault.service");
+  let pendingUnmount = -1;
+  let startFails = o.startFails ? 1 : 0;
+  let clock = 0;
+  const sleeps: number[] = [];
   const log: string[] = [];
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
     const step = line.includes(" provision ") ? `provision${line.includes("--prune") ? " --prune" : ""}` : line.includes("to_regclass") ? "table?" : line.startsWith("mountpoint") ? "mounted?" : line.replace(/^docker compose -p \S+ -f \S+ /, "compose ");
     log.push(`${step}${step === "compose up -d --remove-orphans" ? ` vault.enc=${existsSync(join(paths.data, "vault.enc"))}` : ""}`);
     if (step === "table?") return { code: 0, out: o.table === false ? "f\n" : "t\n", err: "" };
-    if (step === "mounted?") return { code: mounted ? 0 : 1, out: "", err: "" };
+    if (step === "mounted?") {
+      if (pendingUnmount > 0) {
+        pendingUnmount--;
+        return { code: 0, out: "", err: "" };
+      }
+      if (pendingUnmount === 0) {
+        pendingUnmount = -1;
+        mounted = false;
+        return { code: 1, out: "", err: "" };
+      }
+      return { code: mounted ? 0 : 1, out: "", err: "" };
+    }
     if (step.startsWith("provision") && o.provisionFails) return { code: 1, out: "", err: "secret x does not decrypt under this master key" };
     if (step === "provision --prune" && o.pruneFails) return { code: 1, out: "", err: "the database went away" };
-    if (line === "systemctl enable --now aidenhq-core-vault.service") mounted = true;
+    if (argv[0] === "systemctl" && argv[1] === "is-active" && argv.includes("--quiet")) {
+      const name = argv[argv.length - 1] ?? "";
+      return { code: active.has(name) ? 0 : 1, out: "", err: "" };
+    }
+    if (argv[0] === "systemctl" && argv[1] === "is-active") {
+      const names = argv.slice(2);
+      return { code: names.some((n) => active.has(n)) ? 0 : 3, out: names.map((n) => (active.has(n) ? "active" : failed.has(n) ? "failed" : "inactive")).join("\n"), err: "" };
+    }
+    if (argv[0] === "systemctl" && argv[1] === "reset-failed") {
+      for (const name of argv.slice(2)) failed.delete(name);
+      return { code: 0, out: "", err: "" };
+    }
+    if (argv[0] === "systemctl" && argv[1] === "enable") {
+      if (startFails > 0) {
+        startFails--;
+        return { code: 1, out: "", err: "gocryptfs: mountpoint is not empty" };
+      }
+      for (const name of argv.slice(3)) active.add(name);
+      mounted = true;
+      return { code: 0, out: "", err: "" };
+    }
     if (step === "compose config --services") return { code: 0, out: "postgres\nkernel\ngate\n", err: "" };
-    if (line === "systemctl disable --now aidenhq-core-vault.service") {
-      log.push(`  drop-in=${existsSync(files.dropIn)}`);
-      mounted = false;
+    if (argv[0] === "systemctl" && argv[1] === "disable") {
+      log.push(`  drop-in=${existsSync(files.dropIn)} legacy-drop-in=${existsSync(files.legacyDropIn)}`);
+      for (const name of argv.slice(3)) active.delete(name);
+      if (pendingUnmount < 0) pendingUnmount = o.mountChecks ?? 0;
+      return { code: 0, out: "", err: "" };
     }
     return { code: 0, out: "", err: "" };
   };
-  const host = dockerHost({ paths, exec, etc, home, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
-  return { host, log, files, paths, gone: () => {
-    const all: Record<string, string> = { ...files, "vault.enc": join(paths.data, "vault.enc") };
+  const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  return { host, log, files, paths, home, units, sleeps, failed, active, gone: () => {
+    const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
     return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
   } };
 }
@@ -55,14 +118,16 @@ test("the old vault goes only after the release runs again on the database vault
     // The launcher's apps and computers keep running: none mounts a file of the vault.
     "compose stop kernel gate",
     "systemctl daemon-reload",
+    "systemctl is-active --quiet aidenhq-core-vault.service",
     "systemctl disable --now aidenhq-core-vault.service",
-    "  drop-in=false",
+    "  drop-in=false legacy-drop-in=false",
     // The plain folder, its files written by the vault (now pruned), the release up again, and only then the old vault deleted.
     "provision --prune",
     "compose up -d --remove-orphans vault.enc=true",
     "compose ps -q kernel",
     expect.stringContaining("docker network ls"),
     "systemctl daemon-reload",
+    "systemctl reset-failed aidenhq-core-vault.service",
   ]);
   expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
   // Done once: a later settle finds no unit and does nothing.
@@ -75,11 +140,19 @@ test("the old vault goes only after the release runs again on the database vault
   expect(await resumed.host.tidySecrets(async () => void resumed.log.push("backup"))).toContain("removed");
   expect(resumed.log).not.toContain("backup");
   expect(resumed.log).toContain("compose up -d --remove-orphans vault.enc=true");
+  expect(resumed.log).not.toContain("systemctl enable --now aidenhq-core-vault.service");
+  // Its Docker requirement is removed even though the view was already unmounted at the start.
+  expect(resumed.gone().dropIn).toBe(true);
   expect(existsSync(join(resumed.paths.opt, "secrets-moved.dumped"))).toBe(false);
-  // A vault unmounted by other hands, with no dump made: the dump comes first all the same.
+  // A vault unmounted before this cutover opened it, with no marker: it is mounted and taken in before the dump, so nothing it
+  // alone holds is deleted unseen.
   const bare = world({ unmounted: true });
   expect(await bare.host.tidySecrets(async () => void bare.log.push("backup"))).toContain("removed");
   expect(bare.log).toContain("backup");
+  const started = bare.log.indexOf("systemctl enable --now aidenhq-core-vault.service");
+  expect(started).toBeGreaterThan(-1);
+  expect(started).toBeLessThan(bare.log.indexOf("backup"));
+  expect(bare.gone().dropIn).toBe(true);
 });
 
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
@@ -94,7 +167,7 @@ test("a vault that cannot be opened, or a release without the table, leaves ever
   // Files that cannot be written once the old vault is gone: it is mounted again and everything starts on it, nothing removed.
   const half = world({ pruneFails: true });
   await expect(half.host.tidySecrets(none)).rejects.toThrow("the database went away");
-  expect(half.log.slice(-4)).toEqual(["systemctl enable --now aidenhq-core-vault.service", "systemctl daemon-reload", "mounted?", "compose up -d"]);
+  expect(half.log.slice(-6)).toEqual(["systemctl reset-failed aidenhq-core-vault.service", "mounted?", "systemctl enable --now aidenhq-core-vault.service", "systemctl daemon-reload", "mounted?", "compose up -d"]);
   // Nothing removed, Docker's vault drop-in included: that one goes back with the old vault.
   expect(Object.values(half.gone()).filter((g) => g)).toEqual([]);
   expect(existsSync(half.files.dropIn)).toBe(true);
@@ -103,4 +176,90 @@ test("a vault that cannot be opened, or a release without the table, leaves ever
   await expect(full.host.tidySecrets(async () => Promise.reject(new Error("no space left")))).rejects.toThrow("no space left");
   expect(full.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
   expect(Object.values(full.gone()).every((g) => !g)).toBe(true);
+});
+
+test("an unmount that settles after the stop is polled for before the plain folder is made", async () => {
+  const w = world({ mountChecks: 1 });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  const stop = w.log.indexOf("systemctl disable --now aidenhq-core-vault.service");
+  expect(stop).toBeGreaterThan(-1);
+  // The first check after the stop still sees the view; the poll sees it gone on the next attempt.
+  expect(w.log.slice(stop).filter((l) => l === "mounted?").length).toBeGreaterThanOrEqual(2);
+  expect(w.sleeps).toContain(200);
+  expect(w.gone()).toMatchObject({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("a failed unit is reset before the rollback start, and the start is retried once the view is clear", async () => {
+  const w = world({ pruneFails: true, failed: true, startFails: true });
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow("the database went away");
+  const reset = w.log.indexOf("systemctl reset-failed aidenhq-core-vault.service");
+  const firstStart = w.log.indexOf("systemctl enable --now aidenhq-core-vault.service");
+  const retried = w.log.lastIndexOf("systemctl enable --now aidenhq-core-vault.service");
+  expect(reset).toBeGreaterThan(-1);
+  expect(reset).toBeLessThan(firstStart);
+  expect(retried).toBeGreaterThan(firstStart);
+  // gocryptfs refused the first start on the still-mounted view; the retry is after the poll saw it clear.
+  expect(w.log.slice(firstStart, retried)).toContain("mounted?");
+  expect(w.failed.size).toBe(0);
+  expect(w.active.has("aidenhq-core-vault.service")).toBe(true);
+  expect(Object.values(w.gone()).every((g) => !g)).toBe(true);
+  expect(existsSync(w.files.dropIn)).toBe(true);
+  expect(w.log.slice(-1)).toEqual(["compose up -d"]);
+});
+
+test("both vault unit names are stopped when the legacy name still exists", async () => {
+  const w = world({ legacy: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  for (const name of ["aidenhq-core-vault.service", "aidenhq-vault.service"]) {
+    expect(w.log).toContain(`systemctl disable --now ${name}`);
+    expect(w.log).toContain(`systemctl reset-failed ${name}`);
+  }
+  // Both units held this view (an earlier core used the legacy name): both go with their Docker requirements.
+  expect(w.gone()).toMatchObject({ unit: true, dropIn: true, legacyDropIn: true, legacyUnit: true, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("an unmounted vault under the legacy name is imported from its own ciphertext before it is removed", async () => {
+  const w = world({ legacy: true, legacyCipher: true, unmounted: true });
+  expect(await w.host.tidySecrets(async () => void w.log.push("backup"))).toContain("removed");
+  // Its ciphertext is not at paths.data/vault.enc: the unit that names it is started and provision takes its files into the
+  // database before the dump, so cleanup never deletes the only copy of a secret that never reached the database.
+  const started = w.log.indexOf("systemctl enable --now aidenhq-vault.service");
+  expect(started).toBeGreaterThan(-1);
+  expect(started).toBeLessThan(w.log.indexOf("provision"));
+  expect(w.log.indexOf("provision")).toBeLessThan(w.log.indexOf("backup"));
+  expect(w.log).not.toContain("systemctl enable --now aidenhq-core-vault.service");
+  expect(w.gone()).toMatchObject({ unit: true, legacyUnit: true, sealed: true, recovery: true });
+  expect(existsSync(join(w.home, ".local/share/aidenhq/vault.enc"))).toBe(false);
+});
+
+test("two vaults that both serve this view are left alone for a person to reconcile", async () => {
+  const w = world({ legacy: true });
+  mkdirSync(join(w.home, ".local/share/aidenhq/vault.enc"), { recursive: true });
+  writeFileSync(join(w.home, ".local/share/aidenhq/vault.enc", "gocryptfs.conf"), "x");
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow("more than one vault serves");
+  expect(Object.values(w.gone()).every((g) => !g)).toBe(true);
+});
+
+test("a legacy installer unit on another view is left alone", async () => {
+  const w = world({ otherLegacy: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  // It mounts the legacy install's own folder, where archived local modules keep their secrets.
+  expect(w.log).not.toContain("systemctl disable --now aidenhq-vault.service");
+  expect(w.log).not.toContain("systemctl reset-failed aidenhq-vault.service");
+  expect(existsSync(w.files.legacyUnit)).toBe(true);
+  expect(existsSync(w.files.legacyDropIn)).toBe(true);
+  expect(w.gone()).toMatchObject({ unit: true, dropIn: true, legacyUnit: false, legacyDropIn: false, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("the final cleanup leaves a path one unit's ExecStart names as an option", async () => {
+  const w = world({ legacyConfig: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  // `-config` names the vault's config file, not a ciphertext folder: only a folder holding `gocryptfs.conf` is a vault to delete.
+  expect(existsSync(w.files.legacyConfig)).toBe(true);
+  expect(existsSync(join(w.paths.data, "vault.enc"))).toBe(false);
+});
+
+test("a unit whose ExecStart continues past the file's last line names no vault", async () => {
+  const w = world({ trailingExec: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
 });
