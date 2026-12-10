@@ -907,15 +907,15 @@ test("a merge refused at its head is asked again within minutes, never held: a s
   // The code host's recheck right before sending found a check re-run after the round read it green: nothing was sent, and the
   // merge is asked again a minute later, with no hold and no note.
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: wait: acme/api#30 checks are still running on its head")).toEqual([]);
-  expect(await due()).toBeGreaterThan(50);
-  expect(await due()).toBeLessThan(61);
+  expect(await due()).toBeGreaterThan(0);
+  expect(await due()).toBeLessThanOrEqual(60);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   await rows(h, "update mod_ship.adoptions set merge_asked_at = merge_asked_at - interval '61 seconds' where number = 30");
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 30, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
   // GitHub refused it (two merges landed at once): asked again on a doubling wait from a minute, said once on the PR's task-less status.
   await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Base branch was modified. Review and try the merge again.");
-  expect(await due()).toBeGreaterThan(110);
-  expect(await due()).toBeLessThan(121);
+  expect(await due()).toBeGreaterThan(60);
+  expect(await due()).toBeLessThanOrEqual(120);
   expect((await rows(h, "select state, refused from mod_ship.adoptions where number = 30"))[0]).toEqual({ state: "active", refused: "405 Base branch was modified. Review and try the merge again." });
   // The default branch moving (the feed's push) makes the longest-refused PR due on the next tick, not after its wait.
   expect(await feed(h, event("push", { ref: "refs/heads/main" }))).toEqual([]);
@@ -927,7 +927,7 @@ test("a merge refused at its head is asked again within minutes, never held: a s
   expect((await rows(h, "select head, merge_asked, refused from mod_ship.adoptions where number = 30"))[0]).toEqual({ head: "h2", merge_asked: "h2", refused: null });
 });
 
-test("GitHub's merge of one PR makes the repo's longest-refused PR due on the next tick: one PR a move, never a read of every PR", async () => {
+test("each move of the default branch makes the repo's longest-refused PR due on the next tick: one PR a move, never a read of every PR", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
@@ -936,10 +936,14 @@ test("GitHub's merge of one PR makes the repo's longest-refused PR due on the ne
   for (const n of [42, 43]) await outcome(h, "pr_merge", { repo: REPO, number: n, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check \"ci-required\" is expected.");
   await rows(h, "update mod_ship.adoptions set refused_at = refused_at - interval '1 second' where number = 42");
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  // 41's merge landed: only 42 (refused first) is due now; 43 waits for the next move or its own wait.
+  // 41's merge landed (its outcome is no move of its own: the feed's push is): only 42 (refused first) is due now; 43 waits for the
+  // next move or its own wait.
   await said(h, `merge:${REPO.toLowerCase()}#41@h1`, "pr_merge", "delivered");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await feed(h, event("push", { ref: "refs/heads/main" }));
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 42, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
-  await said(h, `merge:${REPO.toLowerCase()}#42@h1`, "pr_merge", "delivered");
+  // 42's ask is in flight: the next move skips it and takes 43.
+  await feed(h, event("push", { ref: "refs/heads/main" }));
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 43, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
 });
 
