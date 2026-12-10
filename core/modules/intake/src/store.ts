@@ -42,6 +42,8 @@ export function asEv(v: unknown): Ev | undefined {
   }
   const labels = strs(v.labels);
   if (labels) ev.labels = labels;
+  const parties = strs(v.parties);
+  if (parties) ev.parties = parties;
   if (typeof v.bot === "boolean") ev.bot = v.bot;
   if (v.truncated === true) ev.truncated = true;
   if (v.from_owner === true) ev.from_owner = true;
@@ -82,7 +84,7 @@ const asFound = (v: unknown): Found[] =>
     : [];
 
 /** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string }): Promise<Found[]> {
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];

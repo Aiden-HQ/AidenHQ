@@ -64,7 +64,7 @@ export type DetectorLists = {
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
   feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }>;
-  stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number }>;
+  stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number; failing: number }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
   dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
   routine_lag: List<{ routine: string; subscription: string; state: string; since: Date }>;
@@ -72,7 +72,7 @@ export type DetectorLists = {
 
 /** A module's declared worklists and a read in its own schema: the module host's, through the read gate. */
 export type WorklistPorts = {
-  worklists?: () => { module: string; table: string; due: string; grace_min: number }[];
+  worklists?: () => { module: string; table: string; due: string; fails?: string | undefined; grace_min: number }[];
   readOwn?: (module: string, sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
 };
 
@@ -218,13 +218,22 @@ function feedLag(readers: ModuleReader[], t: number): { subscription: string; re
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
-/** A module's declared worklist rows due longer than their grace ago: its own dispatcher owes them. Names are validated by the manifest. */
+// A row asked for this many times and still owed keeps failing, however short its current wait.
+const WORKLIST_FAILING = 5;
+
+/**
+ * A module's declared worklist rows due longer than their grace ago (its own dispatcher owes them), or still owed after
+ * `fails` asks (its work keeps being refused). Names are validated by the manifest.
+ */
 async function staleWorklist(gate: WorklistPorts, now: Date): Promise<DetectorLists["stale_worklist"]["items"]> {
   const out: DetectorLists["stale_worklist"]["items"] = [];
   for (const w of gate.worklists?.() ?? []) {
-    const rows = await gate.readOwn?.(w.module, `select min("${w.due}") as oldest, count(*)::int as owed from "${w.table}" where "${w.due}" <= $1`, [new Date(now.getTime() - w.grace_min * 60_000)]).catch(() => []);
-    const r = z.object({ oldest: z.date(), owed: z.number().int().positive() }).safeParse(rows?.[0]);
-    if (r.success) out.push({ module: w.module, table: w.table, ...r.data });
+    const failing = w.fails ? `"${w.fails}" >= ${WORKLIST_FAILING}` : "false";
+    const rows = await gate
+      .readOwn?.(w.module, `select min("${w.due}") filter (where "${w.due}" <= $1 or ${failing}) as oldest, count(*) filter (where "${w.due}" <= $1)::int as owed, count(*) filter (where ${failing})::int as failing from "${w.table}" where "${w.due}" is not null`, [new Date(now.getTime() - w.grace_min * 60_000)])
+      .catch(() => []);
+    const r = z.object({ oldest: z.date(), owed: z.number().int().nonnegative(), failing: z.number().int().nonnegative() }).safeParse(rows?.[0]);
+    if (r.success && (r.data.owed > 0 || r.data.failing > 0)) out.push({ module: w.module, table: w.table, ...r.data });
   }
   return out.sort((a, b) => a.oldest.getTime() - b.oldest.getTime());
 }

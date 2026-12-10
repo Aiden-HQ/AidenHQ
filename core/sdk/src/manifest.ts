@@ -615,9 +615,10 @@ export type RoutineDecl = z.infer<typeof Routine>;
 const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional() });
 
 // A worklist: rows a module's own dispatcher owes work on, `due` (a timestamptz column of `table` in the module's own schema)
-// null when nothing is owed. Fleet status lists the module when a row has been due past `grace_min` (default 10) minutes.
+// null when nothing is owed. Fleet status lists the module when a row has been due past `grace_min` (default 10) minutes, or
+// when `fails` (an integer column: how often the row's work was asked for and not done) has reached 5 on a row still owed.
 const SqlIdent = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a plain lowercase SQL identifier");
-const Worklist = z.strictObject({ table: SqlIdent, due: SqlIdent, grace_min: z.number().int().min(1).max(1440).default(10) });
+const Worklist = z.strictObject({ table: SqlIdent, due: SqlIdent, fails: SqlIdent.optional(), grace_min: z.number().int().min(1).max(1440).default(10) });
 
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })

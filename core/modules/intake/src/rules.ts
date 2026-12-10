@@ -29,6 +29,8 @@ export type Ev = {
   data?: Record<string, unknown>;
   from_owner?: boolean;
   held?: true;
+  // The vendor ids of the other parties the source names (recipients, the DM peer, mentioned users): routing facts in code.
+  parties?: string[];
 };
 type SelectorValue = string | number | boolean | null;
 export type Match = {
