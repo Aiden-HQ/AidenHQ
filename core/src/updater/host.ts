@@ -980,6 +980,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)));
       if (out.listing) throw failure("listing images", out.listing);
       await capBuildCache();
+      if (out.problems.length) throw new Error(out.problems.join("; "));
     },
     capBuildCache,
   };

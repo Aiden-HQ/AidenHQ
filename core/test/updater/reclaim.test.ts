@@ -3,7 +3,7 @@ import { inspected, renderReclaim, reclaimDocker, stoppedFor, type ReclaimDeps }
 import type { Result } from "../../src/updater/index.ts";
 
 type Box = { id: string; running?: boolean; finishedAt?: string; labels?: Record<string, string>; goneAfterFirstRead?: boolean };
-type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string };
+type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tags?: string[]; rmErr?: string };
 const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
@@ -37,12 +37,15 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
     if (k === "docker rm") return fail("rm") ? { code: 1, out: "", err: "in use" } : { code: 0, out: "", err: "" };
     if (k === "docker image") {
       if (fail("image")) return { code: 1, out: "", err: "image step failed" };
-      if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).map((i) => JSON.stringify({ ID: i.id, Digest: i.digest })).join("\n"), err: "" };
+      if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).flatMap((i) => (i.tags ?? ["<none>:<none>"]).map((t) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: t.split(":")[0], Tag: t.split(":")[1] }))).join("\n"), err: "" };
       if (argv.includes("inspect")) {
         const img = o.images?.find((x) => x.id === argv.at(-1));
         return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100) }), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
       }
-      if (argv.includes("rm")) return { code: 0, out: "", err: "" };
+      if (argv.includes("rm")) {
+        const bad = o.images?.find((x) => x.rmErr && (argv.includes(x.id) || (x.tags ?? []).some((t) => argv.includes(t))));
+        return bad ? { code: 1, out: "", err: bad.rmErr ?? "" } : { code: 0, out: "", err: "" };
+      }
     }
     if (k === "docker system") {
       if (o.dfFail) return { code: 1, out: "", err: "df failed" };
@@ -203,4 +206,20 @@ test("reclaim.prom writes the last run and its counts, and unknown values are om
   expect(failed).not.toMatch(/^aidenhq_docker_reclaim_reclaimed_bytes/m);
   expect(renderReclaim(null)).toContain("aidenhq_docker_reclaim_ok 0");
   expect(renderReclaim(null)).not.toMatch(/^aidenhq_docker_reclaim_last_run_timestamp/m);
+});
+
+test("a multi-tagged image goes by its tags, one a container uses stays quietly, and any other removal failure is told", async () => {
+  const w = world([], {
+    images: [
+      { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b"] },
+      { id: "img-used", digest: "sha256:u", rmErr: "Error response from daemon: conflict: unable to remove repository reference" },
+      { id: "img-broken", digest: "sha256:x", rmErr: "Error: storage driver failed" },
+    ],
+  });
+  const out = await w.run();
+  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm app:a app:b", "docker image rm img-used", "docker image rm img-broken"]);
+  expect(out.removed_images).toBe(1);
+  expect(out.problems.join(" ")).toContain("storage driver failed");
+  expect(out.problems.join(" ")).not.toContain("conflict");
+  expect(out.last_success).toBeNull();
 });

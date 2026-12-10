@@ -232,6 +232,7 @@ export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
     const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: d.tight ? 0 : IMAGE_MIN_AGE_MS, now: d.now() });
     if (out.listing) throw new Error((out.listing.err || out.listing.out).trim().slice(0, 300) || `docker image ls exited ${out.listing.code}`);
     images = out.removed;
+    for (const p of out.problems) fail("pruning the images", new Error(p));
   } catch (e) {
     fail(d.tight ? "pruning the unused images" : "pruning the images unused for 48 h", e);
   }

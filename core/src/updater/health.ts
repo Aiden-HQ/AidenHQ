@@ -106,7 +106,11 @@ export function createHealth(d: HealthDeps) {
   const once = async (id: string, text: string) => {
     if (told.has(id)) return;
     told.add(id);
-    await d.store.alert(id, text);
+    // One that could not be recorded is tried again on the next tick (an episode keeps its id while it lasts).
+    await d.store.alert(id, text).catch((e: unknown) => {
+      told.delete(id);
+      throw e;
+    });
   };
   const mb = (n: number) => `${Math.round(n / 1e6)} MB`;
   return {
@@ -120,7 +124,8 @@ export function createHealth(d: HealthDeps) {
         // newer one that tick appended (the array's last element is no longer this tick's once another tick has run).
         const sample = { at: t, free: disk.free, total: disk.total ?? 0 };
         diskSamples.push(sample);
-        if (diskSamples.length > DISK_SAMPLES) diskSamples.shift();
+        // Only the last 6 h: missed ticks or a suspended host must not fit a trend to old readings.
+        while (diskSamples.length > DISK_SAMPLES || (diskSamples[0] && diskSamples[0].at < t - DISK_SAMPLES * DISK_MS)) diskSamples.shift();
         // The reserve prune runs even while a sweep from an earlier tick is still going: the updater lock makes a busy
         // round skip rather than wait, and a long sweep must not postpone the prune a disk below the reserve needs.
         if (disk.free < disk.reserve) {
