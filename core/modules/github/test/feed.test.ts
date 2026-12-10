@@ -476,13 +476,15 @@ test("Ship's fleet entries are watched: an exact repo, and every live repo of an
   expect(z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, refused)).map((s) => s.scope)).toEqual(["feed:o/r"]);
 });
 
-test("a 403 or 404 on a permission read is GitHub's answer (kept), not an outage asked again every 5 minutes", async () => {
+test("a 403 or 404 on a permission read is asked again hourly (the sign-in may later see collaborators), an outage after 5 minutes", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [] });
   s.gh.head(s.repo, "a".repeat(40), 0);
   await s.scope.pass();
   let reads = 0;
-  s.gh.failures.push((req) => (req.url.includes("/collaborators/drive-by/permission") ? (reads++, { status: 403, headers: {}, body: "{}" }) : undefined));
+  let refused = true;
+  s.gh.failures.push((req) => (req.url.includes("/collaborators/drive-by/permission") ? (reads++, refused ? { status: 403, headers: {}, body: "{}" } : undefined) : undefined));
+  s.gh.set(`/repos/${s.repo}/collaborators/drive-by/permission`, { permission: "write" });
   s.gh.quietRepo(s.repo, { pulls: [{ ...pr(1, { user: "drive-by" }), author_association: "NONE" }] });
   s.gh.head(s.repo, "b".repeat(40), 1);
   s.clock.now += 60_000;
@@ -492,6 +494,10 @@ test("a 403 or 404 on a permission read is GitHub's answer (kept), not an outage
     await s.scope.pass();
   }
   expect(reads).toBe(1);
+  // Access restored: within the hour after it, the author is judged again.
+  refused = false;
+  s.clock.now += 40 * 60_000;
+  expect(events(await s.scope.pass()).map((e) => [e.data?.changed, e.data?.author_kind])).toEqual([["author", "owner"]]);
 });
 
 test("text Postgres can't store (a NUL, half an emoji from a clip) is made storable, so the pass's other events commit with it", async () => {

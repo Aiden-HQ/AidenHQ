@@ -58,11 +58,12 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
   if (last?.state === "running") return { kind: "running" };
   if (last && !rerun) return parseJudged(last.result);
   if (!b.approvedBase) return { kind: "error", why: "the base commit the approval was reviewed against is not known" };
+  const attempt = last ? Number(last.attempt) + 1 : 1;
   const claimed = (
     await ctx.db.query(
       `insert into ratings (repo, number, head, approved, base_merged, model, attempt, state, approved_base) values ($1, $2, $3, $4, $5, $6, $7, 'running', $8)
        on conflict do nothing returning id`,
-      [...key, last ? Number(last.attempt) + 1 : 1, b.approvedBase],
+      [...key, attempt, b.approvedBase],
     )
   ).rows[0];
   // Another pass claimed it first: it is running.
@@ -72,7 +73,8 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
     // The PR's words and threads ride in one uploaded file, whole: the judge reads them through its tools.
     const context = contextFile({ number: b.number, title: pr.title, body: pr.body, commits: await gh.commits(ctx, b.repo, b.number), threads: await gh.threads(ctx, b.repo, b.number) });
     const uploaded = z.object({ sha256: z.string() }).parse(await ctx.host("checks.input", { content: context }));
-    const started = z.object({ id: z.string(), hash: z.string() }).parse(await ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 } }));
+    // Keyed by the binding and attempt: a claim rolled back after the launch (a due pass that did not commit) finds the same check.
+  const started = z.object({ id: z.string(), hash: z.string() }).parse(await ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 }, key: `approval-carry:${sha256(`${key.join("|")}|${attempt}`).slice(0, 48)}` }));
     await ctx.db.query("update ratings set check_id = $2, check_hash = $3, context = $4 where id = $1", [id, started.id, started.hash, uploaded.sha256]);
     // The check may have ended before it was linked (its `check.finished` found no row): settled here.
     const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: started.id }));

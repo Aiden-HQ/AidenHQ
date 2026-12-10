@@ -2,7 +2,7 @@ import { isoZ, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, t
 import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { emailsFetch } from "./emails.ts";
-import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
+import { eventOf, feedPass, parseState, storable, tokenOf } from "./feed.ts";
 import { dig, isRec, list, str } from "./json.ts";
 import { orgFetch } from "./org.ts";
 import { Rates } from "./rate.ts";
@@ -124,7 +124,8 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
         items: events.length ? [{ at, events }] : [],
         next: { kind: "token", token: position },
         done: true,
-        state: { set: { feed: json(pass.state) } },
+        // Stored as jsonb too: the PR texts it caches are made storable like the events.
+        state: { set: { feed: storable(json(pass.state)) } },
         ...lost,
       },
     };

@@ -40,7 +40,7 @@ export const RepoState = z.object({
   groups: z.record(z.string(), z.object({ base_ref: z.string() })).default({}),
   gen: z.string(), base: z.number(), pages: z.record(z.string(), Page), prs: z.record(z.string(), Pr), closed: z.array(z.number()), sent: z.record(z.string(), z.number()),
   k: z.record(z.string(), z.number()), branch: z.string().optional(), tip: z.string().optional(), heads: z.record(z.string(), Head),
-  okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number(), sure: z.boolean().optional() })),
+  okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number(), sure: z.boolean().optional(), slow: z.boolean().optional() })),
   snap: z.object({ fp: z.string(), at: z.number() }).optional(), lossOpen: z.boolean().optional(),
 });
 export type RepoState = z.infer<typeof RepoState>;
@@ -76,7 +76,7 @@ const defined = (d: FeedData): Record<string, Json> => Object.fromEntries(Object
 // Text Postgres stores (jsonb holds no NUL and no lone surrogate, which a clip mid-emoji leaves): the pass commits as one item,
 // so one unstorable string would otherwise drop every event of it.
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const storable = (v: Json): Json => (typeof v === "string" ? v.replace(LONE, "\uFFFD").replaceAll("\u0000", "") : Array.isArray(v) ? v.map(storable) : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, storable(x)])) : v);
+export const storable = (v: Json): Json => (typeof v === "string" ? v.replace(LONE, "\uFFFD").replaceAll("\u0000", "") : Array.isArray(v) ? v.map(storable) : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, storable(x)])) : v);
 /** The event as the host stores it; one the host would refuse throws, so the pass fails loudly instead of dropping its item. */
 export function eventOf(e: FeedEvent): SourceEvent {
   const { data, ...rest } = e;
@@ -201,15 +201,11 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   async function canWrite(who: string): Promise<{ write: boolean; sure: boolean }> {
     const k = who.toLowerCase();
     const known = rs.writers[k];
-    if (known && t - known.at <= (known.sure === false ? UNSURE_MS : WRITER_MS)) return { write: known.write, sure: known.sure !== false };
+    if (known && t - known.at <= (known.sure === false && !known.slow ? UNSURE_MS : WRITER_MS)) return { write: known.write, sure: known.sure !== false };
     const r = await gh.read(`/repos/${repo}/collaborators/${encodeURIComponent(who)}/permission`);
-    // GitHub's answer that there is no access to tell (403) or no such account (404) is an answer; an outage is not.
-    if (r.status === 403 || r.status === 404) {
-      rs.writers[k] = { write: false, at: t };
-      return { write: false, sure: true };
-    }
     if (r.status >= 300) {
-      rs.writers[k] = { write: false, at: t, sure: false };
+      // A refusal (403: the sign-in may not see collaborators; 404) lasts: asked again hourly, an outage after 5 minutes.
+      rs.writers[k] = { write: false, at: t, sure: false, ...(r.status === 403 || r.status === 404 ? { slow: true } : {}) };
       return { write: false, sure: false };
     }
     const write = WRITERS.has(str(dig(r.body, "permission")));
