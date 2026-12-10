@@ -832,7 +832,7 @@ ${fence(r.reply, "answer")}`);
       // replay returns the journaled answer of that same check.
       const fleetRead = async (tx: Tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
+        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after, e.fleet ? { gate: e.fleet } : {}) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
         return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };

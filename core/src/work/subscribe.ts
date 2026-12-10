@@ -185,7 +185,7 @@ export class HandlerRetry extends Error {
     this.at = at;
   }
 }
-const RELEASE = "release:";
+export const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
 const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
 
@@ -233,7 +233,7 @@ async function ceiling(tx: Tx, ws: WorkspaceId): Promise<bigint | undefined> {
   return rows[0] ? z.coerce.bigint().parse(rows[0].position) : undefined;
 }
 
-async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, string>> {
+export async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, string>> {
   if (!rows.length) return new Map();
   const { rows: r } = await tx.query("select position, route from core.event_routes where workspace_id = $1 and position = any($2::bigint[])", [ws, rows.map((e) => e.position.toString())]);
   return new Map(r.map((x) => [z.coerce.bigint().parse(x.position), z.string().parse(x.route)]));
@@ -316,9 +316,60 @@ async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, throug
   await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "retention removed events this subscription had not read", position: from, detail: { from: from.toString(), to: through.toString() } });
 }
 
+// A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
+const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
+  const b = Changed.safeParse(body);
+  if (!b.success) return undefined;
+  const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
+  return keys.length ? { revision: b.data.revision, keys } : undefined;
+};
+
+/**
+ * What a module subscription's selector takes of one logged event, as delivery reads it: the connection it arrives on,
+ * the source connection for the read gate, and the module's own `settings.changed` body. Undefined when it does not take it.
+ */
+export function moduleSelects(e: Logged, filter: Selector, module: string): { connection: string; source: string | undefined; settings: { revision: unknown; keys: string[] } | undefined } | undefined {
+  if (receipt(e) && e.source !== module) return undefined;
+  // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
+  // the module's own settings changes, and a run's start where the selector names it).
+  const kernel = e.source === "core";
+  const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, module) : undefined;
+  if (kernel && (filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && filter.kind?.includes(e.kind))))) return undefined;
+  // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
+  // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
+  const source = kernel ? undefined : connectionOf(e);
+  if (!kernel && source === undefined && !((emitted(e) || ticked(e, module)) && filter.connection === e.source)) return undefined;
+  const connection = kernel ? "core" : (source ?? e.source);
+  return matches(filter, selected(e, connection)) ? { connection, source, settings } : undefined;
+}
+
 // Each subscription turns new log events into owed input on its standing task (agents) or into its handler's effects
 // (modules), keyed by position so each is owed once, and advances its checkpoint in the same transaction.
 // `route` is the router's pass, run first on every kick so subscribers read what it has just routed.
+/** The module host's read ports a delivery gate needs, shared with the detector's waiting count. */
+export type ModuleGate = Pick<ConsumerPorts, "readsOf" | "ownerOf" | "callsOf">;
+
+/** An agent reads a source connection only while it holds one of that connection's designated read tools. */
+async function grantedRead(tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null, reads: readonly string[]): Promise<boolean> {
+  const allowed = scope ? reads.filter((t) => scope.includes(`${connection}.${t}`)) : [...reads];
+  if (!allowed.length) return false;
+  const { rowCount } = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = any($4)", [ws, agent, connection, allowed]);
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
+ * The detector applies this to the same events delivery does, so a subscription is not reported behind on an event it
+ * would never be handed.
+ */
+export async function moduleReadable(tx: Tx, ws: WorkspaceId, module: string, connection: string, gate: ModuleGate): Promise<boolean> {
+  const reads = gate.readsOf?.(connection);
+  if (reads === undefined || gate.ownerOf?.(connection) === module) return true;
+  const as = gate.callsOf?.(module)?.as;
+  const agent = as ? await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module = $3 and enabled", [ws, as, module]) : undefined;
+  return agent?.rowCount ? grantedRead(tx, ws, AgentId.parse(agent.rows[0]?.id), connection, null, reads) : false;
+}
+
 export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void> } = {}) {
   const ports = o.ports ?? {};
   // A source connection's events reach an agent only while it holds one of that source's designated read tools (and,
@@ -326,10 +377,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const readable = async (tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null): Promise<boolean> => {
     const reads = ports.readsOf?.(connection);
     if (reads === undefined) return true;
-    const allowed = scope ? reads.filter((t) => scope.includes(`${connection}.${t}`)) : [...reads];
-    if (!allowed.length) return false;
-    const { rowCount } = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = any($4)", [ws, agent, connection, allowed]);
-    return (rowCount ?? 0) > 0;
+    return grantedRead(tx, ws, agent, connection, scope, reads);
   };
 
   const agentPass = async (listed: { workspace_id: WorkspaceId; id: string }) => {
@@ -409,22 +457,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   };
 
   // What a module subscription is handed: its selector's events, held ones flagged, and a released summons' hand-back.
-  // Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
   const owns = (module: string) => (connection: string) => ports.ownerOf?.(connection) === module;
-  const moduleReads = async (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => {
-    if (ports.readsOf?.(connection) === undefined || ports.ownerOf?.(connection) === module) return true;
-    const as = ports.callsOf?.(module)?.as;
-    const agent = as ? await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module = $3 and enabled", [ws, as, module]) : undefined;
-    return agent?.rowCount ? readable(tx, ws, AgentId.parse(agent.rows[0]?.id), connection, null) : false;
-  };
-
-  // A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
-  const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
-    const b = Changed.safeParse(body);
-    if (!b.success) return undefined;
-    const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
-    return keys.length ? { revision: b.data.revision, keys } : undefined;
-  };
+  const moduleReads = (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => moduleReadable(tx, ws, module, connection, ports);
 
   const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<Delivered[]> => {
     const routes = await routesOf(tx, ws, rows);
@@ -436,18 +470,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.
       const copy = e.source.startsWith(RELEASE);
       if (copy && routes.get(e.position) !== "released") continue;
-      if (receipt(e) && e.source !== s.module) continue;
-      // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
-      // the module's own settings changes, and a run's start where the selector names it).
-      const kernel = e.source === "core";
-      const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, s.module) : undefined;
-      if (kernel && (s.filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && s.filter.kind?.includes(e.kind))))) continue;
-      // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
-      // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
-      const source = kernel ? undefined : connectionOf(e);
-      if (!kernel && source === undefined && !((emitted(e) || ticked(e, s.module)) && s.filter.connection === e.source)) continue;
-      const connection = kernel ? "core" : (source ?? e.source);
-      if (!matches(s.filter, selected(e, connection))) continue;
+      const selectedEvent = moduleSelects(e, s.filter, s.module);
+      if (!selectedEvent) continue;
+      const { connection, source, settings } = selectedEvent;
       if (source !== undefined) {
         if (!canRead.has(source)) canRead.set(source, await moduleReads(tx, ws, s.module, source));
         if (!canRead.get(source)) continue;
@@ -459,7 +484,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         connection,
         kind: e.kind,
         actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
-        body: settings ?? (kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
+        body: settings ?? (e.source === "core" ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
         at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),

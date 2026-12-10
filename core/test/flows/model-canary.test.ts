@@ -12,6 +12,7 @@ import { memFs } from "../updater/world.ts";
 
 const GOOD = "vendor/good";
 const BROKEN = "vendor/broken";
+const FLAKY = "vendor/flaky";
 const BUSY = "vendor/busy";
 const MESSAGES_BROKEN = "vendor/messages-broken";
 const MESSAGES_EARLY = "vendor/messages-early";
@@ -33,9 +34,11 @@ const on = (model: string, provider: "openrouter" | "chatgpt" = "openrouter") =>
 async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayDeps["classify"] } = {}) {
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
-  // One model's endpoint refuses what the others take; another is rate limited.
+  // One model's endpoint refuses what the others take; another is rate limited; a third refuses only its first probe.
+  let flaky = 0;
   const or = fakeServer({
     route: (_h, body, path) => {
+      if (body["model"] === FLAKY && flaky++ === 0) return { status: 404, body: JSON.stringify({ error: { code: 404, message: "No endpoints found matching your data policy (Zero data retention)" } }) };
       if (body["model"] === MESSAGES_BROKEN) return path === "/messages" ? { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: messages not supported for this model" } }) } : undefined;
       if (body["model"] === MESSAGES_EARLY && path === "/messages") return { events: [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } }] };
       if (body["model"] === MESSAGES_REFUSED && path === "/messages") return { events: [{ type: "error", error: { type: "invalid_request_error", error_type: "invalid_request", message: "stream refused: messages not supported" } }] };
@@ -68,8 +71,9 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   const report = await runCanary(w.deps, [on(GOOD), on(BROKEN), on(BUSY), on(GOOD)]);
   expect(report.release).toBe("core-2026.12.20");
   expect(report.problems).toEqual([{ model: BROKEN, route: "responses", status: 400, error: "Provider returned error: tool format not supported for this model" }]);
-  // One request per distinct model, each as an agent's call: a Responses stream with one small tool, ZDR on.
-  expect(w.or.requests).toHaveLength(3);
+  // One request per distinct model, a second only for the refused one, each as an agent's call: a Responses stream with one small tool, ZDR on.
+  expect(w.or.requests).toHaveLength(4);
+  expect(w.or.requests.filter((r) => r.body["model"] === BROKEN)).toHaveLength(2);
   for (const r of w.or.requests) {
     expect(r.path).toBe("/responses");
     expect(r.body["stream"]).toBe(true);
@@ -96,6 +100,27 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   expect(alerts[0]?.text).toContain("tool format not supported for this model");
 });
 
+test("a probe refused once is asked again: a transient routing 404 that clears is not a problem and raises no alert", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [on(FLAKY)]);
+  expect(report.problems).toEqual([]);
+  // The first probe was refused, the second took the request.
+  expect(w.or.requests.map((r) => r.body["model"])).toEqual([FLAKY, FLAKY]);
+  // Both calls sit in the one closed envelope and settle as spend.
+  expect(report.costUsd).toBeGreaterThan(0);
+  const open = await w.db.owner.tx((tx) => tx.query("select 1 from core.spend where workspace_id = $1 and status = 'reserved'", [w.ws]));
+  expect(open.rows).toHaveLength(0);
+
+  // No problem in the report means the updater's health loop raises nothing.
+  const store = fileStore("/var/lib/aidenhq/updater", memFs([]));
+  const clock = { t: 1_000_000 };
+  const health = createHealth({ store, now: () => clock.t, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, canary: async () => report });
+  await health.tick();
+  clock.t += 60_000;
+  await health.tick();
+  expect(await store.alerts()).toHaveLength(0);
+});
+
 test("a stream that fails before any output is a refusal, one that fails after output is not", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [on("vendor/early"), on("vendor/late")]);
@@ -111,8 +136,8 @@ test("a code-review target is probed on its engine's route: a Messages-only refu
     { model: GOOD, provider: "openrouter", engine: "claude-code", route: "messages" },
   ]);
   expect(report.problems).toEqual([{ model: MESSAGES_BROKEN, route: "messages", status: 400, error: "Provider returned error: messages not supported for this model" }]);
-  // The duplicate is one probe; the same model on the other engine's route is its own.
-  expect(w.or.requests.map((r) => r.path).sort()).toEqual(["/messages", "/messages", "/responses"]);
+  // The duplicate is one probe, asked again after its refusal; the same model on the other engine's route is its own.
+  expect(w.or.requests.map((r) => r.path).sort()).toEqual(["/messages", "/messages", "/messages", "/responses"]);
   for (const r of w.or.requests.filter((x) => x.path === "/messages")) {
     expect(r.body).toMatchObject({ messages: [{ role: "user", content: "Reply with the single word: ok." }], max_tokens: 256, stream: true });
     expect(r.body["input"]).toBeUndefined();
@@ -139,8 +164,9 @@ test("a Messages stream refusal carrying the Anthropic error type is named", asy
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_REFUSED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
   expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, route: "messages", status: 200, error: "stream refused: messages not supported" }]);
-  expect(w.or.requests.map((r) => r.path)).toEqual(["/messages"]);
-  // The vendor ran nothing, so the probe's reservation is not spend.
+  // A refusal is probed once more.
+  expect(w.or.requests.map((r) => r.path)).toEqual(["/messages", "/messages"]);
+  // The vendor ran nothing, so neither probe's reservation is spend.
   expect(report.costUsd).toBe(0);
 });
 
@@ -165,6 +191,8 @@ test("a canary that no model refuses raises nothing, and one over the spend limi
   const ok = await runCanary(healthy.deps, [on(GOOD)]);
   expect(ok.problems).toEqual([]);
   expect(ok.checked).toBe(1);
+  // A healthy probe is not retried.
+  expect(healthy.or.requests).toHaveLength(1);
 
   const spent = await world({ dayUsd: 0 });
   const skipped = await runCanary(spent.deps, [on(BROKEN)]);

@@ -4,9 +4,10 @@ import type { Store } from "../store/index.ts";
 import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
 import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 
-// The post-update model canary: one minimal request per configured model, sent through `forwardModel`, the very path an agent's
-// box takes (the body rewrite, the spend envelope, the upstream call), so a release that breaks calls to one model is told at
-// the update and not by the runs that fail on it. A 4xx that is not a rate limit, a lost sign-in or a spend limit is the model's
+// The post-update model canary: one minimal request per configured model, a second only after a refused probe, sent through
+// `forwardModel`, the very path an agent's box takes (the body rewrite, the spend envelope, the upstream call), so a release
+// that breaks calls to one model is told at the update and not by the runs that fail on it. A 4xx that is not a rate limit,
+// a lost sign-in or a spend limit is the model's
 // endpoint refusing the request: a problem. Anything else (a limit, a 5xx, a timeout, a stream that failed after output) says
 // nothing about the release and is not one.
 
@@ -92,7 +93,10 @@ export type CanaryDeps = {
   idleMs?: number;
 };
 
-/** Probes every target once, in parallel, and returns what failed. A model the spend limits cannot take a few tokens for is skipped. */
+/**
+ * Probes every target, in parallel, and returns what failed. A refused probe is asked once more, so a transient routing answer is not
+ * blamed on the release; only the second probe's answer is reported. A model the spend limits cannot take a few tokens for is skipped.
+ */
 export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise<CanaryReport> {
   const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.route ?? "responses"}:${t.model}`, t])).values()];
   if (!distinct.length) return { release: d.release, problems: [], checked: 0, costUsd: 0 };
@@ -105,7 +109,7 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   const ref = { ws: d.ws, id: env.id };
   // The gateway cuts a silent upstream at its idle bound, so every call has ended (settled or aborted) before the envelope closes.
   const gateway = { ...d.gateway, idleMs: d.idleMs ?? PROBE_IDLE_MS };
-  const probe = async ({ model, provider, route = "responses" }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
+  const probeOnce = async ({ model, provider, route = "responses" }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
     const body = route === "responses" ? BODY : route === "messages" ? MESSAGES_BODY : CHAT_BODY;
     const req = new Request(`http://gateway.invalid${PATH[route]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, model }) });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -124,6 +128,12 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
     } finally {
       clearTimeout(timer);
     }
+  };
+  const probe = async (target: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
+    const first = await probeOnce(target);
+    if (first === undefined || first === "skipped") return first;
+    // A refusal once can be the provider's routing (a transient ZDR 404), not the release: ask once more and report only that answer.
+    return await probeOnce(target);
   };
   const results = await Promise.all(distinct.map(probe));
   const costUsd = await d.store.tx(async (tx) => {

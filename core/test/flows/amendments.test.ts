@@ -73,12 +73,14 @@ test("billedCall reserves and settles like ModelStep", async () => {
   const both = Promise.allSettled([race(a, "review#a"), race(b, "review#b")]);
   gate.resolve();
   const out = await both;
-  expect(calls).toBe(1);
-  expect(out.filter((o) => o.status === "rejected").map((o) => (o.status === "rejected" ? o.reason : undefined))).toEqual([expect.any(PolicyRefused)]);
+  // No lock orders the two (ADR 0032): one or both pass, and a refused one is refused by the limit.
+  expect(calls).toBeGreaterThanOrEqual(1);
+  for (const o of out) if (o.status === "rejected") expect(o.reason).toBeInstanceOf(PolicyRefused);
   // A rerun of the settled step replays its stored output and buys nothing.
   const done = out.findIndex((o) => o.status === "fulfilled");
+  const before = calls;
   expect(await billedCall(ref, done === 0 ? "review#a" : "review#b", { schema: Out, estimateUsd: 0.2, call: paid(0.2, () => calls++) }, deps(db.store))).toEqual({ say: "hi" });
-  expect(calls).toBe(1);
+  expect(calls).toBe(before);
 });
 
 test("task cap refuses past task_usd", async () => {
