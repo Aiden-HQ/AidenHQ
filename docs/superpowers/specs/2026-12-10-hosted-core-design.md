@@ -1,6 +1,8 @@
 # Hosted AidenHQ on core (Kubernetes), draft 1
 
-Status: approved by the owner 2026-12-10 (after two Codex Sol high passes): nested app hosts, one disk per person. Replaces draft PR #3628's spec (2026-12-09) and the legacy hosted path
+Status: approved by the owner 2026-12-10 (nested app hosts, one disk per person, outreach). Revised after approval, my
+call after Codex Astra's gate: sections 1, 3, 5, 5b and 7 (the host is the existing updater in its own pod, not a
+sidecar in the kernel pod; first boot reuses the installer's seed; a content-free metrics route). Replaces draft PR #3628's spec (2026-12-09) and the legacy hosted path
 (`deploy/helm/aidenhq`, `kernel/src/kube/`, `docs/design/hosted.md`), which still sit on main and carry Paperclip.
 Goal (owner, 2026-12-10): the Polygon platform version goes live on core directly; nothing hosted ever runs legacy.
 
@@ -32,24 +34,44 @@ sealed by one master key (#3905, 2026-12-09), replacing "KMS Kubernetes Secrets 
 
 ## Design
 
-### 1. Shape: the chart plays compose, a sidecar plays the host (kept from #3628)
+### 1. Shape: the updater is the host, in its own pod
 
-The kernel reaches its host only through two seams: the updater socket (`createApi(ApiDeps)`) and the launcher HTTP
-protocol. A new host program `aidenhq kube` (`core/src/kube/`) implements both and runs as a native sidecar of the kernel
-pod. It is the only container with a Kubernetes token (projected volume; pod `automountServiceAccountToken: false`),
-bound to a Role in its own namespace. One image carries kernel and sidecar, so they are always one release.
+Core already runs every upgrade through one engine: `runUpgrade`, `resume` and `repair` (`core/src/updater/run.ts`) over a
+`Host` interface, with `decide.ts` and the updater API (`createApi`). Hosted reuses that engine unchanged with a
+Kubernetes `Host` (`kubeHost`), in a Helm-owned `host` Deployment running the `aidenhq` image. The same pod serves the
+launcher protocol with a Kubernetes runtime (Section 6). So hosted and self-hosted share one upgrade path, its phases and
+its crash recovery.
 
-Rejected: Docker-in-pod (privileged, refused by the baseline profile); Kubernetes code in the kernel (legacy's mistake);
-a central operator for all tenants (one cluster-wide credential holding every person's namespace, against Security's
-insider concern); kubernetes-sigs/agent-sandbox CRDs (a cluster-wide controller Platform must install and upgrade on a
-shared prod cluster, API still moving v1alpha1 -> v1beta1, and its per-sandbox PVC model is the per-task-disk option
-ruled out below; revisit for warm pools later).
+Ownership, one owner per object:
+- Helm (dry-dock): namespace objects that never change with a release: the two claims, the `host` Deployment, its
+  ServiceAccount and Role, NetworkPolicies (tenant service accounts may not write them), the ingress HTTPRoute for the
+  board host, the quota.
+- `host`: everything a release renders: Postgres, kernel, gate and module-service Deployments and Services, box pods, app
+  workloads and their exact-host HTTPRoutes. Each carries `aidenhq.ai/owner=host`.
+
+Kernel changes: the updater client gets a TCP transport with a bearer key (`AIDENHQ_UPDATER_URL`,
+`AIDENHQ_UPDATER_KEY_FILE`; the client already takes an injected call function, the launcher already works this way;
+a Unix socket across two gVisor pods is unproven); on `exposure: gateway` the kernel's own update loop is off (the
+platform picks the release).
+
+Updater changes: a `reconcile` command, the hosted entry: start Postgres, then `runUpgrade` to the release named in the
+values (the Kargo promotion stands in for the kernel's review of the manifest), or `resume` an unfinished run; a
+ConfigMap-backed `StateStore` and a Lease in place of `flock`; a `/healthz` readiness route that answers 200 only when
+`settled`, phase `good` and the running release equals the desired one, so Argo and Kargo see "upgraded", not "pod up".
+`kubeHost` no-ops: `prune`, `capBuildCache`, `tidySecrets`, `missingImageBytes` (0), `pull` (checks each image
+exists); `selfDigest` returns the manifest's updater digest and `selfReplace` throws (Argo replaces the image).
+An older updater image meeting newer state fails loudly (the state format is a literal), never acts on it.
+
+Rejected: a sidecar in the kernel pod (its upgrade would replace the pod it runs in, and it re-implements the sequence);
+Docker-in-pod; Kubernetes code in the kernel; a central operator for all tenants (one credential over every namespace);
+kubernetes-sigs/agent-sandbox (a cluster-wide controller on a shared prod cluster, API still moving).
 
 ### 2. Storage: one disk per person, boxes on the person's node (option A of #3628)
 
-One ReadWriteOnce claim `data` per person (50 GiB start, `balanced-ha-storage`, `resource-policy: keep`). Kernel, gate,
-module services and every box pod mount subPaths of it in the host's own layout, with required affinity to the kernel's
-node. Postgres gets its own claim `pg` so it can be replaced alone (#3597's failure mode) - no `fsGroup` anywhere;
+One ReadWriteOnce claim `data` per person (50 GiB start, `balanced-ha-storage`, `resource-policy: keep`). The host,
+kernel, gate, module services and every box pod mount subPaths of it in the host's own layout, with required affinity to
+the `host` pod's node (the one anchor). Every tenant pod runs on the gVisor `aiden-sandbox` class, so a box and the
+kernel can always share a node. Postgres gets its own claim `pg` so it can be replaced alone (#3597's failure mode) - no `fsGroup` anywhere;
 a root init with only CHOWN/FOWNER prepares each folder's owner.
 
 Why: one box contract on every host, nothing copied per turn, and the numbers fit: our own heaviest instance holds 15 GiB
@@ -60,21 +82,20 @@ Rejected: B (ship files per turn: seconds to minutes per turn, ~1k lines of tran
 storage dependency, agent-sandbox's Filestore path is allowlist preview); a disk per task (attach limits, the owner
 called it overkill).
 
-### 3. Secrets and bootstrap: one master key
+### 3. Secrets and first boot
 
-The provisioner makes the instance's master key once (`aidenhq-u-<handle>-master-key` in Secret Manager); ESO projects it
-as a file at `AIDENHQ_MASTER_KEY_FILE` (32 bytes, base64; the kernel already reads it). Every other secret lives in
-Postgres as on every install. This deletes #3628's vault write-through, the runtime Secret and per-module state Secrets.
-
-Bootstrap (an init step after migrate: the existing `aidenhq provision`, extended with seed-if-absent inputs and the
-existing settings writer; no new command): import an allowlist of static
-inputs from the projected Secret into the vault (`oidc_client_secret`, `relay_key`, `ops_key`, `openrouter_key` = the
-gateway key, the Slack app's credentials at their real vault names; `auth_secret` generated if missing), seed the hosted
-settings once through the settings writer (`exposure: gateway`, `login: oidc`, `oidc_*`, `owner_email`, Primer callback
-`board`, `slack_events: http`), then `provision`. Seeding never overwrites; rotation is an explicit re-import of one
-named key. The gate and each module service get only their derived credentials as per-workload Secret projections the sidecar
-writes from the vault (excluded from the backup plan), and the workload restarts when its projection changes. No plaintext secret is written to the backed-up volume. Losing the master key loses the connections (as on any
-install); Secret Manager keeps its versions.
+First boot follows the installer's real order (`install.ts`, `host.ts` `bootstrap` and `up`), run by `reconcile`
+whenever no release is installed (so a failed first install replays): seed (`auth_secret`, probe key; the Postgres
+login and the master key come from Secrets, never generated into the backed-up claim), start Postgres, migrate, then
+`aidenhq provision` (kernel keys, adapter bearers, gate key), the named static inputs imported into the vault if absent
+(`oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, the gateway key as `openrouter_key`, the Slack app's
+credentials at the Slack module's own vault names), and the hosted settings seeded once with install authority
+(`exposure: gateway`, `login: oidc`, `oidc_issuer`, `oidc_client_id`, `oidc_owner_subject`, `oidc_redirect_uri`,
+`owner_email`, `primer_callback: board`, `slack_events: http`; an owner's later edit is never overwritten), then the
+held kernel. The master key is `AIDENHQ_MASTER_KEY_FILE`, projected by ESO from Secret Manager
+(`aidenhq-u-<handle>-master-key`, made once by the provisioner and kept through the 30-day restore period). Each other
+pod's credentials are its own Secret the host writes from the vault (excluded from the backup plan), and the pod restarts
+when it changes. Rotation is `aidenhq secret put` of one named key.
 
 ### 4. Domains (Daryl's layout)
 
@@ -110,8 +131,9 @@ Primer: Polygon's Primer admits client registration only for redirects matching 
 deeper and never match), then binds and compares that exact URI per client. The pattern only admits registration for an active
 instance's canonical board; each client's redirect is then compared exactly, as RFC 9700 requires. In AidenHQ the Primer module's callback
 becomes a setting: `loopback` (default, unchanged for self-hosted) or `board` (the board's own https callback), one
-resolver for sign-in and the board UI; hosted seeds `board`. The Okta relay verifies `state` with the per-instance
-`relay_key` and an active-instance lookup, and logs no callback query strings.
+resolver for sign-in and the board UI; hosted seeds `board`. The Okta relay verifies the `state` core signs (the full
+https origin, with the per-instance `relay_key`), checks the origin is an active instance's canonical board, forwards
+to core's `/auth/oidc/callback`, and logs no callback query strings; the provisioner's own sign-in keeps its own route.
 
 ### 5. Releases and upgrades
 
@@ -121,34 +143,48 @@ resolver for sign-in and the board UI; hosted seeds `board`. The Okta relay veri
 - Kargo stages us -> canary -> everyone (unchanged); it promotes one bundle (release manifest, mirrored digests, chart
   revision) after checking every artifact exists. The chart is pinned from git at the release tag at first (no OCI
   publishing dependency); every Polygon-specific choice is a value (ingress, storage, runtime, broker, secrets).
-- Upgrade inside the pod (Recreate, so the old kernel is gone first). The sidecar first quiesces what writes the
-  database (module services and apps scaled to 0, boxes stopped), as the compose updater does. One retry-safe init step
-  then dumps (one verified `pg_dump` per release transition with data, recorded before migrating, so a retry keeps the
-  original; roles included) and migrates core. The kernel starts held; the sidecar waits for `aidenhq-held prepared
-  <release>` on loopback, records `reopening` and calls the idempotent `recordOpen` (an already-open restart checks the
-  release and install id). The kernel then sends its first module `/config` and the sidecar reconciles. Kargo marks the
-  stage healthy only after `/ready`, a reconcile that succeeded and an external smoke check.
-- Not an Argo PreSync Job (it would migrate under the running old kernel). After open, repair forward by default;
-  rollback means restoring the pre-upgrade dump (module migrations run at kernel start, so a schema count is no safe
-  rollback test). The in-app updater answers "updated by its platform".
+- The release reaches the updater as a value (the `host` Deployment's image and a `release` value); Argo rolls the `host`
+  pod and `reconcile` runs the updater's own sequence: quiesce writers, one verified dump with roles, migrate, start the
+  held kernel, `heldChecks`, open, ready. Kargo marks a stage healthy only after the `host` readiness route reports the
+  desired release settled, plus an external smoke check. The manifest is verified as published (canonical registries, sha256); image
+  references are rewritten to the Artifact Registry prefix only when the host renders objects, and `pull` fails closed if
+  one is missing.
+- After open, repair forward by default; rollback means restoring the pre-upgrade dump (`Host.restoreDump`, already in
+  the engine). The kernel's in-app update answers "updated by its platform".
 
-### 5b. One lifecycle sequence (upgrade, pause, node move)
+### 5b. Pause, node moves, health
 
-The compose updater's own sequence, with Kubernetes supplying only fencing, termination checks and reconciliation:
-1. persist a hold (a ConfigMap `hold`; the sidecar's admission, `/config` reconciliation and the build broker all refuse
-   new work while it is set, across restarts and chart syncs);
-2. stop the database writers and verify they are gone (namespace label inventory, no second registry);
-3. upgrade only: one verified dump with roles, migrate;
-4. start the held candidate, check its launcher and infrastructure, `recordOpen`;
-5. clear the hold, reconcile (`/config` replay is idempotent: the desired plan and its result are kept in a ConfigMap).
-The sidecar's startup probe answers on its own listeners, not the kernel's. When the sidecar cannot start (the old node
-still holds `data`), the provisioner, which needs no volume, runs steps 1-2 for that namespace.
+- Instance pause and resume live on the host (its private API), because pausing stops the kernel. The kernel's
+  `/v1/ops/pause|resume` for the instance forward there; per-agent pause stays in the kernel. The record's `paused`
+  sets the same operator hold at the host's start. Holds: independent `operator` and `upgrade` holds, each cleared only by
+  its owner with a revision check; while any hold is set the launcher, `/config` and builds refuse new work, and the host
+  quiesces through `Host.quiesce` and records what to restart. `offboarded` is kept in the host's store (outside the
+  database an upgrade might restore) and checked before any reopen or restart.
+- Single writer: `host` is one replica, `Recreate`, holding a Lease; every mutation checks the Lease epoch and the store's
+  `resourceVersion`, and migration and restore pods carry the epoch and attempt so a successor observes them before
+  retrying. The host checks its own running image against the manifest's `aidenhq` image (a hosted mode, not a faked
+  `selfDigest`); the hosted store has its own format version, and an older host stops before any mutation.
+- Node move: the host is the anchor. When its node is gone, the provisioner (which needs no volume) scales the
+  host-owned Deployments to 0, waits for the claim to detach, and lets the host start on a new node; the host's start
+  reconciles the recorded generation onto its node even when the run is already settled.
+- Health: the host's Service stays reachable whenever the process answers (readiness = process up), so the kernel can
+  reach the launcher and updater during an upgrade. Release health is a separate route, `/release`, reporting the desired
+  release settled, every desired object reconciled, and the board's `/ready` matching the release and install id; Kargo
+  and the provisioner read that, plus an external smoke.
+- Restore after open is the updater's own restore verb under the same lock, with the recovery target pinned so the next
+  reconcile does not reapply the failed release until the platform promotes again.
 
 ### 6. Module services, boxes and workload ownership
 
-Every object the sidecar creates carries `aidenhq.ai/owner=host` and a generation label; one inventory by label serves
-pause, upgrade quiesce, node moves and offboarding. A box pod that stays Pending past a deadline fails as a recoverable
-outcome, so one unschedulable box never holds a computer slot. Node move: step 1-2 of 5b before the replacement mounts. Generation fencing, result retention,
+Every object the host creates carries `aidenhq.ai/owner=host` and a generation label; one inventory by label serves
+pause, upgrade quiesce, node moves and offboarding. The launcher keeps its HTTP protocol; its Docker calls move behind a
+`Runtime` interface (Docker and Kubernetes implementations), and it builds pods from structured launch inputs instead of
+`docker run` arguments. Interactive streams (terminals, the Claude box) use the pod exec API's streams. The gate
+recognises app and canary callers by pod labels and NetworkPolicy (its 3131 and 3132 listeners accept only those pods)
+instead of Docker address ranges. One stable HTTPRoute per app hostname, from one hostname set (defaults, shares, My
+Apps). App builds need a broker change: admit the host's identity, an idempotent submission key, lookup after an
+uncertain response, and the existing Dockerfile, target and build-arg options. A box pod that stays Pending past a deadline fails as a recoverable
+outcome, so one unschedulable box never holds a computer slot. Generation fencing, result retention,
 termination, exec streams and digest resolution are ported behind the existing launcher schemas and clients. Hosted
 support is published per kind (session first; then check, job, claude; then app, build, runner).
 
@@ -169,10 +205,14 @@ seconds, so core keeps a small operator API, generic for any operator (not hoste
 | `POST /v1/ops/pause`, `/resume` | one agent: the revisioned `enabled` setting plus the existing work-stop; the instance: the 5b hold, all work stopped and verified; operator-owned resume restores what pause recorded |
 | `POST /v1/ops/revoke-all` | sets `offboarded` (survives resume and restart; OIDC sign-in refused, so no fresh session), ends board sessions and MCP grants, runs each connection's existing disconnect before adapters stop, and returns which vendor revocations are done, pending or need the operator |
 | `GET /v1/ops/agents` | key, owner, state, spend, error code and count (a closed schema; no message text) |
+| `GET /metrics` on its own internal listener `kernel:9464` (bearer `metrics_key`, never routed publicly) | Prometheus text, content-free: opaque agent key, enumerated state and error codes, runs, spend; core has no metrics listener today; Alloy's scrape and event allowlist move to it |
 
 The instance record's `paused` stays for the durable path: the chart scales its Deployments to 0 and the provisioner
 removes host-labelled workloads (the kernel is down then); offboarding is the provisioner's
-`offboard` (unchanged): revoke-all, then gateway key, Slack app, secrets; data kept 30 days.
+`offboard`, in this order: revoke-all while adapters still run (new access fenced at once, every user and connection
+account revoked, retryable or manual outcomes recorded), then pause, then gateway key, Slack app, secrets; data kept 30
+days and restorable. One wire schema for the four routes, shared by the kernel and the provisioner's client and tested at
+both ends.
 
 ### 7b. Commitments whose shape changes (tell Platform and Security)
 
@@ -189,7 +229,7 @@ removes host-labelled workloads (the kernel is down then); offboarding is the pr
 
 | Repo | Change |
 | --- | --- |
-| Aiden-HQ/AidenHQ | `core/src/kube/` sidecar (updater `ApiDeps`, launcher kinds), shared placement `plan`, `deploy/helm/aidenhq` rewritten for core with `values.schema.json`, `__Host-` session cookies, Primer callback setting; delete `kernel/src/kube/`, the legacy chart and `docs/design/hosted.md`; new `docs/hosting/kubernetes.md` (operator guide) + ADR |
+| Aiden-HQ/AidenHQ | `core/src/kube/` (`kubeHost`, ConfigMap store, Lease, launcher Kubernetes runtime), updater `reconcile` and readiness route, TCP updater transport, shared placement `plan`, a new core chart `deploy/helm/core` with `values.schema.json`, `__Host-` cookies, Origin checks, Primer callback setting, operator and metrics routes; new `docs/hosting/kubernetes.md` + ADR. The legacy chart, `kernel/src/kube/` and `docs/design/hosted.md` stay while the legacy line still ships from `kernel/` and go with it |
 | aidenhq-distro | `mirror-ar.yml` reads core release manifests; `release-core.yml` dispatches it |
 | 0xPolygon/primer | trusted callback pattern in config (Daryl offered) |
 | dry-dock #1545 | rebase on core's chart and manifest (no paperclip/board images), new hosts, the five review items (provisioner cap, default-deny rewrite, ComputeClass serviceAccount, `requests.storage`, CI renders per cohort) |
@@ -198,13 +238,13 @@ removes host-labelled workloads (the kernel is down then); offboarding is the pr
 | devops #3158 | Okta redirect `https://auth.aidenhq.polygon.tools/callback` |
 | Platform doc + #wg_aiden | updated asks (after owner approval) |
 
-Delivery: three AidenHQ PRs (chart + sidecar + session/check/job/claude; apps/builds/runner; deletions + docs can ride
-the first), then distro, then the Polygon PRs in dependency order. Milestone 1: one instance (ours) on the common cluster.
+Delivery: two AidenHQ PRs (host + chart + session/check/job/claude + kernel changes; apps/builds/runner), then distro, then the Polygon PRs in dependency order. Milestone 1: one instance (ours) on the common cluster.
 
 ### 9. Acceptance for milestone 1 (first tenant: us) and before onboarding others
 
 First: bwrap's gvisor form inside GKE Sandbox (the kernel's module workers; if it fails, back to the owner) and tenant
-isolation on the real cluster (no API, metadata, other tenants or `aiden-system`). Then: a worker cannot reach the master key, database or
+isolation on the real cluster: no Kubernetes API from any pod but `host` (only its Role), no metadata server, no other
+tenant or `aiden-system`, checked from a box, an app and a module worker. Then: a worker cannot reach the master key, database or
 socket; a live node drain with a running app and boxes; Postgres replaced on its claim; restore into a fresh
 namespace from the Platform backup plus the Secret Manager key, with a saved connection decrypting; Platform logs and
 metrics carrying no content; Okta sign-in via the relay; Primer connect on the real
@@ -216,4 +256,4 @@ pools must be on >= 1.36.2-gke.1368000 (they were on 1.35.8).
 ## Left to the builder
 
 Chart template details, quotas per person (start 24 vCPU / 48 GiB limits per #1545, requests low), test harness (in-memory
-Kubernetes API for the sidecar; `helm template` + `kubeconform` in CI; a real-cluster run is the milestone, not CI).
+Kubernetes API for `kubeHost` and the runtime; `helm template` + `kubeconform` in CI; a real-cluster run is the milestone, not CI).
