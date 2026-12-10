@@ -124,7 +124,7 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       calls.push(`rerender ${e.mode}`);
       if (o.rerenderFails?.(e)) throw new Error("caddy did not start");
     },
-    door: () => false, vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined),
+    door: () => false, vault: async (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined),
   };
   const alerts: string[] = [];
   const apply = applyConfig({

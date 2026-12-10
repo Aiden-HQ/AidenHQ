@@ -35,7 +35,9 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   retry: { attempts: 20, baseSeconds: 0 },
   sources: {
     ws,
-    loaded: [{ module: "test", connection: "test", decl: testDecl({ historyDays: 0 }) }],
+    // A run the orphan release cancelled waits one poll interval (the scope's `lost` backoff): one second keeps a
+    // restarted worker's retry inside the test's waits, instead of racing the clock it offsets from BASE.
+    loaded: [{ module: "test", connection: "test", decl: testDecl({ historyDays: 0, everyMs: 1000 }) }],
     calls: vendor.calls,
     vault: memVault(),
   },

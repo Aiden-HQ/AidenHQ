@@ -124,18 +124,18 @@ export function adapterKeys(vault: Vault) {
   function privateKey(): KeyObject {
     if (vault.get(SEND_AUTH_KEY) === undefined) {
       const { privateKey: k } = generateKeyPairSync("ed25519");
-      vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
+      void vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
     }
     const k = createPrivateKey(z.string().parse(vault.get(SEND_AUTH_KEY)));
     if (k.asymmetricKeyType !== "ed25519") throw new Error(`${SEND_AUTH_KEY} is not an Ed25519 private key: delete it and restart to generate one`);
     const pub = createPublicKey(k).export({ type: "spki", format: "pem" }).toString();
-    if (vault.get(SEND_AUTH_PUB) !== pub.trim()) vault.put(SEND_AUTH_PUB, pub);
+    if (vault.get(SEND_AUTH_PUB) !== pub.trim()) void vault.put(SEND_AUTH_PUB, pub);
     return k;
   }
   function bearer(service: string): string {
     if (!SERVICE.test(service)) throw new Error(`bad adapter service name ${service}`);
     const name = `adapter_${service}_key`;
-    if (vault.get(name) === undefined) vault.put(name, randomBytes(32).toString("base64url"));
+    if (vault.get(name) === undefined) void vault.put(name, randomBytes(32).toString("base64url"));
     return z.string().min(32).parse(vault.get(name));
   }
   const keys = (service: string) => {

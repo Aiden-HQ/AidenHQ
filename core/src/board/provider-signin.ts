@@ -111,7 +111,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   async function chatgptCheck(ws: WorkspaceId, fresh: ChatgptTokenSet | undefined, current: () => boolean): Promise<Connected | Refusal> {
     let held = fresh;
     const store: SaveSecretPort = held
-      ? { secret: (n) => (n === CHATGPT_TOKENS ? JSON.stringify(held) : d.credentials.secret(n)), saveSecret: (n, v) => { if (n === CHATGPT_TOKENS) held = ChatgptTokenSet.parse(JSON.parse(v)); else d.credentials.saveSecret(n, v); } }
+      ? { secret: (n) => (n === CHATGPT_TOKENS ? JSON.stringify(held) : d.credentials.secret(n)), saveSecret: async (n, v) => { if (n === CHATGPT_TOKENS) held = ChatgptTokenSet.parse(JSON.parse(v)); else await d.credentials.saveSecret(n, v); } }
       : d.credentials;
     const p = createChatGPT({ store, log: d.log, now: d.now, ...(d.fetch ? { fetch: d.fetch } : {}), ...(d.issuer ? { issuer: d.issuer } : {}), ...(d.apiBase ? { apiBase: d.apiBase } : {}) });
     const ids = await p.prices().catch((e: unknown) => e);
@@ -128,7 +128,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     if (fresh) {
       if (!current()) return refuse("signin_failed", "A newer sign-in started meanwhile: finish that one.");
       // Only now: the saved login stays until this one works.
-      d.credentials.saveSecret(CHATGPT_TOKENS, JSON.stringify(t));
+      await d.credentials.saveSecret(CHATGPT_TOKENS, JSON.stringify(t));
       d.log("chatgpt signed in", { plan: t.plan ?? "unknown" });
     }
     const account = t.email ?? t.account_id;
@@ -290,7 +290,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
       return refuse("signin_failed", why);
     }
     const who = (s.email ?? "").slice(0, 200) || "claude";
-    d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
+    await d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
     b.changed?.();
     await report(ws, "claude", { status: "connected", account: who });
     return { state: "connected", account: who };
@@ -373,14 +373,14 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     const working = rows[0]?.status === "connected" && Boolean(d.credentials.secret(k.secret));
     const r = await k.check(key);
     if (r === true) {
-      d.credentials.saveSecret(k.secret, key);
+      await d.credentials.saveSecret(k.secret, key);
       await report(ws, id, { status: "connected" });
       return { state: "connected" };
     }
     // `key_rejected`: the key itself is wrong, so nothing is kept. A transient failure below is kept as `problem`.
     if (r.kind === "auth") return refuse("key_rejected", "The provider didn't accept that key. Check it and paste it again.");
     if (working) return refuse("signin_failed", `That key didn't work, so the current one stays: ${r.message}`);
-    d.credentials.saveSecret(k.secret, key);
+    await d.credentials.saveSecret(k.secret, key);
     await report(ws, id, { status: "problem", problem: r.message });
     return refuse("signin_failed", r.message);
   }
@@ -394,7 +394,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         pending.delete(ws);
         // A check of an approved sign-in still in flight can no longer save it.
         generation++;
-        d.credentials.saveSecret(CHATGPT_TOKENS, "");
+        await d.credentials.saveSecret(CHATGPT_TOKENS, "");
       } else {
         const b = box();
         if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
@@ -406,7 +406,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         // A check that started while the logout ran read the login it removed: it can't save it back either.
         claudeGeneration++;
         if (out.code !== 0) return refuse("signout_failed", "Claude didn't sign out on this server. Try again.");
-        d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
+        await d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
         b.changed?.();
       }
       await report(ws, id, { status: "needs_connect", account: null, forget: true });

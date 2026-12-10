@@ -64,7 +64,7 @@ export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
-  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core) or `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, or how to get it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
+  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core) or `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
@@ -88,6 +88,10 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     const named = `${call.connection}.${call.tool}`;
     const tool = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
     if (!tool.rowCount) return refuse("unknown_tool", `no tool ${named} exists: a capability the fleet lacks is a product gap to file as an issue, not work for the owner's hands`);
+    // A tool may carry an action only the owner can take (github's `agent-build` label): its holders are refused that
+    // action by the module, so the ask reaches the owner rather than being handed back to them.
+    const ownerAction = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and tool = $3 and jsonb_array_length(owner_actions) > 0", [ws, call.connection, call.tool]);
+    if (ownerAction.rowCount) return undefined;
     const held = (await tx.query("select distinct a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and g.connection = $2 and g.tool = $3 and a.enabled order by a.key", [ws, call.connection, call.tool])).rows.map((r) => String(r.key));
     return notOwners(held.length ? `${held.join(", ")} ${held.length > 1 ? "hold" : "holds"} ${named}: hand it to ${held.length > 1 ? "one of them" : "it"} with task_create` : `no agent holds ${named}: propose the grant with core.change_authority, whose review brings the owner what is theirs`);
   }
@@ -128,7 +132,11 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     if (deploy) return notOwners(`release ${String(deploy.release)} settled after that failure, so try ${f.tool} again first; name the new failure if it still fails`);
     return undefined;
   }
-  if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
+  if (call.need) {
+    if ((c.lines ?? []).some((l) => l.key === call.need && l.state === "warn")) return undefined;
+    const ownerAction = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and owner_actions ? $3", [ws, call.connection, call.need]);
+    return ownerAction.rowCount ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
+  }
   if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
   // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
   // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the

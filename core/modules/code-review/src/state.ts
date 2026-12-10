@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { label, rowAuthorKind, tierOf, tierStamp, type Combo, type Entry, type Moment } from "./config.ts";
-import type { Facts, OpenFinding, Run } from "./rubric.ts";
+import { UNCONFIRMED, type Facts, type OpenFinding, type Run } from "./rubric.ts";
 
 export type Tx = { query: HostApi["db"]["query"] };
 export type Ref = { repo: string; number: number };
@@ -117,10 +117,36 @@ export async function failRun(tx: Tx, run: string, why: string, claimed?: string
   );
 }
 
-/** What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed receipt). Only a review recorded from a verified receipt is posted. */
+/**
+ * What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed
+ * receipt). Only a review recorded from a verified receipt is posted. An outcome that arrives after the unconfirmed bound still
+ * settles it: delivered marks it posted (the post landed, its findings gate), and a definite refusal replaces the unconfirmed why
+ * so heal may retry that head.
+ */
 export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<boolean> {
-  const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending' and receipt is not null", [run, state, why?.slice(0, 500) ?? null]);
+  const r = await tx.query(
+    "update runs set posted = $2, why = case when $2 = 'posted' then $3 else coalesce($3, why) end where id = $1 and status = 'done' and receipt is not null and (posted = 'pending' or (posted = 'refused' and why = $4))",
+    [run, state, why?.slice(0, 500) ?? null, UNCONFIRMED],
+  );
   return r.rowCount > 0;
+}
+
+/** How long a finished review's post waits for the host's word on it: past this the outcome never came, so the run is refused as unconfirmed and stops holding the merge gate. */
+export const POST_CONFIRM_MS = 15 * 60_000;
+
+/**
+ * The PR's posts that were handed to GitHub but whose outcome never arrived: settled to refused once the bound has passed since
+ * the post was claimed, so the gate stops waiting on them. A post that may have landed is never re-sent at that head; heal only
+ * reviews a newer one. The count settled.
+ */
+export async function expirePost(tx: Tx, p: Ref, ageMs = POST_CONFIRM_MS): Promise<number> {
+  const r = await tx.query(
+    `update runs set posted = 'refused', why = $3 where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'
+       and status = 'done' and posted = 'pending' and receipt is not null and post_position is not null and post_claimed_at is not null
+       and post_claimed_at < now() - ($4::double precision * interval '1 millisecond')`,
+    [p.repo, p.number, UNCONFIRMED, ageMs],
+  );
+  return r.rowCount;
 }
 
 /** The repo, PR number and head a run reviews (undefined for an unknown run). */

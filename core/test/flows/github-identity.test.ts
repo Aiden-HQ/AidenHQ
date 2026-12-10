@@ -45,6 +45,7 @@ function answers(w: GithubWorld, o: { installed: Record<string, Record<string, s
     const p = path(r);
     const inst = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(p)?.[1];
     if (inst) return o.installed[inst] ? { status: 200, body: { id: 7, permissions: o.installed[inst] } } : { status: 404, body: { message: "Not Found" } };
+    if (p === "/app") return { status: 200, body: { id: 12345, slug: "aidenhq" } };
     if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
     if (r.method !== "GET") return o.write?.(r) ?? { status: 201, body: { id: 1 } };
     if (p.endsWith("/comments")) return { status: 200, body: [] };
@@ -80,6 +81,27 @@ test("a write on a repo the App covers is filed and sent as the App, a read too;
   w.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/issues/9" ? { status: 200, body: { number: 9, html_url: "u", state: "open", labels: [], user: { login: "aidenhq[bot]" }, performed_via_github_app: { id: 12345 }, body: `<!-- plan -->\nold\n\n${SIGNATURE}` } } : answer(r, n));
   expect(await w.call("github_issue_update", { url: "acme/api#9", body: "<!-- plan -->\nnew" })).toMatchObject({ kind: "ok" });
   expect(mutations(w).at(-1)?.headers.authorization).toBe(APP);
+}, 60_000);
+
+test("a note the App wrote is still this connection's when GitHub refuses the App read and the read falls back to the sign-in", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
+  g = await world({ app: app({ installed }) });
+  const note = { id: 41, body: "<!-- aidenhq-preview-dash -->\nold", issue_url: "https://api.github.com/repos/acme/api/issues/7", user: { login: "aidenhq[bot]" }, performed_via_github_app: { id: 12345 } };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
+    if (p === "/app") return { status: 200, body: { id: 12345, slug: "aidenhq" } };
+    if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+    // GitHub refuses the App's read of a PR's comments (the token is short of pull_requests); the sign-in's read succeeds
+    // and names no App.
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 200, body: [note] };
+    if (p === "/repos/acme/api/issues/comments/41") return { status: 200, body: {} };
+    return { status: 201, body: { id: 99 } };
+  };
+  expect(await g.call("pr_note_put", { repo: "acme/api", number: 7, marker: "aidenhq-preview-dash", body: "**Preview** of `abc`" })).toMatchObject({ kind: "ok" });
+  const write = mutations(g).at(-1);
+  expect([write?.method, path(write!), write?.headers.authorization]).toEqual(["PATCH", "/repos/acme/api/issues/comments/41", APP]);
+  expect(g.vendor.seen.some((r) => r.method === "GET" && path(r) === "/repos/acme/api/issues/7/comments" && r.headers.authorization === OWNER)).toBe(true);
 }, 60_000);
 
 test("an issues-only App labels an ordinary issue; a pull request's label still asks pull_requests", async () => {

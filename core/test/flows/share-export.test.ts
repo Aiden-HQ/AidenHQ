@@ -51,7 +51,7 @@ async function pinnedShare(manifest: string) {
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'kit', 'local', $2, 'loaded', $3)", [w.ws, pinned.digest, { repo: "local/inst", path: "modules/kit", sha, digest: pinned.digest }]);
 
   const host = localCodeHost(remotes);
-  const fns = shareFns({ store: w.core.store, ws: w.ws, vault: { list: () => [], get: () => undefined, put: () => undefined, remove: () => undefined }, repos: gitCache(temp("ahq-git-"), host) });
+  const fns = shareFns({ store: w.core.store, ws: w.ws, vault: { list: () => [], get: () => undefined, put: async () => undefined, remove: async () => undefined }, repos: gitCache(temp("ahq-git-"), host) });
   return { w, fns, sha };
 }
 

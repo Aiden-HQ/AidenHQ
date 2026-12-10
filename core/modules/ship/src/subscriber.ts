@@ -28,6 +28,9 @@ const STATUS_MARKER = "aidenhq-ship";
 /** The quiet-PR notes: the nudge, and the closing words once the close is confirmed. */
 export const QUIET_MARKER = "aidenhq-ship-quiet";
 const CLOSED_MARKER = "aidenhq-ship-closed";
+/** A fix task's grace after its last activity before it counts as idle, and how long a run that reported no end is believed. */
+const IDLE_GRACE = "10 minutes";
+const STALE_RUN = "3 hours";
 const SHIP_COMMAND = /^\/ship\s*$/;
 
 export type Effect =
@@ -181,7 +184,7 @@ const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "close
  *  PR is told what the close means (no effect closes another agent's task). */
 async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
   const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and not ended returning marker", [repo, n]);
-  const markers = rows.map((r) => String(r.marker));
+  const markers = rows.map((r) => String(r.marker)).sort();
   const what = how === "handed back" && e.data.actor ? `handed back by @${e.data.actor}` : CLOSE_WORDS[how];
   const body = `${url(e.repo, n)} was ${what}: nothing is left to fix on it.`;
   // The kernel takes up to 20 markers an effect.
@@ -371,9 +374,17 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [dropped.rowCount, repo, n]);
     r = (await adoption(q, repo, n)) ?? r;
   }
+  // A fix task that is idle (no run at work, none lately started or ended) can make no progress, so it must not keep the PR waiting
+  // (an agent's task stays open between wake-ups and nothing wakes it): it ends in code, and the PR is asked afresh. A run that
+  // never reported its end counts as idle after `STALE_RUN`. The threads it was asked are no answer: they stay open for the next fix.
+  if (f.state === "open") {
+    const idle = await q(`update fixes set ended = true, working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and at < now() - interval '${IDLE_GRACE}' and (not working or at < now() - interval '${STALE_RUN}') returning marker`, [repo, n]);
+    if (idle.rowCount) out.push({ position: e.position, kind: "close_marked", markers: idle.rows.map((x) => String(x.marker)).slice(0, 20), body: `Ship ended this task: it was idle and ${url(e.repo, n)} needs its fix asked afresh at the PR's head.` });
+  }
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
-  // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import with a closed task.
-  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is not null or at > now() - interval '10 minutes')", [repo, n])).rowCount > 0;
+  // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import (not `filed`), and a
+  // task with no run at work counts only in its grace.
+  const busy = (await q(`select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is null or not ran or working or at > now() - interval '${IDLE_GRACE}')`, [repo, n])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
@@ -579,12 +590,17 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   if (e.data.kind === "task.reopened") {
     // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
     // A newer row filed but not yet linked is at work too: the round waits for it in its first minutes.
-    const { rows } = await q("update fixes set ended = false where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
+    const { rows } = await q("update fixes set ended = false, at = now() where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
     // A cap or stall hold was about this fix: it resumes with the task, so the engineer's push is not refused and the PR waits.
     await q("update adoptions a set state = 'active', held_kind = null, held_why = null from fixes f where f.task = $1 and f.repo = a.repo and f.number = a.number and a.state = 'held' and a.held_kind in ('cap', 'stall') and a.held_for is distinct from 'reapprove'", [id]);
     return rounds(q, ctx, e.data.position, rows, cfg);
   }
   if (e.data.kind === "attempt.started") return onStarted(q, e.data.position, id);
+  // A run ended: the task is idle until it is woken again (its `at` starts the grace the task's own end may come in).
+  if (e.data.kind === "attempt.done" || e.data.kind === "attempt.failed" || e.data.kind === "attempt.stopped" || e.data.kind === "attempt.refused") {
+    await q("update fixes set working = false, at = now() where task = $1 and not ended", [id]);
+    return [];
+  }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
   const { rows } = await q("update fixes set ended = true where task = $1 and not ended returning repo, number", [id]);
   return rounds(q, ctx, e.data.position, rows, cfg);
@@ -601,6 +617,7 @@ async function rounds(q: Query, ctx: HostApi, position: string, rows: Record<str
  *  ends before it works. A PR Ship already closed needs no read; the others wait for the work pass's read (`startedRead`). */
 async function onStarted(q: Query, position: string, task: string): Promise<Effect[]> {
   const { rows } = await q("select f.marker, f.repo, f.number, f.ended, a.state from fixes f left join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1", [task]);
+  await q("update fixes set working = true, ran = true, at = now() where task = $1 and not ended", [task]);
   const out: Effect[] = [];
   for (const r of rows) {
     const repo = String(r.repo);

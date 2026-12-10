@@ -3,8 +3,9 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { computersOpts, listedRepos, provisionInstanceRepo } from "../src/code/index.ts";
-import { fileVault } from "../src/modhost/index.ts";
+
 import type { Models } from "../src/models/index.ts";
+import { fileVault } from "./file-vault.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "ahq-computers-"));
 const keyFile = join(dir, "key");
