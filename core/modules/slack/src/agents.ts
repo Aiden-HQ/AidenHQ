@@ -173,10 +173,10 @@ export class AppsHealth {
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
-    const said = stuck.join(",");
+    // A bare ok (an app still owed) and an ok with evidence are different things said: the second follows the first.
+    const said = stuck.length ? stuck.join(",") : this.owed.size ? "ok:bare" : "ok";
     // `ok` is said once, and only when no worked app is disconnected (an app still inside its ten minutes is no evidence either way);
     // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
-    // An app told stuck that is gone from the table was removed, not reconnected: that is no recovery to report.
     if (stuck.length) await this.say(ctx, stuck, said);
     else if (!lost.size && said !== this.told) await this.say(ctx, stuck, said);
   }
