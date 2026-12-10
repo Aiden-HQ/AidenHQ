@@ -123,6 +123,7 @@ export async function repair(ws: string, out: string, spec: Record<string, strin
     if (lock) relock.push({ dir: dirOf(p), cmd: LOCK_CMD[name(p)]!, path: p });
   }
   const left = unmerged();
+  let resolved: string[] = [];
   const cmdEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !MODEL_ENV.includes(k)));
   if (left.length) {
     const side = (n: 1 | 2 | 3, p: string) => {
@@ -139,6 +140,7 @@ export async function repair(ws: string, out: string, spec: Record<string, strin
     const r = await resolveConflicts(left, { side, write, intent: spec.intent ?? "", ask, env: cmdEnv });
     if ("failed" in r) return { result: { model_failed: r.failed } };
     if ("why" in r) return { result: { leftovers: left, why: r.why } };
+    resolved = r.resolved;
   }
   g(["add", "-A"]);
   const before = g(["write-tree"]);
@@ -161,6 +163,9 @@ export async function repair(ws: string, out: string, spec: Record<string, strin
   }
   g(["add", "-A"]);
   const after = g(["write-tree"]);
+  // What the model resolved and the checks passed is what lands: a generator that rewrote one of those files leaves it to the Engineer.
+  const rewritten = resolved.filter((p) => !ok(["diff", "--quiet", before, after, "--", p]));
+  if (rewritten.length) return { result: { leftovers: resolved, why: `the repo's generators rewrote ${rewritten.length} resolved file(s)` } };
   const names = (args: string[]) => g(["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...args]).split("\0").filter(Boolean);
   for (const p of [...names([before, after]), ...names([head, after])]) decided.add(p);
   // Each decided path as it ends; a blob the base already has at that path is named by its sha alone (GitHub has it).

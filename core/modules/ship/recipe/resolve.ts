@@ -40,6 +40,7 @@ export function gatewayAsk(model: string): Ask {
   };
 }
 
+const utf8 = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
 const transient = (e: unknown) => e instanceof ModelError && (e.kind === "unavailable" || e.status >= 500 || (e.kind === "other" && e.status === 429));
 
 /** git merge-file's diff3 output split into plain text and conflicts (each side's lines, newlines kept). */
@@ -160,7 +161,7 @@ function syntaxOk(path: string, text: string, theirs: Buffer, env: NodeJS.Proces
  * Resolves every path left in conflict, or says why it can't (then nothing is written). `side(n, p)`: the file at merge stage n
  * (1 base, 2 ours = the PR's head, 3 theirs = the base branch), or undefined. `write(p, text)`: lays the resolved file and stages it.
  */
-export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, p: string): Side | undefined; write(p: string, text: string): void; intent: string; ask: Ask; env: NodeJS.ProcessEnv }): Promise<{ ok: true } | { why: string } | { failed: string }> {
+export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, p: string): Side | undefined; write(p: string, text: string): void; intent: string; ask: Ask; env: NodeJS.ProcessEnv }): Promise<{ resolved: string[] } | { why: string } | { failed: string }> {
   if (paths.length > MAX_FILES) return { why: `${paths.length} files conflict, more than the ${MAX_FILES} Ship resolves itself` };
   const files: { path: string; parsed: Parsed; theirs: Buffer }[] = [];
   const dir = mkdtempSync(join(tmpdir(), "ship-merge-"));
@@ -172,6 +173,8 @@ export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, 
       if (ours.mode !== theirs.mode || !["100644", "100755"].includes(ours.mode)) return { why: `\`${p}\` isn't a regular file on both sides with one mode` };
       const sides = [base?.bytes ?? Buffer.alloc(0), ours.bytes, theirs.bytes];
       if (sides.some((b) => b.length > MAX_BYTES || b.includes(0))) return { why: `\`${p}\` is binary or over ${MAX_BYTES / 1000} KB` };
+      // Text only as UTF-8: another encoding would be rewritten through replacement characters.
+      if (!sides.every(utf8)) return { why: `\`${p}\` isn't UTF-8 text` };
       sides.forEach((b, i) => writeFileSync(join(dir, String(i)), b));
       const m = spawnSync("git", ["merge-file", "-p", "--diff3", `--marker-size=${MARK}`, "-L", "ours", "-L", "base", "-L", "theirs", join(dir, "1"), join(dir, "0"), join(dir, "2")], { encoding: "utf8", maxBuffer: 1 << 26, env: o.env });
       if (m.status === null || m.status < 0 || m.status > 127) return { why: `git merge-file failed on \`${p}\`` };
@@ -205,5 +208,5 @@ export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, 
   const bad = done.find((d) => "why" in d);
   if (bad && "why" in bad) return { why: bad.why };
   for (const d of done) if ("text" in d) o.write(d.path, d.text);
-  return { ok: true };
+  return { resolved: paths };
 }

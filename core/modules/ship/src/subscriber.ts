@@ -379,9 +379,10 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   }
   // One pusher at a time: someone else's push moved the head while a fix was queued or at work (its own push would be the receipt's
   // head). A move that only merged the base in (GitHub's "Update branch", a `merge main`) leaves the fix's work standing: it goes on,
-  // and merges the new head in before it publishes (a fix of conflicts alone only while the new head still conflicts). Any other
-  // push ends it, and the round goes on from the new head. A few minutes let the receipt of a fix's own push arrive first.
-  if (headAgeMs > OWN_PUSH_MS) {
+  // and merges the new head in before it publishes (a fix of conflicts alone only while the new head still conflicts); that is
+  // read at once, so the fix knows before it publishes again. Any other push ends it, and the round goes on from the new head. A
+  // few minutes let the receipt of a fix's own push arrive first.
+  {
     const others = (await q("select marker, coalesce(moved_to, head) as from from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3", [repo, n, head])).rows;
     for (const r of others) {
       if (!dirty && new RegExp(ONLY_CONFLICTS).test(String(r.marker))) continue;

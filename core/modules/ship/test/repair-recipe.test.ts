@@ -147,6 +147,8 @@ test("ship-repair: a small text conflict is resolved by one model call per file;
   assert.match(prompts[0]!, /feat: add fromPr/);
   assert.match(prompts[0]!, /OURS \(the pull request's side\):\nDATA-[0-9a-f]+\nexport const fromPr = 3;\n/);
 
+  // A generator that rewrites a resolved file: what lands would not be what the checks passed.
+  assert.deepEqual((await run(one, both, { globs: [], commands: [{ dir: ".", cmd: "echo '// stamped' >> src/calc.ts" }] })).result, { leftovers: ["src/calc.ts"], why: "the repo's generators rewrote 1 resolved file(s)" });
   assert.deepEqual((await run(one, JSON.stringify({ unsure: "both sides rename a" }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: the model was unsure: both sides rename a" });
   assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "<<<<<<< ours\nexport const fromPr = 3;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution of conflict 1 left a conflict marker" });
   assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "export const fromPr = ;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution doesn't parse" });
