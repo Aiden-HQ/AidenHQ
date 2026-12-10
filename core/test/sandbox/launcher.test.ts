@@ -940,6 +940,13 @@ test("an export file is written into the running session's own workspace and now
     const [count = "", ...lines] = got.split("\n");
     expect(count.trim()).toBe("5");
     expect(lines.join("\n").trim()).toBe(text.trim());
+    // A symlinked export folder cannot redirect the bytes into another mount of the box: the write goes through a helper
+    // that mounts only the workspace volume, and the path's canonical form must be the export path itself.
+    const container = `aidenhq-sbx-${id}-g1`, escape = "/aidenhq-cache/export-escape";
+    sh("docker", ["exec", container, "sh", "-c", `rm -rf /workspace/.aidenhq/exports ${escape} && mkdir -p /workspace/.aidenhq ${escape} && ln -s ${escape} /workspace/.aidenhq/exports`]);
+    await expect(client.workspace(id, 1, "source-export-0123456789ad.jsonl", new TextEncoder().encode("{}\n"))).rejects.toThrow();
+    expect((spawnSync("docker", ["exec", container, "sh", "-c", `ls -A ${escape}`], { encoding: "utf8" }).stdout ?? "").trim()).toBe("");
+    sh("docker", ["exec", container, "rm", "-f", "/workspace/.aidenhq/exports"]);
     // A path outside the export folder, or another generation, is refused.
     await expect(client.workspace(id, 1, "../../etc/passwd", new TextEncoder().encode("x"))).rejects.toThrow();
     await expect(client.workspace(id, 2, "source-export-0123456789ac.jsonl", new TextEncoder().encode("{}\n"))).rejects.toThrow("not_running");

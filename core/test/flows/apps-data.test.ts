@@ -592,6 +592,16 @@ test("source_export withholds the file when the grant was revoked before the wri
   expect(a.files.size).toBe(0);
 }, 120_000);
 
+test("source_export refuses an oversized row instead of advancing past a truncated one", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
+  await message(a, "C14", "7000", `huge-${"x".repeat(250_000)}`);
+  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C14"] });
+  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("larger than an export row") });
+  expect(a.files.size).toBe(0);
+  expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot'")).toEqual([]);
+}, 120_000);
+
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();
   await a.share();

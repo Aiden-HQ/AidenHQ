@@ -363,6 +363,10 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       if (!x.success) throw new HostRefused("an export needs rows of {n, r}");
       // `r` null is the query's own byte cap ending the batch at a row boundary.
       if (x.data.r === null) break;
+      // A row over the module's row bound is marked, never truncated: refuse the whole batch so no cursor passes it.
+      if (x.data.r.startsWith('{"_export_oversize_seq"')) {
+        throw new HostRefused(`row ${String(x.data.n)} is larger than an export row (200,000 characters), so it cannot be written whole: nothing was written or advanced`);
+      }
       const size = Buffer.byteLength(x.data.r) + 1;
       // The first row always goes (a batch must make progress); the rest while they stay within the byte bound.
       if (lines.length && bytes + size > a.bytes) break;

@@ -151,9 +151,9 @@ export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: n
   return { text: capped(`SELECT seq AS n, ${rowText("v", SOURCE_ROW_CHARS)} AS r FROM ${view} v ${whereOf(s, f, cursor, p)} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
 }
 
-// A row's JSON is bounded here so one pathological row can never sit past every batch bound. A bigger row is written as
-// source_new's own `_truncated_row` marker, so the file stays valid JSON Lines and the batch still moves past it; source rows
-// are far smaller (their long text is cut at ingest), so normal data is never truncated.
+// A row's JSON is bounded here so one pathological row can never sit past every batch bound. A bigger row is marked for the
+// kernel, which refuses the whole batch instead of writing a truncated body and advancing past row content the file does not
+// hold; source rows are far smaller (their long text is cut at ingest), so normal data never meets this.
 const EXPORT_ROW_CHARS = 200_000;
 
 /**
@@ -167,7 +167,7 @@ export function exportRowsSql(o: { s: Stream; f: Filter; cursor: number | null; 
   const p: (x: unknown) => string = (x) => (values.push(x), `$${values.length}`);
   const view = `${ident(s.schema)}.${ident(s.view)}`;
   const rows = `SELECT seq AS n, (to_jsonb(v) - 'tsv')::text AS t FROM ${view} v ${whereOf(s, f, cursor, p)} ORDER BY seq LIMIT ${p(limit)}`;
-  const inner = `SELECT n, CASE WHEN octet_length(t) > ${EXPORT_ROW_CHARS} THEN jsonb_build_object('_truncated_row', left(t, ${EXPORT_ROW_CHARS}))::text ELSE t END AS r FROM (${rows}) x`;
+  const inner = `SELECT n, CASE WHEN octet_length(t) > ${EXPORT_ROW_CHARS} THEN jsonb_build_object('_export_oversize_seq', n)::text ELSE t END AS r FROM (${rows}) x`;
   return { text: capped(inner, bytes, true), values };
 }
 

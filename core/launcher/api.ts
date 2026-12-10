@@ -876,14 +876,22 @@ export function controlServer(cfg: Config, runtime: string) {
   }
 
   // A bulk export into a running session's own workspace: the kernel has already checked the attempt, and this checks the
-  // container is that session's generation, then writes through it, so the file lands where the box's own tools read it. The
-  // name comes validated and is passed as an argument, never interpolated; a temporary name is renamed into place, so a reader
-  // sees a whole file or none.
+  // container is that session's generation. The bytes go through a short-lived container that mounts only the workspace
+  // volume, never the running box: a symlink inside the workspace (however it was made) then resolves in the helper's own
+  // disposable root, not in the session's package cache or any other mount, and the file is published into the volume still.
+  // The name comes validated and is passed as an argument, never interpolated; a temporary name is renamed into place, so a
+  // reader sees a whole file or none.
   async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
     const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
     const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
     const box = latest(await boxes(id));
     if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
+    const seen = await docker(["inspect", "-f", "{{.Config.Image}}\t{{json .Mounts}}", box.name]);
+    const [image = "", mounts = "[]"] = seen.stdout.trim().split("\t");
+    const mount = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() })).parse(JSON.parse(mounts || "[]")).find((m) => m.Type === "volume" && m.Destination === "/workspace");
+    if (seen.exitCode !== 0 || !/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || !mount?.Name || !/^ws-[0-9a-f]{12}$/.test(mount.Name)) {
+      throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
+    }
     const buf = await body(req, WORKSPACE_MAX);
     const dir = runDir(cfg.state, id);
     mkdirSync(dir, { recursive: true });
@@ -892,8 +900,25 @@ export function controlServer(cfg: Config, runtime: string) {
       writeFileSync(tmp, buf, { mode: 0o600 });
       const fd = openSync(tmp, "r");
       try {
-        const script = 'umask 077; mkdir -p /workspace/.aidenhq/exports && cat > "/workspace/.aidenhq/exports/$1.part" && mv -f "/workspace/.aidenhq/exports/$1.part" "/workspace/.aidenhq/exports/$1"';
-        const r = await docker(["exec", "-i", box.name, "sh", "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
+        // A symlinked parent or a pre-made leaf would put the file somewhere other than the path the kernel returns, so the
+        // canonical path must be the export path itself; a fresh random name is renamed in, never written through.
+        const script = [
+          "set -eu",
+          "umask 077",
+          "mkdir -p /workspace/.aidenhq/exports",
+          'tmp="/workspace/.aidenhq/exports/.$1.part"',
+          'rm -f "$tmp"',
+          'cat > "$tmp"',
+          'target="/workspace/.aidenhq/exports/$1"',
+          '[ ! -e "$target" ] && [ ! -L "$target" ] || { echo "a file already holds this export name" >&2; exit 3; }',
+          'mv -f "$tmp" "$target"',
+          'resolved=$(readlink -f "$target")',
+          '[ "$resolved" = "$target" ] || { rm -f "$target"; echo "the export path is not inside the workspace" >&2; exit 3; }',
+        ].join("\n");
+        const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+        const r = await docker(["run", "--rm", "-i", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
+        if (r.timedOut) await docker(["rm", "-f", helper]);
+        if (r.exitCode === 3) throw new Problem(409, "workspace_refused", (r.stderr || r.stdout).trim().slice(0, 300));
         if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", (r.stderr || r.stdout).trim().slice(0, 300));
       } finally {
         closeSync(fd);
