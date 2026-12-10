@@ -61,6 +61,8 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
   // A task with no filing has no key to close it by: Open Loops follows only what a producer filed.
   const f = t.filings[0];
   if (!f) return;
+  // A replacement already holds this key open (the producer filed it again after this one closed): that one is the loop.
+  if ((await q("select 1 from obligations where key = $1 and closed_at is null and task_id <> $2", [f.key, t.task])).rowCount) return;
   const ev = f.evidence;
   const origin = isMap(ev.origin) ? ev.origin : {};
   const party = isMap(ev.counterparty) ? ev.counterparty : {};

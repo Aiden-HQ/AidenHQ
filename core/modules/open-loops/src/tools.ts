@@ -110,7 +110,7 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
     if (r.claim !== a.claim || Number(r.rev) !== a.rev) throw new Refused("stale: new evidence arrived or the claim lapsed; it is handed to you again");
     if (a.outcome === "delivered") {
       // The dispatcher closes the task by key with this note, and the task's own event settles the row.
-      await q("update obligations set decision = $2, judged_at = now(), next_at = '-infinity', claim = null, claim_until = null where key = $1", [a.key, JSON.stringify({ outcome: "delivered", ...(a.note ? { note: a.note.slice(0, 500) } : {}) })]);
+      await q("update obligations set decision = $2, judged_at = now(), next_at = '-infinity', claim = null, claim_until = null where task_id = $1", [r.task_id, JSON.stringify({ outcome: "delivered", ...(a.note ? { note: a.note.slice(0, 500) } : {}) })]);
       return { settled: true, next: "closing its task" };
     }
     const days = a.days !== undefined ? a.days : Number.isFinite(quietDays) && quietDays >= 1 ? Math.floor(quietDays) : 2;
@@ -119,11 +119,11 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
       if (r.unaddressable) throw new Refused(`cannot chase: ${String(r.unaddressable)}; decide waiting instead`);
       if (r.read_failed) throw new Refused("the conversation could not be read, so no chase: leave it, it is handed to you again");
       if (!a.draft) throw new Refused("name the draft you filed in `draft` (its id or a short description)");
-      await q("update obligations set chased_at = now(), judged_at = now(), next_at = $2, fails = 0, claim = null, claim_until = null where key = $1", [a.key, next]);
+      await q("update obligations set chased_at = now(), judged_at = now(), next_at = $2, fails = 0, claim = null, claim_until = null where task_id = $1", [r.task_id, next]);
       return { settled: true, next_check: next };
     }
     if (a.outcome !== "waiting") throw new Refused("outcome is delivered, waiting or chased");
-    await q("update obligations set judged_at = now(), next_at = $2, fails = 0, claim = null, claim_until = null where key = $1", [a.key, next]);
+    await q("update obligations set judged_at = now(), next_at = $2, fails = 0, claim = null, claim_until = null where task_id = $1", [r.task_id, next]);
     return { settled: true, next_check: next };
   });
 }
