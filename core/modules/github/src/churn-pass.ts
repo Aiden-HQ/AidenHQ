@@ -17,7 +17,7 @@ const DIFF_MAX = 4_000_000;
 const DAY = 86_400_000;
 const PER_TICK = 5;
 // The most rows one `flow.churn` call carries.
-const BATCH = 500;
+const BATCH = 5000;
 // The most replaced PRs one call names.
 const PRS_MAX = 5000;
 // The diffs outlive the window by the longest a queued merge may wait (a week), so a late retry still finds its source PRs.

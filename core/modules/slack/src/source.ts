@@ -266,6 +266,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     }
   };
 
+  // One directory read for the page's mentions; thread replies are looked up as their pages come.
+  await route?.observe?.(objs(r.messages).map((m) => str(m.text) ?? "").join(" "));
   const named = new Set<string>(resume ? held("pending") : []);
   for (const m of objs(r.messages)) {
     await add(m);

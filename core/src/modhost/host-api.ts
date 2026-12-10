@@ -593,7 +593,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     z.strictObject({
       rows: z
         .array(z.strictObject({ kind: z.enum(["added", "rewritten"]), pr: z.string().min(1).max(300), by_pr: z.string().min(1).max(300).optional(), lines: z.number().int().min(0).max(10_000_000), days: z.number().int().min(0).max(100_000).optional(), merged_at: z.iso.datetime({ offset: true }) }))
-        .max(500),
+        .max(5000),
       // A recount: the rewrite rows of these PRs (the ones whose diffs the pass still holds) that this call's rows do not name are dropped, since a late merge can move a removal from one PR to another. A replaced PR's rows all belong in the one call.
       replace: z.strictObject({ prs: z.array(z.string().min(1).max(300)).max(5000) }).optional(),
     }),

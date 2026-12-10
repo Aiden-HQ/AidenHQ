@@ -88,11 +88,11 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
 
 test("a recount puts only the rows whose values changed, and a PR's rewrites never split across calls", async () => {
   const row = (pr: string, by_pr: string) => ({ kind: "rewritten" as const, pr, by_pr, lines: 1, days: 1, merged_at: "2026-12-01T00:00:00.000Z" });
-  const counted = [...Array.from({ length: 700 }, (_, i) => row("r#1", `r#${i + 10}`)), ...Array.from({ length: 300 }, (_, i) => row("r#2", `r#${i + 10}`)), ...Array.from({ length: 300 }, (_, i) => row("r#3", `r#${i + 10}`))];
+  const counted = [...Array.from({ length: 5200 }, (_, i) => row("r#1", `r#${i + 10}`)), ...Array.from({ length: 300 }, (_, i) => row("r#2", `r#${i + 10}`)), ...Array.from({ length: 300 }, (_, i) => row("r#3", `r#${i + 10}`))];
   const calls = churnBatches(counted, ["r#1", "r#2", "r#3", "r#4"]);
   // The oversized PR is put by key without a replace; the others sit whole in one call each, and a PR with no rewrites is replaced with nothing.
-  expect(calls.map((c) => [c.rows.length, c.prs])).toEqual([[500, []], [200, []], [300, ["r#2"]], [300, ["r#3", "r#4"]]]);
-  expect(calls.flatMap((c) => c.rows)).toHaveLength(1300);
+  expect(calls.map((c) => [c.rows.length, c.prs])).toEqual([[5000, []], [200, []], [300, ["r#2"]], [300, ["r#3", "r#4"]]]);
+  expect(calls.flatMap((c) => c.rows)).toHaveLength(5800);
   g = await pool("bare");
   const w = g;
   const merged_at = new Date(Date.now() - 86_400_000).toISOString();
