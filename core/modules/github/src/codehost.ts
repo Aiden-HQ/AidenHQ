@@ -454,6 +454,20 @@ export const codehostReads: Record<string, Read> = {
       return { branches: page, ...(page.length < all.length ? { next: page.at(-1)?.branch } : {}) };
     },
   ),
+  pr_facts: read(
+    "A pull request by number, over a REST read the App can serve: its state, head commit, base branch, whether it merged and, for a merged PR, the first parent of its merge commit (the base it merged onto).",
+    z.object({ repo: repoArg, number }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ state: z.string(), merged: z.boolean().optional(), commits: z.number().optional(), merge_commit_sha: z.string().nullable().optional(), head: z.looseObject({ sha: z.string() }), base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      if (!SHA.test(pr.head.sha)) throw new Refused(`${owner}/${name}#${a.number}'s head commit can't be read`);
+      // As github_issue_read reads it: a fast-forward's only parent is a PR commit, so its base is not the merge parent.
+      const merge = pr.merged === true && pr.merge_commit_sha && (pr.merge_commit_sha !== pr.head.sha || pr.commits === 1) ? pr.merge_commit_sha : undefined;
+      const parents = merge ? z.looseObject({ parents: z.array(z.looseObject({ sha: z.string() })).optional() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${merge}`)).parents : undefined;
+      const parent = parents?.[0]?.sha;
+      return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
+    },
+  ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),

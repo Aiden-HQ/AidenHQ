@@ -38,7 +38,7 @@ export const RepoState = z.object({
   groups: z.record(z.string(), z.object({ base_ref: z.string() })).default({}),
   gen: z.string(), base: z.number(), pages: z.record(z.string(), Page), prs: z.record(z.string(), Pr), closed: z.array(z.number()), sent: z.record(z.string(), z.number()),
   k: z.record(z.string(), z.number()), branch: z.string().optional(), tip: z.string().optional(), heads: z.record(z.string(), Head),
-  okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number() })),
+  okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number() })),
 });
 export type RepoState = z.infer<typeof RepoState>;
 
@@ -199,9 +199,16 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     return who !== "" && (await canWrite(who));
   }
   // An App identity GitHub won't give is unknown, not a failed pass: a bot is judged again at the next one.
-  let app: Promise<string | undefined> | undefined;
+  let app: Promise<string | undefined | "unknown"> | undefined;
+  // The install's own App bot: only that exact login is the fleet's identity, never another bot or an agent's pasted footer.
+  // `unknown` when GitHub won't say now: its comment waits for a pass that can tell instead of being sent unmarked.
+  async function appBotOf(who: string): Promise<boolean | "unknown"> {
+    if (!bot(who)) return false;
+    const login = await (app ??= appLogin().then((l) => l, () => "unknown" as const));
+    return login === "unknown" ? "unknown" : who.toLowerCase() === login?.toLowerCase();
+  }
   async function kindOf(who: string, association: string, body: unknown): Promise<Kind> {
-    if (hasFooter(str(body)) || (bot(who) && who.toLowerCase() === (await (app ??= appLogin().catch(() => undefined)))?.toLowerCase())) return "agent";
+    if (hasFooter(str(body)) || (await appBotOf(who)) === true) return "agent";
     return (await isMember(who, association)) ? "owner" : "outside";
   }
 
@@ -281,11 +288,17 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 2-day window.
   const lookback = (rs.okAt ?? rs.base) - VISIBLE_MS;
   if (!first && lookback < t - KEEP_SENT_MS) loss ??= "no pass completed for over 2 days: creations older than that were not announced";
-  const floor = Math.max(rs.base - (rs.base % 1000), lookback, t - KEEP_SENT_MS);
+  // The scan returns oldest first: keep the earliest deferred time this pass finds, so a newer deferral never replaces an older one.
+  let deferredAt = rs.deferred === undefined ? undefined : Date.parse(rs.deferred);
+  const floor = Math.max(rs.base - (rs.base % 1000), Math.min(lookback, deferredAt ?? lookback), t - KEEP_SENT_MS);
   const creations = async (what: string, path: string) => {
     const r = await scan(path, floor);
     if (r.cut) loss ??= `over ${PAGES_MAX} pages of ${what} since the last pass: older ones may not have been announced`;
     return r.items;
+  };
+  /** The next pass re-reads this list: an item it could not judge is not left behind a page's ETag. */
+  const reread = (path: string) => {
+    for (const key of Object.keys(rs.pages)) if (key.startsWith(`${path}&`)) delete rs.pages[key];
   };
 
   // 2. Issues opened (the list holds PRs too; they come from the snapshot above). The state is GitHub's now: one closed before it was listed is not new work.
@@ -345,23 +358,50 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
 
   // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
-  for (const c of await creations("comments", `/repos/${repo}/issues/comments?sort=created&direction=desc`)) {
-    if (!fresh(`comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
+  const conversation = `/repos/${repo}/issues/comments?sort=created&direction=desc`;
+  const inline = `/repos/${repo}/pulls/comments?sort=created&direction=desc`;
+  let held = false;
+  for (const c of await creations("comments", conversation)) {
     const author = str(dig(c, "user", "login")) || "ghost";
+    const appBot = await appBotOf(author);
+    // GitHub won't say which login the App is: a bot's comment is read again next pass, never sent misjudged.
+    if (appBot === "unknown") {
+      const at = str(dig(c, "created_at"));
+      if (deferredAt === undefined || Date.parse(at) < deferredAt) {
+        deferredAt = Date.parse(at);
+        rs.deferred = at;
+      }
+      held = true;
+      reread(conversation);
+      continue;
+    }
+    if (!fresh(`comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
     const url = str(dig(c, "html_url"));
     emit({
       id: `comment:${str(dig(c, "id"))}`, kind: "issue_comment.created", author, bot: bot(author), url, ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), created_at: str(dig(c, "created_at")) },
+      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}), created_at: str(dig(c, "created_at")) },
     });
   }
-  for (const c of await creations("review comments", `/repos/${repo}/pulls/comments?sort=created&direction=desc`)) {
-    if (!fresh(`review_comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
+  for (const c of await creations("review comments", inline)) {
     const author = str(dig(c, "user", "login")) || "ghost";
+    const appBot = await appBotOf(author);
+    if (appBot === "unknown") {
+      const at = str(dig(c, "created_at"));
+      if (deferredAt === undefined || Date.parse(at) < deferredAt) {
+        deferredAt = Date.parse(at);
+        rs.deferred = at;
+      }
+      held = true;
+      reread(inline);
+      continue;
+    }
+    if (!fresh(`review_comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
     emit({
       id: `review_comment:${str(dig(c, "id"))}`, kind: "pull_request_review_comment.created", author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")) },
+      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}) },
     });
   }
+  if (!held) rs.deferred = undefined;
 
   // 6. The default branch: the repo itself (its default branch), conditional, every 5 minutes: a renamed or switched default is followed.
   used.add(`repo:${repo}`);

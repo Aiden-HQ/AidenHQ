@@ -1082,6 +1082,20 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
 });
 
+test("pr_facts reads a pull request over REST and keeps a merged PR's merge parent", async () => {
+  g = await world("nocr", { publish: {} });
+  const w = g;
+  const merge = "c".repeat(40), parent = "b".repeat(40);
+  w.vendor.state.answer = (r) => {
+    if (path(r) === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", merged: false, head: { sha: HEAD }, base: { ref: "main" } } };
+    if (path(r) === "/repos/acme/api/pulls/8") return { status: 200, body: { state: "closed", merged: true, commits: 2, merge_commit_sha: merge, head: { sha: HEAD }, base: { ref: "main" } } };
+    if (path(r) === `/repos/acme/api/commits/${merge}`) return { status: 200, body: { parents: [{ sha: parent }] } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_facts", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { state: "OPEN", head: HEAD, base_ref: "main", merged: false, merge_parent: null } });
+  expect(await w.call("pr_facts", { repo: "acme/api", number: 8 })).toMatchObject({ kind: "ok", result: { state: "CLOSED", merged: true, merge_parent: parent } });
+});
+
 test("a head's check contexts are read past the first hundred, so a re-run's newest run decides the merge", async () => {
   g = await world("main", MAIN);
   const w = g;

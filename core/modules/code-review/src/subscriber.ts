@@ -340,9 +340,9 @@ async function openPrTier(ctx: HostApi, tx: Tx, entry: Entry, repo: string, numb
 
 /**
  * A comment on a watched PR, handled by the work pass with its effects at `at` (the pass's position); `e` is the comment's own event.
- * `aiden review` on a pull request from someone with write access (an owner, member or collaborator): the head's mandatory
- * reviews run again, once for this comment. It is what a fork PR under `forks: manual` waits for and how a failed or unposted
- * review is tried again; the new run replaces the old one in the gate.
+ * `aiden review` on a pull request from someone with write access (an owner, member or collaborator) or from the install's
+ * own App bot (the fleet's GitHub tools): the head's mandatory reviews run again, once for this comment. It is what a fork PR
+ * under `forks: manual` waits for and how a failed or unposted review is tried again; the new run replaces the old one in the gate.
  */
 async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, at: string): Promise<(Effect | CallEffect)[]> {
   const b = isMap(e.body) ? e.body : {};
@@ -359,8 +359,13 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
     const answered = await onAnswer(ctx, tx, entry, { repo, number: d.number, author: text(b.author), body: text(b.text) }, at);
     if (answered) return answered;
   }
-  if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
-  if (WHY.test(first)) return [{ position: at, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
+  if (!entry || entry.repo !== repo || !onPr || typeof d.number !== "number") return [];
+  // The App bot's comments are trusted only for the review command, and only when the source matched it to the App's exact login.
+  if (d.author_kind !== "owner" && d.app_bot !== true) return [];
+  if (WHY.test(first)) {
+    if (d.author_kind !== "owner") return [];
+    return [{ position: at, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
+  }
   if (!COMMAND.test(first)) return [];
   const got = await openPrTier(ctx, tx, entry, repo, d.number);
   if (!got) return [];
@@ -369,13 +374,13 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   return statusCall(tx, entry, pr, at);
 }
 
-/** The head's mandatory reviews to run again: what failed or was refused at this head first; else the tier's opening reviews, and the push reviews once the head has had its opening one. */
+/** The head's mandatory reviews to run again: what failed, was refused or was skipped at this head first; else the tier's opening reviews, and the push reviews once the head has had its opening one. */
 async function rerunsOf(tx: Tx, cfg: TierCfg, at: { repo: string; number: number; head: string }): Promise<{ combo: Combo; moment: Moment }[]> {
   // Each combo's newest attempt at the head: one a later attempt replaced is history, not a failure.
   const failed = (await tx.query(
     `select moment, engine, model, effort from (select distinct on (moment, engine, model, effort) moment, engine, model, effort, status, posted from runs
        where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' order by moment, engine, model, effort, created_at desc) n
-     where status = 'failed' or posted = 'refused'`,
+     where status in ('failed', 'skipped') or posted = 'refused'`,
     [at.repo, at.number, at.head],
   )).rows;
   const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [at.repo, at.number, at.head])).rowCount > 0;
@@ -624,10 +629,10 @@ const TICK = "code-review.tick";
 export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
 
 /**
- * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed or was not
- * posted is run again after its backoff, as `aiden review` would. A review that failed for a system reason never stays failed.
- * A post whose outcome never arrived is refused first, so it stops holding the gate; that combo alone is never re-run at its
- * head, while another reviewer that failed is retried. Whether it changed anything the status follows.
+ * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed, was not
+ * posted or was skipped is run again after its backoff, as `aiden review` would. A review that failed for a system reason never
+ * stays failed. A post whose outcome never arrived is refused first, so it stops holding the gate; that combo alone is never re-run
+ * at its head, while another reviewer that failed is retried. Whether it changed anything the status follows.
  */
 async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; head: string }): Promise<boolean> {
   const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
@@ -646,14 +651,14 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
   )).rows.map((r) => `${r.moment}|${r.engine}|${r.model}|${r.effort}`));
   if (found && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted" || r.code === "not_reviewed")) {
     const t = (await tx.query(
-      // The failures since the PR's last posted mandatory review: one that landed starts the backoff over.
+      // This head's failures and skips since its last posted mandatory review: one that landed starts the backoff over.
       `select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age,
-         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.mandatory and a.kind <> 'oneoff' and (a.status = 'failed' or a.posted = 'refused')) as ever
-       from runs r where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')
-         and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
-      [at.repo, at.number],
+         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.head = $3 and a.mandatory and a.kind <> 'oneoff' and (a.status in ('failed', 'skipped') or a.posted = 'refused')) as ever
+       from runs r where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and (status in ('failed', 'skipped') or posted = 'refused')
+         and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.head = r.head and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
+      [at.repo, at.number, at.head],
     )).rows[0];
-    // The PR's failure count names the run, so a replayed tick queues nothing twice and each new failure gets a new attempt.
+    // This head's failure and skip count names the run, so a replayed tick queues nothing twice and each new failed or skipped attempt gets one.
     if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) {
       const retries = retriesOf(found.cfg, facts, at.head).filter((o) => !unconfirmed.has(`${o.moment}|${o.combo.engine}|${o.combo.model}|${o.combo.effort}`));
       const again = retries.length ? retries : unconfirmed.size ? [] : await rerunsOf(tx, found.cfg, at);

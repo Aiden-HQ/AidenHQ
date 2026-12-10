@@ -296,6 +296,78 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   expect((await scope.pass()).items.length).toBe(1);
 });
 
+test("a comment carries the App bot's mark only on the install's own login", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => "Acme-Fleet[bot]" }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  clock.now += 60_000;
+  const created_at = new Date(clock.now).toISOString();
+  const said = (id: number, login: string) => ({ id, user: { login }, author_association: "NONE", body: "aiden review", created_at, html_url: `https://github.com/o/r/pull/1#issuecomment-${id}`, issue_url: "https://api.github.com/repos/o/r/issues/1" });
+  gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [said(30, "acme-fleet[bot]"), said(31, "other-app[bot]")]);
+  gh.set("/repos/o/r/pulls/comments?sort=created&direction=desc", [{ ...said(32, "acme-fleet[bot]"), pull_request_url: "https://api.github.com/repos/o/r/pulls/1", in_reply_to_id: 30 }]);
+  // Neither bot has a role on the repo: only the App's own login is the fleet's, by its identity and not its name.
+  for (const bot of ["acme-fleet%5Bbot%5D", "other-app%5Bbot%5D"]) gh.set(`/repos/o/r/collaborators/${bot}/permission`, { permission: "none" });
+  const got = events(await scope.pass());
+  const marks = got.filter((e) => e.kind === "issue_comment.created").map((e) => [e.author, (e.data as { app_bot?: boolean }).app_bot === true]);
+  expect(Object.fromEntries(marks)).toEqual({ "acme-fleet[bot]": true, "other-app[bot]": false });
+  expect((got.find((e) => e.kind === "pull_request_review_comment.created")?.data as { app_bot?: boolean }).app_bot).toBe(true);
+});
+
+test("a bot's comment waits for a pass that can read the App's identity", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  let login: () => Promise<string | undefined> = () => Promise.reject(new Error("GitHub 500"));
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: () => login() }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  clock.now += 60_000;
+  gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [{ id: 40, user: { login: "acme-fleet[bot]" }, author_association: "NONE", body: "aiden review", created_at: new Date(clock.now).toISOString(), html_url: "https://github.com/o/r/pull/1#issuecomment-40", issue_url: "https://api.github.com/repos/o/r/issues/1" }]);
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
+  // GitHub won't say which login the App is: the comment is not sent, unmarked, to be read again rather than lost.
+  expect(events(await scope.pass()).filter((e) => e.kind === "issue_comment.created")).toEqual([]);
+  login = async () => "Acme-Fleet[bot]";
+  clock.now += 60_000;
+  const said = events(await scope.pass()).filter((e) => e.kind === "issue_comment.created");
+  expect(said.map((e) => e.data)).toEqual([expect.objectContaining({ app_bot: true })]);
+  // Once it is sent, a later pass says nothing again.
+  clock.now += 60_000;
+  expect(events(await scope.pass()).filter((e) => e.kind === "issue_comment.created")).toEqual([]);
+});
+
+test("a bot's comment stays in the window through a long identity outage", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  let login: () => Promise<string | undefined> = () => Promise.reject(new Error("GitHub 500"));
+  let comments: { created_at: string }[] = [];
+  gh.serve("/repos/o/r/issues/comments", (u) => {
+    const page = Number(u.searchParams.get("page") ?? 1);
+    return comments.slice((page - 1) * 100, page * 100);
+  });
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: () => login() }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  const said = (id: number, when: number, who: string) => ({ id, user: { login: who }, author_association: "MEMBER", body: "aiden review", created_at: new Date(when).toISOString(), html_url: `https://github.com/o/r/pull/1#issuecomment-${id}`, issue_url: "https://api.github.com/repos/o/r/issues/1" });
+  const bots = async () => events(await scope.pass()).filter((e) => e.kind === "issue_comment.created" && e.author === "acme-fleet[bot]");
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
+  // Two bot comments arrive before a pass: the older one must stay the pass's deferred floor, not be replaced by the newer.
+  comments = [said(60, T0 + 60_000, "acme-fleet[bot]"), said(61, T0 + 60_500, "acme-fleet[bot]")];
+  clock.now = T0 + 61_000;
+  expect(await bots()).toEqual([]);
+  // Two hours on, 100 newer comments fill page one while GitHub still won't name the App.
+  clock.now = T0 + 3 * 3600_000;
+  comments = [said(60, T0 + 60_000, "acme-fleet[bot]"), said(61, T0 + 60_500, "acme-fleet[bot]"), ...Array.from({ length: 100 }, (_, i) => said(100 + i, T0 + 61_000 + i * 1_000, "dev"))].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  expect(await bots()).toEqual([]);
+  // The App is readable again: the list is read back to the oldest unjudged comment on page two, and both are sent.
+  login = async () => "Acme-Fleet[bot]";
+  clock.now += 60_000;
+  expect((await bots()).map((e) => e.data)).toEqual([expect.objectContaining({ app_bot: true }), expect.objectContaining({ app_bot: true })]);
+});
+
 test("an App PR re-judged from outside to agent at the same head is announced once as an author edit", async () => {
   const app = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "NONE" };
   const gh = fakeGithub();
