@@ -43,8 +43,10 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
     for (const [module, inc] of open) {
       const t = trouble.get(module);
       if (t?.why.length || t?.unknown) continue;
-      // Quiet for ten minutes since the later of the last broken delivery seen and the incident's opening (a restart forgets the first).
-      const broke = Math.max(o.delivery.breachAt(module)?.getTime() ?? 0, Date.parse(inc.since));
+      // Quiet for ten minutes since the later of the last broken delivery seen and the incident's opening (its episode, on the
+      // kernel's clock; a restart forgets the first).
+      const opened = Number(inc.episode);
+      const broke = Math.max(o.delivery.breachAt(module)?.getTime() ?? 0, Number.isFinite(opened) ? opened : Date.parse(inc.since));
       if (now.getTime() - broke < QUIET_MS) continue;
       const state = await store
         .tx((tx) => resolveIncident({ ...deps, tx, ws: o.ws }, DELIVERY, { cause: inc.cause, episode: inc.episode, evidence: `${module}'s subscriptions are caught up, nothing is set aside, and no delivery broke for ten minutes.` }))

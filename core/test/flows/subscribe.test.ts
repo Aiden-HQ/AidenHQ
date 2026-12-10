@@ -699,6 +699,10 @@ test("a module with an event waiting over ten minutes gets one incident naming i
     expect(open?.body).toContain("Its slowest recent handler: on_chat (event)");
     release();
     await draining;
+    // Drained, but quiet for less than ten minutes since the incident opened.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    s.w.clock.offsetMs += 11 * 60_000;
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
   }));
