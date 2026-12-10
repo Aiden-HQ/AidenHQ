@@ -146,7 +146,7 @@ contributes:
         kind:
           - drive_file
       action: leave
-      id: leave
+      id: microsoft-drive-files
 sources:
   microsoft:
     connection: microsoft_365

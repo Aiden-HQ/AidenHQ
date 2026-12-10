@@ -526,7 +526,7 @@ contributes:
         kind:
           - drive_file
       action: leave
-      id: leave
+      id: google-drive-files
   # Home's Today card: the owner's day on the primary calendar.
   board.reads?:
     - { id: calendar_today, connection: google_workspace, tool: calendar_today }

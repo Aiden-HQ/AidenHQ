@@ -105,7 +105,7 @@ test("microsoft declares its mail source and leaves OneDrive file changes, so a 
   expect(sources).toEqual([{ connection: "microsoft_365", prefix: "outlook", label: "Email", channels: false }]);
   const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources };
   const file: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:f1", kind: "drive_file", text: "Budget.xlsx" };
-  expect(settle(file, c)).toMatchObject({ action: "leave", rule: "module:microsoft:leave" });
+  expect(settle(file, c)).toMatchObject({ action: "leave", rule: "module:microsoft:microsoft-drive-files" });
   const mailEv: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:m1", kind: "message", thread: "AAQk1", author: "dana@acme.com", text: "Renewal\nSign off?" };
   expect(settle(mailEv, c).action).toBe("judge");
   expect(conv(mailEv, { sources })).toBe("outlook:owner_example.com:AAQk1");
