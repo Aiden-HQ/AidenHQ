@@ -36,7 +36,7 @@ export type Book = {
   /** The fixes filed at this head (this hand-off) that cover what is wanted now, all ended with nothing pushed: how many, and how long ago the last ended. A covering one still open is `busy`. */
   fixEnded: { n: number; agoMs: number } | null;
   /** A Ship-filed fix task still open on the PR (one at a time, whatever head it was asked at): at work, not started yet, or its run ended and its grace runs (ms left). */
-  busy: { kind: "working"; leftMs?: number } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | null;
+  busy: { kind: "working"; leftMs?: number } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | { kind: "capped" } | null;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
@@ -89,6 +89,7 @@ export const WAITS = {
   fix_working: { owner: "engineer", bound: 3 * HOUR },
   fix_queued: { owner: "engineer", bound: HOUR },
   fix_settling: { owner: "engineer", bound: 3 * HOUR },
+  fix_capped: { owner: "engineer", bound: null, recheck: HOUR },
   fix_backoff: { owner: "engineer", bound: 3 * HOUR },
   updating: { owner: "github", bound: HOUR },
   update_refused: { owner: "person", bound: null, hold: true },
@@ -234,6 +235,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   if (b.busy?.kind === "working") return wait("fix_working", "a fix task is still at work", b.busy.leftMs);
   if (b.busy?.kind === "queued") return wait("fix_queued", "a fix task is waiting for its run to start", b.busy.leftMs);
   if (b.busy?.kind === "settling") return wait("fix_settling", "a fix task's run ended; it may still push", b.busy.leftMs);
+  if (b.busy?.kind === "capped") return wait("fix_capped", "a fix task is parked at its spend cap and runs again once there is room");
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // subscriber.ts `onOutcome`) ends the wait.
   if (b.retargeted) return update("it must take the default branch in");
