@@ -59,10 +59,15 @@ const COUNTED = `case when s.status = 'estimated' then 0
   when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '${KEYED_ABANDONED}')
     or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then ${HELD}
   else 0 end`;
-// The rows the day and month limits sum: this core's spend plus what the legacy install had spent (E8-4). A task's own
-// imported rows are already inside its day's total, so only the whole-life task cap reads them.
-const SUMMED = `(select s.at, ${COUNTED} as held from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-  union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s`;
+// What the legacy install had spent (E8-4). A task's own imported rows are already inside its day's total, so only the
+// whole-life task cap reads them.
+const IMPORTED = "select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null";
+// The rows the day and month limits sum, as `COUNTED` counts them: settled spend from its bins (`core.spend_bins`, kept by
+// core.spend's triggers), each open reservation read live, and the imported spend. One statement reads all three, so a
+// reservation that settles mid-read counts once.
+const SUMMED = `(select b.at, b.usd as held from core.spend_bins b
+  union all select s.at, ${COUNTED} from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id where s.status = 'reserved'
+  union all ${IMPORTED}) s`;
 /** Whether a spend row (alias `s`) is a sandbox's envelope: a reservation for its harness calls, never a call itself. */
 export const isEnvelope = (s: string) => `(${s}.parent_id is null and ${s}.component is not distinct from 'sandbox' and ${s}.effect_key not like '%:call')`;
 
@@ -104,8 +109,7 @@ async function fitsSpent(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   const { rows } = await tx.query(
     `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) + $1::numeric <= $2::numeric
         and coalesce(sum(s.held), 0) + $1::numeric <= $3::numeric as fits
-     from (select s.at, case when s.status = 'estimated' then 0 else s.cost_usd end as held from core.spend s where s.status <> 'reserved'
-       union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s where s.at >= date_trunc('month', now())`,
+     from (select b.at, b.usd as held from core.spend_bins b union all ${IMPORTED}) s where s.at >= date_trunc('month', now())`,
     [usd, l.dayUsd, l.monthUsd],
   );
   return rows[0]?.fits === true;
