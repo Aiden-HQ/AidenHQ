@@ -444,8 +444,10 @@ const Signin = z.strictObject({
   id: name,
   label: text,
   connection: name,
-  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client).
-  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional() }),
+  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client). `callback_under`, with it: one of
+  // this module's settings holding the vendor's reserved domain; a board whose https host is one label under it (no port)
+  // returns to the board's own callback instead.
+  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional(), callback_under: name.optional() }),
   // The path the vendor returns to, as its client registered it (default `/<id>/callback`; Glean's is `/callback`).
   callback_path: z.string().regex(/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback").optional(),
   secrets: z.array(text).optional(),
@@ -962,6 +964,10 @@ export const Manifest = z.strictObject({
   if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
   if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
+  for (const [i, s] of (m.signins ?? []).entries()) {
+    const under = s.route.callback_under;
+    if (under !== undefined && (!s.route.loopback_only || !m.settings?.[under])) fail(["signins", i, "route", "callback_under"], `callback_under lifts loopback_only: it needs loopback_only: true and names one of this module's own settings (${under})`);
+  }
   if (m.kind === "recipe") {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");

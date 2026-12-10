@@ -22,7 +22,7 @@ import { isMap, refuse, type Actor, type Refusal, type UserId, type WorkspaceId 
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, redirectOf, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import { publishAppCode } from "./app-publish.ts";
 import { sharePort } from "./share-port.ts";
@@ -136,7 +136,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
-      const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
+      const redirect = redirectOf(s.route, oauth?.register, board, (key) => setting?.(m.name, key) ?? m.manifest.settings?.[key]?.default);
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
       const optional = oauth?.scopes.optional ?? {};

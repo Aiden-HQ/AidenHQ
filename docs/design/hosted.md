@@ -253,7 +253,10 @@ in-memory APIs.
 
 A new hosted instance starts from the chart's values alone: bootstrap seeds its instance from the default bundle minus the
 host-only modules; its routines run as declared, each that needs a connection once it is connected (featureful-start.md). Optional modules (GitHub, the
-model providers) start unconnected, exactly as on a fresh self-hosted install, and are connected from the board. Another
+model providers) start unconnected, exactly as on a fresh self-hosted install, and are connected from the board. Where the organization's Primer
+reserves the instances' parent domain (its `OAUTH_PLATFORM_DOMAIN`, e.g. `<rest>` for a domain `aiden-<handle>.<rest>`), set
+`primer_platform_domain` to it in `bootstrap.settings`: Primer's Connect then returns to the instance's own callback with one
+consent page and no paste. Another
 owner's own modules plug in through their instance repo as on any install; a module that needs the host (`host_mounts`, the
 Docker socket) is refused by name at render. Agent-built apps open at `apps.host` once the platform routes it; with it empty
 an app runs but has no door.
