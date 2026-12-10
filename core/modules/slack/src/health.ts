@@ -7,9 +7,10 @@ import type { HostApi } from "@aidenhq/core-sdk";
 // The kernel closes the module's health incident only on an ok that carries evidence: this process published the trouble itself and
 // saw every part of it work again (each stuck app connected, each failed link commit a delivery).
 let apps: string[] = [];
-let appsOwed = false;
+// The apps told stuck and not yet seen connected again, kept across listens (a claim handoff): recovery evidence needs each back.
+const owed = new Set<string>();
 let outage = false;
-// A part of this outage ended without being seen to work again (a link retired, a listen ended with an app owed): its ok is bare.
+// A part of this outage ended without being seen to work again (a link or owed app retired): its ok is bare.
 let unproven = false;
 const deliveries = new Map<string, string>();
 
@@ -32,13 +33,13 @@ let queue: Promise<unknown> = Promise.resolve();
 export function publish(ctx: Pick<HostApi, "host">): Promise<void> {
   const run = queue.then(async () => {
     const d = detail();
-    const evidence = !d && outage && !appsOwed && !unproven;
+    const evidence = !d && outage && !owed.size && !unproven;
     try {
       await ctx.host("module.health", d ? { state: "degraded", detail: d } : evidence ? { state: "ok", evidence: "every Slack app and delivery that failed works again" } : { state: "ok" });
       dirty = false;
       // An ok still waiting on an owed app keeps the outage open for the ok that follows once the app is back.
       if (d) outage = true;
-      else if (!appsOwed) [outage, unproven] = [false, false];
+      else if (!owed.size) [outage, unproven] = [false, false];
     } catch (err) {
       dirty = true;
       throw err;
@@ -48,9 +49,16 @@ export function publish(ctx: Pick<HostApi, "host">): Promise<void> {
   return run;
 }
 
-/** The agent apps stuck now, and whether any app told stuck is still not seen connected again. */
-export const setApps = (stuck: string[], owed: boolean): void => void ([apps, appsOwed] = [stuck, owed]);
-export const appsUnproven = (): void => void (unproven = true);
+/** The agent apps stuck now: each stays owed until `appsConnected` sees it back. */
+export const setApps = (stuck: string[]): void => {
+  apps = stuck;
+  for (const a of stuck) owed.add(a);
+};
+export const appsConnected = (agents: string[]): void => void agents.forEach((a) => owed.delete(a));
+/** An app taken off the list: no longer owed, and never seen back, so this outage's ok is bare. */
+export const appRetired = (agent: string): void => void (owed.delete(agent) && (unproven = true));
+/** Whether an app told stuck is still not seen connected again. */
+export const appsOwed = (): boolean => owed.size > 0;
 
 /** A delivery of `link` was not stored: the module is degraded with the reason until a delivery of that link commits. */
 export async function deliveryFailed(ctx: Pick<HostApi, "host">, link: string, why: string): Promise<void> {
@@ -74,5 +82,6 @@ export async function deliveryRetired(ctx: Pick<HostApi, "host">, link: string):
 /** Forgets everything (a test's fresh worker). */
 export const resetHealth = (): void => {
   deliveries.clear();
-  [apps, appsOwed, outage, unproven, dirty] = [[], false, false, false, false];
+  owed.clear();
+  [apps, outage, unproven, dirty] = [[], false, false, false];
 };

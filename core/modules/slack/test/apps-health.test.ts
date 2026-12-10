@@ -57,7 +57,7 @@ test("a blip that proves again within ten minutes is never told", async () => {
   expect(told).toEqual([{ state: "ok" }]);
 });
 
-test("ending the listen clears the row with a bare ok: it is no evidence an app recovered", async () => {
+test("ending the listen clears the row with a bare ok, and a later listen that sees the app back proves the recovery", async () => {
   const lost = { value: ["ada"] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
@@ -66,10 +66,10 @@ test("ending the listen clears the row with a bare ok: it is no evidence an app 
   expect(told.at(-1)).toMatchObject({ state: "degraded" });
   await h.clear(ctx);
   expect(told.at(-1)).toEqual({ state: "ok" });
-  // A later listen that sees the app back proves nothing about the outage the ended one owed.
+  // A claim handoff in the same worker: the next listen sees the owed app connected, which is the recovery.
   const again = new AppsHealth();
   await again.report({ ...ctx, db: { query: async () => ({ rows: [{ agent: "ada", state: "connected" }] }) } } as unknown as HostApi, 12 * MIN);
-  expect(told.at(-1)).toEqual({ state: "ok" });
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every Slack app and delivery that failed works again" });
 });
 
 test("an app whose socket never opens is reported even though it left no problem row", async () => {

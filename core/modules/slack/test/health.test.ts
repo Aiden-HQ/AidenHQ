@@ -37,7 +37,7 @@ test("a failed link that is retired before it commits clears the row with a bare
 test("a broken agent app stays visible beside a delivery failure and after it clears", async () => {
   resetHealth();
   const { ctx, told } = world();
-  setApps(["ada"], true);
+  setApps(["ada"]);
   await deliveryFailed(ctx, "instance", "refused");
   expect(told.at(-1)).toMatchObject({ detail: expect.stringMatching(/ada.*refused/) });
   await deliveryStored(ctx, "instance");
