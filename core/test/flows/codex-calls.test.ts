@@ -145,6 +145,33 @@ test("a retried MCP request replays its first answer, not the handler against ne
   expect(retried.text).toBe(first.text);
 }, 30_000);
 
+test("answers are journaled as rows: the newest 16 are readable, the last 200 steps stay applied, and a box from before the journal still replays", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, state, task, onBox } = await waiting(l);
+  await onBox();
+  const said = () => l.comments(task as TaskId).then((cs) => cs.filter((c) => c.body.startsWith("n")).length);
+  for (let i = 0; i < 20; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}` }, `a${i}`);
+  expect(await said()).toBe(20);
+  // The run's state carries no journal; the rows keep the newest 16 answers and every step.
+  expect(await state()).toMatchObject({ calls: 20 });
+  expect((await state()).answers).toBeUndefined();
+  expect(await l.q("select count(*)::int as n from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 20 }]);
+  // A retry of the newest replays its answer; one past the window is still applied, so it does not run twice.
+  await ac.call(caller(), "core__task_comment", { body: "n19" }, "a19");
+  await ac.call(caller(), "core__task_comment", { body: "n0" }, "a0");
+  expect(await said()).toBe(20);
+  expect(await l.q("select count(*)::int as n from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 20 }]);
+
+  // A box that journaled in its run state before the rows existed still replays and never applies a step twice.
+  await ac.call(caller(), "core__task_comment", { body: "n20" }, "old");
+  const [row] = await l.q("select step, text, is_error from core.sandbox_answers where sandbox = $1 and step like '%:old:%'", [SBX]);
+  await l.q("delete from core.sandbox_answers where sandbox = $1 and step = $2", [SBX, row?.step]);
+  await l.q("update core.sandboxes set run_state = run_state || $2::jsonb where id = $1", [SBX, JSON.stringify({ applied: [row?.step], answers: { [String(row?.step)]: { text: row?.text, isError: row?.is_error } } })]);
+  expect((await ac.call(caller(), "core__task_comment", { body: "n20" }, "old")).text).toBe(row?.text);
+  expect(await said()).toBe(21);
+}, 30_000);
+
 test("a retried MCP request is the same step: it files and says nothing a second time", async () => {
   w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
   const l = w;

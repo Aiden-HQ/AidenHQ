@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SessionSpec } from "../../launcher/protocol.ts";
+import { SessionRow } from "../../launcher/protocol.ts";
 import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
@@ -84,7 +84,7 @@ async function box(l: LoopWorld, task: TaskId, n: number, servedNames?: string[]
   return {
     id,
     wait: String(r?.wait),
-    spec: Spec.parse((await l.q("select spec from core.sandboxes where id = $1", [id]))[0]?.spec),
+    spec: Spec.parse((await l.q("select spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where id = $1", [id]))[0]?.spec),
     volume: String(r?.volume),
     // A later tools/list on this box (a replacement thread starts and registers its own catalog).
     listed: async (names: string[]) => {
@@ -178,7 +178,7 @@ test("a thread resumes only under the catalog it registered: a run that would se
   // a record it can't parse answers every later call (the model gateway too) 401.
   const recorded = (await l.q("select spec from core.sandboxes where id = $1", [first.id]))[0]?.spec;
   expect(recorded).toHaveProperty("toolCatalogGen", 1);
-  expect(SessionSpec.safeParse(recorded).error?.issues ?? []).toEqual([]);
+  expect(SessionRow.safeParse(recorded).error?.issues ?? []).toEqual([]);
   await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
   await l.settled(task);
 
