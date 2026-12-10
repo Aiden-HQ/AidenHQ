@@ -86,7 +86,10 @@ export async function serve(): Promise<void> {
   });
   const metrics = startHostMetrics(w.hostMetrics);
   const dockerDf = w.dockerDfReader();
-  const grafana = startGrafanaToken({ secrets: w.secrets, run: w.ops.run, alert: (id, text) => w.store.alert(id, text), hold: () => unfinished(w.store) });
+  const grafana = startGrafanaToken({ secrets: w.secrets, run: w.ops.run, alert: (id, text) => w.store.alert(id, text), guard: (fn) => withSettled(w.dir, w.store, fn).catch((e: unknown) => {
+      if (e instanceof Busy) return undefined;
+      throw e;
+    }) });
   void resumeIfDue();
   const stop = () => {
     health.stop();

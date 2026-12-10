@@ -93,8 +93,14 @@ const incident = (store: StateStore, s: UpdaterState, what: string, text: string
 async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<string | null> {
   const r = s.to.release;
   if (s.dumpDue) {
-    await host.up(s.to);
-    const failed = await host.resumeApps();
+    // The release is open and ready: a module service or an app that will not start is its own problem, raised for the fleet,
+    // never a reason to go back to `reopening` (the kernel already answers).
+    try {
+      await host.up(s.to);
+    } catch (e) {
+      await incident(store, s, "module-start", `${r} is installed and serving, but starting its module services after the update failed (${why(e)}).`);
+    }
+    const failed = await host.resumeApps().catch((e: unknown) => [why(e)]);
     if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for its database dump did not start again: ${failed.join("; ")}.`);
   }
   let hop: string | null = null;

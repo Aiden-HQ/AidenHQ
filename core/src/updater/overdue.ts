@@ -35,6 +35,12 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
   const s = await store.read();
   if (!s) return;
   const raised = new Set((await store.alerts()).map((a) => a.id));
+  // A phase raised for an earlier attempt that a newer one replaced (it ended before a tick saw it): the new attempt is the evidence.
+  for (const id of raised) {
+    const m = /^phase:([a-z_]+):(.+)$/.exec(id);
+    if (!m || id.endsWith(":resolved") || m[2] === s.attempt || raised.has(`${id}:resolved`)) continue;
+    await store.alert(`${id}:resolved`, `That update attempt is over: a newer one (${s.to.release}) started at ${s.attempt}.`, "resolved", { cause: cause(m[1] ?? ""), episode: m[2] ?? "" });
+  }
   const done = settled(s);
   for (const [phase, at] of Object.entries(s.phases ?? {})) {
     const id = `${cause(phase)}:${s.attempt}`;

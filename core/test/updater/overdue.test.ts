@@ -74,3 +74,10 @@ test("an open route incident is checked again every 15 minutes and resolved by t
   await watch(T0 + 40 * 60_000);
   expect(asked).toBe(2);
 });
+
+test("a phase raised for an attempt a newer one replaced is resolved", async () => {
+  const w = setup(state("pulled", { attempt: "B2", phases: { pulled: iso(0) } }));
+  await w.store.alert("phase:migrated:A1", "stuck", "alert", { cause: "phase:migrated", episode: "A1" });
+  await checkPhases(w.store, T0 + 60_000);
+  expect((await w.store.alerts()).map((a) => a.id)).toEqual(["phase:migrated:A1", "phase:migrated:A1:resolved"]);
+});

@@ -199,6 +199,19 @@ describe("recovery", () => {
     expect(await w.alertIds()).toEqual(["app-start", "good"]);
   });
 
+  test("module services that will not start after reopen are raised, the apps still start, and the release stays good", async () => {
+    const w = setup();
+    let ups = 0;
+    w.host.up = async (m) => {
+      w.log.push(`up ${m.release}`);
+      // The held start of the core services works; the full start after /ready does not.
+      if (++ups === 2) throw new Error("prometheus: port is already allocated");
+    };
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toContain("resumeApps");
+    expect(await w.alertIds()).toEqual(["module-start", "good"]);
+  });
+
   test("every phase's start is recorded in state.json, and the dark time runs from the stop to the first /ready", async () => {
     const w = setup();
     const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: ticking() });
