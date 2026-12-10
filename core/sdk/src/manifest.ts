@@ -527,7 +527,9 @@ const SourceEntry = z.strictObject({
   // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
   // `reply_first`: a tool tried before `reply` for a conversation with no entry point (the owner's own): where the vendor refuses it
   // (Slack's bot, not in that channel), `reply` answers, so the bot answers wherever it can post and the owner's account only elsewhere.
-  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
+  // `check`: the source answers `summon_check` (whether the summoned conversation is one the owner excluded), asked before the reaction.
+  // A source that never stores an excluded chat (Telegram, WhatsApp) declares none, so its 👀 goes out at once.
+  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
