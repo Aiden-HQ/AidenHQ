@@ -7,6 +7,7 @@ import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import type { FleetHost } from "../runtime/index.ts";
+import type { NextRelease } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
@@ -190,6 +191,8 @@ type UpdateLoopDeps = {
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
   problems?: { run(release: string, product: string): Promise<void> };
+  /** The modules the install added that the waiting release (its module API) would refuse, raised for the fleet (module-compat.ts). */
+  modules?: { check(next?: NextRelease): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
   /** A platform picks this install's release (`exposure: gateway`): the loop finds and files nothing, and keeps the status, alerts and incidents. */
@@ -244,6 +247,13 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     }
   }
 
+  // A waiting release that names its module API is checked against the modules the install added (never a veto on the update).
+  async function nextRelease(s: UpdaterStatus): Promise<void> {
+    const a = s.available && s.available.release !== s.running ? s.available : undefined;
+    const api = a?.manifest.module_api;
+    await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => console.error("update loop: the module check failed", e));
+  }
+
   async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
     const a = retry ?? s.available;
     if (!a) return "nothing available";
@@ -295,6 +305,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
+        // Only a check's answer names the waiting release for sure (the updater keeps it in memory, so a state read after its
+        // restart says none): checked here, before the night can take it.
+        await nextRelease(s);
         await consider(s, false).catch(defer);
       }
     },
@@ -308,7 +321,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      return d.client.check().then((s) => consider(s, true, current(refusedUpdate, s))).catch(defer).catch(told);
+      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, current(refusedUpdate, s)))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever

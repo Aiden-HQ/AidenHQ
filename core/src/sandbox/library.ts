@@ -1,4 +1,4 @@
-import { MANIFEST_HEADER } from "@aidenhq/core-sdk";
+import { MANIFEST_HEADER, MODULE_API } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
 
@@ -40,6 +40,15 @@ export function filesOf(entries: TreeEntry[] | undefined, dir = `modules/${LIBRA
 }
 
 const text = (v: Record<string, unknown>) => Bun.YAML.stringify(v, null, 2);
+// Only a range made for older majors (one a kernel of an earlier major wrote) is replaced: a range naming this kernel's major or
+// a newer one stays, so a library that needs a newer AidenHQ is still refused, saying so.
+const olderOnly = (core: string) => core.split(" || ").every((t) => Number(t.replace(/^\^/, "").split(".")[0]) < Number(MODULE_API.split(".")[0]));
+const withHeader = (m: Record<string, unknown>) => ({
+  ...m,
+  protocol: MANIFEST_HEADER.protocol,
+  version: typeof m.version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(m.version) ? m.version : MANIFEST_HEADER.version,
+  core: typeof m.core === "string" && !olderOnly(m.core) ? m.core : MANIFEST_HEADER.core,
+});
 
 /** The module's files (`module`, the library unless a routine's declaring module) with the caller's changes applied, or the refusal naming what is wrong. */
 export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>, module: string = LIBRARY): { files: Record<string, string>; plan: string } | Refusal {
@@ -53,8 +62,9 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
   }
   // Only the library may be created here: a local module already exists (its manifest declares the routine being edited).
   if (!isMap(parsed) && module !== LIBRARY) return refuse("bad_module", `modules/${module}/manifest.yaml is missing: fix it in the instance repository first`);
-  // The library's manifest is the kernel's own: one written before manifests named their version gets the header now.
-  manifest = isMap(parsed) ? (module === LIBRARY ? { ...MANIFEST_HEADER, ...parsed } : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
+  // The library's manifest is the kernel's own: a header it lacks, or a range only for older majors (written by a kernel of an
+  // older major), is this kernel's; its own version and any other range are kept.
+  manifest = isMap(parsed) ? (module === LIBRARY ? withHeader(parsed) : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
   const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
   const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
   const lines: string[] = [];

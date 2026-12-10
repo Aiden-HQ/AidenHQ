@@ -12,10 +12,10 @@ import type { OwnerNotice } from "./review.ts";
 // `upgrade.problem` event, which the module that files product bugs (github: `github_product_issue`) turns into an issue or a
 // comment on the issue carrying its fingerprint. What goes public is built here from a closed vocabulary: fixed text, the
 // names of official modules, connections, settings and routines, and an official module's own load error. An enabled official
-// module refused at load is filed; a local or third-party one (or one using an official name) is the install's own code, so
-// the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A local or
-// third-party agent or routine is counted, never named. Nobody filed a problem within a few minutes (GitHub not connected,
-// no product repo set, the github module off): the owner is told once, with a prefilled new-issue link for each.
+// module refused at load is filed; a local or third-party one (or one using an official name) is the install's own code, the
+// fleet's incident or the owner's news (module-compat.ts), never filed. A local or third-party agent or routine is counted,
+// never named. Nobody filed a problem within a few minutes (GitHub not connected, no product repo set, the github module off):
+// the owner is told once, with a prefilled new-issue link for each.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
@@ -87,23 +87,6 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
     const name = String(r.name);
     return { key: fp("module", name), module: name, title: `Upgrade: the ${name} module is refused at load`, check: "the loaded modules (core.modules) after the update", line: loadError(String(r.why)) };
   }));
-}
-
-type OwnerRefusal = { name: string; tier: Tier; why: string; reserved: boolean };
-/**
- * Enabled local and third-party modules refused at load, and official names a local or third-party module uses: the
- * owner's to hear, never the product repo's.
- */
-async function refusedOtherModules(q: Q, ws: WorkspaceId): Promise<OwnerRefusal[]> {
-  const rows = await q("select name, tier, why from core.modules where workspace_id = $1 and enabled and state = 'refused' order by name", [ws]);
-  return rows.flatMap((r): OwnerRefusal[] => {
-    const name = String(r.name);
-    const why = String(r.why ?? "");
-    const tier = Tiers.parse(r.tier);
-    if (tier !== "official") return [{ name, tier, why, reserved: false }];
-    const claim = reservedNameClaim(why);
-    return claim ? [{ name, tier: claim.tier, why, reserved: true }] : [];
-  });
 }
 
 /** The cutover's import report, on the release the cutover opened: what legacy had that was not carried as legacy ran it. */
@@ -282,16 +265,6 @@ export function upgradeProblems(d: ProblemDeps) {
           if ("position" in e) await tx.query("update core.upgrade_problems set position = $4 where workspace_id = $1 and scope = $2 and fingerprint = $3", [d.ws, scope, f.problem.fingerprint, e.position.toString()]);
         }
       });
-    }
-    // A refused local or third-party module (or one using an official name) is the install's own code: the owner hears it
-    // once, never the product repo. Its loader text stays on its Modules page: a channel notice is a daily digest, not the
-    // board alone, so the notice names the module and points there instead of carrying the text.
-    for (const r of await refusedOtherModules(q, d.ws)) {
-      const id = `local-module-refused:${r.name}:${createHash("sha256").update(r.why).digest("hex").slice(0, 16)}`;
-      const text = r.reserved
-        ? `The ${r.tier} module using the official name ${r.name} is refused at load after updating to ${release}: official names are reserved, so rename that module. No product issue was filed. Its reason is on the ${r.name} page in Modules.`
-        : `The ${r.tier} module ${r.name} is refused at load after updating to ${release}. It is not part of AidenHQ, so no product issue was filed for it. Its own reason is on the ${r.name} page in Modules.`;
-      await d.owner.once(id, text, "info");
     }
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);

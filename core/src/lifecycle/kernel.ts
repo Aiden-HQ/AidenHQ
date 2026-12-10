@@ -19,6 +19,7 @@ import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir,
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
+import { checkRefusedModules } from "./module-compat.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
@@ -365,7 +366,8 @@ export async function runKernel(env: Env): Promise<void> {
       };
       if (host) await resume().catch((err: unknown) => console.error("kernel: re-checking the saved sign-ins failed", err));
       if (stopping) return;
-      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater });
+      const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
+      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
@@ -376,6 +378,8 @@ export async function runKernel(env: Env): Promise<void> {
         void (async () => {
           if (outages.length || retryAll) await resume().catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
           await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+          // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
+          await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
         })().finally(() => (busy = false));
       };
       if (stopping) return;

@@ -294,10 +294,10 @@ describe("the public module contract", () => {
     for (const core of ["1.0.0", ">=1.0.0", "^1.0", "~1.0.0"]) expect(errorsOf(base({ core })).join()).toContain("caret range");
     // A module made for another major is told so, before the strict parse can call its newer keys unknown.
     const later = errorsOf(base({ core: "^3.0.0", a_key_from_api_3: true }));
-    expect(later).toEqual([`core: this module works with module API ^3.0.0, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`]);
+    expect(later).toEqual([`core: this module works with module API ^3.0.0, and this AidenHQ provides ${MODULE_API}: update AidenHQ, or use a version of the module made for module API ${MODULE_API}`]);
     // A module made for an older major is told what changed, since there is no shim.
     const older = errorsOf(base({ core: "^1.2.0" }));
-    expect(older).toEqual([`core: this module works with module API ^1.2.0, and this AidenHQ provides ${MODULE_API} (module API 2 changed: parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid): use a version of the module made for it, or update AidenHQ`]);
+    expect(older).toEqual([`core: this module works with module API ^1.2.0, and this AidenHQ provides ${MODULE_API} (module API 2 changed: parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid): once the module works with module API 2, set \`core: ^2.0.0\` in its manifest.yaml, or use a version of it made for module API 2`]);
     expect(errorsOf(base({ core: `^${MODULE_API} || ^3.0.0` }))).toEqual([]);
   });
   test("a caret range covers its major from its minimum version", () => {

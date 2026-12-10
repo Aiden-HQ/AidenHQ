@@ -46,6 +46,8 @@ export const CoreManifest = z
     legacy: z.string().regex(SHA40, "legacy is not a full 40-hex product sha").optional(),
     upgrade: z.enum(["auto", "manual"]),
     notes: z.array(z.string()),
+    /** The module API the release's kernel provides (its `MODULE_API`): the kernel checks the install's own modules against it before the update. */
+    module_api: z.string().regex(/^\d+\.\d+\.\d+$/, "module_api is MAJOR.MINOR.PATCH").optional(),
   })
   .superRefine((m, ctx) => {
     const bad = (message: string) => ctx.addIssue({ code: "custom", message });
