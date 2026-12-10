@@ -823,22 +823,22 @@ export function remind(
  * and with the authority that set it. Once per `key`, and once per task, agent and minute: a second wake for the same minute
  * keeps the first (and its note). Answers whether this one was armed. The scheduler's `fireWakes` delivers it.
  */
-export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority; kind?: "reminder" | "retry" }): Promise<boolean> {
+export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<boolean> {
   const same = await w.tx.query("select 1 from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and (key = $4 or date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))", [w.ws, o.task, o.agent, o.key, o.due]);
   if (same.rowCount) return false;
   const tools = await scopeOfActor(w, o.sender);
   const ins = await w.tx.query(
     `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat, kind)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4), $10)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4), 'reminder')
      on conflict (workspace_id, key) do nothing`,
-    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools, o.kind ?? "reminder"],
+    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
   // A wake's life is in the log (set, fired, dropped), so an audit sees whether one was armed and what became of it.
-  if (ins.rowCount) await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: o.kind ?? "reminder" } });
+  if (ins.rowCount) await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: "reminder" } });
   return true;
 }
 
-const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean(), kind: z.enum(["reminder", "retry"]), due_at: z.date() });
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean(), kind: z.literal("reminder"), due_at: z.date() });
 
 /**
  * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
@@ -861,7 +861,7 @@ export async function fireWake(w: W, key: string, now: Date): Promise<void> {
     const sender = ActorSchema.parse(r.sender);
     // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
     // A chat's target is checked like any input's: one that closed or moved since is dropped there.
-    await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: r.kind === "retry" ? { kind: "retry" } : { kind: "reminder", note: r.note } } });
+    await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
   }
 }
 

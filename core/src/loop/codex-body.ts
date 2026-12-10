@@ -97,7 +97,7 @@ const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after onl
 // be dropped without a word.
 const SILENT_END =
   'You are ending this run after a wake with no reply, nothing closed and nothing armed to wake you, and this task is still yours. If you are still watching something here, arm its wake now (how you work, "Waiting"), or say in a short reply what happens next; if nothing is left open, end with exactly NO_REPLY.';
-const WAKES = new Set(["reminder", "retry", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
+const WAKES = new Set(["reminder", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
 const InputKind = z.object({ kind: z.string() });
 function isWake(n: AttemptCtx["inputs"][number], self: AttemptCtx["agent"]): boolean {
   const kind = InputKind.safeParse(n.body).data?.kind;
