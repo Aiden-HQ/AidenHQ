@@ -13,7 +13,7 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { createChatGPT, createMemory, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/code/index.ts";
-import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, launcherClient, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { AppGap, agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, launcherClient, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type AppGapKind, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void> } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -145,6 +145,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     listed: o.listed ?? (() => true),
     ...(o.clone ? { clone: o.clone } : {}),
     ...(o.instanceRepo ? { instanceRepo: () => o.instanceRepo } : {}),
+    ...(o.appNeed ? { appNeed: o.appNeed } : {}),
     tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
@@ -701,6 +702,39 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
   expect(asked).toHaveLength(2);
 });
 
+test("a box's gh without the App it needs says what the owner does, and the owner's GitHub connection says it too", async () => {
+  // Signed in to GitHub with no App (or one not installed there): the session reaches the repos, but a box's `gh` gets only the App's token.
+  const gaps: Record<string, AppGapKind> = { "acme/app": "not_set_up", "acme/other": "not_installed", "acme/narrow": "lacks" };
+  const fake: CodeHost = {
+    reach: async () => false, reachable: async (repo) => (repo === "acme/keyless" ? Promise.reject(new AppGap("broken", "GitHub refused the App's key")) : repo !== "acme/hidden"), as: async () => ({ token: "owner", as: "owner" }),
+    defaultBranch: async () => "main",
+    token: async (repo) => {
+      const gap = gaps[repo];
+      if (gap) throw new AppGap(gap, `no App for ${repo}`);
+      return { token: "ghs_ok", expiresAt: new Date("2030-01-01T00:00:00Z") };
+    },
+    remote: (r) => r,
+    openPulls: async () => [],
+  };
+  const needs: [string, AppGapKind | null][] = [];
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]) });
+  const ask = async (repo: string) => {
+    const r = await w.post("/git-token", { repo }, w.headers());
+    return { status: r.status, text: await r.text() };
+  };
+  const none = await ask("acme/app");
+  expect(none).toEqual({ status: 403, text: "gh in agent computers needs the GitHub App: the owner creates it on the board at #/connections/setup/github?flow=app. Tell the owner; this is not a product bug." });
+  expect((await ask("acme/other")).text).toContain("it is not installed on acme/other");
+  expect((await ask("acme/narrow")).text).toContain("has not accepted the permissions");
+  // Outside the owner's listing, or out of the install's reach: each refusal names its own fix, and no need is raised.
+  expect((await ask("evil/repo")).text).toContain("the owner adds it in the GitHub module's settings");
+  expect((await ask("acme/hidden")).text).toContain("signs in to GitHub on the board");
+  // An App GitHub refuses fails even the reach check: it is still the App's own need, not "GitHub is down".
+  expect(await ask("acme/keyless")).toEqual({ status: 502, text: expect.stringContaining("the owner removes it and creates it again") });
+  expect((await ask("acme/fine")).status).toBe(200);
+  expect(needs).toEqual([["acme/app", "not_set_up"], ["acme/other", "not_installed"], ["acme/narrow", "lacks"], ["acme/keyless", "broken"], ["acme/fine", null]]);
+});
+
 test("a repo that leaves the scope while its token is minting releases no credential", async () => {
   // The allowlist drops acme/other while GitHub is minting for it: the check before the mint passes, the one after it
   // must read the new scope. [R:core.box-no-credentials]
@@ -817,7 +851,7 @@ test("the App's token is narrowed to one repo and cached", async () => {
     const url = new URL(String(input));
     const auth = new Headers(init?.headers).get("authorization") ?? "";
     calls.push({ method: init?.method ?? "GET", path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined, auth });
-    if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7 });
+    if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read", metadata: "read" } });
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
     if (url.pathname === "/graphql") {
@@ -1247,7 +1281,7 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   await reviewed(join(ws, "secret"), "main", await sh(join(ws, "secret"), "git", "rev-parse", "HEAD"));
   const out = await cli("acme/secret", "main");
   expect(out.code).toBe(1);
-  expect(out.err).toContain("not a repository this run may publish to");
+  expect(out.err).toContain("acme/secret is not one of the repositories agents work on");
   // Nor does an untrusted run, nor a bundle that isn't one commit of the repo.
   const post = (body: BodyInit, t = w.token) => fetch(`${w.http.url}/sandbox/git/acme/app/publish?branch=agent/1/fix`, { method: "POST", headers: w.headers(t), body });
   expect((await post("not a bundle")).status).toBe(422);

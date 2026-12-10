@@ -35,6 +35,8 @@ const SLOW = [
   { path: /^\/v1\/firstrun\/finish$/, seconds: 120 },
   // A setup step's worker op (30 s).
   { path: /^\/api\/connections\/setup\/[^/]+$/, seconds: 40 },
+  // A redirect step's return: its finish op (30 s), which may wait on the vendor (GitHub's App conversion).
+  { path: /^\/api\/connections\/setup\/[^/]+\/finish\/[^/]+$/, seconds: 40 },
   { path: /^\/api\/connections\/added(?:\/try|\/[^/]+\/refresh)?$/, seconds: 100 },
   // An adapter's pairing: starting waits for the vendor's first step and signing out for its logout, each each up to 60 s after a 60 s session setup, behind a status read of the same size.
   { path: /^\/api\/connections\/[^/]+\/(?:connect|disconnect)$/, seconds: 250 },

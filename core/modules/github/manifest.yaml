@@ -81,7 +81,7 @@ connections:
         - { path: "/repos/[^/]+/[^/]+/(?:contents|git|commits|compare|readme|tags|releases)(?:/.*)?", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/branches(?:/[^/]+)?", permission: contents }
         - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
-    guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). Find issues and pull requests with `github_search_issues`: with no repo or org named it covers every organization the install watches. For code, commits and releases use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
+    guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). Find issues and pull requests with `github_search_issues`: with no repo or org named it covers every organization the install watches. Read a repository's files and folders with `github_repo_file` and `github_repo_tree`; search code, commits and releases with github_official where you have it, and Glean's `code_search` finds code across repos. These tools are authenticated; `gh` in an agent computer works only once the install's GitHub App is set up."
     health:
       tool: github_whoami
     tools:
@@ -971,12 +971,79 @@ settings:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
     pattern: ^[A-Za-z0-9._-]{8,40}$
+  github_app_slug:
+    title: GitHub App's name on GitHub
+    doc: Saved when the App is created on the board; its install page is github.com/apps/<this>.
+    default: ""
+    pattern: ^[a-z0-9-]{0,100}$
   github_mcp_url:
     title: GitHub MCP address
     default: https://api.githubcopilot.com/mcp/
     type: url
     host: api.githubcopilot.com
 setup_flows:
+  # The install's GitHub App: what gives `gh` in agent computers a token, and what agents' GitHub writes go as where it is installed.
+  # GitHub's App manifest flow from the board's own address (app-setup.ts); the kernel saves the App's id and key.
+  - id: app
+    label: GitHub App for agents
+    steps:
+      - id: create_app
+        kind: redirect
+        op: setup:app.begin
+        finish: setup:app.finish
+        remember: { slug: github_app_slug }
+        ask: [organization]
+        title: Create the App
+        text: |
+          GitHub makes an App for this install: `gh` in your agents' computers uses it, and agents' pushes and pull requests go as it where it is installed (elsewhere they go as your own GitHub sign-in). It never gets administration or runner rights.
+
+          - For your own account, leave **Organization** empty. For an organization, type its name: you must be an owner (or an App manager) of it. If you aren't, ask one to create it and hand you its ID and key, then use **Already have an App?**
+          - Press **Create app**, then **Create GitHub App** on GitHub. You come straight back here; its key goes into your vault.
+      - id: install
+        kind: wait
+        confirm: I installed it
+        title: Install it on your repositories
+        text: |
+          1. {#install} Open [the App's install page](https://github.com/apps/{settings.github_app_slug}/installations/new), pick the account or organization, choose **Only select repositories** and pick the ones your agents work on.
+          2. Not an owner of that organization? GitHub sends your install as a request to its owners: ask one to approve it.
+          3. An organization with SAML single sign-on may need you to authorize your session first; GitHub shows the button.
+      - id: test
+        kind: action
+        op: setup:app.test
+        title: Test it
+        text: AidenHQ checks that the App works and where it is installed.
+  # The same App made elsewhere (an organization's owner or App manager made it and handed over its ID and key): pasted, checked with GitHub, then installed and tested.
+  - id: app-paste
+    label: Already have an App? Paste its App ID and private key
+    steps:
+      - id: github_app_id
+        kind: paste
+        secret: github_app_id
+        title: The App's ID
+        text: |
+          On the App's page on GitHub (Settings, Developer settings, GitHub Apps, then the App), copy its **App ID**.
+
+          Whoever makes the App gives it, under **Permissions**: Contents, Workflows, Pull requests, Issues, Commit statuses, Actions and organization Projects (read and write), and Checks (read); no webhook. `gh` in agent computers needs at least Contents and Pull requests.
+      - id: github_app_key
+        kind: paste
+        secret: github_app_key
+        title: Its private key
+        text: On the same page, under **Private keys**, press **Generate a private key** and paste the whole file it downloads.
+      - id: use_app
+        kind: action
+        op: setup:app.use
+        remember: { slug: github_app_slug }
+        title: Use this App
+        text: AidenHQ checks the ID and key with GitHub and keeps them in your vault. Then install and test it under **GitHub App for agents**.
+  - id: app-remove
+    label: Stop using the GitHub App
+    steps:
+      - id: remove_app
+        kind: action
+        op: setup:app.remove
+        remember: { slug: github_app_slug }
+        title: Remove the GitHub App
+        text: AidenHQ forgets the App's key, so `gh` in agent computers stops working and agents' writes go as your own sign-in. The App stays on GitHub until you uninstall or delete it there (its settings page on GitHub).
   - id: checker-app
     label: Approval checker App (its App ID, then its private key)
     steps:
