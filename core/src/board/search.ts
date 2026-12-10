@@ -43,6 +43,8 @@ const EMBED_BATCH = 20;
 const REFUSED_COOLDOWN_MS = 60_000;
 const QUERY_EMBED_MS = 2_500;
 const SUMMARY_BATCH = 10;
+// Summaries cover tasks still open and tasks closed this recently.
+const SUMMARY_DAYS = 30;
 const SUMMARY_TOKENS = 600;
 const SUMMARY_TIMEOUT_MS = 60_000;
 
@@ -139,7 +141,7 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
 
 const vec = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
 
-// The only writer of a row: rebuilds it from the task's current state. An unchanged embedded text keeps its vector. With
+// The only writer of a row: rebuilds it from the task's current state; a rebuild that changes nothing writes nothing. An unchanged embedded text keeps its vector. With
 // summaries on, the row's stored summary joins the document (it is replaced once the task's own text has changed and the
 // summary pass has written a new one); off, a rebuild drops it.
 export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: string, summaries = false): Promise<void> {
@@ -163,7 +165,10 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: st
        embed_after = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_after end,
        embedding = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embedding end,
        model = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.model end,
-       embed_hash = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embed_hash end`,
+       embed_hash = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embed_hash end
+     where core.task_search.doc is distinct from excluded.doc or core.task_search.tsv is distinct from excluded.tsv
+       or core.task_search.content_hash is distinct from excluded.content_hash or core.task_search.base_hash is distinct from excluded.base_hash
+       or (not $9::boolean and (core.task_search.summary is not null or core.task_search.tags is not null or core.task_search.summary_of is not null))`,
     [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status }), hash, baseHash(loaded.input), summaries],
   );
 }
@@ -236,17 +241,25 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
 // Writes the summary of each row whose text changed (setting `search_summaries`), then rebuilds the row so the summary joins
 // its document and its embedding. A failed or refused try leaves the row as it was and tries again after a backoff. A row
 // the pass has not seen yet (no base hash: it was indexed before summaries existed) is read here and counts as unsummarised.
-async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
+// Only tasks that are open or closed within SUMMARY_DAYS are candidates, chosen before the limit so no row heads the queue
+// for good. A row that fell behind its task is rebuilt and summarised in the same pass, which moves it down the queue.
+async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, ws: WorkspaceId, cleaned: Set<WorkspaceId>): Promise<"refused" | undefined> {
   if (!s.on()) {
-    // Turned off: every row still holding a summary is rebuilt without it.
+    if (cleaned.has(ws)) return;
+    // Turned off: every row still holding a summary is rebuilt without it; once none is left the pass asks nothing until it is on again.
     const { rows } = await store.pool.query("select task_id from core.task_search where workspace_id = $1 and summary is not null limit $2", [ws, BATCH]);
     for (const r of rows) await store.tx((tx) => indexTask(tx, ws, TaskId.parse(r.task_id), p.model, false));
+    if (rows.length < BATCH) cleaned.add(ws);
     return;
   }
+  cleaned.delete(ws);
   if (p.ready?.("summary") === false) return;
   const { rows } = await store.pool.query(
-    "select task_id, base_hash, summary_tries from core.task_search where workspace_id = $1 and (base_hash is null or base_hash is distinct from summary_of) and (summary_after is null or summary_after <= now()) order by updated_at limit $2",
-    [ws, SUMMARY_BATCH],
+    `select s.task_id, s.base_hash, s.summary_tries from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+     where s.workspace_id = $1 and (s.base_hash is null or s.base_hash is distinct from s.summary_of) and (s.summary_after is null or s.summary_after <= now())
+       and (t.status in ('open', 'waiting_owner') or t.closed_at > now() - make_interval(days => $3))
+     order by s.updated_at limit $2`,
+    [ws, SUMMARY_BATCH, SUMMARY_DAYS],
   );
   for (const r of rows) {
     // Turned off while this batch ran: nothing more is sent.
@@ -255,8 +268,8 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
     const loaded = await store.tx((tx) => loadDocInput(tx, ws, task));
     if (!loaded) continue;
     const hash = baseHash(loaded.input);
-    // The task's words moved on past the row (the event reader has not rebuilt it yet): its next rebuild is the one to summarise.
-    if (typeof r.base_hash === "string" && r.base_hash !== hash) continue;
+    // The task's words moved on past the row: it is rebuilt now, so the summary below is written for the row as it stands.
+    if (typeof r.base_hash === "string" && r.base_hash !== hash) await store.tx((tx) => indexTask(tx, ws, task, p.model, true));
     const text = buildDoc(loaded.input, null);
     const key = `summary:${task}:${hash}${tries ? `:${tries}` : ""}`;
     const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: s.models.estimateUsd(summaryRequest(s.models, text), 0.05).usd }));
@@ -378,16 +391,22 @@ async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: M
 const Cursor = z.coerce.bigint();
 const Changed = z.object({ subjects: z.array(z.string()) });
 const AGENT_NAME = /^agent:([0-9a-f-]{36}):name$/;
+// The events that change a task's document: the task itself, a comment, a delivered write, and an attempt's end (its final answer).
+const DOC_EVENT = /^(task\.|comment\.added$|write\.delivered$|attempt\.(done|failed|refused|stopped)$)/;
 
-// Follows the event log from its own position row: every task an event names (`task.*`, `comment.*`, `write.*`,
-// `attempt.*`), and every task of an agent a `settings.changed` renamed, is rebuilt from its current state in the pass's
-// transaction, then the embedder runs.
+// Follows the event log from its own position row: every task a document-changing event names (DOC_EVENT), and every task
+// of an agent a `settings.changed` renamed, is rebuilt from its current state in the pass's transaction (a rebuild that
+// finds nothing changed writes nothing), then the embedder runs. Tasks no event names are found once per process, when
+// each workspace is first read; after a gap in the log every task is rebuilt.
 export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
   let coolUntil = 0;
   const swept = new Map<WorkspaceId, string | null>();
+  const booted = new Set<WorkspaceId>();
+  const summarised = new Set<WorkspaceId>();
   const indexWorkspace = async (ws: WorkspaceId) => {
     let more = true;
     while (more) {
+      const first = !booted.has(ws);
       more = await store.tx(async (tx) => {
         await tx.query("insert into core.task_search_cursor (workspace_id) values ($1) on conflict do nothing", [ws]);
         const locked = await tx.query("select position from core.task_search_cursor where workspace_id = $1 for update skip locked", [ws]);
@@ -397,19 +416,20 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         // Retention removed events this indexer never saw: every task is rebuilt before the cursor moves past them.
         const tasks = new Set<TaskId>();
         if (gap) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1", [ws])).rows) tasks.add(TaskId.parse(r.id));
-        for (const e of rows) if (e.taskId && /^(task|comment|write|attempt)\./.test(e.kind)) tasks.add(e.taskId);
+        for (const e of rows) if (e.taskId && DOC_EVENT.test(e.kind)) tasks.add(e.taskId);
         // A renamed agent: every task it holds carries the new name.
         const renamed = rows.filter((e) => e.kind === "settings.changed").flatMap((e) => Changed.safeParse(e.body).data?.subjects ?? []).flatMap((k) => AGENT_NAME.exec(k)?.[1] ?? []);
         if (renamed.length) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1 and assignee_agent_id = any($2::uuid[])", [ws, renamed])).rows) tasks.add(TaskId.parse(r.id));
         // A task no event ever named (the cutover's imported history emits none) has no row yet: it is indexed here, a batch at a time.
-        const unindexed = await tx.query("select t.id from core.tasks t where t.workspace_id = $1 and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id) limit $2", [ws, BATCH]);
-        for (const r of unindexed.rows) tasks.add(TaskId.parse(r.id));
+        const unindexed = first ? await tx.query("select t.id from core.tasks t where t.workspace_id = $1 and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id) limit $2", [ws, BATCH]) : undefined;
+        for (const r of unindexed?.rows ?? []) tasks.add(TaskId.parse(r.id));
         for (const t of tasks) await indexTask(tx, ws, t, p.model, p.summaries?.on() === true);
         const last = rows.at(-1)?.position;
         const to = last !== undefined && last > prunedThrough ? last : gap ? prunedThrough : last;
         if (to !== undefined) await tx.query("update core.task_search_cursor set position = $2 where workspace_id = $1", [ws, to.toString()]);
-        return rows.length === BATCH || unindexed.rowCount === BATCH;
+        return rows.length === BATCH || unindexed?.rowCount === BATCH;
       });
+      if (first && !more) booted.add(ws);
     }
   };
   const pass = async () => {
@@ -435,7 +455,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
     for (const ws of wss) {
       if (Date.now() < summaryCool) continue;
       try {
-        if ((await summaryPass(store, s, p, ws)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
+        if ((await summaryPass(store, s, p, ws, summarised)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
       } catch (e) {
         console.error("search: summary pass failed", String(e instanceof Error ? e.message : e).slice(0, 200));
         summaryCool = Date.now() + REFUSED_COOLDOWN_MS;

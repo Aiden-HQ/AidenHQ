@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
-import { close, comment, createAgent, createTask } from "../../src/work/index.ts";
+import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
+import { indexTask } from "../../src/board/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -373,7 +374,12 @@ test("a task no event named is indexed, and hidden text never reaches the index 
   const t = await s.task("Quarterly invoice run", "Pay the suppliers.\n<!-- aidenhq-secret: hunter2 -->");
   await s.indexer.pass();
   await w.q("delete from core.task_search where task_id = $1", [t]);
+  // Tasks no event names are looked for once per process, when the indexer first reads the workspace.
   await s.indexer.pass();
+  expect((await s.find("suppliers")).rows).toEqual([]);
+  const restarted = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  closers.push(() => restarted.close());
+  await restarted.pass();
   expect((await s.find("suppliers")).rows.map((x) => x.id)).toEqual([t]);
   expect((await s.find("hunter2")).rows).toEqual([]);
   expect(m.asked.join()).not.toContain("hunter2");
@@ -392,4 +398,55 @@ test("while the embedder is not ready nothing is reserved, sent or marked failed
   ready = true;
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
+});
+
+test("a rebuild that finds nothing changed writes nothing, and a change writes the row", async () => {
+  const s = await setup({ embeddings: false });
+  const t = await s.task("Invoice reconciliation", "Match the invoices.");
+  await s.indexer.pass();
+  const version = async () => (await w.q("select xmin::text as v, updated_at from core.task_search where task_id = $1", [t]))[0];
+  const before = await version();
+  await w.core.store.tx((tx) => indexTask(tx, w.ws, t, EMBEDDING_MODEL));
+  await s.indexer.pass();
+  expect(await version()).toEqual(before);
+  await w.tx((x) => comment(x, t, { body: "paid in full", by: w.owner }));
+  await s.indexer.pass();
+  expect((await version())?.v).not.toBe(before?.v);
+});
+
+test("the summary pass moves past rows that fell behind their task, and covers only open or recently closed tasks", async () => {
+  const state = { on: false, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const stale: string[] = [];
+  for (let i = 0; i < 11; i++) stale.push(await s.task(`Stale task ${i}`, "first words"));
+  const old = await s.task("Closed long ago", "done and dusted");
+  const recent = await s.task("Closed yesterday", "done and dusted");
+  await s.indexer.pass();
+  await w.tx((x) => close(x, old, "done", w.owner));
+  await w.tx((x) => close(x, recent, "done", w.owner));
+  await w.q("update core.tasks set closed_at = now() - interval '31 days' where id = $1", [old]);
+  await w.q("update core.tasks set closed_at = now() - interval '1 day' where id = $1", [recent]);
+  // The words of every open task move on with no event: more rows behind their task than one batch holds.
+  await w.q("update core.tasks set body = 'second words' where id = any($1::uuid[])", [stale]);
+  state.on = true;
+  await s.indexer.pass();
+  await s.indexer.pass();
+  const summarised = (await w.q("select task_id from core.task_search where summary is not null")).map((r) => r.task_id).sort();
+  expect(summarised).toEqual([...stale, recent].sort());
+  expect(m.asked.join()).toContain("second words");
+});
+
+test("a task's close time is set on close, cleared on reopen and kept by an import", async () => {
+  const s = await setup({ embeddings: false });
+  const t = await s.task("Closing task");
+  const closedAt = async () => (await w.q("select closed_at from core.tasks where id = $1", [t]))[0]?.closed_at;
+  expect(await closedAt()).toBeNull();
+  await w.tx((x) => close(x, t, "done", w.owner));
+  expect(await closedAt()).toBeInstanceOf(Date);
+  await w.tx((x) => reopen(x, t, { by: w.owner, authority: "owner" }));
+  expect(await closedAt()).toBeNull();
+  const at = new Date("2026-01-02T03:04:05Z");
+  const imported = await w.tx((x) => importHistory(x.tx, w.ws, { number: 900, title: "Old", body: "", assignee: { user: w.ownerId }, createdBy: w.owner, createdAuthority: "owner", createdAt: at, updatedAt: at, comments: [], attachments: [], status: "done" }));
+  expect((await w.q("select closed_at from core.tasks where id = $1", [imported.task]))[0]?.closed_at).toEqual(at);
 });

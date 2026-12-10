@@ -6,6 +6,9 @@ import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
+const SESSION_TTL_MS = 15_000;
+const SESSION_CACHE_MAX = 256;
+
 export { capTokens };
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
@@ -67,7 +70,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     );
     return rowCount === 1;
   };
-  const signOut = (cookie: string) => auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
+  // A live session is remembered for a few seconds per cookie, so a burst of requests (the board's pings, its page loads)
+  // reads the database once. Every end of a session made here clears it; an account disabled or changed outside this
+  // process is seen within SESSION_TTL_MS.
+  const known = new Map<string, { until: number; session: BoardSession }>();
+  const forget = () => known.clear();
+  const signOut = (cookie: string) => {
+    forget();
+    return auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
+  };
   // The core API calls Better Auth directly, past its HTTP rate limiter, so password guesses are limited here.
   // Only existing accounts get a counter, so the table stays as small as the user list.
   const fails = new Map<string, number[]>();
@@ -227,6 +238,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         const { rows } = await tx.query("select id from core.users where email = $1 for update", [key]);
         if (!rows[0]) return undefined;
         const user = UserId.parse(rows[0].id);
+        forget();
         await tx.query(`delete from auth.session where "userId" = $1`, [user]);
         await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
         await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
@@ -273,6 +285,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
           const { rows } = await tx.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'member' and disabled_at is null for update", [ws, claim.email]);
           if (!rows[0]) return bad;
           await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [rows[0].id, hash]);
+          forget();
           await tx.query(`delete from auth.session where "userId" = $1`, [rows[0].id]);
           await tx.query("delete from core.invites where workspace_id = $1 and email = $2", [ws, claim.email]);
           fails.delete(claim.email);
@@ -327,10 +340,17 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
 
     async session(cookie: string): Promise<BoardSession | undefined> {
+      const hit = known.get(cookie);
+      if (hit && hit.until > Date.now()) return hit.session;
+      known.delete(cookie);
       const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
       if (!s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));
-      return u?.live ? { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role } : undefined;
+      if (!u?.live) return undefined;
+      const session = { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role };
+      if (known.size >= SESSION_CACHE_MAX) known.clear();
+      known.set(cookie, { until: Date.now() + SESSION_TTL_MS, session });
+      return session;
     },
 
     signOut: async (cookie: string): Promise<void> => {
@@ -348,9 +368,10 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       return rows.map((r) => SessionRow.parse(r)).map((r) => ({ id: r.id, created: r.created.toISOString(), seen: r.seen.toISOString(), expires: r.expires.toISOString(), agent: r.agent, current: r.id === mine?.session.id }));
     },
 
-    // Better Auth keeps no cookie cache here, so a deleted row ends that session on its next request.
+    // A deleted row ends that session on its next request (the remembered sessions are cleared here).
     async revokeSession(user: UserId, id: string): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
+      forget();
       const { rowCount } = await store.pool.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
       return rowCount === 1;
     },
@@ -371,6 +392,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (b.password.length < min || b.password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
       return serial(key, refuse("invalid_credentials", "the password is wrong"), async () => {
         if (!(await begin(key, b.current))) return refuse("invalid_credentials", "the password is wrong");
+        forget();
         const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
         if (!r) return refuse("invalid_credentials", "the password is wrong");
         fails.delete(key);
@@ -501,6 +523,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP tokens, devices and unused pairing codes. */
     async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
+      forget();
       await tx.query(`delete from auth.session where "userId" = $1`, [user]);
       await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
       await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
