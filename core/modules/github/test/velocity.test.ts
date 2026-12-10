@@ -1,6 +1,6 @@
 import type { FetchResult, Json, Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import type { Http, Tuning } from "../src/api.ts";
+import { readAgain, type Http, type Tuning } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
@@ -148,6 +148,18 @@ test("the rate reserve is read after the page's requests, so a low allowance pau
   expect(p.yieldMs).toBe(90_000);
 });
 
+test("readAgain sends an edge failure again: a 502 then 200 returns the 200, three 502s return the last", async () => {
+  let calls = 0;
+  const recovered = await readAgain(async () => {
+    calls++;
+    return calls === 1 ? { status: 502, headers: {}, body: "" } : { status: 200, headers: {}, body: "ok" };
+  });
+  expect([recovered.status, recovered.body, calls]).toEqual([200, "ok", 2]);
+  calls = 0;
+  const failed = await readAgain(async () => ({ status: 502, headers: {}, body: `attempt-${++calls}` }));
+  expect([failed.status, failed.body, calls]).toEqual([502, "attempt-3", 3]);
+});
+
 test("org: a search that answers incomplete results is read again, and its cursor does not move", async () => {
   const gh = fakeGithub();
   let incomplete = true;
@@ -191,6 +203,40 @@ test("a run still in progress is read again until it completes, outside the crea
   const second = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
   expect(rowsOf(second, "wf_run").map((r) => [r["run_id"], r["status"]])).toEqual([["1", "completed"]]);
   expect(s.state()["runs_open"]).toEqual([]);
+});
+
+test("a 502 on one run's jobs commits the rest of the page, records a gap and is read again on a later pass", async () => {
+  const s = setup();
+  serveRuns(s, () => [run(1, { created: "2026-11-20T00:00:00Z", branch: "main" }), run(2, { created: "2026-11-21T00:00:00Z", branch: "main" })]);
+  s.gh.serve("/repos/o/r/actions/runs/1/attempts/1/jobs", () => ({ total_count: 1, jobs: [{ id: 11, name: "build", status: "completed", conclusion: "success" }] }));
+  s.gh.serve("/repos/o/r/actions/runs/2/attempts/1/jobs", () => ({ total_count: 1, jobs: [{ id: 12, name: "test", status: "completed", conclusion: "success" }] }));
+  let failing = true;
+  s.gh.failures.push((req) => (failing && new URL(req.url).pathname === "/repos/o/r/actions/runs/2/attempts/1/jobs" ? { status: 502, headers: {}, body: "{}" } : undefined));
+  const range = { since: YEAR, until: iso(T) };
+  const pages = await drain(s, range, "history");
+  // The healthy run's jobs and bookkeeping row landed; the unread run's bookkeeping row did not.
+  expect(rowsOf(pages, "wf_job").map((r) => [r["run_id"], r["job_id"]])).toEqual([["1", "11"]]);
+  expect(rowsOf(pages, "wf_run").filter((r) => r["jobs_attempt"] === 1).map((r) => r["run_id"])).toEqual(["1"]);
+  // The gap is recorded, the page committed and the walk ended.
+  expect(pages.some((p) => p.state?.set?.["jobs_gap"] === true)).toBe(true);
+  expect(pages.at(-1)?.done).toBe(true);
+  // The next pass reads the run again: its jobs and bookkeeping row land, and the gap clears.
+  failing = false;
+  const later = await drain(s, range, "history");
+  expect(rowsOf(later, "wf_job").map((r) => r["job_id"]).sort()).toEqual(["11", "12"]);
+  expect(rowsOf(later, "wf_run").filter((r) => r["jobs_attempt"] === 1).map((r) => r["run_id"]).sort()).toEqual(["1", "2"]);
+  expect(s.state()["jobs_gap"]).toBeUndefined();
+});
+
+test("a jobs gap keeps a history walk from claiming its baseline", async () => {
+  const s = setup();
+  serveRuns(s, () => [run(1, { created: "2026-11-20T00:00:00Z", branch: "main" })]);
+  s.gh.failures.push((req) => (new URL(req.url).pathname === "/repos/o/r/actions/runs/1/attempts/1/jobs" ? { status: 502, headers: {}, body: "{}" } : undefined));
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  const cover = pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {}));
+  expect(cover.some((r) => r["baselined"] === true)).toBe(false);
+  expect(pages.at(-1)?.done).toBe(true);
+  expect(s.state()["jobs_gap"]).toBeUndefined();
 });
 
 test("a run list over its 1000-result cap is split by date, newest half first, and every run is read once", async () => {
@@ -272,6 +318,46 @@ test("a live walk with an unread node keeps its watermark at the window, so the 
   expect(numbers(pages)).toEqual([7]);
   const next = pages.at(-1)?.next;
   // The cursor stays where it was (the read starts two hours behind its high), not moved up to now.
+  expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
+});
+
+test("a null search page is unread, not a missing connection: history completes without claiming the pull requests", async () => {
+  for (const data of [{ search: null }, null]) {
+    const s = setup();
+    let reads = 0;
+    s.gh.gql("pr_window", () => {
+      reads++;
+      return { data, errors: [{ type: "INTERNAL", message: "timeout" }] };
+    });
+    const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+    expect([reads, pages.at(-1)?.done]).toEqual([2, true]);
+    const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+    expect(merged["prs_done"]).toBeUndefined();
+    expect(merged["details_done"]).toBeUndefined();
+    expect(merged["baselined"]).toBeUndefined();
+    expect(s.state()["prs_gap"]).toBeUndefined();
+  }
+});
+
+test("a search answer that is null once is read again, and a healthy retry completes the walk", async () => {
+  const s = setup();
+  let reads = 0;
+  s.gh.gql("pr_window", () => (++reads === 1
+    ? { data: { search: null }, errors: [{ type: "INTERNAL", message: "timeout" }] }
+    : { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  expect(reads).toBe(2);
+  const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(merged).toMatchObject({ prs_done: true, details_done: true, baselined: true });
+});
+
+test("a live walk with a null search page keeps its watermark at the window", async () => {
+  const s = setup();
+  s.gh.gql("pr_window", () => ({ data: { search: null }, errors: [{ type: "INTERNAL", message: "timeout" }] }));
+  const since = iso(T - 5 * 3_600_000);
+  const pages = await drain(s, { since }, "live");
+  expect(pages.at(-1)?.done).toBe(true);
+  const next = pages.at(-1)?.next;
   expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
 });
 
