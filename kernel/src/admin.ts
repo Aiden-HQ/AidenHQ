@@ -135,12 +135,18 @@ function updatesPage(u: UpdateState, form: (inner: string) => string): string {
   const running = u.running ?? { name: pin.name, product: eff, generation: null };
   const run = running.name ? esc(running.name) : "an unnamed build";
   const differs = u.differs === true;
-  const auto = u.auto
-    ? `Auto-updates are on: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes.`
-    : "Auto-updates are off: you're told, and Update now files it for your approval.";
+  // While the move to the new core is offered, no legacy release or reinstall is taken (kernel/src/updates.ts cutoverPass).
+  const moving = !!a && CORE_NAME.test(a.name);
+  const auto = moving
+    ? u.auto
+      ? `Auto-updates are on: the move runs between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}), with no approval card.`
+      : "Auto-updates are off: the move waits for your Update now."
+    : u.auto
+      ? `Auto-updates are on: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes.`
+      : "Auto-updates are off: you're told, and Update now files it for your approval.";
   const details = `<details><summary>Technical details</summary><ul class="plain"><li>Running product ${short(running.product)}${running.generation != null ? `, generation ${running.generation}` : ""}</li><li>Pinned release ${esc(pin.name)}: product ${short(pin.product)}${pin.kernel ? `, kernel ${short(pin.kernel)}` : ""}</li><li>Last checked ${esc(when(u.checkedAt))}</li></ul></details>`;
   const head = `${hd("Updates", differs ? `This server runs <b>${run}</b>, not <b>${esc(pin.name)}</b>, the release it follows: a failed install or a rollback left it behind.` : `This server runs <b>${run}</b>.`)}`;
-  const reapply = differs
+  const reapply = differs && !moving
     ? `<section class="card form"><h2>Install ${esc(pin.name)} again</h2><p class="muted">Files ${esc(pin.name)} as an apply again, like any change to this server.</p>${form(`<input type="hidden" name="reapply" value="1"><button class="btn${a ? "" : " primary"}" data-pending="Filing…">Install ${esc(pin.name)} again</button>`)}</section>`
     : "";
   const avail = a

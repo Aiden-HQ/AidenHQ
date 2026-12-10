@@ -86,6 +86,8 @@ code="${PIPESTATUS[0]}"
 set -e
 last="$(grep '^cutover: ' "$out" | tail -n 1 | cut -c10- || true)"
 phase="${last%% *}"
+# `good` is also a progress line before the move finishes: it is the result only when the verb exited 0.
+[ "$phase" != good ] || [ "$code" = 0 ] || phase="$code"
 case "$phase" in
   good | rolled_back | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
   *)
