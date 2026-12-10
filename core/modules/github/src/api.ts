@@ -113,15 +113,21 @@ export function orgLevelForbidden(error: unknown, variables: Record<string, unkn
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
 const EDGE_FAILURE = new Set([408, 500, 502, 503, 504]);
-const READ_ATTEMPTS = 3;
+export const READ_ATTEMPTS = 3;
 const REST_REJECTED = /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i;
 
+const EDGE_BACKOFF_MS = 200;
+
+/** The pause before a read GitHub's edge failed is sent again: 200ms after the first attempt, 400ms after the second. */
+export const edgeWait = (attempt: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, EDGE_BACKOFF_MS * 2 ** (attempt - 1)));
+
 /** A read GitHub's edge failed as a whole (a 502 or 504 on a heavy page, a request-level GraphQL 5xx) sent again, a bounded
- *  number of times: a read creates nothing, and one blink must not cut a whole pass. Never for a write. */
+ *  number of times, a short backoff between: a read creates nothing, and one blink must not cut a whole pass. Never for a write. */
 export async function readAgain(send: () => Promise<HttpResponse>): Promise<HttpResponse> {
   for (let attempt = 1; ; attempt++) {
     const r = await send();
     if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
+    await edgeWait(attempt);
   }
 }
 
