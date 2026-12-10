@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, lockNumbering, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -861,6 +861,8 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   }
   ids.delete("");
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [...ids].sort()]);
+  // An adoption takes the numbering lock inside the batch: take it now, before any effect appends (a task, then the numbering, then the head).
+  if (effects.some(({ effect: e }) => e.kind === "create_task" && e.attach !== undefined)) await lockNumbering(w.tx, w.ws);
   const locked = Prelocked.taken(new Set(ids));
   return { locked, keyed };
 }

@@ -16,6 +16,7 @@ const LEASE = "30 minutes";
 const PASS_ROWS = 20;
 const PASS_EFFECTS = 200;
 const PRUNE_BATCH = 100;
+const ADOPT_PER_PASS = 100;
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor?: unknown; body?: unknown; at?: string; taskId?: string; route?: string };
 type Out =
@@ -140,7 +141,11 @@ async function repair(q: Query, host: HostApi["host"], chase: Chase[]): Promise<
   const open = await findTasks(host, { label: LABEL });
   const have = new Set((await q("select task_id from obligations where closed_at is null")).rows.map((r) => String(r.task_id)));
   const out: Out[] = [];
-  for (const t of open) if (!have.has(t.task)) out.push(...(await adopt(q, host, t, chase)));
+  // Adoptions a pass returns are bounded (the kernel takes 500 effects a batch): the rest are adopted by the next ticks.
+  for (const t of open) {
+    if (out.length >= ADOPT_PER_PASS) break;
+    if (!have.has(t.task)) out.push(...(await adopt(q, host, t, chase)));
+  }
   const ids = open.map((t) => t.task);
   await q("update obligations set closed_at = now(), next_at = null, claim = null, claim_until = null where closed_at is null and task_id <> all($1::text[])", [ids]);
   return out;
