@@ -21,6 +21,8 @@ const LABELS_MAX = 10;
 const FETCH_AT_ONCE = 8;
 const LIST_PAGE = 100;
 const HIDDEN = new Set(["DRAFT", "SPAM", "TRASH"]);
+// The labels whose removal brings a message back into the mailbox (a draft that is sent is its own arrival).
+const RESTORED = new Set(["SPAM", "TRASH"]);
 const ICS_MAX = 200_000;
 // A 403 reason that is about the one file: the account lost access to it.
 const FILE_REFUSALS = new Set(["insufficientFilePermissions", "notFound", "forbiddenForNonOrganizer"]);
@@ -241,7 +243,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           const moved = x.labelIds ?? [];
           if (moved.some((l) => ids.has(l)) || (moved.some((l) => HIDDEN.has(l)) && held(x.message.threadId))) touched.set(x.message.threadId, rec.id);
           // Mail restored from spam or trash is new to the mailbox.
-          if (restored && moved.some((l) => HIDDEN.has(l))) arrivals.push({ ref: x.message, rec: rec.id, restored: true });
+          if (restored && moved.some((l) => RESTORED.has(l)) && !arrivals.some((a) => a.ref.id === x.message.id && !a.restored)) arrivals.push({ ref: x.message, rec: rec.id, restored: true });
         }
       }
     }
@@ -274,8 +276,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     return { items, changed, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
   }
 
-  // Every thread a History record has touched since `token`.
-  async function touchedSince(token: string): Promise<Set<string>> {
+  // Every thread a History record has moved into or out of `label` since `token`.
+  async function touchedSince(token: string, label: string): Promise<Set<string>> {
     const out = new Set<string>();
     let page: string | undefined;
     do {
@@ -286,7 +288,11 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
         throw err;
       }
-      for (const rec of r.history ?? []) for (const x of [...(rec.messagesAdded ?? []), ...(rec.messagesDeleted ?? []), ...(rec.labelsAdded ?? []), ...(rec.labelsRemoved ?? [])]) out.add(x.message.threadId);
+      // Only a record that moved this label (or brought mail carrying it) is left to the history read.
+      for (const rec of r.history ?? []) {
+        for (const x of [...(rec.labelsAdded ?? []), ...(rec.labelsRemoved ?? [])]) if ((x.labelIds ?? []).includes(label)) out.add(x.message.threadId);
+        for (const x of rec.messagesAdded ?? []) if ((x.message.labelIds ?? []).includes(label)) out.add(x.message.threadId);
+      }
       page = r.nextPageToken;
     } while (page);
     return out;
@@ -378,7 +384,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const silent = state.seeded === true;
         const rev = from.token;
         async function walk(w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
-          const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev)));
+          const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev, w.id)));
           if (r.next) {
             patch.snap = { seen: r.seen, done };
             return { items: r.items, next: `snap|${w.id}|${r.next}` };
@@ -511,10 +517,17 @@ function docsFns(g: Google, { now }: Deps) {
   async function listFiles(since: string, page: string | undefined): Promise<{ items: Item[]; next?: string; incomplete: boolean }> {
     // A bare token is a cursor saved before the partitioned reader: that listing starts over (a re-read is harmless).
     const [corpus = "user", token = ""] = page === undefined || !page.includes("|") ? [] : [page.slice(0, page.indexOf("|")), page.slice(page.indexOf("|") + 1)];
-    const r = await g.get(Files, `${DRIVE}/files`, {
-      q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`, pageSize: 100, pageToken: token || undefined, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
-      supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === "user" ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
-    });
+    let r: z.infer<typeof Files>;
+    try {
+      r = await g.get(Files, `${DRIVE}/files`, {
+        q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`, pageSize: 100, pageToken: token || undefined, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
+        supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === "user" ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
+      });
+    } catch (err) {
+      // A shared drive the account has left: its files are no longer listed, and the walk goes on to the next corpus.
+      if (corpus === "user" || !gone(err, 404)) throw err;
+      r = { files: [] };
+    }
     const items = (r.files ?? []).map((f) => ({ at: f.modifiedTime ?? iso(now().getTime()), table: "doc", row: docRow(f) }));
     const incomplete = r.incompleteSearch === true;
     if (r.nextPageToken) return { items, next: `${corpus}|${r.nextPageToken}`, incomplete };

@@ -10,7 +10,7 @@ const AT = new Date("2030-06-01T00:00:00Z");
 const MAIL = "owner@example.com";
 const file = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `Doc ${id}`, mimeType: "application/vnd.google-apps.document", modifiedTime: "2030-06-01T01:00:00.000Z", version: "5", ...extra });
 
-type Script = { drives: string[]; list: Record<string, { files: unknown[]; incomplete?: boolean }>; changes: unknown[]; get: Record<string, number | unknown>; listed: string[] };
+type Script = { drives: string[]; list: Record<string, { files: unknown[]; incomplete?: boolean }>; changes: unknown[]; left?: string[]; get: Record<string, number | unknown>; listed: string[] };
 let file_specific = false;
 function drive(script: Script) {
   const j = (status: number, body: unknown): HttpResponse => ({ status, headers: {}, body: JSON.stringify(body) });
@@ -23,6 +23,7 @@ function drive(script: Script) {
     if (p === "/files") {
       const corpus = u.searchParams.get("corpora") === "drive" ? u.searchParams.get("driveId")! : "user";
       script.listed.push(corpus);
+      if (script.left?.includes(corpus)) return j(404, { error: { code: 404, message: "Shared drive not found", errors: [{ reason: "notFound" }] } });
       const l = script.list[corpus] ?? { files: [] };
       return j(200, { files: l.files, ...(l.incomplete ? { incompleteSearch: true } : {}) });
     }
@@ -140,5 +141,14 @@ test("a history listing Drive calls incomplete fails the page instead of advanci
   const script: Script = { drives: [], list: { user: { files: [file("i1")], incomplete: true } }, changes: [], get: {}, listed: [] };
   await world(script, async (s) => {
     await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z" }, "history", {}, s.ctx)).rejects.toThrow(/incompleteSearch/);
+  });
+}, 60_000);
+
+test("a shared drive the account has left ends its corpus and the listing goes on", async () => {
+  const script: Script = { drives: ["d1", "d2"], list: { user: { files: [file("u1")] }, d2: { files: [file("b1")] } }, left: ["d1"], changes: [], get: {}, listed: [] };
+  await world(script, async (s) => {
+    await s.connect();
+    await s.settle();
+    expect(await ids(s)).toEqual(["b1", "u1"]);
   });
 }, 60_000);

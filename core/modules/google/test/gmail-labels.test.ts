@@ -142,6 +142,8 @@ test("a scope the old seed covered fills its label sets without announcing, and 
     // Labelled after the last poll, before the upgraded one: History delivers it, so it is announced, not absorbed.
     gm.arrive("s2", "tp");
     gm.addLabel("s2", "Label_A");
+    // A plain reply on a thread that already held the label is not a label change: the thread stays in the set.
+    gm.arrive("s3", "ts");
     await poll(s);
     expect(await crossings(s)).toEqual(["tp+"]);
     expect((await scope(s)).module_state).not.toHaveProperty("seeded");
