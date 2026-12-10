@@ -8,7 +8,7 @@ import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
-import { replaceAsk } from "../../modules/apps-platform/src/deploy.ts";
+import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
