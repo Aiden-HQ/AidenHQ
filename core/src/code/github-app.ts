@@ -15,6 +15,8 @@ const KEY = "github-app/key.pem";
 const CONNECTION = "github";
 /** A need's key: `app` for the App itself, `app:<repo>` for one repository's installation. */
 const NEED = "app";
+/** The repository-list setting's own need, one key per repository. */
+const SCOPE = "repos";
 const needKey = (gap: AppGapKind, repo: string) => (gap === "not_set_up" || gap === "broken" ? NEED : `${NEED}:${repo.toLowerCase()}`);
 const NEED_LABEL: Record<AppGapKind, (repo: string) => string> = {
   not_set_up: () => "GitHub App",
@@ -25,13 +27,55 @@ const NEED_LABEL: Record<AppGapKind, (repo: string) => string> = {
 const BOX_NEEDS = ["contents", "pull_requests"];
 const Lines = z.array(z.object({ key: z.string().optional() }).loose()).nullable();
 const Made = z.looseObject({ id: z.number().int(), slug: z.string().min(1), pem: z.string().includes("PRIVATE KEY"), owner: z.looseObject({ login: z.string() }).nullable().optional() });
+/** What the Connections door says when the App is missing: the line's words, and its hint as the tile's action. */
+const APP_LINE = { label: "Set up the App", value: "Agents' computers need the GitHub App to check out code", hint: APP_SETUP };
+/** A box's own "not set up" line, which both vault entries existing makes stale. A broken key reads differently and stays. */
+const NOT_SET_UP = `Agents can't use gh in their computers: ${APP_GAP.not_set_up("")}`;
 
-async function needKeys(store: Store, ws: WorkspaceId): Promise<string[]> {
+async function keysUnder(store: Store, ws: WorkspaceId, prefix: string): Promise<string[]> {
   const { rows } = await store.pool.query("select lines from core.connections where workspace_id = $1 and name = $2", [ws, CONNECTION]);
-  return (Lines.parse(rows[0]?.lines ?? null) ?? []).flatMap((l) => (l.key === NEED || l.key?.startsWith(`${NEED}:`) ? [l.key] : []));
+  return (Lines.parse(rows[0]?.lines ?? null) ?? []).flatMap((l) => (l.key === prefix || l.key?.startsWith(`${prefix}:`) ? [l.key] : []));
 }
+const needKeys = (store: Store, ws: WorkspaceId) => keysUnder(store, ws, NEED);
 async function clear(store: Store, ws: WorkspaceId, keys: string[]): Promise<void> {
   for (const key of keys) await store.tx((tx) => reportNeed(tx, ws, CONNECTION, key, null));
+}
+
+/**
+ * The Connections door's own reading of the App: a signed-in github connection with no App in the vault gets the line that says
+ * so, without waiting for a box to be refused. It goes once both vault entries are there (the setup's own save clears it too),
+ * and a broken key's line stays until a mint or Test replaces or clears it.
+ */
+export async function appState(store: Store, ws: WorkspaceId, vault?: Pick<Vault, "get">): Promise<void> {
+  if (!vault) return;
+  const { rows } = await store.pool.query("select status, lines from core.connections where workspace_id = $1 and name = $2", [ws, CONNECTION]);
+  if (!rows[0]) return;
+  const lines = Lines.parse(rows[0].lines ?? null) ?? [];
+  const held = lines.find((l) => l.key === NEED);
+  if (vault.get(ID)?.trim() && vault.get(KEY)?.trim()) {
+    if (held && (held.value === APP_LINE.value || held.value === NOT_SET_UP)) await clear(store, ws, [NEED]);
+    return;
+  }
+  if (rows[0].status !== "connected") return;
+  const r = await store.tx((tx) => reportNeed(tx, ws, CONNECTION, NEED, APP_LINE));
+  if ("kind" in r && r.code !== "unknown_connection") throw new Error(r.why);
+}
+
+/**
+ * A box's token ask refused because its repository is not on the agents' list (`needed`), or one that worked (`false`: the line
+ * for that repository, if any, goes). The box's own refusal says the same thing in its words; this is the connection's copy.
+ */
+export function scopeNeed(store: Store, ws: WorkspaceId): (repo: string, needed: boolean) => Promise<void> {
+  return async (repo, needed) => {
+    const key = `${SCOPE}:${repo.toLowerCase()}`;
+    if (!needed) {
+      const had = await keysUnder(store, ws, SCOPE);
+      await clear(store, ws, had.filter((k) => k === key));
+      return;
+    }
+    const r = await store.tx((tx) => reportNeed(tx, ws, CONNECTION, key, { label: "Add the repository", value: `${repo} is not one of the repositories agents work on: add it in the GitHub module's settings`, hint: "#/agents/modules/github" }));
+    if ("kind" in r && r.code !== "unknown_connection") throw new Error(r.why);
+  };
 }
 
 /**

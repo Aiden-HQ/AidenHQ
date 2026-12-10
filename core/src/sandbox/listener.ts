@@ -43,6 +43,9 @@ type SandboxDeps = {
   instanceRepo?(): string | undefined;
   // A box's token ask the GitHub App could not serve (`null`: it served one): the owner is told on the GitHub connection.
   appNeed?(repo: string, gap: AppGapKind | null): Promise<void>;
+  // A box's token ask refused because the repository is not on the agents' list (`false`: one for it worked): a line on the
+  // GitHub connection naming the list. The box's own refusal is unchanged.
+  scopeNeed?(repo: string, needed: boolean): Promise<void>;
   // Why this run gets no GitHub read token (legacy's caller checks), or undefined.
   tokenRefusal(c: SandboxCaller): Promise<string | undefined>;
   tools: ReadTools;
@@ -249,7 +252,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return status(400, "give the repository as org/name");
     }
     const out = await scopeRefusal(repo, d);
-    if (out && !out.gap) return status(out.code === "unavailable" ? 503 : 403, out.why);
+    if (out && !out.gap) {
+      if (out.code === "out_of_scope") await d.scopeNeed?.(repo, true).catch((err: unknown) => console.error("sandbox: the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+      return status(out.code === "unavailable" ? 503 : 403, out.why);
+    }
     const refused = await d.tokenRefusal(who.c);
     if (refused) return status(403, refused);
     if (out?.gap) return appGap(repo, out.gap);
@@ -270,6 +276,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // answered. [R:core.box-no-credentials]
     if (!(await repoScope(repo, d))) return status(403, "forbidden");
     if (await d.tokenRefusal(again.c)) return status(403, "forbidden");
+    await d.scopeNeed?.(repo, false).catch(() => undefined);
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 

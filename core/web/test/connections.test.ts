@@ -759,6 +759,14 @@ describe("Connections door: facts and banners", () => {
     expect(el.textContent).toContain("Notion is connected. You can close this tab.");
   });
 
+  it("a need the connection raised shows on its tile, with its hint as the tile's action", async () => {
+    const app = { ...notion, lines: [{ label: "Set up the App", value: "Agents' computers need the GitHub App to check out code", state: "warn", hint: "#/connections/setup/github?flow=app" }] };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [app] }) });
+    const tileEl = [...el.querySelectorAll(".ui-tile")].find((t) => t.textContent?.includes("Notion"))!;
+    expect(tileEl.textContent).toContain("Agents' computers need the GitHub App to check out code");
+    expect(tileEl.querySelector('a[href="#/connections/setup/github?flow=app"]')?.textContent).toBe("Set up the App");
+  });
+
   it("an owner-added connection that is signed in with no tools offers Add its tools", async () => {
     const def = { name: "notes", label: "Notes", kind: "mcp", url: "https://notes.example/mcp", auth: { mode: "oauth" }, tools: [], reviewAll: false, revision: 1 };
     const added = { ...tile("notes", { state: "connected", label: "Connected" }), module: "added", def };

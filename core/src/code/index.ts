@@ -29,7 +29,7 @@ import {
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindCheckFns, bindLocalRepoFns } from "./checks.ts";
 import { startCiRunners } from "./ci-runners.ts";
-import { appNeed, bindAppSetup } from "./github-app.ts";
+import { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";
 import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 
 // The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
@@ -38,6 +38,7 @@ export const codePart = {
   agentRuns,
   appCode,
   appNeed,
+  appState,
   bindAppSetup,
   bindCheckFns,
   bindCodeHostFns,
@@ -71,6 +72,7 @@ export const codePart = {
   securityPrsFrom,
   securityPrsKnown,
   securityPrsOpen,
+  scopeNeed,
   startCiRunners,
   startPrebuilder,
   startReconciler,
@@ -84,3 +86,4 @@ export { boxAppSessions, type BoxAppSessions } from "./app-sessions.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 export { moduleFacts, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";
+export { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";

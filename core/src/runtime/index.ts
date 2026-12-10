@@ -900,6 +900,7 @@ export async function startCore(
       listed: sb.scope.listed,
       tokenRefusal: sb.kit.gitTokenGate(store, settings.autonomy),
       ...(host ? { appNeed: sb.kit.appNeed(store, host.registry.ws) } : {}),
+      ...(host ? { scopeNeed: sb.kit.scopeNeed(store, host.registry.ws) } : {}),
       ...(sb.scope.clone ? { clone: sb.scope.clone } : {}),
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: sb.kit.readTools(store, tools, limits),
