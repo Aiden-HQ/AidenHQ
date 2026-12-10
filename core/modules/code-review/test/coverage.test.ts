@@ -169,7 +169,7 @@ test("a head past its push rounds stands on the earlier reviews and says so", as
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
   await opened(h);
   await deliverPr(h, [event("pull_request.synchronize", B)]);
-  await newRuns(h);
+  await awaitRuns(h, B, 1);
   const [push] = await runsAt(h, B);
   expect(push).toMatchObject({ moment: "push" });
   await finishCheck(h, String(push?.id), { findings: [] });
@@ -215,4 +215,22 @@ test("an answered finding goes to the next review as answered, and a rediscovery
   // The push review rediscovers the open one: until its own post lands, the posted evidence keeps it gating.
   await finishCheck(h, String(push?.id), { findings: [f("bbbbbbbbbbbbbbbb")] });
   expect((await gate(h, B)).reasons.map((r) => r.code)).toContain("findings");
+});
+
+test("a fresh `aiden review` that fails on an already-posted head puts the head back to waiting, and it is retried", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
+  await opened(h);
+  expect((await gate(h, A)).verdict).toBe("pass");
+  const ask = { position: String(pos++), kind: "issue_comment.created", body: { resource: REPO, author: "maya", text: "aiden review", data: { number: 9, pr: true, author_kind: "owner" } } };
+  await deliverPr(h, [ask]);
+  await awaitRuns(h, A, 2);
+  const fresh2 = (await runsAt(h, A))[1];
+  expect(fresh2).toMatchObject({ kind: "command", status: "running" });
+  // The fresh look fails: the head waits again (fail-closed), and the retry runs at once.
+  await finishCheck(h, String(fresh2?.id), { findings: [] }, { verdict: "fail", summary: "no finder finished: 502" });
+  await awaitRuns(h, A, 3);
+  expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["running"]);
+  await finishCheck(h, String((await runsAt(h, A))[2]?.id), { findings: [] });
+  await postOutcome(h, String((await runsAt(h, A))[2]?.id));
+  expect((await gate(h, A)).verdict).toBe("pass");
 });
