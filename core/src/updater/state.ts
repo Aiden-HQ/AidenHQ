@@ -188,3 +188,26 @@ export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T>
     lock.release();
   }
 }
+
+/** How long a person's command waits for the lock: the kernel's settings push after the first sign-up and the minute loops each hold it for seconds. */
+export const LOCK_WAIT_MS = 120_000;
+
+/** `withLock` for a person's command: a busy lock is retried every half second for `waitMs` before Busy, so a command typed right after an install or a settings push waits its turn instead of failing. `fn` runs once, never retried. */
+export async function withLockWait<T>(dir: string, fn: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> {
+  const end = Date.now() + waitMs;
+  for (;;) {
+    let lock: { release(): void };
+    try {
+      lock = holdLock(join(dir, "lock"), "an update or another updater command is running");
+    } catch (e) {
+      if (!(e instanceof Busy) || Date.now() >= end) throw e;
+      await Bun.sleep(500);
+      continue;
+    }
+    try {
+      return await fn();
+    } finally {
+      lock.release();
+    }
+  }
+}
