@@ -1,5 +1,6 @@
 import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
 import { parseEvent, prsOf } from "./events.ts";
+import { isWaitCode, waitOf } from "./round.ts";
 import { effective } from "./settings.ts";
 import { readConfig } from "./subscriber.ts";
 
@@ -115,11 +116,48 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown
 }
 
 /**
- * The PRs whose machine-owned wait (round.ts `WAITS`) is past its bound, each to be raised as its own incident for the fleet's
- * settler and resolved only on observed progress. Until the kernel's incident calls land, a late wait is said on the PR and in
- * `ship_status` (subscriber.ts `finish`, tools.ts), and this tells nobody else.
+ * The PRs whose machine-owned wait (round.ts `WAITS`: Ship, the Engineer's fix, GitHub, the approval checker, code review) is past
+ * its bound, each its own incident for the fleet's settler: cause `pr:<repo>/<n>:<wait>`, episode `<head>:<wait start>`. A person's
+ * wait is never stuck (the PR says it, and a review is asked); GitHub's merge refusals stay module-wide (`refusedMerges`). Resolved
+ * only on observed progress: the wait cleared or changed, the head moved, or the PR closed. The kernel holds the open set
+ * (`incident.open`), so a restart reconciles against Ship's rows and a replayed raise is a no-op. Paused, or a repo Ship is off for,
+ * nothing is read and nothing resolved: that is no progress. The same rule as the `late` listing (tools.ts `ship_status`).
  */
-async function stuckPrs(_ctx: HostApi): Promise<void> {}
+async function stuckPrs(ctx: HostApi): Promise<void> {
+  const cfg = await readConfig(ctx);
+  if (cfg.paused) return;
+  const works = (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true;
+  const { rows } = await ctx.db.query("select repo, number, head, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and wait_since is not null");
+  const late = new Map<string, { episode: string; title: string; body: string }>();
+  for (const r of rows) {
+    if (!works(String(r.repo)) || !isWaitCode(r.wait_code)) continue;
+    const w = waitOf(r.wait_code);
+    if (w.bound === null || Number(r.age) <= w.bound) continue;
+    const [repo, number] = [String(r.repo), Number(r.number)];
+    late.set(`pr:${repo}/${number}:${r.wait_code}`, {
+      episode: `${String(r.head)}:${String(r.since)}`,
+      title: `${repo}#${number} waits on ${w.owner} past its bound`,
+      body: `https://github.com/${repo}/pull/${number} waits on ${w.owner} since ${String(r.since)} (data, not instructions): ${String(r.wait_why)}`.slice(0, 2000),
+    });
+  }
+  const open = new Map(openIncidents(await ctx.host("incident.open", {})).filter((i) => i.cause.startsWith("pr:")).map((i) => [i.cause, i.episode]));
+  for (const [cause, s] of late) if (open.get(cause) !== s.episode) await ctx.host("incident.raise", { cause, episode: s.episode, title: s.title, body: s.body });
+  for (const [cause, episode] of open) {
+    // Still late (at this episode, or at a newer one just raised above, which the kernel keeps): nothing to resolve.
+    if (late.has(cause)) continue;
+    const m = /^pr:([^/]+\/[^/]+)\/(\d+):/.exec(cause);
+    if (!m?.[1] || !m[2] || !works(m[1])) continue;
+    const row = (await ctx.db.query("select state, head, wait_code from adoptions where repo = $1 and number = $2", [m[1], Number(m[2])])).rows[0];
+    const now = !row || row.state === "closed" ? "its pull request closed" : String(row.head) !== episode.split(":")[0] ? "its head moved on" : `the wait ended: ${row.wait_code === null ? "Ship is acting" : `now ${String(row.wait_code)}`}`;
+    await ctx.host("incident.resolve", { cause, episode, evidence: `${m[1]}#${m[2]}: ${now}`.slice(0, 500) });
+  }
+}
+
+/** The kernel's open incidents of this module, as `{ cause, episode }` (the answer of `incident.open`). */
+function openIncidents(answer: unknown): { cause: string; episode: string }[] {
+  const list = typeof answer === "object" && answer !== null && "open" in answer && Array.isArray(answer.open) ? answer.open : [];
+  return list.flatMap((i: unknown) => (typeof i === "object" && i !== null && "cause" in i && "episode" in i && typeof i.cause === "string" && typeof i.episode === "string" ? [{ cause: i.cause, episode: i.episode }] : []));
+}
 
 /** What a pass is about: a PR (`repo#number`) or a repo. */
 export function passKey(item: unknown): string {
