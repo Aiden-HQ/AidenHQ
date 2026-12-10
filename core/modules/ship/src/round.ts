@@ -20,14 +20,14 @@ export type Book = {
   rounds: number;
   /** The head a merge was asked at, while that ask is recent; an older one is asked again (its answer was a refusal or was lost). */
   mergeAsked: string | null;
+  /** GitHub's merge state was read stale at this head and its backoff has not passed (a settle, never a merge ask). */
+  settleWait: boolean;
   ciRounds: number;
   /** How long ago (ms) each code-made write was asked at this head, and how many times it was asked. */
   asked: Partial<Record<Asked, number>>;
   tries: Partial<Record<Asked, number>>;
   /** The code-made writes GitHub took (their call delivered), by kind: only a re-run that happened starts a wait on it. */
   landed: Partial<Record<Asked, boolean>>;
-  /** How many times the merge was asked at this head. */
-  mergeAsks: number;
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
   /** The fix asked at this head (whatever it covered), or one still at work from an earlier head: whether its task has ended
@@ -64,6 +64,9 @@ export type Decision =
   | { kind: "resolve"; threads: number[] }
   | { kind: "ask"; ask: Ask; title?: string }
   | { kind: "merge" }
+  // Everything Ship judges passes and GitHub has not said it can merge yet (its merge state is stale after the base moved): read
+  // again on the merge's backoff, never held (subscriber.ts).
+  | { kind: "settle"; why: string }
   // `quiet`: a merge GitHub would not make waits for a person on the PR itself; its task's agent is not woken (its push
   // would cancel a person's approval).
   | { kind: "hold"; hold: HoldKind; why: string; quiet?: true; repair?: true };
@@ -74,7 +77,7 @@ const RERUN_GRACE_MS = 3 * 60_000;
 const ASK_AGAIN_MS = 10 * 60_000;
 /** Checks still running this long after the head arrived may be wedged (a job finished, its check never caught up). */
 const WEDGE_MS = 20 * 60_000;
-/** Asked this many times at one head without landing (a retarget, a title edit, a merge), a write holds the PR for a person. */
+/** Asked this many times at one head without landing (a retarget, a title edit), a write holds the PR for a person. */
 export const MAX_TRIES = 3;
 /** How long one asked write (a branch update, the re-run of wedged jobs) has to show before a person is told. */
 const LAND_MS = 10 * 60_000;
@@ -206,16 +209,16 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");
   }
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
-  // One it says needs something done (a branch rule, a change request, a skipped scan) holds the PR where a person and the Fleet
+  // One it says needs something done (a change request, a skipped scan) holds the PR where a person and the Fleet
   // Steward see why; waiting on it would never end. The hold is quiet: only a person can clear its blocker, and a push from the fix's
   // agent would cancel an approval without clearing it (subscriber.ts rechecks the verdict as branch rules change).
   if (!f.ready && f.verdict.do === "fail") return { kind: "hold", hold: "stall", why: refusesWhy(f.verdict.why), quiet: true };
-  if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
+  if (!f.ready && f.settling && rule === "ready") return b.settleWait || b.mergeAsked === f.head ? { kind: "idle", why: `waiting for GitHub: ${f.verdict.why}` } : { kind: "settle", why: f.verdict.why };
+  if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   if (rule !== "ready") return { kind: "idle", why: "this repo's settings leave the merge to a person" };
   if (b.mergeAsked === f.head) return { kind: "idle", why: "the merge was asked for at this head" };
-  if (b.mergeAsks >= MAX_TRIES) return { kind: "hold", hold: "stall", why: `GitHub did not merge it after ${MAX_TRIES} asks at this head`, quiet: true };
   return { kind: "merge" };
 }
 
@@ -228,10 +231,12 @@ export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
 
 /** The status note a person reads on the PR, in fixed words: what Ship is doing, coarsely, so it changes only with the state. */
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" } | { kind: "refused"; why: string }): string | undefined {
+export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" } | { kind: "refused" | "stale"; why: string }): string | undefined {
   switch (d.kind) {
     case "refused":
-      return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again every hour.`;
+      return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again soon, then less often (at most hourly).`;
+    case "stale":
+      return `GitHub has not said this pull request can merge, though everything Ship checks passes: ${d.why}. Ship keeps checking, at most hourly.`;
     case "adopted":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":
@@ -244,6 +249,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped"
       return PAUSED;
     // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
     case "fix":
+    case "settle":
     case "ask":
     case "resolve":
     case "idle":

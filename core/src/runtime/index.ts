@@ -19,7 +19,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -41,6 +41,7 @@ export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
 export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { mountHttpTimings } from "./timings.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };
@@ -357,8 +358,8 @@ export async function startCore(
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
   let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
-  const replayTool = sourceReplayOps({ store, now: deps.now ?? (() => new Date()), sources: () => sourcesDeps });
+  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
+  const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
       c.connection === CORE_CONNECTION
@@ -933,6 +934,7 @@ export async function startCore(
     // No more claims (a drain); `close` still waits for what is running.
     pause() {
       started.pause();
+      if (sourcesDeps) pausePasses(sourcesDeps);
     },
     async close() {
       closing = true;
@@ -946,6 +948,7 @@ export async function startCore(
       await view.close();
       await writers?.consumer.close();
       await writers?.scheduler.close();
+      if (sourcesDeps) await drainPasses(sourcesDeps);
       await Promise.all(settling);
       await sourcesReconciling;
       await started.close();

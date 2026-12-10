@@ -69,6 +69,7 @@ function host(
     df?: () => Result | Promise<Result>;
     prune?: () => { last_run: number; last_success: number | null };
     now?: () => number;
+    timings?: () => string | null;
     reclaim?: () => { last_run: number; last_success: number | null; removed_containers: number; removed_images: number; reclaimed_bytes: number | null } | null;
   } = {},
 ) {
@@ -113,6 +114,7 @@ function host(
         ...(o.prune ? { prune: o.prune } : {}),
         ...(o.now ? { now: o.now } : {}),
         ...(o.reclaim ? { reclaim: async () => o.reclaim?.() ?? null } : {}),
+        ...(o.timings ? { timings: async () => o.timings?.() ?? null } : {}),
       }),
     file: (n: string) => readFileSync(join(dir, n), "utf8"),
   };
@@ -249,4 +251,17 @@ test("docker.prom carries the build-cache prune's last run and success", async (
   const text = h.file("docker.prom");
   expect(text).toContain("aidenhq_docker_build_cache_prune_last_run_timestamp_seconds 1765260000");
   expect(text).toContain("aidenhq_docker_build_cache_prune_last_success_timestamp_seconds 1765250000");
+});
+
+test("the kernel's route timings are published as http.prom, and a kernel that does not answer leaves a file with no series", async () => {
+  const text = "# TYPE aidenhq_http_request_duration_seconds histogram\naidenhq_http_request_duration_seconds_count{route=\"GET /api/home\"} 3\n";
+  const up = host({ timings: () => text });
+  expect(await up.round()).toContain("http.prom");
+  expect(up.file("http.prom")).toBe(text);
+  const down = host({ timings: () => null });
+  await down.round();
+  expect(down.file("http.prom")).not.toMatch(/^aidenhq_/m);
+  // Without the dependency (monitoring off, no kernel route) nothing is written.
+  const none = host();
+  expect(await none.round()).not.toContain("http.prom");
 });

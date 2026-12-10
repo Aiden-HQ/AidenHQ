@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
+import { launcherPreparing, pruneUnusedImages, releaseDigests } from "./images.ts";
 import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
@@ -232,9 +233,6 @@ const ident = (s: string) => {
 const POLL_MS = 2_000;
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
-// The label core/image/Dockerfile puts on the computer image (and the launcher's other locally built images).
-const KEEP_LABEL = "aidenhq.keep";
-
 function fsyncPath(path: string) {
   const fd = openSync(path, "r");
   try {
@@ -273,7 +271,6 @@ export function readBuildCachePrune(path: string): BuildCachePrune | null {
 }
 
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
-const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
 export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
@@ -283,8 +280,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
-  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
-  const capBuildCache = async () => {
+  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb). `tight` is the disk
+  // alert's condition: every unused build-cache record goes, with no age filter.
+  const capBuildCache = async (tight = false) => {
     const startedAt = Math.floor(now() / 1000);
     const file = buildCachePruneFile(paths);
     const record = (lastSuccess: number | null) => {
@@ -299,6 +297,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
+    if (tight) {
+      const all = await prune();
+      if (all.code !== 0) throw new Error(`pruning the build cache failed (${all.code}): ${all.err.trim().slice(0, 300)}`);
+      record(Math.floor(now() / 1000));
+      return;
+    }
     const aged = await prune("--filter", "until=168h");
     const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
     const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
@@ -320,6 +324,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
   const rolesFile = rolesOf(paths);
+  // The size of the filesystem Postgres's data lives on (Postgres's WAL limits follow it); unknown reads as the defaults.
+  const dataFsBytes = (): number | undefined => {
+    try {
+      const s = statfsSync(paths.data);
+      return s.blocks * s.bsize;
+    } catch {
+      return undefined;
+    }
+  };
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
@@ -441,7 +454,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     const caddy = renderCaddy(exposure, door, web);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const dataBytes = dataFsBytes();
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
@@ -703,7 +717,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       if (names.length) await ok([...compose, "stop", ...names], "stopping the kernel and launcher");
     },
 
-    // The one dump: a `.partial` that must pass `pg_restore --list` before it replaces the good one. A failure deletes the
+    // The one dump (zstd level 1: several times faster than the default compression and smaller): a `.partial` that must decode fully with `pg_restore` before it replaces the good one. A failure deletes the
     // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
     async dump() {
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
@@ -719,12 +733,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         let roles = "";
         for (let attempt = 1; ; attempt++) {
           const before = await dependsOn();
-          await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+          await inPg(`pg_dump -Fc -Z zstd:1 -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
           fsyncPath(partial);
           if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
-          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
-          // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
-          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
+          // One full decode: it reads the table of contents and every block of data, so a cut-short archive fails here.
+          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump with pg_restore", { stdinFile: partial });
           const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
           if (before === (await dependsOn())) { roles = after; break; }
           rmSync(partial, { force: true });
@@ -1144,19 +1157,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
     // launcher's warmed images); other unused images go, then the build cache over its cap.
     async prune(keep) {
-      const digests = new Set(keep.flatMap((m) => Object.values(m.images).map((i) => i.slice(i.indexOf("@") + 1))));
-      const listed = await ok(["docker", "image", "ls", "-a", "--digests", "--no-trunc", "--format", "{{json .}}"], "listing images");
-      for (const line of listed.out.split("\n").filter(Boolean)) {
-        const row = ImageRow.parse(JSON.parse(line));
-        // Still in use (or shared with a kept tag): docker refuses and the image stays.
-        if (digests.has(row.Digest)) continue;
-        const inspected = await run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", row.ID]);
-        if (inspected.code !== 0) continue;
-        const labels = z.record(z.string(), z.string()).nullable().safeParse(JSON.parse(inspected.out.trim() || "null"));
-        // Kept only when the label's key exists, whatever its value; an unreadable inspection keeps the image.
-        if (labels.success && !(labels.data && KEEP_LABEL in labels.data)) await run(["docker", "image", "rm", row.ID]);
-      }
+      const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)), { preparing: launcherPreparing(paths.data) });
+      if (out.listing) throw failure("listing images", out.listing);
       await capBuildCache();
+      if (out.problems.length) throw new Error(out.problems.join("; "));
     },
     capBuildCache,
   };

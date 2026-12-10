@@ -1,10 +1,11 @@
 // The periodic Docker reclaim the cutover's retirement of `prune-docker.service`/`.timer` left missing (legacy
 // ops/prune-docker.sh): one-off containers stopped over a day and images unused for 48 h, every four hours beside the build
-// cache cap. Volumes are never pruned and nothing is forced: `docker rm` takes no `-f` and no `-v`. A step that fails is logged
-// with its cause and never stops the others.
+// cache cap, and with no age window while the disk alert's condition holds. Volumes are never pruned and nothing is forced:
+// `docker rm` takes no `-f` and no `-v`. A step that fails is logged with its cause and never stops the others.
 import { z } from "zod";
 import { errText } from "../kinds/index.ts";
 import type { Result } from "./host.ts";
+import { pruneUnusedImages, type Preparing } from "./images.ts";
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
@@ -13,9 +14,8 @@ export const ONEOFF_LABEL = "aidenhq.oneoff=1";
 export const ONEOFF_STOPPED_MS = 24 * 60 * 60_000;
 /** How long one sweep may take in all: the health loop holds its 4 h slot, not the updater lock. */
 const SWEEP_MS = 5 * 60_000;
-// `label!=aidenhq.keep` keeps every image carrying the label whatever its value: the computer image's `=true` and an app
-// build's `=1` are both a rollback target (legacy's `label!=aidenhq.keep=true` missed the latter).
-const IMAGE_PRUNE_ARGS = ["image", "prune", "-af", "--filter", "until=48h", "--filter", "label!=aidenhq.keep"] as const;
+/** Unused images older than this go on the routine reclaim (images.ts keeps the releases' and `aidenhq.keep` ones whatever their age). */
+const IMAGE_MIN_AGE_MS = 48 * 60 * 60_000;
 
 export const ReclaimState = z.object({
   last_run: z.number().int(),
@@ -138,6 +138,13 @@ export type ReclaimDeps = {
   run: Run;
   /** Milliseconds since the epoch. */
   now(): number;
+  /** The disk alert's condition holds: remove stopped one-offs and unused images with no age window. */
+  tight?: boolean;
+  /** The digests the current and previous release manifests name: kept as `aidenhq.keep` images are. Absent or empty when they
+   * could not be read, and then no image is removed. */
+  keep?: string[];
+  /** The launcher's in-flight preparations: no image is removed while one exists (it has no container yet). */
+  preparing?: Preparing;
 };
 
 export type ReclaimOutcome = ReclaimState & { problems: string[] };
@@ -150,12 +157,14 @@ const listed = async (run: Run, id: string): Promise<boolean | null> => {
 };
 
 /**
- * The reclaim's own steps: one-off containers, then images unused for 48 h. The build cache stays `host.capBuildCache`'s, run
- * by the health loop in the same slot, so it is capped exactly as before. Never throws: each step's failure is a problem and
- * the others still run.
+ * The reclaim's own steps: one-off containers, then images unused for 48 h. With `tight` (the disk alert's condition holds)
+ * both go regardless of age, the images through the same manifest-aware sweep `host.prune` runs so the current and previous
+ * releases stay. The build cache stays `host.capBuildCache`'s, run by the health loop in the same slot. Never throws: each
+ * step's failure is a problem and the others still run.
  */
 export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
   const started = d.now();
+  const minStopped = d.tight ? 0 : ONEOFF_STOPPED_MS;
   const problems: string[] = [];
   const before = await diskBytes(d.run).catch(() => null);
   let removed = 0;
@@ -196,7 +205,7 @@ export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
         continue;
       }
       const stopped = stoppedFor(first, d.now());
-      if (stopped === null || stopped < ONEOFF_STOPPED_MS) continue;
+      if (stopped === null || stopped < minStopped) continue;
       // Read again just before the removal: a one-off restarted since the last look is kept.
       const again = await read();
       if (again === "gone") continue;
@@ -205,7 +214,7 @@ export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
         continue;
       }
       const since = stoppedFor(again, d.now());
-      if (since === null || since < ONEOFF_STOPPED_MS) continue;
+      if (since === null || since < minStopped) continue;
       const r = await d.run(["docker", "rm", id], { timeoutMs: 60_000 });
       // A container that went away by itself counts as removed; one that refused to go is a problem.
       if (r.code === 0) removed += 1;
@@ -220,11 +229,14 @@ export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
   }
 
   try {
-    const r = await d.run(["timeout", "-k", "30s", "10m", "docker", ...IMAGE_PRUNE_ARGS], { timeoutMs: 10 * 60_000 + 30_000 });
-    if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300) || `docker image prune exited ${r.code}`);
-    images = r.out.split("\n").filter((l) => /^\s*deleted:\s+\S+/.test(l)).length;
+    // A manifest that could not be read is not permission to remove the rollback images: keep every image and say so.
+    if (!d.keep?.length) throw new Error("the release images could not be read, so every image was kept");
+    const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: d.tight ? 0 : IMAGE_MIN_AGE_MS, now: d.now(), ...(d.preparing ? { preparing: d.preparing } : {}) });
+    if (out.listing) throw new Error((out.listing.err || out.listing.out).trim().slice(0, 300) || `docker image ls exited ${out.listing.code}`);
+    images = out.removed;
+    for (const p of out.problems) fail("pruning the images", new Error(p));
   } catch (e) {
-    fail("pruning the images unused for 48 h", e);
+    fail(d.tight ? "pruning the unused images" : "pruning the images unused for 48 h", e);
   }
 
   const after = await diskBytes(d.run).catch(() => null);

@@ -4,6 +4,8 @@ import { kernel, path, type C, type Of } from "./kernel";
 import { answerTask } from "./kernel-tasks";
 
 export type Home = Of<typeof C.Home>;
+/** What a device keeps of Home to paint at once after a reload: counts, the team and today's events, never a row, a title or a notice's text. The live read replaces it. */
+export type HomePainted = Pick<Home, "asOf" | "greeting" | "team" | "today" | "todayRead"> & { painted: true };
 export type NeedRow = Of<typeof C.NeedRow>;
 export type Needs = Of<typeof C.Needs>;
 export type Question = Of<typeof C.Question>;
