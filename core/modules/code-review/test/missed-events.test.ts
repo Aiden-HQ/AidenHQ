@@ -286,7 +286,6 @@ test("a classification held while the author changes never leaves the older auth
   await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
   const hold = 918_273;
-  const before = (await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0].n;
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{hold}', $1::jsonb)", [String(hold)]);
   const lock = await h.db.owner.pool.connect();
   let edit: Promise<unknown[]> | undefined;
@@ -294,7 +293,8 @@ test("a classification held while the author changes never leaves the older auth
     await lock.query("select pg_advisory_lock($1)", [hold]);
     // New rules leave the stored tier under an older stamp: the settings change has the live pass classify the head again from the outsider row.
     await saveRules(h, rules({ author: "outsider", lines_min: 0 }));
-    await until("the pass's classification to read the files", async () => ((await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0].n > before || undefined), 20_000);
+    // Another pass may have read the files already: wait for the file read that is held on the lock itself.
+    await until("the pass's classification to hold on the files read", async () => (await h.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'")).rows.length > 0 || undefined, 20_000);
     await h.db.owner.pool.query("update mod_github.answers set f = f - 'hold'");
     // The author changes while that classification is held: its event waits for the held pass's PR row.
     edit = deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
