@@ -654,7 +654,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       if (names.length) await ok([...compose, "stop", ...names], "stopping the kernel and launcher");
     },
 
-    // The one dump: a `.partial` that must pass `pg_restore --list` before it replaces the good one. A failure deletes the
+    // The one dump (zstd level 1: several times faster than the default compression and smaller): a `.partial` that must decode fully with `pg_restore` before it replaces the good one. A failure deletes the
     // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
     async dump() {
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
@@ -670,12 +670,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         let roles = "";
         for (let attempt = 1; ; attempt++) {
           const before = await dependsOn();
-          await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+          await inPg(`pg_dump -Fc -Z zstd:1 -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
           fsyncPath(partial);
           if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
-          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
-          // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
-          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
+          // One full decode: it reads the table of contents and every block of data, so a cut-short archive fails here.
+          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump with pg_restore", { stdinFile: partial });
           const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
           if (before === (await dependsOn())) { roles = after; break; }
           rmSync(partial, { force: true });
