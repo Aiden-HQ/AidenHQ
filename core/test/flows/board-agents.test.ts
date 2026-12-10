@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentPage, Agents, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
+import { AgentPage, Agents, Board, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
 import type { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { LoadedModule, Registry } from "../../src/modhost/index.ts";
 import { seedDefault } from "../../src/settings/index.ts";
@@ -217,4 +217,15 @@ test("an off shipped module's teammate is listed from its manifest facts, not on
   reg = registryOf(x.ws, []);
   const list = Teammates.parse((await x.call("GET", "/api/teammates")).body);
   expect(list.rows).toEqual([{ ref: "loops:tess", key: "tess", name: "Tess", job: "Chases loops", sample: "Chased Dana.", module: "loops", onTeam: false, connections: ["chat_api"], face: null, staff: [] }]);
+});
+
+test("the board names who filed a task, and a malformed filer on an old task does not break the board", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const by = (agent: string) => JSON.stringify({ kind: "agent", agent });
+  await x.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 'filed by alpha', $2, $3, 'owner'), ($1, 2, 'filed by nobody', $2, $4, 'owner')", [x.ws, a, by(a), by("not-a-uuid")]);
+  const board = Board.parse((await x.call("GET", "/api/board")).body);
+  const filer = (title: string) => board.work.find((c) => c.title === title)?.filedBy;
+  expect(filer("filed by alpha")).toBe("alpha");
+  expect(filer("filed by nobody")).toBeNull();
 });
