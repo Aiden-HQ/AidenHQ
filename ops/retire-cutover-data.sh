@@ -60,7 +60,7 @@ sleep "$window"
 sql "select pg_stat_force_next_flush()" >/dev/null
 after="$(reads)"
 [ "$before" = "$after" ] || refuse "the snapshot's tables were read during the window ($before -> $after scans): something still uses them"
-[ "$(sql "select count(*) from pg_stat_activity where pid <> pg_backend_pid() and state <> 'idle' and query ~ 'cutover_pc'")" -eq 0 ] || refuse "a running query names the snapshot's tables"
+[ "$(sql "select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle' and query ~ 'cutover_pc'")" -eq 0 ] || refuse "a running query names the snapshot's tables"
 
 tables="$(sql "select count(*) from information_schema.tables where table_schema = 'cutover_pc'")"
 say "cutover_pc: $tables tables; cutover.runs: $(sql 'select count(*) from cutover.runs') rows; cutover.seqmap: $(sql 'select count(*) from cutover.seqmap') rows"
