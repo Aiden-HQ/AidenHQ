@@ -352,7 +352,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
             // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
-            if (out.unfinished) await lockNumbering(w.tx, w.ws);
+            // A settlement may file a task (an incident): the numbering lock goes before the head, as every filing takes them.
+            if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
             // Read under the pending row's lock (after the head, the usual order), so input enqueued after it waits for this finish.
             await lockHead(w.tx, w.ws);

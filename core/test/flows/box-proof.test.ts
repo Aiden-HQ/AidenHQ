@@ -1,14 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { fnCall } from "../fake-openrouter.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
-import { boxInventory, carryForward, fileProof, proofAgent, PROOF_AGENT, proofResults, providerConnected, type BoxRoute } from "../../src/runtime/index.ts";
+import { boxInventory, carryForward, fileProof, proofAgent, proofResults, providerConnected, type BoxRoute } from "../../src/runtime/index.ts";
 import { seedKernelModule } from "../../src/modhost/index.ts";
 import { openIncidents, proofCause, raiseIncident, CANARY, type W } from "../../src/work/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
-import { proofVerdict } from "../../src/loop/proof.ts";
-import { boardRead } from "../../src/board/reads/tasks.ts";
-import { homeRead } from "../../src/board/reads/home.ts";
+import { proofVerdict } from "../../src/loop/index.ts";
 
 // The release proof (runtime/box-proof.ts, loop/proof.ts): a real agent run per configured route, whose verdict is read from what
 // the kernel recorded (the served catalog, the released self-read, the box's stop and its calls' typed outcomes), never the words.
@@ -24,7 +22,7 @@ const route = (model = OPENROUTER_PICKS.default.model, o: Partial<BoxRoute> = {}
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 
 async function world() {
-  const l = await loopWorld();
+  const l = (w = await loopWorld());
   await seedKernelModule(l.core.store, l.ws, "models", ["openrouter", "chatgpt", "claude"]);
   await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'openrouter'", [l.ws]);
   const agent = await l.tx((t) => proofAgent(t.tx, t.ws));
@@ -83,7 +81,7 @@ test("a self-read of another task is not the proof's call", async () => {
 
 test("the verdict: a listener fault fails whatever followed; a pass stands over a refusal corrected within the turn; else the last typed outcome says why", () => {
   const spec = { release: RELEASE, cause: "box:codex:openrouter:m", route: route("m"), number: 7 };
-  const called = { released: [{ tool: "core__task_get", args: { task: 7 } }] };
+  const called = { released: [{ tool: "core__task_get", args: { task: 7 }, gen: 1 }] };
   const box = { gen: 1, stop_reason: null, catalog_gen: 1, run_state: {}, envelope: "e", open: false };
   const done = { exit: "done" as const, why: null, stopReason: null, runState: called };
   expect(proofVerdict(spec, done, box, ["request"])).toMatchObject({ verdict: "pass" });
@@ -96,6 +94,8 @@ test("the verdict: a listener fault fails whatever followed; a pass stands over 
   expect(proofVerdict(spec, { ...done, runState: {} }, box, [])).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
   expect(proofVerdict(spec, done, { ...box, catalog_gen: null }, [])).toMatchObject({ verdict: "failed", detail: "catalog_missing" });
   expect(proofVerdict(spec, done, { ...box, open: true }, [])).toMatchObject({ verdict: "inconclusive", detail: "envelope_open" });
+  // A read an earlier generation made does not prove the one that finished (a box relaunched after it).
+  expect(proofVerdict(spec, done, { ...box, gen: 2, catalog_gen: 2 }, [])).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
 });
 
 test("a route whose pick no longer resolves fails without a run; a provider switched since filing is inconclusive without one", async () => {
@@ -170,18 +170,4 @@ test("an open model incident of an agent route becomes its box incident whole; a
   const said = await l.q("select count(*)::int as n from core.comments where task_id = $1", [before[0]?.task_id]);
   await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(route(agentOnly)), episode: "7", title: "t", body: "b" }));
   expect(await l.q("select count(*)::int as n from core.comments where task_id = $1", [before[0]?.task_id])).toEqual(said);
-});
-
-test("a proof's task is nobody's delegated work, nor on Home's digest or team strip", async () => {
-  const { l, agent } = await world();
-  l.replyAs(agent, { events: answer("ok") });
-  const p = await file(l, route());
-  await l.settled(p.task);
-  if (l.owner.kind !== "user") throw new Error("the world's owner is a user");
-  const user = l.owner.user;
-  const board = await l.core.store.tx((tx) => boardRead(tx, { ws: l.ws, user, now: new Date(), tz: "UTC", timeFormat: "24h", limits: undefined }));
-  expect(JSON.stringify(board)).not.toContain(p.task);
-  const home = await l.core.store.tx((tx) => homeRead(tx, { ws: l.ws, user, now: new Date() }));
-  expect(home.since.items.map((x) => x.task?.id)).not.toContain(p.task);
-  expect(home.team.map((x) => x.agent.key)).not.toContain(PROOF_AGENT);
 });

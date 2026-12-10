@@ -100,7 +100,7 @@ export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
   });
 }
 
-export type Occasion = { kind: "reopen" } | { kind: "ask" } | { kind: "hour"; episode: string; hour: string };
+type Occasion = { kind: "reopen" } | { kind: "ask" } | { kind: "hour"; episode: string; hour: string };
 export type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
 
 const markerOf = (release: string, cause: string, occasion: string) => `box-proof:${release}|${cause}|${occasion}`;
@@ -130,8 +130,11 @@ export async function fileProof(w: W, o: { release: string; route: BoxRoute; occ
   } else {
     const reopen = known.find((k) => k.marker === `${prefix}reopen`);
     if (o.occasion.kind === "reopen" && reopen) return ref(reopen);
+    // A proof of this route still running (an hourly one included) answers the ask: proofs of one route never overlap.
+    const running = known.find((k) => k.open);
+    if (running) return ref(running);
     const current = known.find((k) => !k.marker.startsWith(`${prefix}hour:`));
-    if (current && (current.open || current.verdict === "pass")) return ref(current);
+    if (current?.verdict === "pass") return ref(current);
     occasion = current ? `ask:${known.filter((k) => k.marker.startsWith(`${prefix}ask:`)).length + 1}` : "reopen";
   }
   // Settled against the episode open when the proof was filed: a pass resolves only what it was filed to recheck.
@@ -186,7 +189,7 @@ export async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inve
       const m = /^model:(openrouter|chatgpt|claude):responses:(.+)$/.exec(i.cause);
       const route = m ? box.get(`${m[1]}:${m[2]}`) : undefined;
       if (!m || !route || reviewed.has(`${m[1]}:${m[2]}`)) continue;
-      if (await rekeyIncident(w, CANARY, i.cause, proofCause(route))) moved++;
+      if (await rekeyIncident(w, CANARY, i.cause, proofCause(route), { harness: route.harness, provider: route.provider, model: route.model })) moved++;
     }
     return moved;
   });

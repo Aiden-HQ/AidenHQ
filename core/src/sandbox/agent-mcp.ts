@@ -76,6 +76,8 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
     // is: it says what was done (a handoff that gave the task back ends this run's hold on it by design).
     const real = ("as" in out && out.as) || name;
     const ack = "ack" in out && out.ack !== undefined ? out.ack : listed.find((t) => t.name === name)?.ack === true;
+    // What the box was answered (its release check below still decides): recorded first, so the check is the last word.
+    if (!out.isError && "at" in out && out.at) await o.calls.released(out.at, real, r.params.arguments ?? {});
     if ("at" in out && out.at && !ack) {
       const after = await o.again();
       if (!after?.ref || after.gen !== out.at.gen || after.ref.attempt !== out.at.ref.attempt || after.ref.fence !== out.at.ref.fence) {
@@ -85,7 +87,6 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
         return { content: [{ type: "text", text: `unknown tool ${real.slice(0, 80)}` }], isError: true };
       }
     }
-    if (!out.isError && "at" in out && out.at) await o.calls.released(out.at, real, r.params.arguments ?? {});
     const images = "images" in out && out.images ? out.images.flatMap(imageBlock) : [];
     return { content: [{ type: "text", text: out.text }, ...images], ...(out.isError ? { isError: true } : {}) };
   });

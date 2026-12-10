@@ -18,3 +18,4 @@ export { codexCalls, codexTools, REPEAT_MAX, RunState, type CodexCallsDeps } fro
 export { runCall, type CallOutcome, type DispatchDeps } from "./dispatch.ts";
 export { codexOutcome, createCodexBody, madeNoCall, madeNoChange, type CodexPrompt } from "./codex-body.ts";
 export { raiseNoComputers } from "./no-computers.ts";
+export { proofVerdict } from "./proof.ts";

@@ -59,9 +59,9 @@ export const RunState = z.object({
   // The latest calls in a row that were the same call answered the same way, and why the run was told to stop repeating it.
   streak: z.object({ call: z.string(), answer: z.string(), n: z.number().int() }).optional(),
   looped: z.string().optional(),
-  // The first distinct calls whose answers the box's MCP released (after its last check that the run still holds its task), with their
-  // arguments: what a run's calls verifiably reached.
-  released: z.array(z.object({ tool: z.string(), args: z.unknown() })).optional(),
+  // The first distinct calls the box's MCP answered without error, with their arguments and generation, recorded just before its
+  // last check that the run still holds its task (a run that fails that check has lost its task): what a run's calls reached.
+  released: z.array(z.object({ tool: z.string(), args: z.unknown(), gen: z.number().int() })).optional(),
 });
 export type RunState = z.infer<typeof RunState>;
 
@@ -173,7 +173,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         const s = RunState.parse(rows[0].run_state ?? {});
         const seen = s.released ?? [];
         if (seen.length >= RELEASED_MAX || seen.some((c) => c.tool === name && hashOf(c.args) === hashOf(args))) return;
-        s.released = [...seen, { tool: name, args }];
+        s.released = [...seen, { tool: name, args, gen: caller.gen }];
         await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
       });
     },

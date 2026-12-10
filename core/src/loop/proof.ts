@@ -25,7 +25,8 @@ const FAILED_KINDS = new Set<string>(["auth", "request", "model_unavailable"]);
 export function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "stopReason"> & { runState: unknown }, box: z.infer<typeof Box>, outcomes: ModelErrorKind[]): ProofVerdict {
   if (box.stop_reason === "fault") return { verdict: "failed", detail: "fault", why: z.object({ stalled: z.string().optional() }).catch({}).parse(end.runState).stalled ?? "the box's calls were refused" };
   const released = RunState.parse(end.runState ?? {}).released ?? [];
-  const called = released.some((c) => c.tool === "core__task_get" && Number(z.object({ task: z.unknown() }).catch({ task: undefined }).parse(c.args).task) === spec.number);
+  // Only the generation that finished: a box relaunched after its read must make it again.
+  const called = released.some((c) => c.gen === box.gen && c.tool === "core__task_get" && Number(z.object({ task: z.unknown() }).catch({ task: undefined }).parse(c.args).task) === spec.number);
   const served = box.catalog_gen === box.gen;
   if (end.exit === "done" && served && called && !box.open) return { verdict: "pass", detail: "called" };
   const last = outcomes.at(-1);

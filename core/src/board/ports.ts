@@ -56,7 +56,7 @@ type UpdatesPort = {
 type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
 /**
  * The release proof (runtime/box-proof.ts) as graduation asks it: `ask` files or joins one proof per route this release's agents take,
- * `results` reads each route's newest proof. `release` is the running one; `notConfigured`: the provider in use was never connected.
+ * `results` reads every proof of the release, newest first (graduation judges the exact ones `ask` returned). `release` is the running one; `notConfigured`: the provider in use was never connected.
  */
 export type BoxProofPort = {
   release: string;

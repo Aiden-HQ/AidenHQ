@@ -914,3 +914,22 @@ test("a module's internal identity is not a Board assignee and takes no task", a
   const worker = await x.agent("worker");
   expect((await x.call("POST", "/api/tasks", { input: { title: "work", assignee: worker } })).status).toBe(200);
 });
+
+test("an internal identity's tasks (the kernel's release proofs) are nobody's delegated work, nor on Home's digest or team strip", async () => {
+  const x = await open();
+  const helper = await x.agent("helper");
+  const prover = await x.agent("core-box-proof");
+  await x.q("update core.agents set internal = true where id = $1", [prover]);
+  x.bodies.set(prover, async () => ({ close: "done" as const }));
+  x.bodies.set(helper, async () => ({ close: "done" as const }));
+  const proof = await x.tx((t) => createTask(t, { title: "Release proof", assignee: { agent: prover }, by: { kind: "system" }, authority: "external" }));
+  const work = await x.task(helper, { title: "Real work" });
+  await until("both closed", async () => (await x.q("select 1 from core.tasks where id = any($1) and status = 'done'", [[proof, work]])).length === 2);
+  const board = JSON.stringify((await x.call("GET", "/api/board")).body);
+  expect(board).toContain(work);
+  expect(board).not.toContain(proof);
+  const home = z.object({ since: z.object({ items: z.array(z.object({ task: z.object({ id: z.string() }).nullable() })) }), team: z.array(z.object({ agent: z.object({ key: z.string() }) })) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.since.items.map((i) => i.task?.id)).toContain(work);
+  expect(home.since.items.map((i) => i.task?.id)).not.toContain(proof);
+  expect(home.team.map((t) => t.agent.key)).toEqual(["helper"]);
+});
