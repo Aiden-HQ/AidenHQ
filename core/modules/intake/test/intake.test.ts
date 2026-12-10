@@ -127,7 +127,14 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
   // The event delivery owes the clear and returns no call; the work pass makes it, acting with the closing event's authority.
   expect(await batch(h, [cancelled], "on_task")).toEqual([{ position: cancelled.position, kind: "emit", event: "intake.due", body: {} }]);
   const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
-  expect(await batch(h, [wake], "work")).toContainEqual({ position: wake.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" }, of: [cancelled.position] });
+  // The task is still open (a reopened one): the label stays, and nothing is owed any more.
+  expect((await batch(h, [wake], "work")).filter((o) => o.kind === "call")).toEqual([]);
+  expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
+  await sql(h, "delete from intake.deliveries where position = $1", [cancelled.position]);
+  await batch(h, [cancelled], "on_task");
+  await h.db.owner.pool.query("update core.tasks set status = 'cancelled' where id = $1", [t.id]);
+  const wake1 = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+  expect(await batch(h, [wake1], "work")).toContainEqual({ position: wake1.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" }, of: [cancelled.position] });
   expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
   // A delivery stored before the clear moved is owed from the work pass too, once.
   const old = logged("core", "task.cancelled", { number: t.number }, { taskId: t.id, actor: { kind: "owner", user: randomUUID() } });

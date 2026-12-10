@@ -19,7 +19,7 @@ import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
-import { DUE, onProblems, problemCalls } from "./upgrade.ts";
+import { DUE, onProblems, problemCalls, problemsOwed } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
 import { appSetup } from "./app-setup.ts";
@@ -94,10 +94,10 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         const tick = events.map((e) => z.object({ kind: z.literal("github.tick"), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
         if (tick) await churnTick(ctx);
         // The work pass: `github.due` (a recorded upgrade problem, upgrade.ts) or the tick, whichever comes first in the batch.
-        const pass = events.map((e) => z.object({ kind: z.enum([DUE, "github.tick"]), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
+        const pass = events.map((e) => z.object({ kind: z.literal(DUE), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
         // Runs `pr_rerun` cancelled for a job stuck queued are re-run as calls of the module's own (upkeep.ts `rerunTick`).
-        // The problems go first: a re-run's output changes when the batch runs again, and an effect's key counts its position's effects before it.
-        const problems = pass ? await problemCalls(ctx, pass.position) : [];
+        // The problems are filed at `github.due`'s own position, apart from a tick's re-runs (a retry must not shift whose key is whose); a tick only asks for that pass.
+        const problems = pass ? await problemCalls(ctx, pass.position) : tick ? await problemsOwed(ctx, tick.position) : [];
         return [...out, ...problems, ...(tick ? await rerunTick(ctxOf(ctx), tick.position) : [])];
       },
       codehost: (rest, input, ctx) => {

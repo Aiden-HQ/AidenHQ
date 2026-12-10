@@ -413,6 +413,12 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
   // The Gmail label a closed task's thread loses (`onTask` recorded each), as the call it acts with the closing event's authority.
   const clears = (await q("select seq, source, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
   for (const c of clears) {
+    // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
+    const stillOpen = (await find(host, { markers: [`source:gmail:${String(c.thread_id)}`] })).some((t) => isOpen(t) && ownFilings(t).length > 0);
+    if (stillOpen) {
+      await q("delete from label_clears where seq = $1", [c.seq]);
+      continue;
+    }
     out.push({ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: String(c.thread_id), remove: [AIDEN], ...(typeof c.account === "string" ? { account: c.account } : {}) }, of: [String(c.source)] });
     await q("delete from label_clears where seq = $1", [c.seq]);
   }

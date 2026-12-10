@@ -715,16 +715,24 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (!sent.length) break;
     out.push(...sent);
   }
-  // The pending states events owe (a retarget or a re-judged author clears a head's tier), in their own commits before any PR is read, so a PR whose read fails still loses its stale status.
+  // The statuses events owe, in their own commits before any PR is read, so a PR whose read fails still loses its stale status: a pending
+  // state (a retarget or a re-judged author clears a head's tier), and the verdict of a PR with no due row left (it closed meanwhile).
+  const ready = "pending is not null or (verdict and not exists (select 1 from due d where d.repo = owed_status.repo and d.number = owed_status.number))";
   while (roomy()) {
     const sent = await ctx.db.tx(async (tx) => {
-      const rows = (await tx.query("select repo, number, head, pending from owed_status where pending is not null order by seq limit 50 for update skip locked")).rows;
-      const calls = rows.flatMap((r) => (typeof r.pending === "string" ? pendingStatus(entryOf(cfg, text(r.repo)), { repo: text(r.repo), number: Number(r.number), head: text(r.head) }, position, r.pending) : []));
-      for (const r of rows) await tx.query("update owed_status set pending = null where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head]);
+      const rows = (await tx.query(`select repo, number, head, pending, verdict from owed_status where ${ready} order by seq limit 50 for update skip locked`)).rows;
+      const calls: CallEffect[] = [];
+      for (const r of rows) {
+        const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
+        const entry = entryOf(cfg, at.repo);
+        if (typeof r.pending === "string") calls.push(...pendingStatus(entry, at, position, r.pending));
+        if (r.verdict === true && !(await tx.query("select 1 from due where repo = $1 and number = $2", [at.repo, at.number])).rowCount) calls.push(...(await statusCall(tx, entry, at, position)));
+        await tx.query("update owed_status set pending = null, verdict = verdict and exists (select 1 from due where repo = $1 and number = $2) where repo = $1 and number = $2 and head = $3", [at.repo, at.number, at.head]);
+      }
       await tx.query("delete from owed_status where pending is null and not verdict");
       return rows.length ? kept(tx, calls) : [];
     });
-    if (!sent.length && !(await ctx.db.query("select 1 from owed_status where pending is not null limit 1")).rowCount) break;
+    if (!sent.length && !(await ctx.db.query(`select 1 from owed_status where ${ready} limit 1`)).rowCount) break;
     out.push(...sent);
   }
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
