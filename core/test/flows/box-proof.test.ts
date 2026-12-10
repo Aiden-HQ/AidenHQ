@@ -6,6 +6,7 @@ import { seedKernelModule } from "../../src/modhost/index.ts";
 import { openIncidents, proofCause, raiseIncident, CANARY, type W } from "../../src/work/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
 import { proofVerdict } from "../../src/loop/index.ts";
 
 // The release proof (runtime/box-proof.ts, loop/proof.ts): a real agent run per configured route, whose verdict is read from what
@@ -21,8 +22,8 @@ const RELEASE = "2026.12.10-test";
 const route = (model = OPENROUTER_PICKS.default.model, o: Partial<BoxRoute> = {}): BoxRoute => ({ harness: "codex", provider: "openrouter", model, effort: "high", ...o });
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 
-async function world() {
-  const l = (w = await loopWorld());
+async function world(o: { manualBoxes?: true } = {}) {
+  const l = (w = await loopWorld(o));
   await seedKernelModule(l.core.store, l.ws, "models", ["openrouter", "chatgpt", "claude"]);
   await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'openrouter'", [l.ws]);
   const agent = await l.tx((t) => proofAgent(t.tx, t.ws));
@@ -170,4 +171,13 @@ test("an open model incident of an agent route becomes its box incident whole; a
   const said = await l.q("select count(*)::int as n from core.comments where task_id = $1", [before[0]?.task_id]);
   await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(route(agentOnly)), episode: "7", title: "t", body: "b" }));
   expect(await l.q("select count(*)::int as n from core.comments where task_id = $1", [before[0]?.task_id])).toEqual(said);
+});
+
+test("proofs of one route never overlap: an hourly recheck or an ask joins the proof still running", async () => {
+  const { l } = await world({ manualBoxes: true });
+  const r = route();
+  const first = await file(l, r);
+  await until("the proof's box waits", async () => (await l.q("select 1 from core.sandboxes where task_id = $1", [first.task])).length === 1);
+  expect((await file(l, r, { kind: "hour", episode: "1", hour: "2026-12-10T10" })).task).toBe(first.task);
+  expect((await file(l, r, { kind: "ask" })).task).toBe(first.task);
 });
