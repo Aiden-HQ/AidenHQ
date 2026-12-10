@@ -5,6 +5,8 @@
 import type { Tier } from "../recipe/tiers.ts";
 import { gated, label, openOnly, sameCombo, type Combo, type TierCfg } from "./config.ts";
 
+/** A post GitHub may have taken though it never said so: never posted again by itself at its head, and it keeps a newer head gated until a review of that head replaces it. */
+export const UNCONFIRMED = "GitHub did not confirm the post";
 export type Reason = { code: string; text: string; unblock?: string };
 export type Run = { id: string; engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
   /** What a finished review left unread: the head still passes, said as partial coverage. */
@@ -75,11 +77,14 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   });
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
+  // An unconfirmed push review at an older head may have landed its findings: the newer head holds until a review of its own
+  // replaces it, where the opening review alone would stand for the head.
+  const unconfirmed = (r: Run) => r.moment === "push" && r.status === "done" && r.posted === "refused" && r.why === UNCONFIRMED;
   // A newer attempt of the same combo at the same head decides it; an opening review the older head kept alive still holds this one until it posts.
   const newerAtHead = (r: Run) => atHead.some((n) => n.head === r.head && sameCombo(n, r) && n.created > r.created);
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) && !newerAtHead(o.r) ? [o.r] : []));
   // Any review of an earlier head still running or being posted holds the head too; one GitHub refused holds nothing, as it is said on that head.
-  const holding = newestCombo(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused"));
+  const holding = newestCombo(runs.filter((r) => r.head !== head && ((unsettled(r) && r.posted !== "refused") || (unconfirmed(r) && named(r) && !atHead.some((n) => sameCombo(n, r))))));
   const out = [...atHead, ...kept.filter((r) => !atHead.includes(r)), ...holding.filter((r) => !atHead.includes(r) && !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };
@@ -119,17 +124,17 @@ export function verdict(f: Facts): Verdict {
     const spend = SPEND_LIMIT.test(r.why ?? "");
     if (r.status === "queued" || r.status === "running") {
       if (spend) {
-        reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${short(f.head)} can't run`, unblock: "raise the spend limit in Settings, or wait for it to reset" });
-      } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is ${r.status}`, unblock: "it resumes by itself when the review finishes" });
+        reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${short(r.head)} can't run`, unblock: "raise the spend limit in Settings, or wait for it to reset" });
+      } else reasons.push({ code: "running", text: `the mandatory review of ${short(r.head)} is ${r.status}`, unblock: "it resumes by itself when the review finishes" });
     } else if (r.status === "done" && r.posted !== "posted") {
       if (r.posted === "refused") {
         reasons.push({ code: "not_posted", text: `the mandatory review of ${short(r.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "it runs again by itself; `aiden review` on the pull request runs it now" });
-      } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
+      } else reasons.push({ code: "running", text: `the mandatory review of ${short(r.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
     } else if (r.status === "failed") {
       reasons.push({ code: "failed", text: `the mandatory review of ${short(r.head)} failed (${(r.why ?? "").slice(0, 200)})`, unblock: "it runs again by itself, sooner after a first failure and then less often; `aiden review` on the pull request runs it now" });
       caused(r);
     } else if (r.status === "skipped") {
-      reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
+      reasons.push({ code: "not_reviewed", text: `${short(r.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "it runs again by itself at the current head; on a manual fork, `aiden review` on the pull request runs it now" });
     }
   }
   if (f.open.length) findings();

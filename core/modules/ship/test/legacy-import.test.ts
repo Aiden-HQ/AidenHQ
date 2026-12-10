@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { SHIP_STATE } from "../src/legacy-import.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // One world for the file, reset before each journey.
 const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
@@ -66,7 +66,7 @@ test("an imported fix does not hold a red head: Ship asks its re-run and files n
   // head is re-run once, and no second fix row is filed at it.
   await h.setting("ship_fleet", ["acme/api"]);
   await h.facts({ state: "open", head: SHA("a"), checks: { state: "red", failing: 1 } });
-  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [{ position: "9001", source: "github", kind: "pull_request.synchronize", actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind: "pull_request.synchronize", author: "ann", data: { number: 1, head: SHA("a") } } }] }, 20_000, {});
-  expect(r).toMatchObject({ ok: true, value: [expect.objectContaining({ kind: "call", tool: "pr_rerun", args: { repo: "acme/api", number: 1, head: SHA("a") } })] });
+  const out = await handled(h, "subscriber:ship.on_github", { events: [{ position: "9001", source: "github", kind: "pull_request.synchronize", actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind: "pull_request.synchronize", author: "ann", data: { number: 1, head: SHA("a") } } }] });
+  expect(out).toContainEqual(expect.objectContaining({ kind: "call", tool: "pr_rerun", args: { repo: "acme/api", number: 1, head: SHA("a") } }));
   expect(await rows(h, "select 1 from mod_ship.fixes")).toHaveLength(3);
 });

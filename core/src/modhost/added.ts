@@ -196,8 +196,8 @@ export function addedConnections(d: Deps): Added {
   // `keepClient`: the owner's client values just saved for the new way in stay.
   const forget = async (name: string, o: { keepClient?: boolean } = {}) => {
     for (const a of await d.creds.accounts(name)) await d.creds.remove(name, a.account);
-    for (const f of d.vault.list().filter((n) => n.startsWith(`${connectionDir(d.ws, name)}/`))) d.vault.remove(f);
-    if (!o.keepClient) for (const s of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(s));
+    for (const f of d.vault.list().filter((n) => n.startsWith(`${connectionDir(d.ws, name)}/`))) await d.vault.remove(f);
+    if (!o.keepClient) for (const s of [clientId(name), clientSecret(name)]) await d.vault.remove(vaultSecret(s));
     await d.store.pool.query("delete from core.signin_states where workspace_id = $1 and connection = $2", [d.ws, name]);
     await d.store.pool.query("delete from core.signin_redirects where workspace_id = $1 and connection = $2", [d.ws, name]);
   };
@@ -250,8 +250,8 @@ export function addedConnections(d: Deps): Added {
         // The client values as they were, put back if the module is refused.
         const kept = [clientId(name), clientSecret(name)].map((x) => ({ x, v: d.vault.get(vaultSecret(x)) }));
         if (def.auth.mode === "oauth" && def.auth.client) {
-          if (secrets.clientId) d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
-          if (secrets.clientSecret) d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
+          if (secrets.clientId) await d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
+          if (secrets.clientSecret) await d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
         }
         const pub = await publishAll(name);
         if ("kind" in pub) {
@@ -261,8 +261,8 @@ export function addedConnections(d: Deps): Added {
             else await tx.query("delete from core.added_connections where workspace_id = $1 and name = $2", [d.ws, name]);
           });
           for (const { x, v } of kept) {
-            if (v === undefined) d.vault.remove(vaultSecret(x));
-            else d.vault.put(vaultSecret(x), v);
+            if (v === undefined) await d.vault.remove(vaultSecret(x));
+            else await d.vault.put(vaultSecret(x), v);
           }
           return pub;
         }

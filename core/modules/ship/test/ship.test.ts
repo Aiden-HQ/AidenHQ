@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { conventionalTitle } from "../src/round.ts";
 import { effective } from "../src/settings.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // One world for the file, with the approval-carry stand-in installed (a journey that never touches it is unaffected), reset before each
 // journey; journeys use their own PR numbers. The one journey that needs the module absent boots its own world, last.
@@ -16,7 +16,8 @@ let pos = 100;
 const REPO = "acme/api";
 type Out = Record<string, unknown>;
 const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data, ...extra } });
-const op = async (x: ShipWorld, name: string, input: unknown) => {
+const op = async (x: ShipWorld, name: string, input: unknown): Promise<unknown> => {
+  if (name.startsWith("subscriber:")) return handled(x, name, input);
   const r = await x.host.workers.invoke("ship", name, input, 20_000, {});
   if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
   return r.value;
@@ -81,12 +82,12 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   expect(await feed(h, greenEvent)).toEqual([]);
   await h.setting("ship_paused", false);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
-  // S45: a delivered position replays the effects it returned, and files no second task.
+  // S45: a delivered position replays what it returned (the event's own part: its round was the work pass's), and files no second task.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });
   await h.facts({ head: "h3", checks: { state: "red", failing: 1 } });
   await pastGrace(h);
-  const one = await feed(h, again);
-  expect(await feed(h, again)).toEqual(one);
+  expect(calls(await feed(h, again), "pr_rerun")).toHaveLength(1);
+  expect(await feed(h, again)).toEqual([]);
   expect(await rows(h, "select count(*)::int as n from mod_ship.asks where head = 'h3'")).toEqual([{ n: 1 }]);
   await h.facts({ head: "h3", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 7, merged: true }));
@@ -1406,14 +1407,15 @@ test("a hand-off is judged on the PR GitHub reads now: a fork found there is dec
   expect(calls(await feed(h, event("status", { head: "h1", prs: [61] })), "pr_assign")).toEqual([{ repo: REPO, number: 61, login: "zed" }]);
 });
 
-test("a replayed delivery keeps its effects' refs, so the merge's outcome still reaches Ship", async () => {
+test("the merge a pass asks keeps its ref, so its outcome reaches Ship, and a replayed delivery asks nothing twice", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   const opened = event("pull_request.opened", { number: 62, head: "h1" }, { author: "aidenhq" });
   const first = await feed(h, opened);
-  expect(first).toEqual([merge(62, "h1")]);
-  expect(await feed(h, opened)).toEqual(first);
+  expect(first.map((x) => x.tool)).toEqual(["pr_merge"]);
+  expect(first[0]?.ref).toBe("merge:acme/api#62@h1");
+  expect(await feed(h, opened)).toEqual([]);
 });
 
 test("a resync marks every adoption due for the tick and starts quiet watches for the people's PRs open at the baseline", async () => {
@@ -1865,13 +1867,10 @@ test("a batch of check events makes one round per adopted PR, at the PR as it is
   const asked = (await h.asked()).slice(before);
   expect(asked.map((a) => a.number).sort()).toEqual([7, 8, 9]);
   expect(asked.some((a) => a.number === 99)).toBe(false);
-  // The round ran on the last event of each PR: the batch's effects are not lost with the skipped rounds, and a replay is the same.
-  // The round's effects (a merge for each PR) name the PR's last event, and a replay returns them again without a read.
-  const lastOf = (n: number) => batch.filter((b) => (b.body.data.prs as number[]).includes(n)).at(-1)!.position;
+  // The batch puts each PR off once and the work pass rounds it once: a merge for each, and a replay of the batch asks nothing again.
   expect(calls(first, "pr_merge").length).toBe(3);
-  expect(first.filter((x) => x.tool === "pr_merge").map((x) => x.position).sort()).toEqual([7, 8, 9].map(lastOf).sort());
   const again = (await h.asked()).length;
-  expect(await feedRaw(h, ...batch)).toEqual(first);
+  expect(await feedRaw(h, ...batch)).toEqual([]);
   expect((await h.asked()).length).toBe(again);
 });
 

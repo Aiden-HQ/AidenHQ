@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
-import { fileVault } from "../../src/modhost/index.ts";
+
 import { computersOpts } from "../../src/code/index.ts";
 import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -12,6 +12,7 @@ import { comment, createTask, grant, type AttemptCtx } from "../../src/work/inde
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
+import { fileVault } from "../file-vault.ts";
 
 // code.push through the write record, on real Postgres and real git: a session's final state is a real state bundle
 // served by a stub launcher from its run folder, and the remotes are local bare repos (the local arm needs no token).

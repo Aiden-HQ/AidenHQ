@@ -51,7 +51,7 @@ export async function importVault(ctx: StepCtx): Promise<Counts> {
     counts.legacy++;
     const value = readFileSync(join(dir ?? "", name), "utf8").trim();
     const have = vault.get(target);
-    if (have === undefined) vault.put(target, value);
+    if (have === undefined) await vault.put(target, value);
     else if (have !== value) await list(name, `kept: the new vault already holds a different ${target}`);
     counts.imported++;
   }
@@ -66,7 +66,7 @@ export async function importVault(ctx: StepCtx): Promise<Counts> {
         throw new Error(`vault: ${LEGACY_VAPID} is not the key pair legacy writes`);
       }
     })();
-    vault.put("vapid.json", JSON.stringify(Vapid.parse({ ...pair, subject: `mailto:${await ownerEmail(ctx)}` })));
+    await vault.put("vapid.json", JSON.stringify(Vapid.parse({ ...pair, subject: `mailto:${await ownerEmail(ctx)}` })));
     counts.imported++;
   }
   return counts;

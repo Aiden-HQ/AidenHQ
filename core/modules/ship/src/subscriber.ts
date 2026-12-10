@@ -9,9 +9,12 @@
 //              hold tells a person. A member's PR gets a new status note each time its status changes; none is edited.
 //   re-round   a fix task that ended, a resync of the repo, or the code host's own PR change rounds the PR again.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
+//   work pass  the event handlers are database work only: an event that reads GitHub (an opening, a hand-off, a fix task's start)
+//              waits in `pending` with its PR's later events, and every round is put off; the pass (the tick, or `ship.due`, which
+//              a handler emits when it left work) handles them with their reads (`drainPending`, then duties.ts `waiting`).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { deliverEach, z } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverEach, retryAtOf, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -25,13 +28,17 @@ const STATUS_MARKER = "aidenhq-ship";
 /** The quiet-PR notes: the nudge, and the closing words once the close is confirmed. */
 export const QUIET_MARKER = "aidenhq-ship-quiet";
 const CLOSED_MARKER = "aidenhq-ship-closed";
+/** A fix task's grace after its last activity before it counts as idle, and how long a run that reported no end is believed. */
+const IDLE_GRACE = "10 minutes";
+const STALE_RUN = "3 hours";
 const SHIP_COMMAND = /^\/ship\s*$/;
 
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
   | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined }
   | { position: string; kind: "comment"; task: string; body: string }
-  | { position: string; kind: "close_marked"; markers: string[]; body: string };
+  | { position: string; kind: "close_marked"; markers: string[]; body: string }
+  | { position: string; kind: "emit"; event: string; body: Record<string, never> };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
@@ -177,7 +184,7 @@ const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "close
  *  PR is told what the close means (no effect closes another agent's task). */
 async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
   const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and not ended returning marker", [repo, n]);
-  const markers = rows.map((r) => String(r.marker));
+  const markers = rows.map((r) => String(r.marker)).sort();
   const what = how === "handed back" && e.data.actor ? `handed back by @${e.data.actor}` : CLOSE_WORDS[how];
   const body = `${url(e.repo, n)} was ${what}: nothing is left to fix on it.`;
   // The kernel takes up to 20 markers an effect.
@@ -192,7 +199,16 @@ async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHo
   ];
 }
 
-async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = false): Promise<Effect[]> {
+/** Whether handling this event reads GitHub: it then waits in `pending` for the work pass, never read in the event path. */
+function reads(e: Ev, s: Settings | null): boolean {
+  if (e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened")) return true;
+  if (!s?.enabled) return false;
+  if (e.kind === "pull_request.labeled" || e.kind === "pull_request.unlabeled") return e.data.label === "ship";
+  return e.kind === "issue_comment.created" && SHIP_COMMAND.test(e.text.split("\n")[0] ?? "");
+}
+
+/** One PR's part of a change-feed event. Its own changes are made here; its round is the work pass's (the PR is put off, first in line). */
+async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
   // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
   // So is a PR the kernel opened for the owner's own app code (its publication, recorded before the PR opened): the install's own, with no task.
   const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened") ? await readFacts(ctx, e.repo, n) : undefined;
@@ -267,17 +283,14 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   }
   row = await adoption(q, repo, n);
   if (cfg.paused || !row || row.state === "closed") return out;
-  // Each event's own change (a hand-off, a stop, a close) is made above; the round is the PR's, read as it is then. A later event of
-  // this batch about the same PR makes that round, so a batch makes one round per PR, whatever its events.
-  if (later) return out;
-  // A round started with too little of the call left could run the batch past the kernel's deadline (the whole batch then fails):
-  // the PR is due on the tick instead, first in line (a held one too: its round may resume it).
-  if (!roomFor(ctx)) {
-    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [repo, n]);
-    return out;
-  }
-  return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
+  // Each event's own change (a hand-off, a stop, a close) is made above; the round is the PR's, read as it is then by the work pass
+  // (a held one too: its round may resume it). Several events before the pass are one round.
+  await defer(q, repo, n);
+  return out;
 }
+
+/** The PR is due a round, first in line for the work pass. */
+const defer = (q: Query, repo: string, n: number) => q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [repo.toLowerCase(), n]);
 
 // A stop label that is on the PR keeps a `ship` label from adopting it: the stop wins until someone removes it.
 async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
@@ -361,9 +374,17 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [dropped.rowCount, repo, n]);
     r = (await adoption(q, repo, n)) ?? r;
   }
+  // A fix task that is idle (no run at work, none lately started or ended) can make no progress, so it must not keep the PR waiting
+  // (an agent's task stays open between wake-ups and nothing wakes it): it ends in code, and the PR is asked afresh. A run that
+  // never reported its end counts as idle after `STALE_RUN`. The threads it was asked are no answer: they stay open for the next fix.
+  if (f.state === "open") {
+    const idle = await q(`update fixes set ended = true, working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and at < now() - interval '${IDLE_GRACE}' and (not working or at < now() - interval '${STALE_RUN}') returning marker`, [repo, n]);
+    if (idle.rowCount) out.push({ position: e.position, kind: "close_marked", markers: idle.rows.map((x) => String(x.marker)).slice(0, 20), body: `Ship ended this task: it was idle and ${url(e.repo, n)} needs its fix asked afresh at the PR's head.` });
+  }
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
-  // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import with a closed task.
-  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is not null or at > now() - interval '10 minutes')", [repo, n])).rowCount > 0;
+  // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import (not `filed`), and a
+  // task with no run at work counts only in its grace.
+  const busy = (await q(`select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is null or not ran or working or at > now() - interval '${IDLE_GRACE}')`, [repo, n])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
@@ -569,12 +590,17 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   if (e.data.kind === "task.reopened") {
     // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
     // A newer row filed but not yet linked is at work too: the round waits for it in its first minutes.
-    const { rows } = await q("update fixes set ended = false where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
+    const { rows } = await q("update fixes set ended = false, at = now() where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
     // A cap or stall hold was about this fix: it resumes with the task, so the engineer's push is not refused and the PR waits.
     await q("update adoptions a set state = 'active', held_kind = null, held_why = null from fixes f where f.task = $1 and f.repo = a.repo and f.number = a.number and a.state = 'held' and a.held_kind in ('cap', 'stall') and a.held_for is distinct from 'reapprove'", [id]);
     return rounds(q, ctx, e.data.position, rows, cfg);
   }
-  if (e.data.kind === "attempt.started") return onStarted(q, ctx, e.data.position, id);
+  if (e.data.kind === "attempt.started") return onStarted(q, e.data.position, id);
+  // A run ended: the task is idle until it is woken again (its `at` starts the grace the task's own end may come in).
+  if (e.data.kind === "attempt.done" || e.data.kind === "attempt.failed" || e.data.kind === "attempt.stopped" || e.data.kind === "attempt.refused") {
+    await q("update fixes set working = false, at = now() where task = $1 and not ended", [id]);
+    return [];
+  }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
   const { rows } = await q("update fixes set ended = true where task = $1 and not ended returning repo, number", [id]);
   return rounds(q, ctx, e.data.position, rows, cfg);
@@ -588,39 +614,46 @@ async function rounds(q: Query, ctx: HostApi, position: string, rows: Record<str
 }
 
 /** A fix task's run started: if its PR is no longer open (the close not yet heard, as when the change feed stalls), the task
- *  ends before it works. A PR Ship already closed needs no read; a read that fails or has no room leaves the run be. */
-async function onStarted(q: Query, ctx: HostApi, position: string, task: string): Promise<Effect[]> {
+ *  ends before it works. A PR Ship already closed needs no read; the others wait for the work pass's read (`startedRead`). */
+async function onStarted(q: Query, position: string, task: string): Promise<Effect[]> {
   const { rows } = await q("select f.marker, f.repo, f.number, f.ended, a.state from fixes f left join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1", [task]);
+  await q("update fixes set working = true, ran = true, at = now() where task = $1 and not ended", [task]);
   const out: Effect[] = [];
   for (const r of rows) {
     const repo = String(r.repo);
     const n = Number(r.number);
-    const e: Ev = { position, kind: "ship.started", repo, author: "", text: "", bot: false, data: {} };
     if (r.state === "closed") {
       await q("update fixes set ended = true where marker = $1", [r.marker]);
       out.push({ position, kind: "close_marked", markers: [String(r.marker)], body: `Ship is no longer working ${url(repo, n)}: nothing is left to fix on it.` });
       continue;
     }
-    if (r.ended === true || !roomFor(ctx)) continue;
-    const state = await readFacts(ctx, repo, n).then((f) => f.state, () => "open" as const);
-    if (state === "open") continue;
-    await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
-    out.push(...(await closeFixes(q, e, repo, n, state)));
+    if (r.ended === true) continue;
+    // Whether the PR is still open is the work pass's read.
+    await q("insert into pending (position, repo, number, kind, body) values ($1, $2, $3, 'started', '{}') on conflict do nothing", [position, repo, n]);
   }
   return out;
 }
 
-/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `putOff`: a held or stopped
- *  PR is rounded too (the tick's round of one whose event's round was put off: that event may resume it, or its stop is to be said). */
+/** The work pass's part of a fix task's start: a PR found merged or closed ends its fix tasks; a failed read is retried by the pass. */
+async function startedRead(q: Query, ctx: HostApi, position: string, repo: string, n: number): Promise<Effect[]> {
+  const state = (await readFacts(ctx, repo, n)).state;
+  if (state === "open") return [];
+  await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+  return closeFixes(q, { position, kind: "ship.started", repo, author: "", text: "", bot: false, data: {} }, repo, n, state);
+}
+
+/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `putOff`: the work pass's
+ *  own round, which rounds a held or stopped PR too (one whose event's round was put off: that event may resume it, or its stop is
+ *  to be said); any other caller puts the PR off for the pass. */
 export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, putOff = false): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
   // A repair hold may clear with no PR event (a thread a person resolved): the tick rounds it again.
   const repair = row?.state === "held" && row.held_for === "repair";
   if (!s?.enabled || cfg.paused || !row || !(row.state === "active" || repair || (putOff && row.state !== "closed"))) return [];
-  // Out of room in this call: the PR is due on the next tick, first in line.
-  if (!roomFor(ctx)) {
-    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [pr.repo.toLowerCase(), pr.number]);
+  // Asked outside the work pass (an event's handler), or out of room in it: the PR is due on the next pass, first in line.
+  if (!putOff || !roomFor(ctx)) {
+    await defer(q, pr.repo, pr.number);
     return [];
   }
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
@@ -681,7 +714,7 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
       if (o.data.body.outcome === "delivered") await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'unwedge'", [repo, n, head]);
       return [];
     }
-    // The fork's review began: its PR is rounded at once (an ask that failed, or began no review, is asked again by a later round).
+    // The fork's review began: its PR is put off for the work pass (an ask that failed, or began no review, is asked again by a later round).
     if (kind === "fork_review") {
       // A delivered call may have queued runs none could start (a spend cap, a repo out of reach): that is not a review.
       if (o.data.body.outcome !== "delivered" || !(await forkReviewBegan(ctx, repo, n, head))) return [];
@@ -747,7 +780,7 @@ export type Handlers = { on_ship?: (q: Query, ctx: HostApi, raw: unknown, cfg: C
 
 const prKey = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;
 
-async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, later: ReadonlySet<string> = new Set()): Promise<Effect[]> {
+async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
   const e = parseEvent(raw);
   if (!e) return [];
   // After a gap or a first read the feed may have missed a PR's own events: every PR Ship holds in the repo is due a round,
@@ -759,13 +792,96 @@ async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, later: R
     await q("update adoptions set rounded_at = null where repo = $1 and state = 'active'", [repo]);
     return [];
   }
+  const s = effective(cfg.raw, e.repo, cfg.fleet);
   const out: Effect[] = [];
-  for (const n of prsOf(e)) out.push(...(await onPr(q, ctx, e, n, cfg, later.has(prKey(e.repo, n)))));
+  for (const n of prsOf(e)) {
+    const repo = e.repo.toLowerCase();
+    // An event that reads waits for the work pass, and so does every later event of its PR, so each PR's events keep their order.
+    if (reads(e, s) || (await q("select 1 from pending where repo = $1 and number = $2 limit 1", [repo, n])).rowCount > 0) {
+      await q("insert into pending (position, repo, number, kind, body) values ($1, $2, $3, 'event', $4) on conflict do nothing", [e.position, repo, n, JSON.stringify(raw)]);
+      continue;
+    }
+    out.push(...(await onPr(q, ctx, e, n, cfg)));
+  }
   return out;
 }
 
+/** What the current work pass left (one pass at a time runs on Ship's own subscription): a full page asks for another pass at
+ *  once, unless something in it failed (the tick then tries again, so a failing read never loops). Reset as each pass starts. */
+export const pass = { more: false, failed: false };
+
+/** Most pending events one work pass takes: each may read GitHub. */
+const PENDING_PER_PASS = 50;
+/** The effects after which a pass takes no more pending events. */
+const PENDING_EFFECTS = 200;
+/** Failures after which a pending event is dropped. */
+const PENDING_TRIES = 3;
+
+/**
+ * The work pass's first part (duties.ts `onTick`, on the tick or Ship's own `ship.due`): the events the event path left pending,
+ * in log order, each handled as it would have been with its reads, its effects at the pass's `position`. One that fails waits a
+ * minute and holds back only its own PR's later events.
+ */
+export async function drainPending(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
+  const out: Effect[] = [];
+  const { rows } = await q(`select position, repo, number, kind, body from pending p where ready_at <= now()
+    and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.position::bigint < p.position::bigint and o.ready_at > now())
+    order by position::bigint, repo, number limit ${PENDING_PER_PASS}`);
+  const stuck = new Set<string>();
+  if (rows.length === PENDING_PER_PASS) pass.more = true;
+  for (const r of rows) {
+    const repo = String(r.repo), n = Number(r.number), key = prKey(repo, n);
+    // Room for the rounds after, and within a reply's 500 effects (a round may add dozens).
+    if (!roomFor(ctx) || out.length >= PENDING_EFFECTS) {
+      pass.more = true;
+      break;
+    }
+    if (stuck.has(key)) continue;
+    // Each item's reads come before its writes (the opening's facts, a hand-off's access and fork, a start's state), so a read
+    // that fails leaves nothing half done; the item waits a minute, as a vendor failure in the tick's other parts does.
+    try {
+      const e = r.kind === "event" ? parseEvent(r.body) : undefined;
+      const mine = r.kind === "started" ? await startedRead(q, ctx, String(r.position), repo, n) : e ? await onPr(q, ctx, e, n, cfg) : [];
+      await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, repo, n]);
+      out.push(...mine.map((x) => ({ ...x, position })));
+    } catch (err) {
+      stuck.add(key);
+      pass.failed = true;
+      // The item's count is kept outside the pass's transaction (`ctx.db.query` commits on its own), so it holds even when the
+      // failure was the database's and the pass must end: a database failure is dropped on its third, so the PR's later events and
+      // every other PR go on, while a read failure waits and is retried.
+      const why = err instanceof Error ? err.message.slice(0, 300) : String(err);
+      const at = [r.position, repo, n];
+      // GitHub's budget is used up until a known reset: the event waits for it, and no try is counted (as the kernel parks a subscription).
+      const reset = retryAtOf(err);
+      if (reset !== undefined) {
+        await ctx.db.query("update pending set ready_at = to_timestamp($4::double precision / 1000) where position = $1 and repo = $2 and number = $3", [...at, reset]);
+        break;
+      }
+      const left = await ctx.db.query("update pending set tries = tries + 1, ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3 returning tries", at);
+      // A failure the database raised leaves the pass's transaction unusable: it ends the pass, and a third drops the event so
+      // the pass goes on. A read failure is retried: it may be a transient outage, and the event is not in the log a replay reads.
+      const aborted = !(await q("select 1").then(() => true, () => false));
+      if (aborted && Number(left.rows[0]?.tries) >= PENDING_TRIES) {
+        await ctx.db.query("delete from pending where position = $1 and repo = $2 and number = $3", at);
+        console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed ${PENDING_TRIES} times and is dropped: ${why}`);
+      } else console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed and waits a minute: ${why}`);
+      if (aborted) throw err;
+    }
+  }
+  return out;
+}
+
+/** Ship's own `ship.due` when the work pass has something to do now, in a repo Ship works and is not paused (an event left pending, a PR put off): the event path never waits on it. */
+async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
+  if (!position || cfg.paused) return [];
+  const { rows } = await q(`select distinct repo from pending where ready_at <= now() union select distinct repo from adoptions where rounded_at = ${PUT_OFF} and state <> 'closed'`);
+  return rows.some((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+export const DUE = "ship.due";
+
 export async function handle(handler: string, input: unknown, ctx: HostApi, extra: Handlers = {}): Promise<Effect[]> {
-  const by: Record<string, ((q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, later?: ReadonlySet<string>) => Promise<Effect[]>) | undefined> = { on_github: onGithub, on_task: onTask, on_ship: extra.on_ship };
+  const by: Record<string, ((q: Query, ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]>) | undefined> = { on_github: onGithub, on_task: onTask, on_ship: extra.on_ship };
   const fn = by[handler];
   if (!fn) throw new Error(`ship has no subscriber ${handler}`);
   const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
@@ -774,19 +890,18 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
     return p.success ? [{ position: p.data.position, raw: v }] : [];
   });
   const cfg = await readConfig(ctx);
-  // The PRs each GitHub event shares with a later event of the batch: those events leave the round to the last one.
-  const laterOf = new Map<string, Set<string>>();
-  if (handler === "on_github") {
-    const seen = new Set<string>();
-    for (const e of events.toReversed()) {
-      const p = parseEvent(e.raw);
-      const keys = p ? prsOf(p).map((n) => prKey(p.repo, n)) : [];
-      laterOf.set(e.position, new Set(keys.filter((k) => seen.has(k))));
-      for (const k of keys) seen.add(k);
-    }
-  }
   // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
   const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
-  // Each event commits on its own; a batch past the event budget hands the rest back to the kernel (deliverEach).
-  return deliverEach(ctx, events, stored, (e, { query: q }) => fn(q, ctx, e.raw, cfg, laterOf.get(e.position)));
+  const run = (e: { position: string; raw: unknown }, { query: q }: { query: Query }) => fn(q, ctx, e.raw, cfg);
+  if (handler === "on_ship") Object.assign(pass, { more: false, failed: false });
+  // The work pass (the tick, `ship.due`, and the outcomes riding its subscription) reads GitHub: each event commits on its own and a
+  // batch past the event budget hands the rest back (deliverEach). The event handlers are database work only: one transaction.
+  const out = handler === "on_ship" ? await deliverEach(ctx, events, stored, run) : await deliverBatch(ctx, events, stored, run);
+  // The work pass asks for another only when it ran out of room or an outcome it heard put a PR off; else the tick takes what is
+  // left (a PR put off in a repo Ship no longer works, or while it is paused, would otherwise ask again at once, forever).
+  const asks = handler !== "on_ship" || !roomFor(ctx) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
+  const last = events.at(-1)?.position;
+  // A full page (pending events, or rounds events put off) asks for the next pass directly: the next page moves on.
+  if (handler === "on_ship" && pass.more && !pass.failed && last) return [...out, { position: last, kind: "emit", event: DUE, body: {} }];
+  return asks ? [...out, ...(await wake(ctx.db.query, last, cfg))] : out;
 }

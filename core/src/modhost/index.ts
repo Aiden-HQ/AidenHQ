@@ -58,6 +58,7 @@ export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
+export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, secretPath, type DbVault } from "./vault.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
@@ -204,55 +205,6 @@ export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
 }
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
-
-// A vault directory of files, one per secret, written in place: containers bind-mount each file, so a rename would
-// leave them holding the old one.
-export function fileVault(dir: string): Vault {
-  const named = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) && !name.split("/").includes("..");
-  const path = (name: string) => {
-    if (!named(name)) throw new Error(`bad secret name ${name}`);
-    return join(dir, name);
-  };
-  return {
-    get(name) {
-      const p = path(name);
-      // An empty file is a placeholder (a container mounts it before the owner pastes the secret): it reads as unset.
-      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
-      return text === "" ? undefined : text;
-    },
-    put(name, value) {
-      const p = path(name);
-      mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-      const fd = openSync(p, "w", 0o600);
-      try {
-        writeSync(fd, value);
-      } finally {
-        closeSync(fd);
-      }
-    },
-    remove(name) {
-      rmSync(path(name), { force: true });
-    },
-    list() {
-      // Links are followed as `get` follows them, so every readable value is listed; a folder already open on the
-      // current path (a link loop) is not entered twice.
-      const out: string[] = [];
-      const walk = (rel: string, open: Set<string>) => {
-        const here = realpathSync(join(dir, rel));
-        if (open.has(here)) return;
-        const path = new Set(open).add(here);
-        for (const e of readdirSync(join(dir, rel))) {
-          const name = rel ? `${rel}/${e}` : e;
-          const st = statSync(join(dir, name), { throwIfNoEntry: false });
-          if (st?.isDirectory()) walk(name, path);
-          else if (st?.isFile() && named(name)) out.push(name);
-        }
-      };
-      if (existsSync(dir)) walk("", new Set());
-      return out.sort();
-    },
-  };
-}
 
 // The SDK and the worker's main file, built once per start: every module bundle resolves the SDK to this file.
 async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
@@ -790,9 +742,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
     const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
-    if (value) o.vault.put(`secrets/${module}/${name}`, value);
+    if (value) await o.vault.put(`secrets/${module}/${name}`, value);
     // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
-    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) o.vault.put(`secrets/${module}/${name}`, "");
+    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) await o.vault.put(`secrets/${module}/${name}`, "");
     // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
     for (const [connection] of signs) {
       if (value) await creds.put(connection, "default", { access_token: value });
@@ -812,7 +764,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved; an empty one clears it.
     const pattern = m.manifest.secrets?.[name]?.shape?.pattern;
     if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
-    o.vault.remove(asideOf(module, name));
+    await o.vault.remove(asideOf(module, name));
     return writeSecret(module, name, value);
   };
 
@@ -881,21 +833,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
       try {
         for (const c of set) {
-          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
+          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) await o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
           await writeSecret(c.module, c.secret, c.value);
         }
         for (const c of unset) {
           const aside = o.vault.get(asideOf(c.module, c.secret));
           if (aside === undefined) continue;
           await writeSecret(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
-          o.vault.remove(asideOf(c.module, c.secret));
+          await o.vault.remove(asideOf(c.module, c.secret));
         }
         return { ok: true };
       } catch (e) {
         for (const t of touched.reverse()) {
           await writeSecret(t.module, t.secret, t.value ?? "");
-          if (t.aside === undefined) o.vault.remove(asideOf(t.module, t.secret));
-          else o.vault.put(asideOf(t.module, t.secret), t.aside);
+          if (t.aside === undefined) await o.vault.remove(asideOf(t.module, t.secret));
+          else await o.vault.put(asideOf(t.module, t.secret), t.aside);
         }
         return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${errText(e)}` };
       }

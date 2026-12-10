@@ -7,6 +7,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, isRaw, providerSignin, type FirstRunDeps } from "../../src/board/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
+import { newMasterKey } from "../../src/modhost/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { withDb } from "../harness.ts";
@@ -341,10 +342,13 @@ test("a one-click link stores only the hash the caller supplied", async () => {
 
 // The CLI entries run as their own processes, as `docker compose exec kernel aidenhq …` does.
 async function cli(db: { url: string }, args: string[]) {
+  // The secrets as files the vault takes in at its first open, as an install leaves them.
   const secrets = mkdtempSync(join(tmpdir(), "ahq-secrets-"));
   for (const n of ["auth_secret", "agent_token_key"]) writeFileSync(join(secrets, n), `${n}-test-secret-0123456789abcdef0123456789`);
+  const key = join(secrets, "..", `${secrets.split("/").pop()}.key`);
+  writeFileSync(key, newMasterKey());
   const bin = new URL("../../bin/aidenhq.ts", import.meta.url).pathname;
-  const p = Bun.spawn(["bun", bin, ...args], { env: { ...process.env, DATABASE_URL: db.url, AIDENHQ_SECRETS: secrets }, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(["bun", bin, ...args], { env: { ...process.env, DATABASE_URL: db.url, AIDENHQ_SECRETS: secrets, AIDENHQ_MASTER_KEY_FILE: key }, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, out: out.trim(), err: err.trim() };
 }

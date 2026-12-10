@@ -287,9 +287,9 @@ async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connec
   // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
   const review = t.review === "none" ? "none" : t.review === "ai" ? "ai" : "owner";
   await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced) values ($1, $2, $3, $4, $5, $6, $7, $8)
-     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced`,
-    [ws, connection, t.tool, t.access, t.signs, review, Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null, c.returns === "untrusted"],
+    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced, owner_actions = excluded.owner_actions`,
+    [ws, connection, t.tool, t.access, t.signs, review, Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null, c.returns === "untrusted", JSON.stringify(c.tools.owner_actions?.[t.tool] ?? [])],
   );
 }
 

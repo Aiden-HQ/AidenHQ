@@ -4,20 +4,21 @@ import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { hostname, release } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
-import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
+import { CoreManifest, chooseRelease, compareCore, runningOf, settled } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
+import type { Secrets } from "./grafana-token.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, writeWhole } from "./host.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
@@ -74,10 +75,43 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
   let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean } | undefined;
   let stagedFront: { front: Front | null } | undefined;
+  // One vault secret through the kernel image's `aidenhq secret`, a one-off from the kernel's own definition (so it runs whether or not
+  // the kernel is up): the updater holds no master key and no database password. A read is written to a root-only file on a folder the
+  // kernel mounts, never stdout (every container logs to the journal), and never argv; an error carries only stderr.
+  const secrets: Secrets = {
+    async get(name) {
+      const dir = join(paths.run, "updater");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const file = join(dir, `secret-get-${crypto.randomUUID()}`);
+      writeFileSync(file, "", { mode: 0o600 });
+      // The kernel writes as its own uid: the file is its own, the folder stays root's.
+      if (process.getuid?.() === 0) chownSync(file, UID, UID);
+      try {
+        const r = await exec([...compose, "run", "--rm", "-T", "kernel", "secret", "get", name, "--out", file], { timeoutMs: 120_000 });
+        if (r.code === 3) return undefined;
+        if (r.code !== 0) throw new Error(`reading ${name} from the vault failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
+        return readFileSync(file, "utf8").trim() || undefined;
+      } finally {
+        rmSync(file, { force: true });
+      }
+    },
+    async put(name, value) {
+      mkdirSync(paths.run, { recursive: true, mode: 0o700 });
+      const file = join(paths.run, `secret-${crypto.randomUUID()}`);
+      writeFileSync(file, value, { mode: 0o600 });
+      try {
+        const r = await exec([...compose, "run", "--rm", "-T", "kernel", "secret", "put", name], { stdinFile: file, timeoutMs: 120_000 });
+        if (r.code !== 0) throw new Error(`writing ${name} to the vault failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
+      } finally {
+        rmSync(file, { force: true });
+      }
+    },
+  };
   const host = dockerHost({
     paths,
     exec,
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
+    told: (id, text) => store.alert(id, text),
     state: async () => {
       const front = stagedFront ? stagedFront.front : cfg.read().front;
       return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, moduleServices: staged?.services ?? cfg.read().module_services, moduleDoor: staged?.door ?? cfg.read().module_door, ...(front ? { front } : {}) };
@@ -94,10 +128,17 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   });
   // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
   const baseDump = host.dump.bind(host);
-  host.dump = async () => {
+  // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
+  // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
+  host.dump = async (of) => {
     const s = await store.read();
     await baseDump();
-    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from: s?.from ?? null, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")) })}\n`);
+    // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
+    const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
+    const keyFile = masterKeyFile(paths);
+    const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
+    // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
+    writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, 0o600);
   };
   const ops: ExposureOps = {
     paths,
@@ -107,13 +148,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     door: () => staged?.door ?? cfg.read().module_door,
     enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
     published: () => host.published(),
-    vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
+    vault: (name) => secrets.get(name),
   };
 
   // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
   const baseUp = host.up.bind(host);
-  host.up = async (release) => {
-    await baseUp(release);
+  host.up = async (release, x) => {
+    await baseUp(release, x);
     await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
   };
 
@@ -562,14 +603,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
+    tty: process.stdout.isTTY === true,
     store,
     host,
     manifest: (release, x) => (release ? verified(release, x.selfUpdate) : newest(true)),
-    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
+    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
-    seed: async () => {
+    seed: async (o) => {
       const { seedFiles } = await import("./seed.ts");
-      seedFiles(paths, f.openrouterKey);
+      const key = seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
+      return key ? { key, file: masterKeyFile(paths) } : null;
     },
     exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
@@ -593,7 +636,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir) });
   const dockerDfReader = () => startDockerDf({ run: exec, state: dockerDf, enabled: async () => (await textfileDir(exec)()) !== null });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, dockerDfReader, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, dockerDfReader, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };

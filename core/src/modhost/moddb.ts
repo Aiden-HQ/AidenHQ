@@ -7,8 +7,9 @@ import { loginPool as storeLogin, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 import { errText } from "../kinds/index.ts";
 
-// `list`: every secret's name, which the share scan reads to keep each value out of a shared module.
-export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void; list(): string[] };
+// `list`: every secret's name, which the share scan reads to keep each value out of a shared module. A write is seen by `get`
+// at once and its promise settles once it is stored (`vault.ts`).
+export type Vault = { get(name: string): string | undefined; put(name: string, value: string): Promise<void>; remove(name: string): Promise<void>; list(): string[] };
 export type ModDb = {
   // One parameterised statement, confined to the module's schema and ending by the call's absolute deadline (epoch ms).
   // `alive` is asked before committing, so a call that ended meanwhile leaves nothing behind.
@@ -84,7 +85,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
     let p = o.vault.get(key);
     if (!p) {
       p = randomBytes(24).toString("base64url");
-      o.vault.put(key, p);
+      void o.vault.put(key, p);
     }
     return p;
   };

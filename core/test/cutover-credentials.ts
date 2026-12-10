@@ -8,10 +8,10 @@ import type { Store } from "../src/store/index.ts";
 // account rows and status) over a registry of the given manifests, the module host's own secret writer, and a probe that
 // answers from a table.
 
-type TestVault = { get(k: string): string | undefined; put(k: string, v: string): void; remove(k: string): void; list(): string[]; all: Map<string, string> };
+type TestVault = { get(k: string): string | undefined; put(k: string, v: string): Promise<void>; remove(k: string): Promise<void>; list(): string[]; all: Map<string, string> };
 export function fullVault(): TestVault {
   const all = new Map<string, string>();
-  return { all, get: (k) => all.get(k), put: (k, v) => void all.set(k, v), remove: (k) => void all.delete(k), list: () => [...all.keys()] };
+  return { all, get: (k) => all.get(k), put: async (k, v) => void all.set(k, v), remove: async (k) => void all.delete(k), list: () => [...all.keys()] };
 }
 
 export function manifestOf(yaml: string): Manifest {

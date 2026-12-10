@@ -282,7 +282,7 @@ function passwordOf(vault: Vault, key: string): string {
   let p = vault.get(key);
   if (!p) {
     p = randomBytes(24).toString("base64url");
-    vault.put(key, p);
+    void vault.put(key, p);
   }
   return p;
 }

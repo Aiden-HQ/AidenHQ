@@ -115,8 +115,10 @@ the owner's writes at `/v1/cp/owner/*`, each on the board's own path list, with 
 that issues each run a token. Every box runs the one computer image (`services/computer/image`); the job's profile (`crew`,
 `engineer`, `check`, `session`) is runtime config: its grants, mounts, env and command.
 
-**Secret vault.** The secrets directory is an encrypted gocryptfs view, unlocked at boot with a password sealed to the
-host's TPM2 (or to a host key on hosts without one) ([ops/vault/README.md](../ops/vault/README.md)).
+**Secret vault.** Secrets live in `core.secrets`, one sealed row per secret, under the install's master key
+(`/var/lib/aidenhq/master.key`): AES-256-GCM with the workspace and name as additional data. The kernel decrypts every
+row at open, so a wrong or missing key fails the start instead of reading a secret as unset, and a write commits before its
+container file is written. The secrets directory holds only the single files containers mount, projected from the vault.
 
 ## Configuration flow
 

@@ -87,8 +87,7 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
   const legacy = o.legacy ?? legacyFake;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
-  const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
-  mkdirSync(roots.home);
+  const roots = { etc: join(tmp, "etc") };
   const stateDir = join(tmp, "updater");
   mkdirSync(stateDir, { recursive: true });
   // Each call with the phase recorded when it ran, and the env it was given.
@@ -101,10 +100,6 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
     const line = argv.join(" ");
     const failed = fail?.(line);
     if (failed) return failed;
-    if (line.startsWith("systemd-creds has-tpm2")) return { code: 0, out: "no\n", err: "" };
-    if (line.startsWith("systemd-creds encrypt")) return (writeFileSync(argv.at(-1) ?? "", "sealed"), { code: 0, out: "", err: "" });
-    if (argv[0] === "gocryptfs" && argv[1] === "-init") return (mkdirSync(join(paths.data, "vault.enc"), { recursive: true }), writeFileSync(join(paths.data, "vault.enc", "gocryptfs.conf"), "{}"), { code: 0, out: "", err: "" });
-    if (argv[0] === "gocryptfs-xray") return { code: 0, out: `${h("e")}\n`, err: "" };
     if (argv[0] === "apparmor_parser") return { code: 1, out: "", err: "" };
     if (line.startsWith("sh -c command -v runsc")) return { code: 0, out: "/usr/bin/runsc\n", err: "" };
     if (line.startsWith("docker info")) return { code: 0, out: `${tmp}\n`, err: "" };
@@ -132,7 +127,7 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
     paths, exec, host,
     // The real setup, except the chown to the kernel's uid that needs root.
     setup: { ...setupHost, dirs: () => void [paths.opt, paths.data, paths.dumps, join(paths.data, "postgres"), join(paths.data, "kernel"), join(paths.run, "updater")].forEach((d) => mkdirSync(d, { recursive: true })) },
-    seed: (skip) => seedFiles(paths, undefined, { skip }),
+    seed: (skip) => void seedFiles(paths, undefined, { skip }),
     legacy: legacy(),
     store: fileStore(stateDir),
     stateDir,
@@ -144,12 +139,12 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
   }), disk, dockerDisk: disk };
   const store = cutoverStore(stateDir);
   // At the commit point: what /etc and /root held then.
-  let atCommit: { etc: string[]; home: string[] } | null = null;
+  let atCommit: { etc: string[]; key: boolean } | null = null;
   const tracked = {
     read: store.read,
     write: async (s: CutoverState) => {
       phase = s.phase;
-      if (s.phase === "reopening" && !atCommit) atCommit = { etc: tree(roots.etc), home: tree(roots.home) };
+      if (s.phase === "reopening" && !atCommit) atCommit = { etc: tree(roots.etc), key: existsSync(join(paths.data, "master.key")) };
       await store.write(s);
     },
   };
@@ -190,16 +185,13 @@ describe("the new core's cutover adapter", () => {
     const before = t.calls.filter((c) => BEFORE.has(c.phase));
     expect(before.length).toBeGreaterThan(10);
 
-    // Files: only the new core's own vault unit, sealed password and needrestart exclusion under /etc, its recovery key under /root;
-    // no Docker drop-in and no daemon.json until reopen.
-    const at = t.commit();
-    expect(at).toEqual({ etc: ["credstore.encrypted/aidenhq-core-vault", "needrestart/conf.d/50-aidenhq-core.conf", "systemd/system/aidenhq-core-vault.service"], home: ["aidenhq-core-vault-recovery.txt"] });
+    // Files: nothing under /etc and no daemon.json until reopen; the new core's master key is made beside its data.
+    expect(t.commit()).toEqual({ etc: [], key: true });
 
-    // systemd: only the new vault (and reloads), never a legacy unit or legacy's vault.
+    // systemd: no unit at all, never a legacy unit or legacy's vault.
     for (const c of before.filter((c) => c.argv[0] === "systemctl")) {
       const units = c.argv.slice(1).filter((a) => a.endsWith(".service") || a.endsWith(".timer") || a.endsWith(".path"));
-      expect(units.every((u) => u === "aidenhq-core-vault.service")).toBe(true);
-      expect(units.some((u) => isLegacyUnit(u) || u === "aidenhq-vault.service")).toBe(false);
+      expect(units).toEqual([]);
     }
 
     // Compose: every verb names postgres or kernel; never bare, never down, never --remove-orphans.
@@ -220,10 +212,7 @@ describe("the new core's cutover adapter", () => {
       for (const s of LEGACY_SERVICES) expect(c.argv.slice(c.argv.indexOf("compose") + 1)).not.toContain(s);
     }
 
-    // After reopen, Docker requires the new vault and the release comes up whole.
-    expect(existsSync(join(t.roots.etc, "systemd/system/docker.service.d/aidenhq-core-vault.conf"))).toBe(true);
-    // An unattended library upgrade never restarts the vault Docker requires, nor a user's systemd manager.
-    expect(readFileSync(join(t.roots.etc, "needrestart/conf.d/50-aidenhq-core.conf"), "utf8")).toBe("$nrconf{override_rc}{qr(^aidenhq-core-vault)} = 0;\n$nrconf{override_rc}{qr(^user@)} = 0;\n");
+    // After reopen the release comes up whole.
     expect(t.calls.some((c) => c.phase === "reopening" && c.argv.includes("--remove-orphans"))).toBe(true);
     // The release's own updater is installed at adopt and the owner's exposure carried, once each.
     expect(t.counts()).toEqual({ updaters: 1, exposures: 1 });
@@ -263,6 +252,8 @@ describe("the new core's cutover adapter", () => {
     expect(existsSync(join(t.paths.opt, "compose.cutover.yaml"))).toBe(false);
     // The staged copy is the kernel's to read, and gone once the cutover is good.
     expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.includes("-h") && c.argv.includes("10001:10001"))).toBe(true);
+    // Legacy's vault copy too: root unpacks it, the held kernel's tail reads it.
+    expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.includes("10001:10001") && c.argv.at(-1) === join(t.paths.secrets, "cutover-legacy"))).toBe(true);
     expect(existsSync(join(t.paths.data, "cutover"))).toBe(false);
     // The cutover dir stays root's: only the copies in it are handed to the kernel; the override holds the database password (0600)
     // and names the core's database by container name.

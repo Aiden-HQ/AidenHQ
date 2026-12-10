@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
+import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
@@ -260,20 +260,18 @@ async function baseInUse(gh: GitHub, owner: string, name: string, branch: string
 
 const NoteRow = z.looseObject({ body: z.string().nullish(), created_at: z.string(), user: z.looseObject({ login: z.string() }).nullish(), performed_via_github_app: z.looseObject({ id: z.number() }).nullish() });
 const NOTE_PAGES = 10;
-/** Whether this connection posted a note opening with `<!-- marker -->` on the PR between `since` and `by`: as its sign-in, or as the App when the read went as it. */
+/** Whether this connection posted a note opening with `<!-- marker -->` on the PR between `since` and `by`: as its App's bot or its sign-in, whichever identity this read went as. */
 async function remindedBetween(gh: GitHub, owner: string, name: string, n: number, r: { marker: string; since: string; by: string }): Promise<boolean> {
   const mark = `<!-- ${r.marker} -->`;
   const [from, to] = [Date.parse(r.since), Date.parse(r.by)];
-  let me: string | undefined;
+  const cache: { login?: string } = {};
   for (let page = 1; page <= NOTE_PAGES; page++) {
     const path = `/repos/${owner}/${name}/issues/${n}/comments`;
     const got = await gh.raw(path, { since: r.since, per_page: 100, page });
     if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
     const rows = z.array(NoteRow).parse(parse(got.body));
     for (const c of rows.filter((x) => (x.body ?? "").startsWith(mark) && Date.parse(x.created_at) >= from && Date.parse(x.created_at) <= to)) {
-      if (got.app !== undefined && String(c.performed_via_github_app?.id ?? "") === got.app) return true;
-      me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
-      if (c.user?.login.toLowerCase() === me) return true;
+      if (await writtenBy(gh, c, cache)) return true;
     }
     if (rows.length < 100) return false;
   }

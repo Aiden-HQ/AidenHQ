@@ -4,12 +4,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
-import { Paths } from "./compose.ts";
+import { Paths, masterKeyFile } from "./compose.ts";
 import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
-import { exec } from "./host.ts";
+import { exec, masterKeyNote } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
@@ -448,7 +448,10 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       exec,
       host: w.host,
       setup: hostSetup({ run: exec, paths: Paths, log: say }),
-      seed: (skip) => seedFiles(Paths, undefined, { skip }),
+      // The master key is made here, for an owner who is not at a terminal: told where it is (never its value).
+      seed: async (skip) => {
+        if (seedFiles(Paths, undefined, { skip })) await w.store.alert("master-key", masterKeyNote(masterKeyFile(Paths)));
+      },
       legacy,
       store: w.store,
       stateDir: STATE_DIR,

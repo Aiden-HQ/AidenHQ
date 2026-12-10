@@ -60,7 +60,7 @@ test("Caddy publishes 8444 where the site is, joins monitoring's network, and Gr
 test("the public firewall opens 8444 only while monitoring is on", async () => {
   const calls: string[] = [];
   const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
-  const ops = (enabled: string[]): ExposureOps => ({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => enabled, vault: () => undefined });
+  const ops = (enabled: string[]): ExposureOps => ({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => enabled, vault: async () => undefined });
   await syncFirewall(ops(["monitoring"]), modes.public!);
   expect(calls).toContain("ufw allow 8444/tcp");
   calls.length = 0;
@@ -160,7 +160,7 @@ test("the host removes the old serve rule before Caddy binds 8444, never fails o
 test("the firewall follows what the render published, not what is enabled", async () => {
   const calls: string[] = [];
   const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
-  const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [], vault: () => undefined };
+  const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [], vault: async () => undefined };
   await syncFirewall(ops, modes.public!);
   expect(calls).not.toContain("ufw allow 8444/tcp");
 });

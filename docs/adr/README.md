@@ -35,4 +35,5 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0026](0026-one-install-per-workspace.md) The hosted team version is one install per workspace
 - [0027](0027-versioned-module-api.md) The module API is versioned, with one deprecation window per breaking change
 - [0028](0028-core-release-channel.md) Core releases follow one channel file on the distro's main
+- [0029](0029-secrets-in-postgres.md) Secrets live in Postgres, sealed under one master key
 - [0030](0030-advisor-is-ergo.md) The OpenRouter advisor is Ergo 1.0 at medium effort

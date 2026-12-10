@@ -115,7 +115,8 @@ export type AgentModels = z.infer<typeof AgentModels>;
 
 /** Ports a provider reads its credential through; never logged, never put in a body. */
 export type SecretPort = { secret(name: string): string | undefined };
-export type SaveSecretPort = SecretPort & { saveSecret(name: string, value: string): void };
+/** A save may settle once it is stored for good: a single-use refresh token is used only after its successor is. */
+export type SaveSecretPort = SecretPort & { saveSecret(name: string, value: string): void | Promise<void> };
 
 export type Log = (msg: string, fields?: Record<string, unknown>) => void;
 
