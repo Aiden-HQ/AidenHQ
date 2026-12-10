@@ -32,7 +32,7 @@ export function fill(template: string, p: Part): string | null {
 }
 
 /** A key as Intake stores it: anything outside word characters and `.:/@#-` is `-`, at most 200 characters. */
-const safe = (s: string): string => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
+export const safe = (s: string): string => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
 
 /** The conversation key of an item or an origin on one connection, built as Intake names conversations (`@` in a resource is `_`). */
 export function convOf(c: Chase, p: Part): string | null {
