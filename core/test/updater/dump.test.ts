@@ -230,6 +230,8 @@ devPgTest("restoring the roles never touches another database's logins, so their
   await psql(`create database ${other}`, "postgres");
   await psql(`create role "${login}" login password 'x'`, "postgres");
   await psql(`grant connect on database ${other} to "${login}"`, "postgres");
+  // Granted to the superuser too (as a cutover grants its app to the owner): the superuser's memberships do not pull it in.
+  await psql(`grant "${login}" to postgres`, "postgres");
   const writer = new pg.Client({ connectionString: urlOf(other) });
   await writer.connect();
   try {
