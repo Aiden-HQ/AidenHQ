@@ -1,7 +1,7 @@
 // The host metrics the monitoring module's rules and dashboards join on (legacy's ops/host-metrics.sh, a user timer every 30 s), as
 // node-exporter textfiles: `units.prom` (systemd units), `containers.prom` (every container on the host, its running state, restart
 // count and health, and the cgroup id cAdvisor names it by), `docker.prom` (Docker's disk breakdown and the build-cache prune) and
-// `reclaim.prom` (the Docker reclaim's last run and its counts). Only the updater holds the host's Docker and systemd, so it writes
+// `reclaim.prom` (the Docker reclaim's last run and its counts) and `http.prom` (the kernel's route timings). Only the updater holds the host's Docker and systemd, so it writes
 // them into the monitoring module's textfile volume (the one node-exporter mounts read-only) on its own 30 s loop, taking no lock.
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -237,6 +237,8 @@ export type HostMetricsDeps = {
   prune?(): BuildCachePrune | null;
   /** The Docker reclaim's last run (`reclaim.json`), null before it ran or when it has none. */
   reclaim?(): Promise<ReclaimState | null>;
+  /** The kernel's route timings as Prometheus text (`GET /v1/http-timings`), null when it did not answer. */
+  timings?(): Promise<string | null>;
 };
 
 /** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
@@ -281,6 +283,13 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
     const state = await d.reclaim().catch(() => null);
     d.write(dir, "reclaim.prom", renderReclaim(state));
     wrote.push("reclaim.prom");
+  }
+  // The board's route timings. A kernel that does not answer leaves a file with no series: the file stays fresh and the gap reads as no
+  // data (the updater's own health loop tells the owner a kernel is down), never as fast answers.
+  if (d.timings) {
+    const text = await d.timings().catch(() => null);
+    d.write(dir, "http.prom", text ?? "# the kernel did not answer\n");
+    wrote.push("http.prom");
   }
   if (problems.length) throw new Error(`host metrics: ${problems.join("; ")}`);
   return wrote;

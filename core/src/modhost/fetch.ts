@@ -327,8 +327,58 @@ export async function fetchThirdParty(f: FetchOpts, root: string, name: string, 
   }
 }
 
+// What a marketplace lists is a function of its pin (repository, folder, commit), so a request never reads git for it twice: the answer is kept
+// by the pin and a moved pin is a new key. A read that failed is kept a minute (as a value), so a dead remote is not asked by every request;
+// a concurrent request joins the read in flight.
+const KEPT = 64;
+const FAILED_MS = 60_000;
+class Kept<T> {
+  private readonly held = new Map<string, { value: Promise<T>; expires: number }>();
+  get(key: string, make: () => Promise<T>, ttl?: (v: T) => number | undefined): Promise<T> {
+    const hit = this.held.get(key);
+    if (hit && hit.expires > Date.now()) return hit.value;
+    const value = make();
+    // In flight, then for as long as the answer says; a thrown read is not kept.
+    this.held.delete(key);
+    this.held.set(key, { value, expires: Infinity });
+    for (const k of this.held.keys()) if (this.held.size > KEPT) this.held.delete(k);
+    value.then(
+      (v) => {
+        const e = this.held.get(key);
+        const t = ttl?.(v);
+        if (e?.value === value) e.expires = t === undefined ? Infinity : Date.now() + t;
+      },
+      () => {
+        if (this.held.get(key)?.value === value) this.held.delete(key);
+      },
+    );
+    return value;
+  }
+}
+type Entries = { name: string; source: unknown }[];
+// An index read is kept with its outcome: a failure is a value (kept a minute), and `entriesOf` throws it again for its callers.
+const indexes = new Kept<{ entries: Entries } | { problem: string }>();
+const listed = new Kept<{ listing: Listing } | { problem: string }>();
+const pinKey = (f: FetchOpts, m: Marketplace) => `${f.cacheDir}\0${m.name}\0${m.at.url}\0${m.at.path}\0${m.at.sha}`;
+
 /** A marketplace's index at its pin: only its marketplace.json is read, so one bad module never hides the others. */
-async function entriesOf(f: FetchOpts, m: Marketplace, deadline?: number): Promise<{ name: string; source: unknown }[]> {
+// The read itself runs on its own bounds, never on a caller's remaining time: a failure from a clipped deadline would be kept for a minute.
+async function entriesOf(f: FetchOpts, m: Marketplace): Promise<Entries> {
+  const got = await indexes.get(
+    pinKey(f, m),
+    async () => {
+      try {
+        return { entries: await readEntries(f, m) };
+      } catch (e) {
+        return { problem: errText(e) };
+      }
+    },
+    (v) => ("problem" in v ? FAILED_MS : undefined),
+  );
+  if ("problem" in got) throw new Error(got.problem);
+  return got.entries;
+}
+async function readEntries(f: FetchOpts, m: Marketplace, deadline?: number): Promise<{ name: string; source: unknown }[]> {
   const repo = await repoAt(m.at, f, deadline);
   const file = posix.join(m.at.path, "marketplace.json");
   const entry = (await git(f, repo, ["ls-tree", "-z", m.at.sha, "--", file])).toString().split("\0").find(Boolean);
@@ -353,35 +403,67 @@ export type Listing = { name: string; marketplace: string; title: string; descri
 // The whole browse step across marketplaces, so a dead remote never holds a request.
 const BROWSE_MS = 90_000;
 
-/** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
+/** `p`'s answer, or undefined once `deadline` passes: the read goes on (and is kept) when its asker stops waiting. */
+async function within<T>(p: Promise<T>, deadline: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const out = new Promise<undefined>((res) => void (timer = setTimeout(res, Math.max(0, deadline - Date.now()), undefined)));
+  try {
+    return await Promise.race([p, out]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out. Each index and each listing is kept by its pin, a failure a minute. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
 export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
   const deadline = Date.now() + BROWSE_MS;
   const listings: Listing[] = [];
   const problems: string[] = [];
   for (const m of marketplaces) {
-    let entries: { name: string; source: unknown }[];
+    let entries: Entries;
     try {
-      entries = await entriesOf(f, m, deadline);
+      const got = await within(entriesOf(f, m), deadline);
+      if (got === undefined) {
+        problems.push(`marketplace ${m.name}: browse ran out of time reading its listing`);
+        continue;
+      }
+      entries = got;
     } catch (e) {
       problems.push(`marketplace ${m.name}: its listing can't be read (${errText(e).slice(0, 200)})`);
       continue;
     }
     for (const e of entries) {
+      // An installed module's manifest is never fetched for the list.
       if (skip.has(e.name)) continue;
       if (Date.now() > deadline) {
         problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
         break;
       }
-      try {
-        const w = sourceOf(e.source, `marketplace ${m.name}: ${e.name}`, m.at);
-        const dir = await cachedTree(w, f, deadline);
-        const bad = named(dir, e.name);
-        if (bad) throw new Error(bad);
-        const man = manifestOf(dir) ?? {};
-        listings.push({ name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) });
-      } catch (err) {
-        problems.push(`marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}`);
+      const one = await within(
+        listed.get(
+          `${pinKey(f, m)}\0${e.name}`,
+          async () => {
+            try {
+              const w = sourceOf(e.source, `marketplace ${m.name}: ${e.name}`, m.at);
+              const dir = await cachedTree(w, f);
+              const bad = named(dir, e.name);
+              if (bad) throw new Error(bad);
+              const man = manifestOf(dir) ?? {};
+              return { listing: { name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) } };
+            } catch (err) {
+              return { problem: `marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}` };
+            }
+          },
+          (v) => ("problem" in v ? FAILED_MS : undefined),
+        ),
+        deadline,
+      );
+      if (one === undefined) {
+        problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
+        break;
       }
+      if ("listing" in one) listings.push(one.listing);
+      else problems.push(one.problem);
     }
   }
   return { listings, problems };
