@@ -146,12 +146,16 @@ export class AppsHealth {
   // The apps told stuck and not yet seen connected again: evidence of recovery needs each of them back (one the owner removed stays
   // owed, so no later outage's recovery closes its incident).
   private readonly owed = new Set<string>();
+  // Whether this process told an outage: only then is every app connected evidence it recovered. After a restart the apps an earlier
+  // process owed are unknown (one may have been removed), so its first ok is bare.
+  private outage = false;
 
   // With an app still owed (removed before it reconnected), ok is bare: it clears the row and closes nothing.
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : this.owed.size ? { state: "ok" } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : this.owed.size || !this.outage ? { state: "ok" } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
       this.told = said;
+      this.outage = stuck.length > 0 || (this.outage && this.owed.size > 0);
       for (const a of stuck) this.owed.add(a);
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
@@ -174,11 +178,12 @@ export class AppsHealth {
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
     // A bare ok (an app still owed) and an ok with evidence are different things said: the second follows the first.
-    const said = stuck.length ? stuck.join(",") : this.owed.size ? "ok:bare" : "ok";
+    const said = stuck.length ? stuck.join(",") : this.owed.size || !this.outage ? "ok:bare" : "ok";
     // `ok` is said once, and only when no worked app is disconnected (an app still inside its ten minutes is no evidence either way);
     // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
     if (stuck.length) await this.say(ctx, stuck, said);
-    else if (!lost.size && said !== this.told) await this.say(ctx, stuck, said);
+    // After an evidenced ok nothing is owed: a bare one would say nothing new.
+    else if (!lost.size && said !== this.told && this.told !== "ok") await this.say(ctx, stuck, said);
   }
 }
 

@@ -71,10 +71,11 @@ async function unvouched(ctx: HostApi, now: number): Promise<string | undefined>
   if (stale.length) return `rule groups not evaluating: ${stale.join(", ")}`;
   if (((await scalar(ctx, "prometheus_notifications_alertmanagers_discovered")) ?? 0) < 1) return "Prometheus reaches no Alertmanager";
   if (((await scalar(ctx, "sum(increase(prometheus_notifications_errors_total[5m]))")) ?? 1) > 0) return "Prometheus failed to send alerts to Alertmanager";
-  const files = await scalar(ctx, "count(node_textfile_mtime_seconds)");
-  if (!files) return "node-exporter reads no host textfile (unit and container states are unknown)";
-  const old = await scalar(ctx, `count(time() - node_textfile_mtime_seconds > ${TEXTFILE_S}) or vector(0)`);
-  if (old === undefined || old > 0) return "host textfiles are stale (unit and container states are unknown)";
+  // Both of the updater's textfiles, each present and fresh: a rule reading the missing one would fall silent.
+  for (const file of ["units", "containers"]) {
+    const age = await scalar(ctx, `time() - max(node_textfile_mtime_seconds{file=~".*/${file}\\\\.prom"})`);
+    if (age === undefined || age > TEXTFILE_S) return `the host's ${file}.prom is missing or stale (what it reports is unknown)`;
+  }
   return undefined;
 }
 

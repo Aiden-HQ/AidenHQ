@@ -18,7 +18,8 @@ test("a worked app that keeps failing for ten minutes is degraded, said again ea
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
   await h.report(ctx, 0);
-  expect(told).toEqual([{ state: "ok", evidence: "every agent's own Slack app that worked is connected again" }]);
+  // A fresh start saw no outage of its own: the apps connected clear the row, and prove no recovery an earlier process owed.
+  expect(told).toEqual([{ state: "ok" }]);
   lost.value = ["ada"];
   await h.report(ctx, 1 * MIN);
   await h.report(ctx, 9 * MIN);
@@ -49,7 +50,7 @@ test("a blip that proves again within ten minutes is never told, and an app insi
   lost.value = ["ada"];
   await h.report(ctx, 8 * MIN);
   await h.report(ctx, 15 * MIN);
-  expect(told).toEqual([{ state: "ok", evidence: "every agent's own Slack app that worked is connected again" }]);
+  expect(told).toEqual([{ state: "ok" }]);
 });
 
 test("ending the listen says nothing: it is no evidence an app recovered", async () => {

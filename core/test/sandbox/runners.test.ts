@@ -12,7 +12,8 @@ const ORGS = { fleet: "aidenhq-alpha", trusted: ["Aiden-HQ", "maxsam4"] };
 // The advisory lock is always free here: one reconciler.
 const store = { pool: { connect: async () => ({ query: async () => ({ rows: [{ ok: true }] }), release: () => undefined }) } } as unknown as Store;
 
-function fakeLauncher() {
+// `now`: the world's clock, so a started runner carries its start time as the launcher reports it.
+function fakeLauncher(now: () => number = () => 0) {
   const runs = new Map<string, RunView & { busy?: boolean }>();
   const puts: { id: string; body: PutRun }[] = [];
   const removed: string[] = [];
@@ -24,7 +25,7 @@ function fakeLauncher() {
       runs: async () => [...runs.values()].map(({ busy: _b, ...v }) => v),
       put: async (id: string, body: PutRun) => {
         puts.push({ id, body });
-        const v: RunView = { id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: null, finishedAt: null, config: body.spec.kind === "runner" ? body.spec.config : null };
+        const v: RunView = { id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: new Date(now()).toISOString(), finishedAt: null, config: body.spec.kind === "runner" ? body.spec.config : null };
         runs.set(id, v);
         return v;
       },
@@ -39,8 +40,8 @@ function fakeLauncher() {
 }
 
 function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: { org: string; since?: number }[]; outages?: { org: string; since: number }[] } = {}) {
-  const l = fakeLauncher();
   let clock = 1_000_000;
+  const l = fakeLauncher(() => clock);
   const needs: { org: string; need: unknown; since?: number }[] = [];
   const logs: string[] = [];
   const alerts: { id: string; text: string }[] = [];
@@ -267,7 +268,11 @@ test("an outage an earlier kernel raised (no owner line carries it) closes once 
   const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), outages: [{ org: "aidenhq-alpha", since: 900_000 }] });
   await w.r.pass();
   expect(w.recovered).toEqual([]);
-  w.advance(11_000);
+  // A restarted kernel judges a runner by its own start time: one up for seconds has proven nothing yet.
+  w.advance(1_000);
+  await w.r.pass();
+  expect(w.recovered).toEqual([]);
+  w.advance(10_000);
   await w.r.pass();
   expect(w.recovered).toEqual(["ci-runners-aidenhq-alpha-900000"]);
   await w.r.close();

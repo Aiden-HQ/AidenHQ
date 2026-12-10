@@ -187,7 +187,8 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       // A runner no longer asked for, or started under an older plan, goes while idle; one running a job keeps it.
       if (v.state === "running" && w && v.config === w.spec.config) {
         running.set(v.id, v);
-        current.add(v.id);
+        // Up past the quick window by its own start time, whichever kernel started it.
+        if (v.startedAt && d.now() - Date.parse(v.startedAt) >= QUICK_MS) current.add(v.id);
       }
       else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (console.error(`runners: removing ${v.id} failed`, e instanceof Error ? e.message : e), true)))) running.set(v.id, v);
     }

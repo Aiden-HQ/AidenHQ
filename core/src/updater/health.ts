@@ -109,7 +109,15 @@ export function createHealth(d: HealthDeps) {
   // The incidents this loop raised and has not seen recover, by cause, rebuilt from the spool after a restart, so a recovery seen
   // by a new updater still resolves the episode the old one raised.
   let open: Map<string, string> | undefined;
-  const opened = async () => (open ??= openEpisodes(await d.store.alerts()));
+  // Outages read from entries spooled before causes existed: only a running service ends one; one still stopped is raised afresh.
+  let spooledBefore: Set<string> | undefined;
+  const opened = async () => {
+    if (open) return open;
+    const list = await d.store.alerts();
+    open = openEpisodes(list);
+    spooledBefore = new Set([...open.keys()].filter((c) => !list.some((a) => a.cause === c)));
+    return open;
+  };
   // An open cause is raised once: its episode is when it was first seen, kept until a recovery ends it.
   const raise = async (cause: string, episode: string, text: string, severity?: "critical") => {
     const o = await opened();
@@ -207,6 +215,7 @@ export function createHealth(d: HealthDeps) {
             await recovered(cause, `the ${x.name} service is running again.`);
             continue;
           }
+          if (spooledBefore?.delete(cause)) (await opened()).delete(cause);
           const since = stopped.get(x.name) ?? t;
           stopped.set(x.name, since);
           if (t - since >= SERVICE_DOWN_MS) await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`, x.core ? "critical" : undefined);
