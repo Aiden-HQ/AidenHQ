@@ -17,3 +17,4 @@ export async function hold(c: pg.Client, name: string): Promise<() => Promise<vo
   await c.query("select pg_advisory_lock(hashtext($1))", [`latch:${name}`]);
   return async () => void (await c.query("select pg_advisory_unlock(hashtext($1))", [`latch:${name}`]));
 }
+// probe: does core-restart pass on main alone
