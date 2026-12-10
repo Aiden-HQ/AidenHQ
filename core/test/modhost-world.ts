@@ -113,6 +113,9 @@ export async function holdModule(h: HostWorld, module: string): Promise<void> {
     );
     return held.length > 0 || undefined;
   }, 20_000);
+  // A pass the backstop timer started between the join above and the hold listed these subscriptions while they were active, and
+  // would hand the module whatever a journey logs next: it is joined too, so none is left holding them.
+  await h.core.pass();
 }
 export async function drainModule(h: HostWorld, module: string): Promise<void> {
   await h.q("update core.subscriptions set state = 'active' where workspace_id = $1 and owner_kind = 'module' and module = $2", [h.ws, module]);
