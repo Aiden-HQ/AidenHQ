@@ -38,12 +38,16 @@ async function world(o: { verified?: boolean; gateDaysAgo?: number; settledDaysA
   writeFileSync(join(legacy, "state.db"), "legacy state");
   writeFileSync(join(legacy, "dumps", "paperclip-2026-11-30.dump"), "paperclip dump");
   const ws = "11111111-1111-4111-8111-111111111111";
+  const owner = "22222222-2222-4222-8222-222222222222";
+  const gate = "33333333-3333-4333-8333-333333333333";
   const q = (sql: string, p: unknown[] = []) => d.owner.pool.query(sql, p);
   await q("insert into core.workspaces (id) values ($1)", [ws]);
+  await q("insert into core.users (workspace_id, id, email, name, role) values ($1, $2, 'owner@example.test', 'Owner', 'owner')", [ws, owner]);
+  await q("insert into core.tasks (workspace_id, id, number, title, status, assignee_user_id, created_by, created_authority) values ($1, $2, 1, 'the cutover gate', 'done', $3, '{}'::jsonb, 'owner')", [ws, gate, owner]);
   await q("insert into cutover.runs (workspace_id, stage, ended_at) values ($1, 'tail', now())", [ws]);
   await q("insert into cutover.seqmap (workspace_id, legacy_seq, position) values ($1, 1, 1)", [ws]);
   await q("create schema cutover_pc; create table cutover_pc.agents (id int primary key); create table cutover_pc.heartbeat_runs (id int references cutover_pc.agents (id)); insert into cutover_pc.agents values (1); insert into cutover_pc.heartbeat_runs values (1)");
-  await q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, at) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported', now() - make_interval(days => $2))", [ws, o.gateDaysAgo ?? 8]);
+  await q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, at) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported', $2, now() - make_interval(days => $3))", [ws, gate, o.gateDaysAgo ?? 8]);
   if (o.verified !== false) {
     await q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'verify', 'runs', 'ok: fine', 'tail'), ($1, 'repair', 'owner_profile', 'merged', 'tail')", [ws]);
   }
@@ -95,12 +99,12 @@ devPgTest("a table read during the window refuses", async () => {
   // A session that ends flushes its counts at once; a pooled idle one does so seconds later.
   const reader = new pg.Client({ connectionString: w.d.url });
   await reader.connect();
-  await reader.query("select count(*) from cutover.runs");
+  await reader.query("select count(*) from cutover_pc.agents");
   await reader.end();
   const r = await reading;
   expect(r.code).not.toBe(0);
   expect(r.err).toContain("were read during the window");
-  expect(await w.exists("cutover.runs")).toBe(true);
+  expect(await w.exists("cutover_pc.heartbeat_runs")).toBe(true);
 }, 60_000);
 
 devPgTest("the rollback window runs from the settled cutover, not the gate's creation", async () => {
@@ -109,6 +113,16 @@ devPgTest("the rollback window runs from the settled cutover, not the gate's cre
   expect(r.code).not.toBe(0);
   expect(r.err).toContain("7-day rollback window is not over");
   expect(await w.exists("cutover.runs")).toBe(true);
+  expect(existsSync(w.legacy)).toBe(true);
+}, 60_000);
+
+devPgTest("--no-legacy-data still refuses inside the 7-day rollback window", async () => {
+  const w = await world({ settledDaysAgo: 1 });
+  const r = await w.run(["--run", "--no-legacy-data"]);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain("7-day rollback window is not over");
+  expect(await w.exists("cutover_pc.heartbeat_runs")).toBe(true);
+  expect(await w.exists("cutover.seqmap")).toBe(true);
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
@@ -130,15 +144,15 @@ devPgTest("an open-file check that fails refuses instead of reading as unused", 
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("--run archives, drops the import's tables and replaces the legacy data with a tarball, keeping the Paperclip dump", async () => {
+devPgTest("--run archives, drops the snapshot and replaces the legacy data with a tarball, keeping the Paperclip dump", async () => {
   const w = await world();
   const r = await w.run(["--run"]);
   expect(r.err).toBe("");
   expect(r.code).toBe(0);
-  expect(await w.exists("cutover.runs")).toBe(false);
-  expect(await w.exists("cutover.seqmap")).toBe(false);
   expect(await w.exists("cutover_pc.heartbeat_runs")).toBe(false);
-  // What the core still reads stays.
+  // What the core still reads stays: verify (`counts`, `runs`, `offsets`) and `aidenhq import --report`.
+  expect(await w.exists("cutover.runs")).toBe(true);
+  expect(await w.exists("cutover.seqmap")).toBe(true);
   expect(await w.exists("cutover.obligations")).toBe(true);
   expect(await w.exists("cutover.report")).toBe(true);
   expect(existsSync(w.legacy)).toBe(false);
