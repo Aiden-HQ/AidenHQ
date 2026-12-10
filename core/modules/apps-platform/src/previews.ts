@@ -1,17 +1,19 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { pendingDeploys } from "./pending.ts";
+import { DUE, due, type DueEffect } from "./util.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): the newest PER_APP open PRs of each app that gets previews
 // (the kernel says which: `apps.previewable`) run at their heads; every other preview goes. Only same-repository PRs into the
 // app's deploy branch. The kernel runs each one in the background (core/src/apps/app-previews.ts), so this subscriber only
 // says what should run, and each PR gets one note with its preview's address, rewritten as it changes. A failed preview says
 // so on its PR; nothing waits on it, and the next push tries again.
-//   on_github     the change feed's PR events keep `prs` (the open PRs), then a pass
-//   on_previews   the module's tick (a pass), and the kernel's word on a note (one GitHub didn't take is said again next pass)
+//   on_github     the change feed's PR events keep `prs` (the open PRs) and ask for a pass (`apps-platform.due`): an event handler
+//                 makes no outbound call, so the pass itself (apps.previewable, apps.previews, preview_put, preview_remove) is below
+//   on_previews   the module's tick or `apps-platform.due` (a pass), and the kernel's word on a note (one GitHub didn't take is said again next pass)
 
 type Query = HostApi["db"]["query"];
-export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined };
+export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined } | DueEffect;
 
 export const PER_APP = 3;
 const SHA = /^[0-9a-f]{40}$/;
@@ -27,7 +29,10 @@ const Feed = z.object({ resource: z.string(), data: Pr.extend({ change: z.string
 const Previewable = z.object({ apps: z.array(z.object({ app: z.string(), repo: z.string(), branch: z.string(), host: z.string() })) });
 const Live = z.object({ previews: z.array(z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.string(), reason: z.string().optional(), url: z.string().optional() })) });
 const Outcome = z.object({ ref: z.string(), outcome: z.string() }).loose();
-const Stored = z.array(z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }));
+const Stored = z.array(z.union([
+  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
+  z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal(DUE), body: z.record(z.string(), z.never()) }),
+]));
 
 /** The note a preview's PR gets: its address, why it didn't come up, or that it is gone. */
 export function noteBody(o: { app: string; sha: string; state: "healthy" | "failed" | "removed"; url?: string | undefined; reason?: string | undefined }): string {
@@ -172,15 +177,15 @@ async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer
   });
 }
 
-/** `subscriber:apps-platform.on_github`: the open PRs follow the feed, then a pass. */
+/** `subscriber:apps-platform.on_github` (database only): the open PRs follow the feed, and the pass is asked for. */
 export const onGithub = (input: unknown, ctx: HostApi) =>
   once(ctx, input, async (q, events) => {
     for (const e of events) await record(q, e.kind, e.body);
     const last = events.at(-1);
-    return last ? pass(q, ctx, last.position) : [];
+    return last ? [due(last.position)] : [];
   });
 
-/** `subscriber:apps-platform.on_previews`: the tick runs a pass; a note that failed to post is said again on the next one. */
+/** `subscriber:apps-platform.on_previews`: the tick or `apps-platform.due` runs a pass; a note that failed to post is said again on the next one. */
 export const onPreviews = (input: unknown, ctx: HostApi) =>
   once(ctx, input, async (q, events) => {
     for (const e of events) {
@@ -196,5 +201,6 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
     // The module's other tick (health) is not a preview pass.
     const tick = events.findLast((e) => e.kind.endsWith(".tick") && z.object({ name: z.string() }).safeParse(e.body).data?.name === "previews");
     if (tick) await pendingDeploys(q, ctx);
-    return tick ? pass(q, ctx, tick.position) : [];
+    const asked = tick ?? events.findLast((e) => e.kind === DUE);
+    return asked ? pass(q, ctx, asked.position) : [];
   });

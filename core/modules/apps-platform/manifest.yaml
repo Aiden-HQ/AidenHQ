@@ -55,14 +55,14 @@ connections:
       app_request_from_owner: { none: "files the owner's own message as an access request on this server for the app builder; it sends no message to anyone" }
       app_role_set: { none: "sets a person's role on a shared app on this server; it sends no message to anyone" }
       person_identity_decide: { none: "records the librarian's decision on a proposed identity link in the warehouse; it sends no message to anyone" }
-# Pull request previews (src/previews.ts): the change feed's PR events keep the open PRs, and the tick runs a pass; the kernel runs
+# Pull request previews (src/previews.ts): the change feed's PR events keep the open PRs (database only), and the tick or `apps-platform.due` runs a pass; the kernel runs
 # each preview (core/src/apps/app-previews.ts). Each PR's one note is the module's own reversible write, as the app builder.
 # The same tick re-arms the deploys waiting on a build (src/pending.ts); the kernel files each, as the app builder, once built.
 calls:
   as: app-maintainer
   github: [pr_note_put]
-  # The health tick's outage (src/health.ts): an event can only come from a call bound to the module's own connection. Its
-  # reconcile pass deploys a moved branch or a new app (src/reconcile.ts), and its post-deploy watch rolls a bad auto-deploy back,
+  # The health tick's outage (src/health.ts): an event can only come from a call bound to the module's own connection. The
+  # reconcile pass (the health tick or `apps-platform.due`, in `on_previews`) deploys a moved branch or a new app (src/reconcile.ts), and the health tick's post-deploy watch rolls a bad auto-deploy back,
   # both filed by the kernel in the background (`apps.file`).
   apps: [app_incident, app_deploy, app_rollback]
 ticks:
@@ -88,7 +88,7 @@ subscribes:
   apps-platform:
     handler: on_previews
     filter:
-      kind: [apps-platform.tick, call.outcome]
+      kind: [apps-platform.tick, apps-platform.due, call.outcome]
 # app.deploying: a deploy, restart or rollback took the app's claim (the Apps page shows it under way).
 # app.recovered: a look found the app healthy again after an outage (its incident closed).
 # app.changed: what the Apps page shows of an app changed otherwise: a deploy, restart or rollback let go of its claim, a health
@@ -97,8 +97,10 @@ subscribes:
 # app.incident: a deploy whose app never answered healthy, or a running app that stopped answering (the health tick, once a minute; data { kind, detail }); it wakes the app-incident routine.
 # app.request: a person asked about their access in an app; it wakes the app-request routine.
 # app.feedback: an app's own intake got something new (one per signal): the routine its module subscribes wakes on it.
+# apps-platform.due: the feed's and the local code host's handlers record a PR event or a branch move (database only) and emit it;
+# `on_previews` then runs the reconcile and preview passes, which call out.
 events:
-  kinds: [app.deploying, app.deployed, app.incident, app.recovered, app.changed, app.request, app.feedback]
+  kinds: [app.deploying, app.deployed, app.incident, app.recovered, app.changed, app.request, app.feedback, apps-platform.due]
 agents:
   app-maintainer:
     name: Iris

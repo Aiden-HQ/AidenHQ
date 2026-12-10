@@ -4,33 +4,39 @@ import { defineModule, z, type HostApi } from "@aidenhq/core-sdk";
 import { healthTick } from "./health.ts";
 import { proposeIdentities } from "./people.ts";
 import { onGithub, onPreviews } from "./previews.ts";
-import { onPush } from "./reconcile.ts";
+import { DUE } from "./util.ts";
+import { onPush, reconcileTick } from "./reconcile.ts";
 import legacyImport from "./legacy-import.ts";
 import tools from "./main.ts";
 
 // `subscriber:apps-platform.<handler>`: pull request previews (previews.ts).
 const Tick = z.object({ position: z.string(), kind: z.string(), body: z.object({ name: z.string() }).loose() });
-// The module's one tick subscription: a `previews` tick runs the preview pass, a `health` tick the periodic health look, a
-// `people` tick the hourly identity proposal pass (people.ts).
+// The module's one work subscription: a `previews` tick or `apps-platform.due` runs the preview pass, a `health` tick or `apps-platform.due`
+// the reconcile pass, a `health` tick the periodic health look, a `people` tick the hourly identity proposal pass (people.ts).
 const Events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] });
 const isPush = (e: unknown) => z.object({ kind: z.literal("push") }).safeParse(e).success;
 const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unknown>> = {
-  // The change feed: a branch move leaves the apps' deploy asks (reconcile.ts); its PR events keep the previews.
+  // The change feed, database only (an event handler makes no outbound call): a branch move leaves the apps' deploy asks
+  // (reconcile.ts) and its PR events keep the previews, and `apps-platform.due` asks `on_previews` to file and run them.
   on_github: async (input, ctx) => {
     const events = Events.parse(input).events;
-    await onPush(events, ctx);
-    return onGithub({ events: events.filter((e) => !isPush(e)) }, ctx);
+    const pushed = await onPush(events, ctx);
+    const prs = await onGithub({ events: events.filter((e) => !isPush(e)) }, ctx);
+    return [...pushed, ...prs].slice(-1);
   },
   // The local code host's merges.
-  on_push: async (input, ctx) => (await onPush(Events.parse(input).events, ctx), []),
+  on_push: async (input, ctx) => onPush(Events.parse(input).events, ctx),
   on_previews: async (input, ctx) => {
     const ticks = (name: string) =>
       Events.parse(input).events.flatMap((e) => {
         const t = Tick.safeParse(e);
         return t.success && t.data.body.name === name ? [t.data] : [];
       });
-    // The health look goes first, on its own: a slow preview or people pass never delays an outage look.
     const last = ticks("health").at(-1);
+    const asked = Events.parse(input).events.some((e) => z.object({ kind: z.literal(DUE) }).safeParse(e).success);
+    // The reconcile pass, once per delivery: the minute's health tick or a due ask files the deploys owed (in the background).
+    if (last || asked) await reconcileTick(ctx);
+    // The health look goes next, on its own: a slow preview or people pass never delays an outage look.
     const health = last ? await healthTick(ctx, last.position) : [];
     const owed = await onPreviews(input, ctx);
     // A pass that fails (a source's users unreadable) is retried on the next tick, as legacy's was, without holding up the others.

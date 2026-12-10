@@ -1,6 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { CLAIM_STALE_S } from "./incidents.ts";
+import { due, type DueEffect } from "./util.ts";
 
 // The reconcile pass (ported from apps-mcp loops.ts reconcileTick): an app deploys itself when its branch moves, and once it is
 // first declared. The code hosts announce a branch move (`push`, the change feed's and the local code host's), which leaves the
@@ -18,18 +19,19 @@ const REFILE_MIN = 6;
 const Auto = z.array(z.object({ app: z.string(), repo: z.string(), branch: z.string(), auto: z.boolean(), first: z.boolean() }));
 const Push = z.object({ position: z.string(), kind: z.literal("push"), body: z.object({ resource: z.string(), data: z.object({ ref: z.string(), after: z.string().regex(/^[0-9a-f]{40}$/) }).loose() }).loose() });
 
-/** The code hosts' branch moves: each app built from that repository and branch asks to deploy the new head (a newer move
- * replaces an older ask; the same commit announced again, by the feed and by the app's own branch read, leaves it as it is). */
-export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
+/** The code hosts' branch moves, database only: each app built from that repository and branch asks to deploy the new head (a
+ * newer move replaces an older ask; the same commit announced again, by the feed and by the app's own branch read, leaves it as it is).
+ * The asks are filed by the next `reconcileTick`, which the `apps-platform.due` it returns asks for (none when no push was recorded). */
+export async function onPush(events: unknown[], ctx: HostApi): Promise<DueEffect[]> {
   const pushes = events.flatMap((e) => {
     const p = Push.safeParse(e);
     return p.success ? [p.data] : [];
   });
-  if (!pushes.length) return;
+  const last = pushes.at(-1);
+  if (!last) return [];
   const apps = Auto.parse(await ctx.host("apps.auto_deploying", {}));
   await recordPushes(pushes, apps, ctx);
-  // The asks it left are filed now (in the background, as the minute's pass files them), not at the next tick.
-  await reconcileTick(ctx);
+  return [due(last.position)];
 }
 
 async function recordPushes(pushes: z.infer<typeof Push>[], apps: z.infer<typeof Auto>, ctx: HostApi): Promise<void> {
@@ -65,7 +67,7 @@ async function recordPushes(pushes: z.infer<typeof Push>[], apps: z.infer<typeof
   });
 }
 
-/** The tick's pass: an app never deployed asks for its first deploy; each ask not yet settled is filed (in the background, so
+/** The work pass (the health tick, or `apps-platform.due`; called once, by `on_previews`): an app never deployed asks for its first deploy; each ask not yet settled is filed (in the background, so
  * no subscriber pass waits on a build), until BUILD_ATTEMPTS of its deploys failed before getting running, then raised once. */
 export async function reconcileTick(ctx: HostApi): Promise<void> {
   const apps = Auto.parse(await ctx.host("apps.auto_deploying", {}));

@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
 import { imageFix, imageNote } from "./image-source.ts";
+import { advance, type CallEffect } from "./rounds.ts";
 
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
@@ -62,7 +63,7 @@ function asEffect(x: Record<string, unknown>): Effect[] {
     : [];
 }
 
-export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]> {
+async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   return ctx.db.tx(async ({ query }) => {
     const out: Effect[] = [];
@@ -110,4 +111,13 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
     }
     return out;
   });
+}
+
+/** A finding batch is an event: database only. The work pass (`advance`, which calls out) runs only on the module's own `security.tick` or `security.due`. */
+export async function onSecurity(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
+  const findings = await onFinding({ ...(isMap(input) ? input : {}), events: events.filter((e) => e.kind === "security.finding") }, ctx);
+  const position = String(events[events.length - 1]?.position ?? "");
+  const work = position && events.some((e) => e.kind === "security.tick" || e.kind === "security.due");
+  return [...findings, ...(work ? await advance(ctx, position) : [])];
 }
