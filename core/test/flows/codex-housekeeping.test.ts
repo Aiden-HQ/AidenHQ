@@ -27,10 +27,13 @@ const DAY = 86_400_000;
 function stubLauncher() {
   const calls: { at: number; call: string }[] = [];
   const inUse = new Set<string>();
+  const gone = new Set<string>();
   const gate: { hold?: Promise<void>; volumes?: Promise<void>; purge?: Promise<void> } = {};
   const failing = new Set<string>();
   // The disk the launcher reports: roomy unless a test sets `free`; each volume removed frees `each` bytes.
   const disk = { free: 400e9, total: 400e9, each: 0 };
+  // The workspace volumes Docker has, as `GET /volumes` lists them.
+  const inventory: { name: string; createdAt: string }[] = [];
   // A run's files the launcher serves, by path (`/runs/<id>/files/<rel>`); any other is gone.
   const files = new Map<string, string>();
   const server = Bun.serve({
@@ -40,6 +43,7 @@ function stubLauncher() {
       calls.push({ at: performance.now(), call: `${req.method} ${u.pathname}${u.search}` });
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname === "/disk") return Response.json({ free: disk.free, total: disk.total });
+      if (req.method === "GET" && u.pathname === "/volumes") return Response.json(inventory);
       if (u.pathname.includes("/files/")) return files.has(u.pathname) ? new Response(files.get(u.pathname)) : Response.json({ error: "not_found" }, { status: 404 });
       if (u.pathname.endsWith("/result")) {
         if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
@@ -54,13 +58,14 @@ function stubLauncher() {
       if (req.method === "DELETE" && v) {
         if (inUse.has(v[1] ?? "")) return Response.json({ error: "in_use" }, { status: 409 });
         disk.free += disk.each;
+        gone.add(v[1] ?? "");
         return Response.json({ removed: v[1] });
       }
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, failing, gate, disk, files };
+  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gone, failing, gate, disk, files, inventory };
 }
 
 async function setup(launcher: ReturnType<typeof stubLauncher>) {
@@ -127,6 +132,55 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
   for (const [id, v] of [["sbx-just-closed-0", justClosed], ["sbx-recent-0", recent], ["sbx-resumed-1", resumed], ["sbx-stopping-1", stopping], ["sbx-busy-0", busy]] as const) expect(volumes[id]).toBe(v);
   expect(removed).not.toContain(stopping);
   expect(removed).not.toContain(resumed);
+});
+
+test("a workspace volume Docker has with no row or open task is reclaimed once its task's closed day passes", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const open: TaskId = await x.task(a, { title: "open" });
+  const done: TaskId = await x.task(a, { title: "done" });
+  const now = new Date();
+  const iso = (days: number) => new Date(now.getTime() - days * DAY).toISOString();
+  const openVolume = agentVolume(x.ws, a, open);
+  // A closed task's volume a recent box still names: the rows' pass keeps it, and the orphan pass must not take it either.
+  const rowedVolume = agentVolume(x.ws, a, done);
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, done, iso(0.5)]);
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-done', $2, $3, 0, 1, 'wi-done', 'open')", [x.ws, a, done]);
+    await t.query(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, 'sbx-done', 'session', 'wi-done', $2, $3, 'collected', '{}', $4, $4, $4, $5, 1)",
+      [x.ws, a, done, iso(0.5), rowedVolume],
+    );
+  });
+  launcher.inventory.push(
+    { name: "ws-aaaaaaaaaaaa", createdAt: iso(2) },
+    { name: "ws-bbbbbbbbbbbb", createdAt: iso(0.5) },
+    { name: openVolume, createdAt: iso(2) },
+    { name: rowedVolume, createdAt: iso(2) },
+    { name: "not-a-volume", createdAt: iso(2) },
+    { name: "ws-cccccccccccc", createdAt: iso(2) },
+    { name: "ws-dddddddddddd", createdAt: iso(3) },
+  );
+  // Docker keeps the first old one (a container still mounts it): the pass goes on to the next.
+  launcher.inUse.add("ws-cccccccccccc");
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now);
+  const asked = launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
+  expect([...launcher.gone].sort()).toEqual(["ws-aaaaaaaaaaaa", "ws-dddddddddddd"]);
+  expect(asked).toContain("ws-cccccccccccc");
+  expect([...launcher.gone]).not.toContain("ws-cccccccccccc");
+  for (const kept of ["ws-bbbbbbbbbbbb", openVolume, rowedVolume, "not-a-volume"]) expect(asked).not.toContain(kept);
+});
+
+test("under disk pressure a recent orphan goes without the age wait", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const now = new Date();
+  launcher.inventory.push({ name: "ws-eeeeeeeeeeee", createdAt: new Date(now.getTime() - 0.1 * DAY).toISOString() });
+  launcher.disk.free = 10e9;
+  launcher.disk.each = 10e9;
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now);
+  expect([...launcher.gone]).toEqual(["ws-eeeeeeeeeeee"]);
 });
 
 test("a closed task's volume is trimmed once, after its boxes are done, and again after a reopen and a second closing", async () => {

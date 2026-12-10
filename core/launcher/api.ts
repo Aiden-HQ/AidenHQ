@@ -82,6 +82,9 @@ const AppLabels = z.array(
 );
 // A volume as `docker volume inspect` names it: who made it (our label, or legacy compose's) and its driver.
 const VolumeInfo = z.array(z.object({ Labels: z.record(z.string(), z.string()).nullable(), Driver: z.string(), Options: z.record(z.string(), z.string()).nullable() }));
+// One volume's `docker volume inspect --format '{{json .}}'` line, of the fields an agent-volume inventory reads.
+const VolumeStamp = z.object({ Name: z.string(), CreatedAt: z.string() });
+const AGENT_VOLUME = /^ws-[0-9a-f]{12}$/;
 // An image a compose service pulls by name: what `docker pull` takes, never an option, never a local image id.
 const PullRef = z.string().regex(/^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$/).refine((r) => !r.startsWith("sha256:"), "a registry reference");
 const COMPOSE_PROJECT = "com.docker.compose.project", COMPOSE_VOLUME = "com.docker.compose.volume";
@@ -976,6 +979,31 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "GET" && p === "/disk") {
       const s = statfsSync(cfg.state);
       return json(res, 200, { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) });
+    }
+    // The agent workspace volumes Docker has, and nothing else: a kernel reclaims the ones no sandbox row or open task names.
+    // `docker volume inspect` is the only read that carries a volume's CreatedAt (its mountpoint's timestamp, moved on by a
+    // write), asked for the matching names in one call; a volume that went between the list and the inspect is simply absent.
+    if (m === "GET" && p === "/volumes") {
+      const listed = await docker(["volume", "ls", "-q"]);
+      if (listed.exitCode !== 0) throw new Problem(500, "volumes_unread", listed.stderr.trim().slice(0, 300));
+      const names = listed.stdout.split("\n").map((n) => n.trim()).filter((n) => AGENT_VOLUME.test(n));
+      if (!names.length) return json(res, 200, []);
+      const inspected = await docker(["volume", "inspect", "--format", "{{json .}}", ...names]);
+      const found = inspected.stdout
+        .split("\n")
+        .filter(Boolean)
+        .flatMap((line) => {
+          try {
+            const v = VolumeStamp.safeParse(JSON.parse(line));
+            const at = v.success ? Date.parse(v.data.CreatedAt) : Number.NaN;
+            return v.success && AGENT_VOLUME.test(v.data.Name) && Number.isFinite(at) ? [{ name: v.data.Name, createdAt: new Date(at).toISOString() }] : [];
+          } catch {
+            // A line Docker did not print as JSON is no volume this route names.
+            return [];
+          }
+        });
+      if (!found.length && inspected.exitCode !== 0) throw new Problem(500, "volumes_unread", inspected.stderr.trim().slice(0, 300));
+      return json(res, 200, found);
     }
     if (m === "GET" && p === "/runs") {
       const by = new Map<string, Box[]>();

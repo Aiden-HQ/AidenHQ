@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { z } from "zod";
-import { DiskView, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { DiskView, PutRun, RunResult, RunView, VolumeView } from "../../launcher/protocol.ts";
 
 // The kernel's typed client of the launcher's control API (`core/launcher/api.ts`). Every answer is parsed with the
 // shared protocol; a launcher that cannot be reached throws, and the reconciler tries again on its next tick.
@@ -23,6 +23,8 @@ export type LauncherClient = {
   removeImage(ref: string): Promise<boolean>;
   // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
   removeVolume(name: string): Promise<boolean>;
+  // The agent workspace volumes Docker has (name and creation time), the inventory a reclaim of orphans reads.
+  volumes(): Promise<VolumeView[]>;
   // Drops a closed task's regenerable files (dependencies, caches, build output) from its volume, run on `image`.
   trimVolume(name: string, image: string): Promise<void>;
   // Empties the shared package cache when it holds more than `maxBytes`, run on `image`.
@@ -124,6 +126,11 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.ok) return true;
       if (res.status === 409) return false;
       return fail(`DELETE /volumes/${name}`, res);
+    },
+    async volumes() {
+      const res = await call("GET", "/volumes");
+      if (!res.ok) return fail("GET /volumes", res);
+      return VolumeView.array().parse(await res.json());
     },
     async trimVolume(name, image) {
       const res = await call("POST", `/volumes/${encodeURIComponent(name)}/trim?image=${encodeURIComponent(image)}`, undefined, undefined, TRIM_TIMEOUT_MS);

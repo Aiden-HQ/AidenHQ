@@ -11,6 +11,7 @@ import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { RECORD_DAYS, resumeWait, serialPass } from "../work/index.ts";
+import { agentVolume } from "./agent-run.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
 import { CheckSpec, KEPT_MAX } from "./check.ts";
@@ -603,6 +604,8 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 // since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
 // running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
 // then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf).
+// A `ws-<12 hex>` volume Docker has that no row names is an orphan (its rows went before it): it goes by the same closed-task
+// day, once no open task's computed volume claims it. It is inventoried from the launcher, the only service with Docker's socket.
 // Under disk pressure those days no longer wait: with less than the updater's reserve free (kinds reserveBytes), volumes go
 // at once, closed tasks first then the longest idle, until half the reserve more is free (so the pass does not run again
 // for the next few volumes), without the batch limit. Where there is room the days stand. The disk is the launcher's state
@@ -610,6 +613,18 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
+const WORKSPACE_VOLUME = /^ws-[0-9a-f]{12}$/;
+// The volume every open task would run on, over the agents a task can run as: its assignee, and (for a standing chat) its chat
+// agent. A reopened task's volume is protected here before its first new sandbox row exists.
+const openTaskVolumes = async (db: Pick<Tx, "query">): Promise<Set<string>> => {
+  const { rows } = await db.query("select workspace_id, id, assignee_agent_id, chat_agent from core.tasks where status not in ('done', 'cancelled')");
+  const volumes = new Set<string>();
+  for (const r of rows) {
+    const ws = z.string().parse(r.workspace_id), task = z.string().parse(r.id);
+    for (const agent of [r.assignee_agent_id, r.chat_agent]) if (typeof agent === "string") volumes.add(agentVolume(ws, agent, task));
+  }
+  return volumes;
+};
 export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   type Ages = { idleDays: number; closedDays: number };
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
@@ -650,24 +665,95 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
   for (const r of (await due(store.pool, days)).rows) await reclaim(r, days);
 
+  // Docker has workspace volumes no sandbox row names: a run whose rows went before its volume did, or a row deleted while its
+  // volume stood. Narrowed here to the ones no row and no open task claims; non-`ws-*` volumes (app data, Postgres) never enter.
+  // A launcher that cannot list them leaves this pass as it was, and the next asks again.
+  const ageDays = (createdAt: number) => (now.getTime() - createdAt) / DAY;
+  let orphans: { name: string; createdAt: number }[] = [];
+  let inRows = 0, onOpenTasks = 0, found = 0, listed = false;
+  try {
+    const volumes = await launcher.volumes();
+    const named = new Set((await store.pool.query("select distinct volume from core.sandboxes where volume is not null")).rows.map((r) => z.string().parse(r.volume)));
+    const open = await openTaskVolumes(store.pool);
+    listed = true;
+    for (const v of volumes) {
+      if (!WORKSPACE_VOLUME.test(v.name)) continue;
+      found++;
+      if (named.has(v.name)) {
+        inRows++;
+        continue;
+      }
+      if (open.has(v.name)) {
+        onOpenTasks++;
+        continue;
+      }
+      const createdAt = Date.parse(v.createdAt);
+      if (Number.isFinite(createdAt)) orphans.push({ name: v.name, createdAt });
+    }
+  } catch (e) {
+    console.error("sandbox: the launcher's workspace volumes could not be read", e);
+  }
+  // One orphan, if it still is one: a launch on the name takes the same lock, so its row (or its open task) is seen here.
+  const reclaimOrphan = async (name: string): Promise<boolean> => {
+    try {
+      return await store.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [name]);
+        if ((await tx.query("select 1 from core.sandboxes where volume = $1 limit 1", [name])).rowCount) return false;
+        if ((await openTaskVolumes(tx)).has(name)) return false;
+        // Docker keeps a volume a container still mounts: left for the next pass.
+        return launcher.removeVolume(name);
+      });
+    } catch (e) {
+      console.error(`sandbox: orphan volume ${name} could not be reclaimed`, e);
+      return false;
+    }
+  };
+  let reclaimed = 0, kept = 0;
+  const removed = new Set<string>();
+  const reclaimOrphanLogged = async (o: { name: string; createdAt: number }): Promise<boolean> => {
+    if (!(await reclaimOrphan(o.name))) {
+      kept++;
+      return false;
+    }
+    reclaimed++;
+    removed.add(o.name);
+    console.log(`sandbox: reclaimed orphan volume ${o.name} (${ageDays(o.createdAt).toFixed(1)} days old)`);
+    return true;
+  };
+  for (const o of orphans.filter((o) => ageDays(o.createdAt) >= VOLUME_CLOSED_DAYS)) await reclaimOrphanLogged(o);
+
   try {
     const left = async () => {
       const d = await launcher.disk();
       return { free: d.free, reserve: reserveBytes(d.total) };
     };
     const first = await left();
-    if (first.free >= first.reserve) return;
-    const pressed = { idleDays: 0, closedDays: 0 };
-    // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
-    for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
-      if (!(await reclaim(r, pressed))) continue;
-      const d = await left();
-      if (d.free >= d.reserve * 1.5) return;
+    if (first.free < first.reserve) {
+      const pressed = { idleDays: 0, closedDays: 0 };
+      let room = false;
+      // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
+      for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
+        if (!(await reclaim(r, pressed))) continue;
+        const d = await left();
+        if (d.free >= d.reserve * 1.5) {
+          room = true;
+          break;
+        }
+      }
+      // Orphans join the zero-age path: under pressure the age rule waits, as it does for a rowed volume.
+      if (!room)
+        for (const o of orphans) {
+          if (removed.has(o.name)) continue;
+          if (!(await reclaimOrphanLogged(o))) continue;
+          const d = await left();
+          if (d.free >= d.reserve * 1.5) break;
+        }
     }
   } catch (e) {
     // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
     console.error("sandbox: the launcher's disk could not be read", e);
   }
+  if (listed) console.log(`sandbox: workspace volumes: ${found} found (${inRows} in sandboxes, ${onOpenTasks} on open tasks), ${orphans.length} orphans, ${reclaimed} reclaimed${kept ? `, ${kept} kept` : ""}`);
 }
 
 // A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches

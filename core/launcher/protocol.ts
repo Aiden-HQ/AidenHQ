@@ -391,6 +391,10 @@ export type LaunchSpec = z.infer<typeof LaunchSpec>;
 export const DiskView = z.object({ free: z.number().nonnegative(), total: z.number().positive() });
 export type DiskView = z.infer<typeof DiskView>;
 
+/** An agent workspace volume Docker has: its name and Docker's creation time (its mountpoint's, which a write moves on). */
+export const VolumeView = z.object({ name: z.string().min(1), createdAt: z.iso.datetime() });
+export type VolumeView = z.infer<typeof VolumeView>;
+
 export const PutRun = z.object({ gen: z.number().int().positive(), spec: LaunchSpec }).strict();
 export type PutRun = z.infer<typeof PutRun>;
 
