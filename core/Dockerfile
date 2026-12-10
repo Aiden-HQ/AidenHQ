@@ -26,9 +26,9 @@ FROM base
 # git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module. poppler-utils' pdftotext gives `task_file_read` a PDF's text.
 # zlib1g is pinned to trixie-security's DSA-6613-1 build (CVE-2026-85091, CVE-2026-27171); the check below fails the build on a stale mirror.
 # openssl, libssl3t64 and openssl-provider-legacy are pinned to trixie-security's DSA-6682-1 build (13 CVEs, 9 high, CVE-2026-124709 among them); the checks below fail the build on a stale mirror.
-# Curl's trixie rows are no-DSA, so trixie-security never ships the fix; trixie-backports' 8.23.0-2~bpo13+1 does (CVE-2026-92391, -86414 and the older high fixes). The backports source is added for this install only, and libcurl3t64-gnutls is transitional there and pulls libcurl4-gnutls; both are pinned and asserted.
+# Curl's trixie rows are no-DSA, so trixie-security never ships the fix; trixie-backports' 8.23.0-2~bpo13+1 does (CVE-2026-92391, -86414 and the older high fixes). The backports source is added for this install only, and libcurl3t64-gnutls is transitional there and pulls libcurl4-gnutls; both are pinned and asserted. Backports has apt priority 100, so apt would solve curl's newer runtime deps (libnghttp3-9, libngtcp2-16, libngtcp2-crypto-gnutls8) to trixie's older builds; those are pinned and asserted too, and each is months old, so none needs a supply-chain exception.
 RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
- && apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 git=1:2.47.3-0+deb13u1 poppler-utils=25.03.0-5+deb13u4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 openssl=3.5.10-1~deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libcurl3t64-gnutls=8.23.0-2~bpo13+1 libcurl4-gnutls=8.23.0-2~bpo13+1 \
+ && apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 git=1:2.47.3-0+deb13u1 poppler-utils=25.03.0-5+deb13u4 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 openssl=3.5.10-1~deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libcurl3t64-gnutls=8.23.0-2~bpo13+1 libcurl4-gnutls=8.23.0-2~bpo13+1 libnghttp3-9=1.15.0-1~bpo13+1 libngtcp2-16=1.22.1-1~bpo13+1 libngtcp2-crypto-gnutls8=1.22.1-1~bpo13+1 \
  && rm -f /etc/apt/sources.list.d/trixie-backports.list \
  && rm -rf /var/lib/apt/lists/* \
  && bwrap --version | grep -q 0.12.0 && git --version | grep -q 2.47.3 && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext \
@@ -43,6 +43,12 @@ RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt
       v="$(dpkg-query -W -f='${Version}' "$p")" \
         && dpkg --compare-versions "${v:-0}" ge 8.23.0-2~bpo13+1 \
         || { echo "curl: $p is ${v:-not installed}, need >= 8.23.0-2~bpo13+1" >&2; exit 1; }; \
+    done \
+ && for p in libnghttp3-9=1.15.0-1~bpo13+1 libngtcp2-16=1.22.1-1~bpo13+1 libngtcp2-crypto-gnutls8=1.22.1-1~bpo13+1; do \
+      n="${p%%=*}" && w="${p#*=}" \
+        && v="$(dpkg-query -W -f='${Version}' "$n")" \
+        && dpkg --compare-versions "${v:-0}" ge "$w" \
+        || { echo "curl: $n is ${v:-not installed}, need >= $w" >&2; exit 1; }; \
     done
 WORKDIR /opt/aidenhq/core
 # The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
