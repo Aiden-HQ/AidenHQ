@@ -9,7 +9,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
-import { repoParts, repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
+import { repoParts, scopeRefusal, type CodeHost, type OpenPull } from "./codehost.ts";
 import { stagedRef, type GitCache } from "./git.ts";
 import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
 import { proposeModule, ProposePrepared } from "./propose.ts";
@@ -237,7 +237,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
   async function plan(s: Source, agent: string): Promise<Plan | Refusal> {
     const { repo, branch, head } = s;
-    if (!(await repoScope(repo, { codeHost: d.codeHost, listed: d.scope.listed }))) return refuse("repo_out_of_scope", `${repo} is no longer in this install's repositories`);
+    const out = await scopeRefusal(repo, { codeHost: d.codeHost, listed: d.scope.listed }, { write: true });
+    if (out) return refuse(out.code === "out_of_scope" ? "repo_out_of_scope" : out.code, out.why);
     const bad = await s.load();
     if (bad) return bad;
     const remoteBefore = (await git.resolve(repo, `refs/heads/${branch}`)) ?? null;
@@ -321,7 +322,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (!who) return refuse("unknown_agent", "no such agent");
     try {
       const repo = d.scope.instanceRepo();
-      if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+      if (!repo || !(await d.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
       const { head } = await git.fetch(repo);
       const caller = { key: String(who.key), module: typeof who.module === "string" ? who.module : null };
       // A routine a local module of the caller's own declares (`<agent>-<key>`) is edited there; every other change is the library's.
@@ -378,7 +379,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const instance = d.scope.instanceRepo();
     if (!instance || repo.toLowerCase() !== instance.toLowerCase()) return refuse("not_instance_repo", `apply lands only on the instance repository${instance ? ` (${instance})` : ""}, not ${repo.slice(0, 200)}: other repositories are published`);
     try {
-      if (!(await d.codeHost.reach(instance))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+      if (!(await d.codeHost.reachable(instance, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
       const staged = await git.resolve(instance, stagedRef(ref.box.sandbox, branch));
       if (!staged) return refuse("nothing_uploaded", `nothing of ${instance} \`${branch.slice(0, 200)}\` was uploaded from this run: run \`aidenhq apply ${instance} <branch>\` in your computer`);
       if (staged !== head) return refuse("state_mismatch", "the branch was uploaded again since: apply again");
@@ -461,7 +462,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if ("kind" in r) return { outcome: "failed", error: r.why };
       // Landed by an earlier try whose answer was lost: only the pin is left to do.
       if (r.already) return { outcome: "delivered", result: await landed(p, pin) };
-      ({ token } = await d.codeHost.token(p.repo, "write"));
+      ({ token } = await d.codeHost.as(p.repo, "write"));
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
     }
@@ -525,7 +526,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         } finally {
           await git.dropRef(repo, id).catch(() => undefined);
         }
-        const { token } = await d.codeHost.token(repo, p.data.workflows ? "workflows" : "write");
+        // The App where installed, else the owner's sign-in (legacy's "no App: the owner's sign-in writes everything"); never a box's.
+        const { token } = await d.codeHost.as(repo, p.data.workflows ? "workflows" : "write");
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
         if (!rules) return { outcome: "failed", error: "the push was not checked, so nothing was pushed" };
         ready = { p: p.data, task: owner.task, token, owner, rules, upload };

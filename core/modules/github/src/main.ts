@@ -22,6 +22,7 @@ import { onDeploy } from "./deploys.ts";
 import { onProblems } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
+import { appSetup } from "./app-setup.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -70,6 +71,8 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
       [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
     },
+    // `setup:app.*`: the install's GitHub App from the board (app-setup.ts).
+    setup: { app: appSetup },
     ops: {
       legacy_import: legacyImport,
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).

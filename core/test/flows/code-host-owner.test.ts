@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { githubCodeHost, githubPulls } from "../../src/sandbox/index.ts";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AppGap, codeHostFor, githubCodeHost, githubPulls, localCodeHost, SCOPE_SETTING, scopeRefusal } from "../../src/sandbox/index.ts";
 
 // The code host's credential (`codeHost.as`, legacy's `actorFor`): the App where it is installed and has accepted the permissions, else the
 // owner's own GitHub sign-in, else nothing for a read; `token` stays the App's alone, the one a box may be handed.
@@ -119,4 +122,34 @@ test("GitHub's signed commit is its oid and tree; a refusal, a lost answer and a
   expect(await rules({ commit: { status: 502, body: { message: "Bad Gateway" } } }).pulls.commitOnBranch("acme/app", input)).toMatchObject({ unanswered: expect.any(String) });
   expect(await rules({ commit: { status: 200, body: {} } }).pulls.commitOnBranch("acme/app", input)).toMatchObject({ unanswered: expect.any(String) });
   expect(await rules({ commit: "drop" }).pulls.commitOnBranch("acme/app", input)).toMatchObject({ unanswered: "socket hang up" });
+});
+
+test("what the App lacks for a box's token is named, and a session's scope refusal names its own fix", async () => {
+  const gap = async (p: Promise<unknown>) => p.then(() => "minted", (e: unknown) => (e instanceof AppGap ? e.gap : "other"));
+  // No App, not installed there, installed without what the token needs, an id GitHub refuses.
+  expect(await gap(host(github({}), { app: false, owner: "owner-token" }).token("acme/api", "pulls"))).toBe("not_set_up");
+  expect(await gap(host(github({ installed: {} })).token("acme/api", "pulls"))).toBe("not_installed");
+  expect(await gap(host(github({ installed: { "acme/api": { contents: "read", metadata: "read" } } })).token("acme/api", "pulls"))).toBe("lacks");
+  const refused = Object.assign(async () => Response.json({ message: "Bad credentials" }, { status: 401 }), { preconnect: () => undefined });
+  expect(await gap(githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl: refused }).token("acme/api", "pulls"))).toBe("broken");
+
+  // A signed-in owner with no App reaches the repos the sign-in sees: scope is the listing plus that reach, never the App alone.
+  const codeHost = host(github({ visible: { "acme/mine": true, "acme/readonly": false } }), { app: false, owner: "owner-token" });
+  const listed = (repo: string) => repo.startsWith("acme/");
+  expect(await scopeRefusal("acme/mine", { codeHost, listed }, { write: true })).toBeUndefined();
+  expect(await scopeRefusal("other/lib", { codeHost, listed })).toMatchObject({ code: "out_of_scope", why: expect.stringContaining(SCOPE_SETTING) });
+  expect(await scopeRefusal("acme/readonly", { codeHost, listed }, { write: true })).toMatchObject({ code: "no_access" });
+  expect(await scopeRefusal("acme/gone", { codeHost, listed })).toMatchObject({ code: "no_access" });
+  // An App GitHub refuses is the App's own failure, named as such, not "GitHub is down".
+  const brokenApp = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl: refused, owner: async () => "owner-token" });
+  expect(await scopeRefusal("acme/mine", { codeHost: brokenApp, listed })).toMatchObject({ code: "unavailable", gap: "broken" });
+  const down = githubCodeHost(() => undefined, { api: "https://api.test", fetchImpl: Object.assign(async () => Response.json({}, { status: 502 }), { preconnect: () => undefined }), owner: async () => "owner-token" });
+  expect(await scopeRefusal("acme/mine", { codeHost: down, listed })).toMatchObject({ code: "unavailable" });
+  // An install with no GitHub at all: its own local repositories are in scope, GitHub's are not reachable.
+  const dir = mkdtempSync(join(tmpdir(), "scope-local-"));
+  mkdirSync(join(dir, "app.git"));
+  writeFileSync(join(dir, "app.git", "HEAD"), "ref: refs/heads/main\n");
+  const local = codeHostFor({ local: localCodeHost(dir) });
+  expect(await scopeRefusal("local/app", { codeHost: local, listed: () => true })).toBeUndefined();
+  expect(await scopeRefusal("acme/mine", { codeHost: local, listed })).toMatchObject({ code: "no_access" });
 });

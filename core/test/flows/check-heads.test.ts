@@ -31,7 +31,7 @@ test("heads are each repo's branch tip, with an unreachable repo's own error; ap
   stub(root);
   h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000 });
   const store = h.core.store, limits = h.core.settings.limits;
-  const reach: CodeHost = { reach: async (r) => r !== "acme/gone", reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
+  const reach: CodeHost = { reach: async (r) => r !== "acme/gone", reachable: async (r) => r !== "acme/gone", as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
   const git = { fetch: async () => ({ head: TIP, defaultBranch: "trunk" }), resolve: async (_repo: string, ref: string) => (ref === "trunk" || ref === "dev" ? TIP : undefined) };
   bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt("s".repeat(40), r, b), kept: async () => undefined } });
   const ask = async (tool: string, input: unknown) => h!.host.workers.invoke("scanner", `tool:scanner.${tool}`, input, 10_000, { bound: { connection: "scanner", account: "default" } });

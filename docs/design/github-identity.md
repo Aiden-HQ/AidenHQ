@@ -38,6 +38,19 @@ The rebuilt core (`core/`) keeps the rule, with the kernel choosing instead of a
   answer the App got says so (`app: <id>` on `http.fetch`), so module code never takes it as news about the owner's
   sign-in.
 
+### Making the App, and what a box needs from it
+
+The owner makes the install's App on the board: the github module's **GitHub App for agents** setup (Create, then Install on selected
+repositories, then Test; **Stop using the GitHub App** forgets it). Create is a `redirect` setup step, a generic kind any module can
+declare: the kernel mints a state bound to the owner, single use and good for 10 minutes; the module's op answers where the browser goes
+(GitHub's App manifest form, posted from a kernel page whose CSP allows only that form); GitHub sends the browser back to the board
+address the owner pressed on, which hops once on that site to get the owner's session, and the module's `finish` op hands GitHub's code
+to the kernel (`codehost.app_create`, `core/src/code/github-app.ts`), which converts it and writes `github-app/app_id` and
+`github-app/key.pem`. The key never reaches the module. Without an App, sessions still read and publish where the owner's sign-in
+reaches (scope is the owner's listing plus `reachable`); only a box's `gh` needs the App. A refused `gh` token says in one line what is
+missing (no App, not installed on that repository, a permission not accepted, an App GitHub refuses) and raises a line on the github
+connection (`app` or `app:<repo>`) through `reportNeed`, cleared by a later mint for that repository or by the setup's Test.
+
 ### The checker App
 
 A second App backs the github module's `github_checker` connection (the approval-carry module's identity). Its manifest `app:` block says `identity: checker` and `only: true`: the kernel mints from the checker App's own id and key (`installApps` in `core/src/code/computers.ts`, the pasted secrets `github_checker_app_id` and `github_checker_app_key` of the `checker-app` setup flow), and a read or write the checker App can't send (not installed on the repository, not set up, a GraphQL request, a second repository) is refused (`app_required`), never sent as the owner or as the install's App. A write filed through it is bound to `app:<checker id>` like any App write. Nothing else may read its key.
@@ -176,8 +189,7 @@ installation that hasn't accepted a permission the ops need shows a warning list
 
 ## Permissions and accepting them
 
-The App is made on the kernel's admin page `/setup/github-app` (GitHub's manifest flow; public, so any org installs it on all
-or some of its repos). It asks for contents, workflows, pull_requests, issues, statuses and actions (write), organization_projects
+The App is made from the board (GitHub's manifest flow; public, so any org installs it on all or some of its repos). It asks for contents, workflows, pull_requests, issues, statuses and actions (write), organization_projects
 (write) and checks and metadata (read). It does not ask for administration or self-hosted runners.
 
 An installation keeps the permissions it was made with until its owner accepts a raise on GitHub. Until then the ops that need

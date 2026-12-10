@@ -52,6 +52,7 @@ agents:
         - slack_read_thread
         - slack_read_user_profile
       github?: read
+      github_official?: read
       google_workspace?:
         - calendar_list_events
         - calendar_search_events
