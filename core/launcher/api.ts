@@ -875,12 +875,8 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
-  // A bulk export into a running session's own workspace: the kernel has already checked the attempt, and this checks the
-  // container is that session's generation. The bytes go through a short-lived container that mounts only the workspace
-  // volume, never the running box: a symlink inside the workspace (however it was made) then resolves in the helper's own
-  // disposable root, not in the session's package cache or any other mount, and the file is published into the volume still.
-  // The name comes validated and is passed as an argument, never interpolated; a temporary name is renamed into place, so a
-  // reader sees a whole file or none.
+  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
+  // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
   async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
     const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
     const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
@@ -900,8 +896,7 @@ export function controlServer(cfg: Config, runtime: string) {
       writeFileSync(tmp, buf, { mode: 0o600 });
       const fd = openSync(tmp, "r");
       try {
-        // A symlinked parent or a pre-made leaf would put the file somewhere other than the path the kernel returns, so the
-        // canonical path must be the export path itself; a fresh random name is renamed in, never written through.
+        // The canonical path must be the export path itself: a symlinked parent or pre-made leaf would redirect the bytes.
         const script = [
           "set -eu",
           "umask 077",

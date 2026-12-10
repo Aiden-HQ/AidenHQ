@@ -442,15 +442,17 @@ export async function startCore(
     // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
     // or a kernel with no computers) answers that an export has nowhere to write, and source_new stays the path.
     const workspace = deps.apps.workspace ?? (launcher ? (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => launcher.workspace(box.sandbox, box.gen, name, data) : undefined);
-    // The file is released only while the grant that gathered it still holds: the same authorize the outer call ran, again
-    // inside one transaction whose share locks last until the launcher has written the bytes.
-    const exportAuthority: ExportAuthority = (ref, write) =>
-      store.tx(async (tx) => {
-        const v = await authorize(tx, ref, { connection: "apps", tool: "source_export" }, await limits(tx, ref.ws));
-        if (v.kind === "refused") return { refused: v.why };
-        await write();
-        return { ok: true } as const;
-      });
+    // A grant revoked before the write withholds the file; one revoked during the launcher call refuses the result, so no
+    // cursor advances. Both checks are short transactions: no pooled connection or row lock is held across that slow write.
+    const exportAuthority: ExportAuthority = async (ref, write) => {
+      const check = () => store.tx(async (tx) => authorize(tx, ref, { connection: "apps", tool: "source_export" }, await limits(tx, ref.ws)));
+      const before = await check();
+      if (before.kind === "refused") return { refused: before.why };
+      await write();
+      const after = await check();
+      if (after.kind === "refused") return { refused: after.why };
+      return { ok: true } as const;
+    };
     appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), exportAuthority, ...(workspace ? { workspace } : {}), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
   }
   if (srcCfg && schemaDeps) {

@@ -22,7 +22,7 @@ export type AppsData = {
   reader: ReturnType<typeof warehouseReader>;
   /** Writes a bounded export file into the calling attempt's own workspace; absent when this build runs no launcher. */
   workspace?: WorkspaceWrite;
-  /** Rechecks the caller's authority and keeps it share-locked while the export file is written. */
+  /** Rechecks the caller's authority before and after the export file is written. */
   exportAuthority: ExportAuthority;
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
   runWaitMs?: number;
@@ -32,9 +32,9 @@ export type AppsData = {
 export type WorkspaceWrite = (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => Promise<{ file: string; bytes: number }>;
 
 /**
- * A write's authority is checked again after the read that gathered it and before the file exists, in one transaction that
- * holds the attempt, task, agent, grant and tool rows share-locked until the write finishes: a revocation that raced the read
- * waits, and its outcome withholds the file rather than the model's answer alone.
+ * A write's authority is checked again after the read that gathered it and once more after the file exists: a revocation that
+ * raced the read withholds the file, one that lands during the write refuses the result, and no connection or row lock is held
+ * across the launcher call.
  */
 export type ExportAuthority = (ref: AttemptRef, write: () => Promise<void>) => Promise<{ ok: true } | { refused: string }>;
 
@@ -342,7 +342,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // A bulk export's file: the calling attempt's own workspace, never a path or box the module names. The kernel checks the box
   // against its own record of the attempt, reads with the same agent reader as `warehouse.read`, bounds the batch again, and
   // writes only the JSON Lines it counted, so the returned file and last seq always agree.
-  const EXPORT = { rows: 20_000, bytes: 32 * 1024 * 1024 };
+  const EXPORT = { rows: 20_000, bytes: 32 * 1024 * 1024, file: 32 * 1024 * 1024 };
   const Exported = z.object({ n: z.union([z.string(), z.number()]), r: z.string().nullable() });
   add("apps.workspace_export", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), rows: z.number().int().min(1).max(EXPORT.rows), bytes: z.number().int().min(1).max(EXPORT.bytes) }), async (call, a) => {
     const ref = call.ref, box = ref?.box;
@@ -363,9 +363,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       if (!x.success) throw new HostRefused("an export needs rows of {n, r}");
       // `r` null is the query's own byte cap ending the batch at a row boundary.
       if (x.data.r === null) break;
-      // A row over the module's row bound is marked, never truncated: refuse the whole batch so no cursor passes it.
+      // A row over the file bound is marked, never truncated: refuse the batch, name the row and how to get past it.
       if (x.data.r.startsWith('{"_export_oversize_seq"')) {
-        throw new HostRefused(`row ${String(x.data.n)} is larger than an export row (200,000 characters), so it cannot be written whole: nothing was written or advanced`);
+        throw new HostRefused(`row ${String(x.data.n)} is larger than a 32 MB export file, so it cannot be written whole: read it with source_new and ack its cursor, then export again; nothing was written or advanced`);
       }
       const size = Buffer.byteLength(x.data.r) + 1;
       // The first row always goes (a batch must make progress); the rest while they stay within the byte bound.
@@ -379,6 +379,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     }
     if (!lines.length) return { file: null, rows: 0, first_seq: null, last_seq: null, bytes: 0 };
     const data = new TextEncoder().encode(`${lines.join("\n")}\n`);
+    if (data.length > EXPORT.file) throw new HostRefused(`this batch is ${data.length} bytes, larger than a 32 MB export file: read it with source_new and ack its cursor, then export again; nothing was written or advanced`);
     const write = d.workspace;
     const name = `source-export-${randomBytes(6).toString("hex")}.jsonl`;
     let out: { file: string; bytes: number } | undefined;

@@ -53,7 +53,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   // The workspace-write port: what the kernel's export host call would put into an attempt's own volume.
   const files = new Map<string, Uint8Array>();
   const boxes: { sandbox: string; gen: number }[] = [];
-  const exportState = { fail: false };
+  const exportState: { fail: boolean; hold: Promise<void> | undefined; entered: (() => void) | undefined } = { fail: false, hold: undefined, entered: undefined };
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
     start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
@@ -87,6 +87,8 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
       toolsUrl: "http://gate:3130/apps/v1",
       workspace: async (box, name, data) => {
         if (exportState.fail) throw new Error("the workspace write failed");
+        exportState.entered?.();
+        if (exportState.hold) await exportState.hold;
         boxes.push(box);
         files.set(name, data);
         return { file: `/workspace/.aidenhq/exports/${name}`, bytes: data.length };
@@ -139,6 +141,8 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     files.clear();
     boxes.length = 0;
     exportState.fail = false;
+    exportState.hold = undefined;
+    exportState.entered = undefined;
     Object.assign(answer, { ...answer0, headers: { ...answer0.headers } });
   };
   return { ...w, sent, answer, ran, files, boxes, exportState, port, as, read, write, direct, fails, gate, share, agentId, mod, status, held, budgets, reset };
@@ -592,17 +596,40 @@ test("source_export withholds the file when the grant was revoked before the wri
   expect(a.files.size).toBe(0);
 }, 120_000);
 
-test("source_export refuses an oversized row instead of advancing past a truncated one", async () => {
+test("source_export writes a row over 200,000 characters whole, so one big row never stalls the backlog", async () => {
   const a = await dataWorld();
   const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
-  await message(a, "C14", "7000", `huge-${"x".repeat(250_000)}`);
-  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C14"] });
-  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("larger than an export row") });
-  expect(a.files.size).toBe(0);
-  expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot'")).toEqual([]);
+  const text = `huge-${"x".repeat(250_000)}`;
+  await message(a, "C14", "7000", text);
+  const out = await reader.run({ view: "src_test.messages", channels: ["C14"] });
+  expect(out.rows).toBe(1);
+  expect(out.bytes).toBeGreaterThan(250_000);
+  expect(textsOf(a, out)).toEqual([text]);
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
+  expect(await reader.run({ view: "src_test.messages", channels: ["C14"] })).toMatchObject({ file: null, rows: 0, cursor: null });
 }, 120_000);
 
-test("source_export bounds a row in characters, not bytes, so a multibyte row under the limit exports", async () => {
+test("source_export holds no lock across the write, and a grant revoked during it refuses the result", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-g", "ws-111111111111");
+  await message(a, "C16", "9000", "revoked-mid-write");
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((r) => (entered = r));
+  a.exportState.hold = new Promise<void>((r) => (release = r));
+  a.exportState.entered = entered;
+  const running = reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C16"] });
+  await started;
+  // A revocation does not wait for the launcher: the write holds no transaction.
+  const lock = await a.q("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export' for update nowait", [a.ws, reader.agent]);
+  expect(lock).toHaveLength(1);
+  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
+  release();
+  expect(await running).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot' and view = 'src_test.messages'")).toEqual([]);
+}, 120_000);
+
+test("source_export writes a multibyte row over 200,000 bytes whole", async () => {
   const a = await dataWorld();
   const reader = await exportBox(a, "reader-bot", "sbx-export-f", "ws-ffffffffffff");
   // 70,000 characters is 210,000 UTF-8 bytes: past the byte count, under the 200,000-character row limit.

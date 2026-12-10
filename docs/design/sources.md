@@ -162,14 +162,16 @@ apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools
   `{file, rows, first_seq, last_seq, cursor, bytes}`; the file is complete before the cursor exists. One line is one row
   object (no `tsv`), oldest first. A batch holds at most `rows` (default 5,000, max 20,000) and about `bytes` of row JSON
   (default 16 MB, min 256 KB, max 32 MB), ending at a row boundary, so no row inside the last written seq is cut or skipped.
-  The first row always goes, so a batch may pass the byte bound by at most that one row. A row over 200,000 characters is
-  refused rather than truncated, so the call fails with nothing written and the cursor unchanged. An empty batch returns
+  The first row always goes, so a batch may pass the byte bound by at most that one row. A row larger than the 32 MB file is
+  refused rather than truncated, naming the row and the way past it (read it with `source_new`, ack that cursor, export again);
+  every smaller row is written whole, however large. An empty batch returns
   `{file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0}`. It needs the attempt's own workspace: a
   call outside an agent attempt is refused, and `source_new` stays its path. The transport is one bounded kernel host call
   (`apps.workspace_export`): the kernel checks the box is the calling attempt's own (same agent, task and generation), reads
-  with the same agents' reader login and filter SQL, then re-checks the caller's authority in one transaction while the
-  launcher writes through that generation's container only, under `.aidenhq/exports`, never elsewhere in the volume, so a
-  grant revoked during the read withholds the file.
+  with the same agents' reader login and filter SQL, then re-checks the caller's authority in a short transaction before and
+  again after the launcher writes through that generation's container only, under `.aidenhq/exports`, never elsewhere in the
+  volume: a grant revoked before the write withholds the file, one revoked during the write refuses the result and advances no
+  cursor, and no connection or row lock is held across the write.
 - `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
   handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
   only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows

@@ -4,8 +4,8 @@ import { checkScopes, exportRowsSql, Filter, filterKey, pick, readCursor, record
 import { parse, who } from "./util.ts";
 
 // The bulk path for a large backlog: one call writes a bounded batch of a filtered view to a JSON Lines file in the calling
-// agent attempt's own workspace, and returns a manifest whose cursor one source_ack covers. source_new's delivered-page
-// contract is untouched; this never raises what a model reads, and never advances a cursor past a row that was not written.
+// agent attempt's own workspace, and returns a manifest whose cursor one source_ack covers. The rows go to that file, never
+// through the model's tool result; source_new's delivered-page contract is untouched and no cursor advances past an unwritten row.
 
 // The batch bounds: rows first, then bytes (the warehouse keeps a row boundary, so the last written seq is exact).
 const EXPORT_ROWS = 5_000;

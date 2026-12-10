@@ -69,7 +69,7 @@ export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unkn
 
 // ---- Source streams ----
 
-export type Stream = { schema: string; view: string; cols: Set<string> };
+type Stream = { schema: string; view: string; cols: Set<string> };
 // The views the reader can see in one source schema (the grants are the control), one row per view with its columns: a stream has
 // `seq`. Asked for one schema at a time, so a long column list never meets the read's row cap.
 async function viewsOf(ctx: HostApi, schema: string): Promise<Map<string, Stream>> {
@@ -151,11 +151,9 @@ export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: n
   return { text: capped(`SELECT seq AS n, ${rowText("v", SOURCE_ROW_CHARS)} AS r FROM ${view} v ${whereOf(s, f, cursor, p)} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
 }
 
-// A row's JSON is bounded here, in characters (the unit the refusal names), so one pathological row can
-// never sit past every batch bound. A bigger row is marked for the kernel, which refuses the whole batch instead of writing a
-// truncated body and advancing past row content the file does not hold; source rows are far smaller (their long text is cut at
-// ingest), so normal data never meets this.
-const EXPORT_ROW_CHARS = 200_000;
+// A row bigger than the whole export file cannot be written, so it is marked for the kernel to refuse with the way past it
+// (source_new and an ack); every smaller row is exported whole, however large, so one big row never stalls the batch.
+const EXPORT_ROW_BYTES = 32 * 1024 * 1024;
 
 /**
  * A bulk export's rows: whole rows after the cursor, oldest first, filtered, at most `limit` of them and about `bytes` of row
@@ -168,7 +166,7 @@ export function exportRowsSql(o: { s: Stream; f: Filter; cursor: number | null; 
   const p: (x: unknown) => string = (x) => (values.push(x), `$${values.length}`);
   const view = `${ident(s.schema)}.${ident(s.view)}`;
   const rows = `SELECT seq AS n, (to_jsonb(v) - 'tsv')::text AS t FROM ${view} v ${whereOf(s, f, cursor, p)} ORDER BY seq LIMIT ${p(limit)}`;
-  const inner = `SELECT n, CASE WHEN char_length(t) > ${EXPORT_ROW_CHARS} THEN jsonb_build_object('_export_oversize_seq', n)::text ELSE t END AS r FROM (${rows}) x`;
+  const inner = `SELECT n, CASE WHEN octet_length(t) >= ${EXPORT_ROW_BYTES} THEN jsonb_build_object('_export_oversize_seq', n)::text ELSE t END AS r FROM (${rows}) x`;
   return { text: capped(inner, bytes, true), values };
 }
 
