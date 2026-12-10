@@ -6,7 +6,7 @@ import { connectionsApi, type SourceRow } from "./kernel-connections";
 import { useEvents } from "./events";
 import { QUERIES, useQuery } from "./queries";
 import { Button, Section, StatusDot, safeHref } from "./ui";
-import { ago } from "./util";
+import { ago, stamp } from "./util";
 
 type Standing = { tone: "ok" | "needs" | "failed" | "busy"; word: string; why: string };
 
@@ -55,11 +55,14 @@ export function SourcesSection({ onSignIn }: { onSignIn: () => void }) {
       <ul className="conn-sources">
         {rows.map((s) => {
           const v = standingOf(s);
+          // The recorded start is what was read: an all-history scope shows "all history" only once its baseline from 1970 is recorded.
+          const all = s.baselineFrom !== null && Date.parse(s.baselineFrom) === 0;
+          const baseline = s.baselineFrom ? (all ? "Baseline: all history." : `Baseline from ${stamp(s.baselineFrom)}.`) : s.historyAll ? "Baseline: all history (start not recorded)." : null;
           return (
             <li key={key(s)}>
               <span className="conn-src-name"><b>{s.source}</b><span>{s.account} · {s.scope}</span></span>
               <StatusDot tone={v.tone}>{v.word}</StatusDot>
-              <span className="conn-src-why">{v.why}{s.auth?.url && safeHref(s.auth.url) !== "#" && <> <a href={safeHref(s.auth.url)} target="_blank" rel="noopener noreferrer">Open it</a></>}</span>
+              <span className="conn-src-why">{v.why}{baseline && ` ${baseline}`}{s.auth?.url && safeHref(s.auth.url) !== "#" && <> <a href={safeHref(s.auth.url)} target="_blank" rel="noopener noreferrer">Open it</a></>}</span>
               {s.resync && <Button size="sm" disabled={busy === key(s)} onClick={() => void resync(s)}>{busy === key(s) ? "Resyncing…" : s.auth !== null || s.state === "needs_authorization" ? "Try again" : "Resync"}</Button>}
             </li>
           );

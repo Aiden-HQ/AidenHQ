@@ -1,5 +1,5 @@
 import type { Json } from "../../sdk/src/module.ts";
-import type { AuthNeed, Cursor, FetchFrom, Item, Row, SourceEvent, Table } from "../../sdk/src/source.ts";
+import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -8,6 +8,11 @@ export type Up = "new" | "changed" | "same" | "none";
 export type Walk = "live" | "history";
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
+
+/** Whether a scope walks history: a positive window, or every record with no date window. */
+export const hasHistory = (historyDays: number): boolean => historyDays !== 0;
+/** Where a scope's history starts: the epoch for all history, else `since` less its days. */
+export const historyStart = (historyDays: number, since: Date): Date => (historyDays === HISTORY_ALL_DAYS ? new Date(0) : new Date(since.getTime() - historyDays * DAY));
 
 // A recovery walk's frozen range: every item in it is owed an announcement, before activation too (only an explicit replay
 // owes that far back).
@@ -118,6 +123,10 @@ export type ScopeState = {
   // Owed (C1): the earliest unproven point not yet claimed by a walk; one merged range to now.
   owedFrom: Date | null;
   historyDays: number;
+  // Where the baseline walk started (1970 for all history); kept after the walk ends.
+  baselineFrom: Date | null;
+  // A silent baseline's last page, kept while its scope is retired, so a reconnect resumes the walk instead of losing it.
+  baselineCursor: Cursor | null;
   everyMs: number;
   resync: WalkRange | null;
   nextAt: Date | null;
@@ -141,7 +150,7 @@ export function walkOf(s: Pick<ScopeState, "state" | "resync">, o: { liveDone: b
 export function fetchFrom(s: ScopeState, src: SourceShape, walk: Walk): FetchFrom {
   if (walk === "history") {
     const page = s.history?.page;
-    const range = s.resync ?? { from: new Date((s.liveSince?.getTime() ?? 0) - s.historyDays * DAY).toISOString(), to: (s.liveSince ?? new Date(0)).toISOString() };
+    const range = s.resync ?? { from: historyStart(s.historyDays, s.liveSince ?? new Date(0)).toISOString(), to: (s.liveSince ?? new Date(0)).toISOString() };
     return { since: range.from, until: range.to, ...(page === undefined ? {} : { page }) };
   }
   const c = s.live;
@@ -246,7 +255,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     return {
       state: {
         state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null,
-        owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
+        owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
         lastError: null, auth: null, retiredAt: null,
       },
       effects: [],
@@ -259,9 +268,13 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || s.state !== "starting") return { refused: "the scope is not starting under this run" };
       // A scope back from a disconnect keeps its activation and reads its gap as owed. A first start walks the silent history
       // window, unless the scope starts owed (Day 0, or a scope the vendor created during a gap): its walk reads that range.
-      const history = s.historyDays > 0 && s.liveSince === null && s.owedFrom === null ? e.history : null;
+      // An all-history baseline a disconnect interrupted resumes from its last page, so the records it had not reached are
+      // still read; the gap that came meanwhile is owed afterwards, as its own walk.
+      const start = s.liveSince ?? e.liveSince;
+      const resume = hasHistory(s.historyDays) && s.baselineFrom?.getTime() === historyStart(s.historyDays, start).getTime() ? s.baselineCursor : null;
+      const history = resume ?? (hasHistory(s.historyDays) && s.liveSince === null && s.owedFrom === null ? e.history : null);
       // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
-      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
     }
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
@@ -395,7 +408,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
       // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
       // A kept cursor keeps its checkpoints.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
@@ -406,7 +419,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (e.purge) effects.push({ kind: "purge" });
       // A disconnect owes everything since the last proven boundary (and the walk it drops) for when the account is back.
       const owedFrom = e.gap !== undefined ? minDate(foldWalk(s), e.gap) : null;
-      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, resync: null, auth: null, owedFrom }, effects };
+      // A silent baseline in flight (no owed walk) keeps its cursor while the scope is retired: its return resumes the
+      // walk, so the records it had not reached are still read. A purge forgets it with the rows.
+      const baselineCursor = e.gap !== undefined && !e.purge && s.resync === null ? s.history : null;
+      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, resync: null, baselineCursor, auth: null, owedFrom }, effects };
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };

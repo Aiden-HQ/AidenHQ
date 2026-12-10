@@ -1,4 +1,4 @@
-import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
+import { HISTORY_ALL_DAYS, type ScopeDecl, type SourceDecl } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import type { AgentId } from "../../src/kinds/index.ts";
@@ -118,12 +118,52 @@ test("first connect takes the live cursor, then reads its history window back an
     const activation = (await s.w.q("select live_since from core.source_accounts where source = 'test' and account = 'acct'"))[0].live_since;
     const floor = new Date(new Date(activation).getTime() - 7 * DAY).toISOString();
     expect(v.log.find((l) => l.includes(":history:"))).toContain(`"since":"${floor}"`);
+    expect(new Date((await s.scope()).baseline_from).toISOString()).toBe(floor);
     await s.nextPass();
     expect((await s.events()).sort()).toEqual(["acct/message:c1/fresh", ...[1, 2, 3, 4, 5].map((d) => `acct/message:c1/old${d}`)].sort());
     const bodies = await s.w.q("select body->>'id' as id, body->>'day0' as day0, body->>'recovered' as recovered from events.log where source = 'test' order by position");
     expect(bodies.filter((r) => r.id.includes("old")).every((r) => r.day0 === "true" && r.recovered === "true")).toBe(true);
     expect(bodies.find((r) => r.id.includes("fresh"))?.day0).toBeNull();
   }), 30_000);
+
+test("an all-history scope reads from 1970 as a silent baseline and records where it started", () =>
+  run({ historyDays: HISTORY_ALL_DAYS }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("c1", "ancient", t0 - 400 * DAY);
+    v.add("c1", "recent", t0 - DAY);
+    await s.connect();
+    await s.settled();
+    const scope = await s.scope();
+    expect(Number(scope.history_days)).toBe(-1);
+    expect(new Date(scope.baseline_from).toISOString()).toBe("1970-01-01T00:00:00.000Z");
+    expect(v.log.filter((l) => l.startsWith("start:c1:"))).toContain("start:c1:1970-01-01T00:00:00.000Z");
+    expect(v.log.find((l) => l.includes(":history:"))).toContain('"since":"1970-01-01T00:00:00.000Z"');
+    const rows = await s.w.q("select ts, baseline from src_test.message order by ts");
+    expect(rows.map((r) => [String(r.ts), r.baseline])).toEqual([["ancient", true], ["recent", true]]);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
+test("an all-history baseline a disconnect interrupted resumes where it stopped", () =>
+  run({ historyDays: HISTORY_ALL_DAYS, pageSize: 2 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let i = 0; i < 5; i++) v.add("c1", `old${i}`, t0 - (400 - i) * DAY);
+    // The second baseline page fails, leaving the walk partway through with its cursor kept.
+    v.script.push(() => undefined, () => undefined, () => "throw");
+    await s.connect();
+    await until("the baseline stops partway", async () => {
+      const sc = await s.scope();
+      return sc.live_run === null && Number(sc.fails) > 0 && sc.state === "history";
+    });
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(2);
+    await s.api.disconnect(s.w.ws, "test", "acct");
+    expect((await s.scope()).state).toBe("retired");
+    await s.connect();
+    await s.settled();
+    const rows = await s.w.q("select ts, baseline from src_test.message order by ts");
+    expect(rows.map((r) => [String(r.ts), r.baseline])).toEqual([["old0", true], ["old1", true], ["old2", true], ["old3", true], ["old4", true]]);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
 test("dead time cursor re-reads with overlap", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();
@@ -258,6 +298,21 @@ test("a scope the vendor created after activation owes from its creation, announ
     const activation = new Date((await s.scope()).live_since).getTime();
     s.w.clock.offsetMs += 2 * HOUR;
     // A channel created an hour after activation, with a message in it before the kernel learns of it.
+    const created = activation + HOUR;
+    v.add("c2", "early", created + MIN);
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect(new Date((await s.scope("c2")).owed_from).getTime()).toBe(created);
+    await until("c2's walk read its debt", async () => ((await s.scope("c2")).state === "live" && (await s.scope("c2")).owed_from === null && (await s.scope("c2")).resync === null) || (await s.nextPass(), false));
+    const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
+    expect(early).toEqual({ recovered: "true", day0: null });
+  }), 30_000);
+test("an all-history scope still owes a scope the vendor created after activation", () =>
+  run({ historyDays: HISTORY_ALL_DAYS }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const activation = new Date((await s.scope()).live_since).getTime();
+    s.w.clock.offsetMs += 2 * HOUR;
     const created = activation + HOUR;
     v.add("c2", "early", created + MIN);
     v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];

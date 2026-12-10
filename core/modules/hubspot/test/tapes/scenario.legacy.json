@@ -94,6 +94,20 @@
      "source_updated_at": "2026-11-26T12:00:00.000Z",
      "url": "https://app.hubspot.com/contacts/1/contacts/2"
     },
+  {
+   "contact_id": "3",
+   "email": "c3@x.com",
+   "first_name": "F3",
+   "last_name": "L",
+   "job_title": "CTO",
+   "lifecycle_stage": "lead",
+   "lead_status": null,
+   "owner_id": "11",
+   "company_ids": [],
+   "created_at_src": "2025-10-31T12:00:00.000Z",
+   "source_updated_at": "2025-11-01T12:00:00.000Z",
+   "url": "https://app.hubspot.com/contacts/1/contacts/3"
+  },
     {
      "contact_id": "4",
      "email": "c4@x.com",
