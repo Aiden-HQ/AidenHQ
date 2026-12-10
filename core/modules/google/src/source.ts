@@ -232,16 +232,16 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     // The threads a record touched, each with the last such record's id: a tracked label changed, new mail that carries one, and
     // a hidden label (spam, trash) on a thread that holds one.
     const touched = new Map<string, string>();
-    const arrivals: { ref: GmailRef; rec: string }[] = [];
+    const arrivals: { ref: GmailRef; rec: string; restored: boolean }[] = [];
     for (const rec of r.history ?? []) {
-      for (const x of rec.messagesAdded ?? []) arrivals.push({ ref: x.message, rec: rec.id });
+      for (const x of rec.messagesAdded ?? []) arrivals.push({ ref: x.message, rec: rec.id, restored: false });
       for (const x of rec.messagesDeleted ?? []) if (held(x.message.threadId)) touched.set(x.message.threadId, rec.id);
       for (const [list, restored] of [[rec.labelsAdded, false], [rec.labelsRemoved, true]] as const) {
         for (const x of list ?? []) {
           const moved = x.labelIds ?? [];
           if (moved.some((l) => ids.has(l)) || (moved.some((l) => HIDDEN.has(l)) && held(x.message.threadId))) touched.set(x.message.threadId, rec.id);
           // Mail restored from spam or trash is new to the mailbox.
-          if (restored && moved.some((l) => HIDDEN.has(l))) arrivals.push({ ref: x.message, rec: rec.id });
+          if (restored && moved.some((l) => HIDDEN.has(l))) arrivals.push({ ref: x.message, rec: rec.id, restored: true });
         }
       }
     }
@@ -250,7 +250,9 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     for (const a of arrivals) {
       const m = got.get(a.ref.id);
       if (!m) continue;
-      items.push(...(await eventsFor(email, m, await known(), reach)));
+      const mapped = await eventsFor(email, m, await known(), reach);
+      // Mail restored from spam or trash is a new arrival: its own id and the time it came back.
+      items.push(...(a.restored ? mapped.map((it) => ({ ...it, at: iso(now().getTime()), ...(it.events ? { events: it.events.map((e) => ({ ...e, id: `${e.id}:restored:${a.rec}` })) } : {}) })) : mapped));
       // The record's own labels can be absent: the fetched message says which tracked labels it arrived with.
       if ((m.labelIds ?? []).some((l) => ids.has(l))) touched.set(m.threadId, a.rec);
     }
@@ -272,15 +274,35 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     return { items, changed, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
   }
 
+  // Every thread a History record has touched since `token`.
+  async function touchedSince(token: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    let page: string | undefined;
+    do {
+      let r: z.infer<typeof History>;
+      try {
+        r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
+      } catch (err) {
+        if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
+        throw err;
+      }
+      for (const rec of r.history ?? []) for (const x of [...(rec.messagesAdded ?? []), ...(rec.messagesDeleted ?? []), ...(rec.labelsAdded ?? []), ...(rec.labelsRemoved ?? [])]) out.add(x.message.threadId);
+      page = r.nextPageToken;
+    } while (page);
+    return out;
+  }
+
   // The label walk, one page of threads at a time: the threads that hold `w` at the checkpoint `rev`. With the last page in, the
   // stored set becomes what was listed and each difference is one crossing (none when `silent`: the live walk announced those
   // threads already).
-  async function snapshot(email: string, w: Watched, tracked: Map<string, Set<string>>, seen: string[], token: string | undefined, rev: string, silent: boolean): Promise<{ items: Item[]; seen: string[]; next?: string }> {
+  async function snapshot(email: string, w: Watched, tracked: Map<string, Set<string>>, seen: string[], token: string | undefined, rev: string, silent: false | (() => Promise<Set<string>>)): Promise<{ items: Item[]; seen: string[]; next?: string }> {
     const r = await g.get(Threads, `${GMAIL}/threads`, { labelIds: w.id, maxResults: 500, pageToken: token });
     const all = [...new Set([...seen, ...(r.threads ?? []).map((t) => t.id)])];
     if (r.nextPageToken) return { items: [], seen: all, next: r.nextPageToken };
     const was = tracked.get(w.id) ?? new Set<string>();
-    const now_ = new Set(all);
+    // A silent fill leaves out the threads History has touched since the checkpoint: the history read settles those itself.
+    const pending = silent ? await silent() : new Set<string>();
+    const now_ = new Set(silent ? all.filter((t) => !pending.has(t)) : all);
     const items = silent ? [] : [...now_].filter((t) => !was.has(t)).map((t) => crossing(email, w, t, true, rev)).concat([...was].filter((t) => !now_.has(t)).map((t) => crossing(email, w, t, false, rev)));
     tracked.set(w.id, now_);
     return { items, seen: all };
@@ -356,7 +378,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const silent = state.seeded === true;
         const rev = from.token;
         async function walk(w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
-          const r = await snapshot(email, w, tracked, seen, token, rev, silent);
+          const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev)));
           if (r.next) {
             patch.snap = { seen: r.seen, done };
             return { items: r.items, next: `snap|${w.id}|${r.next}` };
@@ -501,6 +523,11 @@ function docsFns(g: Google, { now }: Deps) {
     return { items, incomplete, ...(after === undefined ? {} : { next: `${after}|` }) };
   }
 
+  // A history or repair listing Drive calls incomplete is not advanced past: the page fails and is read again with backoff.
+  const incompleteFails = (incomplete: boolean) => {
+    if (incomplete) throw new Error("Drive says this file listing may be missing files (incompleteSearch); it is read again");
+  };
+
   async function everyModifiedSince(since: string): Promise<{ items: Item[]; incomplete: boolean }> {
     const items: Item[] = [];
     let incomplete = false;
@@ -539,6 +566,7 @@ function docsFns(g: Google, { now }: Deps) {
         if (mode === "history") {
           if (!("since" in from)) throw new Error("a history read names a window");
           const r = await listFiles(from.since, from.page);
+          incompleteFails(r.incomplete);
           return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}) };
         }
         if (!("token" in from)) throw new Error("the Drive source reads token cursors only");
@@ -550,6 +578,7 @@ function docsFns(g: Google, { now }: Deps) {
           const page = from.repair.page;
           // The window is fixed by the repair's start, so every page of one listing carries the same query.
           const r = await listFiles(iso(Date.parse(from.repair.since) - 30 * DAY_MS), page);
+          incompleteFails(r.incomplete);
           const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
           return { items: r.items, next, done: r.next === undefined, ...(page === undefined ? { lost: { from: from.repair.since, to: iso(now().getTime()) } } : {}), ...(learned ? { state: { set: patch } } : {}) };
         }

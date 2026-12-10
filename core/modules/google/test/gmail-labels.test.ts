@@ -103,7 +103,8 @@ test("a trashed last message takes the thread out, and mail restored from the tr
     gm.removeLabel("b1", "TRASH");
     await poll(s);
     expect(await crossings(s)).toEqual(["tb+", "tb-", "tb+"]);
-    expect((await log(s)).filter((e) => e.kind === "message").length).toBe(before + 0);
+    // The restored mail is ingested as new, once.
+    expect((await log(s)).filter((e) => e.kind === "message").length).toBe(before + 1);
   });
 }, 60_000);
 
@@ -138,12 +139,15 @@ test("a scope the old seed covered fills its label sets without announcing, and 
     await s.settle();
     await s.w.q("update core.source_scopes set module_state = module_state || '{\"seeded\": true}'::jsonb where scope = 'mail'");
     d.names = ["Aiden"];
+    // Labelled after the last poll, before the upgraded one: History delivers it, so it is announced, not absorbed.
+    gm.arrive("s2", "tp");
+    gm.addLabel("s2", "Label_A");
     await poll(s);
-    expect(await crossings(s)).toEqual([]);
+    expect(await crossings(s)).toEqual(["tp+"]);
     expect((await scope(s)).module_state).not.toHaveProperty("seeded");
     gm.removeLabel("s1", "Label_A");
     await poll(s);
-    expect(await crossings(s)).toEqual(["ts-"]);
+    expect(await crossings(s)).toEqual(["tp+", "ts-"]);
   });
 }, 60_000);
 
@@ -201,5 +205,22 @@ test("a listing cursor saved before the upgrade (`<n>|<token>`) is read as its G
     const page = await s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "12|100" }, "history", { email: MAIL }, s.ctx);
     expect(gm.seen.some((r) => r.includes("pageToken=100"))).toBe(true);
     expect(page.next).toBeDefined();
+  });
+}, 60_000);
+
+test("mail restored from the trash is a new arrival with its own id", async () => {
+  const gm = new FakeGmail();
+  await mailbox(gm, async (s, d) => {
+    d.names = [];
+    await s.connect();
+    await s.settle();
+    gm.arrive("r1", "tr");
+    await poll(s);
+    gm.addLabel("r1", "TRASH");
+    await poll(s);
+    gm.removeLabel("r1", "TRASH");
+    await poll(s);
+    const ids = (await log(s)).filter((e) => e.kind === "message").map((e) => e.id);
+    expect(ids).toEqual([`${MAIL}:r1`, expect.stringMatching(new RegExp(`^${MAIL}:r1:restored:\\d+$`))]);
   });
 }, 60_000);

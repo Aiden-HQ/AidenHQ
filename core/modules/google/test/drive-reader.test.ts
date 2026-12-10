@@ -86,12 +86,14 @@ test("a quota refusal while checking a removal fails the page and leaves it to r
 }, 60_000);
 
 test("a relist Drive calls incomplete is read again at the next walk", async () => {
-  const script: Script = { drives: [], list: { user: { files: [file("r1")], incomplete: true } }, changes: [], get: {}, listed: [] };
+  const script: Script = { drives: [], list: { user: { files: [file("r1")] } }, changes: [], get: {}, listed: [] };
   await world(script, async (s) => {
     await s.connect();
     await s.settle();
-    const first = script.listed.length;
     // The live relist runs at most every 15 minutes while complete; an incomplete one is not counted as done.
+    script.list.user!.incomplete = true;
+    await s.advance(16 * 60_000);
+    const first = script.listed.length;
     await s.advance(60_000);
     expect(script.listed.length).toBeGreaterThan(first);
     script.list.user!.incomplete = false;
@@ -132,4 +134,11 @@ test("a 403 naming this file among its reasons is a removal", async () => {
   } finally {
     file_specific = false;
   }
+}, 60_000);
+
+test("a history listing Drive calls incomplete fails the page instead of advancing", async () => {
+  const script: Script = { drives: [], list: { user: { files: [file("i1")], incomplete: true } }, changes: [], get: {}, listed: [] };
+  await world(script, async (s) => {
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z" }, "history", {}, s.ctx)).rejects.toThrow(/incompleteSearch/);
+  });
 }, 60_000);
