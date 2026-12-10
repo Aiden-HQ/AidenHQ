@@ -270,7 +270,7 @@ export class HandlerRetry extends Error {
 }
 export const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
-const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), day0: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
+const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
 
 // The connection an event came from: a connector's own, or the one a released copy hands back.
 // An event a module subscriber's `emit` effect wrote: system-authored under the module's name, keyed by its effect.
@@ -595,7 +595,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (receipt(e) || (e.source === "core" && e.kind === ADDRESSED)) continue;
       if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       // Day 0 is history read back on a first connect, context for a module's own judgment (Intake): never news that wakes a routine.
-      if (s.routine !== null && Body.safeParse(e.body).data?.day0 === true) continue;
+      if (s.routine !== null && z.object({ day0: z.literal(true) }).safeParse(e.body).success) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
       if (route === "held" || route === "pending") continue;
