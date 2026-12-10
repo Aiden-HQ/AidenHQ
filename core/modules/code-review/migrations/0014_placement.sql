@@ -14,5 +14,8 @@ create table thread_due (
   ready_at timestamptz not null default now(),
   -- Resolves GitHub failed (not refused): the backoff of the next.
   tries integer not null default 0,
+  -- The threads of this finding GitHub has answered (delivered, or refused as already resolved): a success on one thread
+  -- never forgets a failure on another, and a thread is resolved once.
+  settled jsonb not null default '[]',
   primary key (repo, number, finding)
 );

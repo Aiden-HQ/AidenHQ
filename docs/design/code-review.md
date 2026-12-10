@@ -338,7 +338,8 @@ changed; the acknowledgement is left to the newer head), while a run whose PR mo
   reads that from its own diff (merge base to the reviewed commit, GitHub's three lines of context, renames followed) and stores
   it with the finding (`run_findings.place`); the post places from it and reads no file list from GitHub. Each comment says how
   to answer it in its thread, and an answer in any form (a reply there, a PR comment, `code_review_resolve`, the owner's
-  dismissal) resolves the finding's thread (`thread_due`, drained by the work pass). The review body is
+  dismissal) resolves the finding's thread (`thread_due`, drained by the work pass: each thread settles on its own, so a failure
+  on one is retried while another's success is kept, and the entry waits for a copy a pending review may still post). The review body is
   created first, without comments, then each line comment is its own request: a path or line GitHub refuses (422) drops that
   finding from the inline set, and the body carries it instead, so one bad anchor never refuses the review. Only a finding in no
   changed file has no thread; it is a collapsed block in the summary instead. A finding an earlier review already opened a

@@ -672,13 +672,14 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
       const outcome = b.outcome === "delivered" ? "delivered" : failed ? "refused" : "unknown";
       await ctx.db.tx((tx) => settlePost(tx, ref, outcome, text(b.why) || undefined));
     } else if (b.tool === "github_pr_thread_resolve") {
-      // A resolve that failed, or whose word was lost, is queued again after a growing backoff; one GitHub refused (already
-      // resolved, or not this install's to resolve) is done.
-      const m = /^thread:(.+)#(\d+):([^:]+):\d+$/.exec(ref);
+      // A resolve that failed, or whose word was lost, is queued again after a growing backoff; one GitHub answered
+      // (delivered, or refused as already resolved) settles that thread alone, so another thread the finding started is
+      // still resolved (or retried) on its own.
+      const m = /^thread:(.+)#(\d+):([^:]+):(\d+)$/.exec(ref);
       if (m?.[1] && (b.outcome === "failed" || b.outcome === "unknown"))
         // retryAfterMs's steps: 5 minutes, doubling to an hour.
         await ctx.db.query("update thread_due set tries = tries + 1, ready_at = now() + make_interval(secs => least(3600, 300 * power(2, tries))) where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3]]);
-      else if (m?.[1]) await ctx.db.query("delete from thread_due where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3]]);
+      else if (m?.[1] && m[4]) await ctx.db.query("update thread_due set settled = settled || to_jsonb($4::bigint) where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3], m[4]]);
     }
   }
   // The work pass runs once a batch, at the first tick or due event, so a retried batch keeps its position; an outcome above

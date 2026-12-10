@@ -87,9 +87,77 @@ test("an answer resolves its finding's thread, whether given in the thread, in a
   const outcome = (ref: string, o: string, why: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_thread_resolve", outcome: o, why } }] }, 20_000, {});
   await outcome(`thread:${REPO}#9:f1:501`, "failed", "GitHub 502");
   await outcome(`thread:${REPO}#9:f2:502`, "refused", "the thread of comment 502 is already resolved");
-  // A resolve stays queued until GitHub's word on it: the failed one backs off with its try counted, the refused one is gone,
-  // and the one still unheard waits to be sent again.
-  expect(await rows(h, `select finding, tries, ready_at > now() as later from ${T}.thread_due order by finding`)).toEqual([{ finding: "f1", tries: 1, later: true }, { finding: "f3", tries: 0, later: true }]);
+  // A resolve stays queued until GitHub's word on it: the failed one backs off with its try counted, the refused one settles
+  // its own thread (the finding is not done until every thread it started is), and the one still unheard waits to be re-sent.
+  expect(await rows(h, `select finding, tries, settled, ready_at > now() as later from ${T}.thread_due order by finding`)).toEqual([
+    { finding: "f1", tries: 1, settled: [], later: true },
+    { finding: "f2", tries: 0, settled: [502], later: true },
+    { finding: "f3", tries: 0, settled: [], later: true },
+  ]);
+});
+
+test("a failed resolve on one thread survives another thread's success, and only it is sent again", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await reviewed(h, [imp("f1", "src/a.ts", 3, "line")]);
+  // Two reviews posted the same finding, so it started two threads.
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 601 }, { run, finding: "f1", comment: 602 }] });
+  await deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "fixed: f1 guarded the null" })]);
+  const first = await until("both threads resolved", async () => {
+    await workPass(h);
+    const c = await storedCalls(h, `thread:${REPO}#9:f1:`);
+    return c.length === 2 ? c : undefined;
+  }, 20_000);
+  expect(first.map((c) => Number(c.args.comment)).sort((a, b) => a - b)).toEqual([601, 602]);
+  const outcome = (comment: number, o: string, why: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref: `thread:${REPO}#9:f1:${comment}`, connection: "github", tool: "github_pr_thread_resolve", outcome: o, why } }] }, 20_000, {});
+  // One thread is answered and the other is not: the success must not drop the failure's queue entry.
+  await outcome(601, "delivered", "");
+  await outcome(602, "failed", "GitHub 502");
+  expect(await rows(h, `select tries, settled from ${T}.thread_due`)).toEqual([{ tries: 1, settled: [601] }]);
+  // The next pass retries only the thread GitHub failed to resolve.
+  await h.db.owner.pool.query(`update ${T}.thread_due set ready_at = now()`);
+  await until("the failed thread retried alone", async () => {
+    await workPass(h);
+    return (await storedCalls(h, `thread:${REPO}#9:f1:`)).length === 3 || undefined;
+  }, 20_000);
+  expect((await storedCalls(h, `thread:${REPO}#9:f1:`)).map((c) => Number(c.args.comment)).sort((a, b) => a - b)).toEqual([601, 602, 602]);
+});
+
+test("a finding whose first thread is resolved stays queued for a second pending review's thread", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await reviewed(h, [imp("f1", "src/a.ts", 3, "line")]);
+  // The first of two reviews posting the same finding has landed its comment; the second is still being posted (the review's
+  // claim is recent, which is what `owed` reads).
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 701 }] });
+  await deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "fixed: f1 guarded the null" })]);
+  await until("the first thread resolved", async () => {
+    await workPass(h);
+    return (await storedCalls(h, `thread:${REPO}#9:f1:`)).length === 1 || undefined;
+  }, 20_000);
+  const outcome = (comment: number, o: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref: `thread:${REPO}#9:f1:${comment}`, connection: "github", tool: "github_pr_thread_resolve", outcome: o, why: "" } }] }, 20_000, {});
+  await outcome(701, "delivered");
+  // Its own thread is settled, but the pending review may still add a copy: the finding stays queued.
+  await h.db.owner.pool.query(`update ${T}.thread_due set ready_at = now()`);
+  await until("it keeps waiting", async () => {
+    await workPass(h);
+    return (await rows(h, `select 1 from ${T}.thread_due`)).length === 1 || undefined;
+  }, 20_000);
+  expect((await storedCalls(h, `thread:${REPO}#9:f1:`)).length).toBe(1);
+  // The second review's thread lands: the queued finding now resolves it too.
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 701 }, { run, finding: "f1", comment: 702 }] });
+  await h.db.owner.pool.query(`update ${T}.runs set posted = 'posted', post_claimed_at = now() - interval '1 hour' where repo = $1`, [REPO]);
+  await h.db.owner.pool.query(`update ${T}.thread_due set ready_at = now()`);
+  await until("the second thread resolved", async () => {
+    await workPass(h);
+    return (await storedCalls(h, `thread:${REPO}#9:f1:`)).length === 2 || undefined;
+  }, 20_000);
+  expect((await storedCalls(h, `thread:${REPO}#9:f1:`)).map((c) => Number(c.args.comment)).sort((a, b) => a - b)).toEqual([701, 702]);
+  // Both threads settled and no review still posting: the entry leaves the queue.
+  await outcome(702, "delivered");
+  await h.db.owner.pool.query(`update ${T}.thread_due set ready_at = now()`);
+  await until("it leaves the queue", async () => {
+    await workPass(h);
+    return (await rows(h, `select 1 from ${T}.thread_due`)).length === 0 || undefined;
+  }, 20_000);
 });
 
 test("an answer that comes before its comment landed waits for the thread while its review is being posted and a while after, then leaves the queue", async () => {
