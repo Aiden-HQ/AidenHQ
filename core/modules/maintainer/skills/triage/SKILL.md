@@ -36,7 +36,8 @@ An issue carrying one of the repo's `protected_labels` stays open: under `close`
 
 Engineering and design choices are the fleet's: a bug, an alert, limit or retention change, a default, a redesign, a feature,
 a tool or grant an agent needs. A new-feature request takes the fix label only where `features` is on; where it is off, one
-comment says where such requests belong. Pick the option that changes the least and is simplest to maintain, add the fix label, and make
+comment says where such requests belong. Where `fixes` is off the fix label files nothing: the verdict is one comment with your
+recommendation, and a build waits for `agent-build`. Pick the option that changes the least and is simplest to maintain, add the fix label, and make
 your recommended option the brief. Whatever the reporter calls it, the label tool takes `needs-decision` only for what the
 owner alone decides, with its `authority` and one sentence of `evidence`:
 - `money`: it spends money or raises a spend limit;
