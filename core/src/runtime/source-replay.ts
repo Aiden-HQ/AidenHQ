@@ -1,6 +1,6 @@
-// `core.source_replay`: re-read one source scope from an earlier instant without moving its live cursor (#3687). The range
+// `core.source_replay`: re-read one source scope from an earlier instant without moving its live cursor. The range
 // becomes owed and the scope's recovery walk reads it back under the account's pacing, announcing what was never announced. A
-// re-read changes nothing it cannot read again, so it is an unreviewed write (ruling 12-10, A-4).
+// re-read changes nothing it cannot read again, so it is an unreviewed write.
 import { z } from "zod";
 import { AgentId, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";

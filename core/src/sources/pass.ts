@@ -1202,7 +1202,7 @@ const claimRefusal = (failed: string): Refusal => {
   return i < 0 ? refuse(failed, failed) : refuse(failed.slice(0, i), failed.slice(i + 1).trim() || failed);
 };
 
-// An agent's or the owner's replay "from T" (#3687): the range from T to now is owed, and the scope's recovery walk reads it
+// An agent's or the owner's replay "from T": the range from T to now is owed, and the scope's recovery walk reads it
 // back under the account's own pacing, announcing whatever in it was never announced (receipts dedupe the rest). T may lie
 // before activation: an explicit ask reaches history first-connect left silent. What the vendor no longer serves is recorded
 // by the walk as `window_expired` with its bounds.
