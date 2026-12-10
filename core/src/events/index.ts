@@ -62,8 +62,9 @@ export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string;
   const r = await write(tx, ws, { source: n.source, sourceId: n.key, kind: NOTICE_EVENT, actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
   const id = `${n.source}:${n.key}`;
   if (!("duplicate" in r)) return { id, notice: n.notice };
-  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, n.source, n.key]);
-  return { id, notice: OwnerNotice.parse(rows[0]?.body) };
+  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3 order by position desc limit 1", [ws, n.source, n.key]);
+  // A retry after the log pruned the original (its receipt outlives it) is still a retry: nothing new, the notice as asked.
+  return { id, notice: rows[0] ? OwnerNotice.parse(rows[0].body) : n.notice };
 }
 
 /**
@@ -177,8 +178,11 @@ export async function pruneKeys(store: Store, ws: WorkspaceId, before: Date, bat
     const n = await store.tx(async (tx) => {
       await lockHead(tx, ws);
       const { rowCount } = await tx.query(
+        // A receipt whose log row is still kept stays (a backdated row can sit behind the log's contiguous prune).
         `delete from events.keys where (workspace_id, source, source_id) in (
-           select workspace_id, source, source_id from events.keys where workspace_id = $1 and at < $2 limit $3)`,
+           select k.workspace_id, k.source, k.source_id from events.keys k where k.workspace_id = $1 and k.at < $2
+             and not exists (select 1 from events.log l where l.workspace_id = k.workspace_id and l.source = k.source and l.source_id = k.source_id)
+           limit $3)`,
         [ws, before, batch],
       );
       return rowCount ?? 0;
