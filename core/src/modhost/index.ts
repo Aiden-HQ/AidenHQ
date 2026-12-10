@@ -357,7 +357,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         if ("refused" in r && !("refused" in published)) {
           const before = registry.modules.get(m.name);
           if (before) await publishModule(store, o.ws, before, opts);
-          else await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+          else {
+            await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+            // Contributions adopted by this first revision never reach a module that did not start.
+            await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+          }
         }
       } finally {
         if (!r || !("ok" in r)) await code.abort();
