@@ -88,8 +88,8 @@ agents:
       lightdash?: read
       # HubSpot reads only; changing the CRM is the chief of staff's.
       hubspot?: [ get_user_details, get_organization_details, discover_hubspot_schema, search_crm_objects, get_crm_objects, query_crm_data, search_properties, get_properties, search_owners, tool_guidance ]
-      # Jira reads, plus createJiraIssue only when the owner asked for that issue. Not granted: getJiraBoardConfig, getJiraProjectVersionRelatedWork (tool-budget slimming).
-      jira?: [ searchJiraIssuesUsingJql, getJiraIssue, listJiraIssueChangelogs, listJiraIssueComments, listJiraProjects, getJiraProjectVersions, listJiraBoards, listJiraBoardSprints, lookupJiraAccountId, createJiraIssue, searchConfluence, getConfluenceContent ]
+      # Jira reads only. Not granted: getJiraBoardConfig, getJiraProjectVersionRelatedWork (tool-budget slimming).
+      jira?: [ searchJiraIssuesUsingJql, getJiraIssue, listJiraIssueChangelogs, listJiraIssueComments, listJiraProjects, getJiraProjectVersions, listJiraBoards, listJiraBoardSprints, lookupJiraAccountId, searchConfluence, getConfluenceContent ]
       # Reads, plus slack_send_message_draft (only when asked).
       slack?: write
       # Writes only when the user asks; each is a record the AI reviewer decides.
