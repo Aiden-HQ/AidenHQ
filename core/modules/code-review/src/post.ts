@@ -15,26 +15,15 @@ const LISTED_MAX = 4;
 const BODY_MAX = 59_000;
 
 type Sev = keyof typeof ICON;
-export type Stored = { id: string; severity: Sev; path: string; line: number; title: string; why: string; evidence: string };
-export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { finding: string; path: string; line: number; body: string }[] };
+/** A stored finding; `place` is where the review run read it can sit on the PR (`line`, `file`), none for the body alone. */
+export type Stored = { id: string; severity: Sev; path: string; line: number; title: string; why: string; evidence: string; place?: "line" | "file" | undefined };
+export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { finding: string; path: string; line?: number; body: string }[] };
 
 const code = (s: string) => `\`${s.replace(/[`\r\n]/g, "")}\``;
 const fence = (s: string) => {
   const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${f}\n${s}\n${f}`;
 };
-
-/** The new-side line numbers a patch shows (where a line comment may land). */
-export function diffLines(patch: string): Set<number> {
-  const out = new Set<number>();
-  let at = 0;
-  for (const l of patch.split("\n")) {
-    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
-    if (h) at = Number(h[1]);
-    else if (at && (l.startsWith("+") || l.startsWith(" "))) out.add(at++);
-  }
-  return out;
-}
 
 /** What a reader sees under a finding: its failure scenario alone when the model gave one (a plain account of what goes wrong, the way legacy posted it), else its reasoning. */
 export function whyOf(why: string): string {
@@ -52,6 +41,8 @@ function comment(f: Stored, run: string): string {
     `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}`,
     "",
     `<details><summary>Why flagged</summary>\n\n${plain(whyOf(f.why), 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\n</details>`,
+    "",
+    `Reply here to answer: ${code("fixed: what changed")} (or \`disputed\`, \`by design\`, \`won't fix\` with the reason).`,
   ].join("\n");
 }
 
@@ -66,16 +57,16 @@ export function modelName(model: string): string {
 }
 
 /** Where a line comment sits in the pull request's Files tab: GitHub's own anchor (the path's SHA-256, then the new-side line), so a table row can link its finding before the comment exists. */
-const diffLink = (repo: string, number: number, f: Stored) => `https://github.com/${repo}/pull/${number}/files#diff-${createHash("sha256").update(f.path).digest("hex")}R${f.line}`;
+const diffLink = (repo: string, number: number, f: Stored) => `https://github.com/${repo}/pull/${number}/files#diff-${createHash("sha256").update(f.path).digest("hex")}${f.place === "line" ? `R${f.line}` : ""}`;
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
 
 const tierOf = (v: string) => (v === "skip" || v === "trivial" || v === "standard" || v === "sensitive" ? v : undefined);
 export type Review = { repo: string; number: number; head: string; run: string; partial: string | null; gated: boolean; model?: string; effort?: string; tier?: keyof typeof TIER | null; tierWhy?: string; first?: boolean; since?: string | null };
 
-/** The review's one post: the important findings as a table (each on a changed line links its comment), the ones off the diff also explained below, and the smaller notes counted (they stay on the board). */
-export function render(r: Review, findings: Stored[], lines: ReadonlyMap<string, ReadonlySet<number>>): PostArgs {
+/** The review's one post: the important findings as a table (each with a comment on the diff links it: on its line, or on its file for a line the diff doesn't show), the ones in no file the PR changes also explained below, and the smaller notes counted (they stay on the board). */
+export function render(r: Review, findings: Stored[]): PostArgs {
   const important = findings.filter((f) => f.severity === "important");
-  const placed = important.filter((f) => f.path.length <= 500 && lines.get(f.path)?.has(f.line)).slice(0, COMMENTS_MAX);
+  const placed = important.filter((f) => f.path.length <= 500 && f.place).slice(0, COMMENTS_MAX);
   const ids = new Set(placed.map((f) => f.id));
   const loose = important.filter((f) => !ids.has(f.id));
   const smaller = findings.length - important.length;
@@ -103,47 +94,28 @@ export function render(r: Review, findings: Stored[], lines: ReadonlyMap<string,
     "",
     `<sub>${code(r.head.slice(0, 7))} · ${r.since ? `changes since ${code(r.since.slice(0, 7))}` : "whole PR"}</sub>`,
   ].join("\n").slice(0, BODY_MAX);
-  return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, line: f.line, body: comment(f, r.run) })) } : {}) };
+  return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, ...(f.place === "line" ? { line: f.line } : {}), body: comment(f, r.run) })) } : {}) };
 }
 
-/** The new-side lines of each changed file with a patch, read as the github reader gives them; a read that fails leaves every finding in the body, which still posts. */
-async function changedLines(ctx: HostApi, repo: string, number: number): Promise<Map<string, Set<number>>> {
-  const out = new Map<string, Set<number>>();
-  try {
-    for (let offset = 0, page = 0; page < 10; page++) {
-      const got = await ctx.tools.call("github", "github_pr_files", { repo, number, patches: true, offset });
-      const res = isMap(got) && got.kind === "ok" ? got.result : undefined;
-      const files = isMap(res) && Array.isArray(res.files) ? res.files : [];
-      for (const f of files) if (isMap(f) && typeof f.filename === "string" && typeof f.patch === "string" && f.patch_clipped === undefined) out.set(f.filename, diffLines(f.patch));
-      if (!isMap(res) || typeof res.more !== "string" || !files.length) break;
-      offset += files.length;
-    }
-  } catch {
-    out.clear();
-  }
-  return out;
-}
+const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence), place: x.place === "line" || x.place === "file" ? x.place : undefined });
 
-const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence) });
-
-/** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line comment, so a line GitHub can't place refuses that comment alone (see `unplacedOf`). */
+/** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line or file comment, so one GitHub can't place refuses that comment alone (see `unplacedOf`). */
 export async function postOf(ctx: HostApi, run: string, position: string, tries: number, tx: { query: HostApi["db"]["query"] }): Promise<CallEffect[]> {
   const got = await (async () => ({
     r: (await tx.query("select repo, number, head, partial, mandatory, model, effort, review->>'incremental_from' as since, review->>'full' as full, (select tier from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier, (select tier_why from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier_why, not exists (select 1 from runs o where o.repo = runs.repo and o.number = runs.number and o.id <> runs.id and (o.posted = 'posted' or (o.status in ('queued', 'running', 'done') and o.id < runs.id))) as first from runs where id = $1", [run])).rows[0],
-    rows: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 order by id", [run])).rows,
+    rows: (await tx.query("select id, severity, path, line, title, why, evidence, place from run_findings where run = $1 order by id", [run])).rows,
   }))();
   const { r, rows } = got;
   if (!r || Number(r.number) < 1) return [];
   const repo = text(r.repo), number = Number(r.number), head = text(r.head);
   const findings = rows.map(stored);
-  const lines = findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
   const tier = tierOf(text(r.tier));
   const since = r.full === "true" ? "" : text(r.since);
-  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier ?? null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings, lines);
+  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier ?? null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings);
   const post = (tool: CallEffect["tool"], ref: string, args: Record<string, unknown>): CallEffect => ({ position, kind: "call", connection: "github", tool, ref, args });
   return [
     post("github_pr_review", `${run}@${tries}`, review),
-    ...comments.map((c) => post("github_pr_line_comment", `${run}${LINE}${c.finding}`, { repo, number, commit_id: head, path: c.path, line: c.line, body: c.body })),
+    ...comments.map((c) => post("github_pr_line_comment", `${run}${LINE}${c.finding}`, { repo, number, commit_id: head, path: c.path, ...(c.line ? { line: c.line } : {}), body: c.body })),
   ];
 }
 

@@ -1,0 +1,98 @@
+// Findings on the pull request's diff: each is posted where the review run placed it (its line, its file, or the body),
+// whatever the size of the PR, and answering one, in any form, resolves its thread.
+import { expect, test } from "bun:test";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { until } from "../../../test/until.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, setMarkers, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
+
+const A = "a".repeat(40);
+const REPO = "acme/inline";
+const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
+const T = '"mod_code_review"';
+const rows = async (x: HostWorld, sql: string, args: unknown[] = []) => (await x.db.owner.pool.query(sql, args)).rows;
+
+let pos = 30_000_000;
+const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 9, ...data }, ...extra } });
+const opened = event("pull_request.opened", { head: A, base: "e".repeat(40), base_ref: "main", author: "dev", author_kind: "owner", draft: false, fork: false });
+/** The effects every pass stored for refs starting with `prefix` (whichever pass sent them: the test's or the live subscription's). */
+const storedCalls = async (x: HostWorld, prefix: string) =>
+  (await rows(x, `select e from ${T}.deliveries, jsonb_array_elements(effects) e where e->>'ref' like $1`, [`${prefix}%`])).map((r) => r.e as { tool: string; ref: string; args: Record<string, unknown> });
+const imp = (id: string, path: string, line: number, place?: "line" | "file") => ({ id, severity: "important", path, line, title: `bug ${id}`, why: "Failure scenario: it breaks.", evidence: "e", ...(place ? { place } : {}) });
+/** Opens PR 9 and returns its opening review once started. */
+async function started(x: HostWorld): Promise<string> {
+  await deliverPr(x, [opened]);
+  await until("the opening review started", async () => (await rows(x, `select 1 from ${T}.runs where repo = $1 and check_id is not null`, [REPO])).length === 1 || undefined, 20_000);
+  await newRuns(x);
+  return String((await rows(x, `select id from ${T}.runs where repo = $1`, [REPO]))[0]?.id);
+}
+/** Opens PR 9 and finishes its opening review with `findings`, the review posted. */
+async function reviewed(x: HostWorld, findings: object[]): Promise<string> {
+  const run = await started(x);
+  await finishCheck(x, run, { findings });
+  await postOutcome(x, run);
+  return run;
+}
+
+test("on a PR of 45 large files every finding the run placed gets its comment, on its line or its file, with no read of the file list", async () => {
+  // Each file's patch is far past what the agent-facing file read carries whole: the post never depends on it.
+  const files = Array.from({ length: 45 }, (_, i) => ({ filename: `src/f${i}.ts`, additions: 900, deletions: 100, patch: `@@ -1,1 +1,900 @@\n${"+x\n".repeat(900)}`, patch_clipped: true }));
+  h = await fresh({ code_review: WATCHED }, files);
+  const findings = [...Array.from({ length: 8 }, (_, i) => imp(`l${i}`, `src/f${i * 5}.ts`, 40 + i, "line")), imp("w1", "src/f44.ts", 2000, "file"), imp("b1", "src/elsewhere.ts", 3)];
+  const run = await started(h);
+  // The head's classification read the file list; the post reads it no more.
+  const before = (await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0]?.n;
+  await finishCheck(h, run, { findings });
+  await postOutcome(h, run);
+  const comments = await until("the comments sent", async () => { const c = await storedCalls(h, `${run}:line:`); return c.length === 9 ? c : undefined; }, 20_000);
+  expect(comments.filter((c) => c.args.line !== undefined).map((c) => c.args.path).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `src/f${i * 5}.ts`).sort());
+  expect(comments.find((c) => c.ref === `${run}:line:w1`)?.args).toMatchObject({ path: "src/f44.ts", body: expect.stringContaining("Reply here to answer") });
+  expect(comments.find((c) => c.ref === `${run}:line:w1`)?.args.line).toBeUndefined();
+  // Only the finding in no file the PR changes is explained in the body.
+  const body = String((await storedCalls(h, `${run}@`))[0]?.args.body);
+  expect(body).toContain("fixed: b1 what changed");
+  expect(body).not.toContain("fixed: l0 what changed");
+  expect((await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0]?.n).toBe(before);
+});
+
+test("an answer resolves its finding's thread, whether given in the thread, in a PR comment or through code_review_resolve", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = await started(h);
+  // The PR's threads as GitHub has them: each finding's comment, this install's own, the thread's first.
+  const first = (f: string) => `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: ${f} -->\nbug`;
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{threads}', $1::jsonb)", [JSON.stringify({ threads: [{ comment: 501, finding: "f1", first: first("f1") }] })]);
+  await setMarkers(h, { comments: [{ run, finding: "f1", comment: 501 }, { run, finding: "f2", comment: 502 }, { run, finding: "f3", comment: 503 }] });
+  await finishCheck(h, run, { findings: [imp("f1", "src/a.ts", 3, "line"), imp("f2", "src/a.ts", 4, "line"), imp("f3", "src/a.ts", 5, "line")] });
+  await postOutcome(h, run);
+  // In the thread, from the PR's author; in a PR comment, naming the id; through the tool, as an agent.
+  await deliverPr(h, [event("pull_request_review_comment.created", { in_reply_to: 501, author_kind: "outside" }, { author: "dev", text: "fixed: guarded the null" })]);
+  await deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "by design: f2 the caller retries it" })]);
+  const tool = await h.host.workers.invoke("code-review", "tool:code_review.code_review_resolve", { repo: REPO, number: 9, id: "f3", word: "fixed", reason: "added the bound in the next commit" }, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(tool).toMatchObject({ ok: true, value: { resolved: "f3" } });
+  expect(await rows(h, `select id, outcome from ${T}.findings order by id`)).toEqual([{ id: "f1", outcome: "fixed" }, { id: "f2", outcome: "dismissed" }, { id: "f3", outcome: "fixed" }]);
+  const resolves = await until("each thread resolved", async () => {
+    await workPass(h);
+    const c = await storedCalls(h, `thread:${REPO}#9:`);
+    return c.length === 3 ? c : undefined;
+  }, 20_000);
+  expect(resolves.map((c) => ({ tool: c.tool, comment: c.args.comment })).sort((p, q) => Number(p.comment) - Number(q.comment))).toEqual([501, 502, 503].map((comment) => ({ tool: "github_pr_thread_resolve", comment })));
+  // A resolve GitHub refused is queued again; one already resolved is done.
+  const outcome = (ref: string, why: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_thread_resolve", outcome: "refused", why } }] }, 20_000, {});
+  await outcome(`thread:${REPO}#9:f1:501`, "GitHub 502");
+  await outcome(`thread:${REPO}#9:f2:502`, "the thread of comment 502 is already resolved");
+  expect(await rows(h, `select finding, ready_at > now() as later from ${T}.thread_due`)).toEqual([{ finding: "f1", later: true }]);
+});
+
+test("an answer that comes before its comment landed waits for the thread a while, then leaves the queue", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await setMarkers(h, { comments: [] });
+  await reviewed(h, [imp("f1", "src/a.ts", 3, "line")]);
+  await deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "fixed: f1 guarded the null" })]);
+  await until("it waits for its thread", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due where ready_at > now()`)).length === 1 || undefined; }, 20_000);
+  await h.db.owner.pool.query(`update ${T}.thread_due set queued_at = now() - interval '11 minutes', ready_at = now()`);
+  await until("it leaves the queue", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due`)).length === 0 || undefined; }, 20_000);
+  expect(await storedCalls(h, `thread:${REPO}#9:`)).toEqual([]);
+});

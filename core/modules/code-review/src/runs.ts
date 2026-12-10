@@ -134,7 +134,8 @@ export async function wake(ctx: HostApi, position: string | undefined): Promise<
   const owed = await ctx.db.query(
     `select exists (select 1 from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now()) or exists (select 1 from inbox where ready_at <= now()) or exists (select 1 from stops)
        or exists (select 1 from finished) or exists (select 1 from runs where check_id is null and status = 'queued')
-       or exists (select 1 from runs where status = 'done' and posted = 'pending' and receipt is not null and post_position is null) as owed`,
+       or exists (select 1 from runs where status = 'done' and posted = 'pending' and receipt is not null and post_position is null)
+       or exists (select 1 from thread_due where ready_at <= now()) as owed`,
   );
   return owed.rows[0]?.owed === true ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
@@ -362,6 +363,60 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
   }
   return out;
 }
+
+/** The ref of a thread resolve's call: the PR, the finding, the thread's first comment. */
+export const THREAD = (at: { repo: string; number: number }, finding: string, comment: number) => `thread:${at.repo}#${at.number}:${finding}:${comment}`;
+/** How long an answer that came before its comment landed waits for that comment's thread. */
+const THREAD_WAIT = "10 minutes";
+
+/**
+ * The review threads of answered and dismissed findings (`thread_due`, queued by `answer` and `dismiss`), resolved: per PR,
+ * one read of this install's own posted comments (github's `pr_review_runs`, every page, only its own identities), then a
+ * resolve of each thread a queued finding started. A finding with no comment yet waits a while for one that may still be
+ * landing, then leaves the queue (a body-only finding has no thread). A failed read tries the PR again in five minutes.
+ */
+export async function resolveThreads(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
+  const out: CallEffect[] = [];
+  const prs = (await ctx.db.query("select distinct repo, number from thread_due where ready_at <= now() order by repo, number limit 20")).rows;
+  for (const p of prs) {
+    if (!room()) break;
+    const at = { repo: text(p.repo), number: Number(p.number) };
+    let roots: { finding: string; comment: number }[];
+    try {
+      const got = await readTool(ctx, "github", "pr_review_runs", at);
+      roots = (isMap(got) && Array.isArray(got.comments) ? got.comments.filter(isMap) : []).flatMap((c) => (typeof c.comment === "number" ? [{ finding: text(c.finding), comment: c.comment }] : []));
+    } catch (err) {
+      console.warn(`code-review: the threads of ${at.repo}#${at.number} could not be read, tried again in 5 minutes: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
+      await ctx.db.query("update thread_due set ready_at = now() + interval '5 minutes' where repo = $1 and number = $2", [at.repo, at.number]);
+      continue;
+    }
+    const calls = await ctx.db.tx(async (tx) => {
+      const queued = (await tx.query("select finding, queued_at < now() - interval '" + THREAD_WAIT + "' as stale from thread_due where repo = $1 and number = $2 and ready_at <= now() for update skip locked", [at.repo, at.number])).rows;
+      const calls: CallEffect[] = [];
+      for (const q of queued) {
+        const finding = text(q.finding);
+        const mine = roots.filter((r) => r.finding === finding);
+        if (!mine.length && q.stale !== true) {
+          await tx.query("update thread_due set ready_at = now() + interval '5 minutes' where repo = $1 and number = $2 and finding = $3", [at.repo, at.number, finding]);
+          continue;
+        }
+        calls.push(...mine.map((r): CallEffect => ({ position, kind: "call", connection: "github", tool: "github_pr_thread_resolve", ref: THREAD(at, finding, r.comment), args: { repo: at.repo, number: at.number, comment: r.comment } })));
+        await tx.query("delete from thread_due where repo = $1 and number = $2 and finding = $3", [at.repo, at.number, finding]);
+      }
+      // A reply holds a bounded number of effects: the PR's resolves wait for the next pass, queued.
+      if (out.length + calls.length > budget) throw new Overfull();
+      await storeTail(tx, position, calls);
+      return calls;
+    }).catch((err: unknown) => {
+      if (err instanceof Overfull) return undefined;
+      throw err;
+    });
+    if (!calls) break;
+    out.push(...calls);
+  }
+  return out;
+}
+class Overfull extends Error {}
 
 /** The review and line-comment markers this install posted on the PR (github's `pr_review_runs`): reviews as `run@commit`, line comments as their call refs. */
 async function markers(ctx: HostApi, at: { repo: string; number: number }): Promise<{ reviews: Set<string>; comments: Set<string> }> {
