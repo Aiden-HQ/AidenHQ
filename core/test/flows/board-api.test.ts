@@ -739,14 +739,15 @@ test("every route's output parses with its contract", async () => {
     ["/api/refs", { input: { ids: "T-1" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],
+    ["/api/box-proof", { input: { release: "r" } }],
     ["/api/marketplaces", {}],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
+    // `/api/why`, `/api/models` and `/api/box-proof` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" || path === "/api/box-proof" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });

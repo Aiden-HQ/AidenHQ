@@ -34,7 +34,14 @@ const harnessOf = (p: ProviderId): BoxRoute["harness"] => (p === "claude" ? "cla
 const keyed = (model: string) => model.replace(/[^A-Za-z0-9_.:/@-]/g, "_").slice(0, 120);
 
 export type Inventory = { provider: ProviderId; notConfigured: boolean; routes: BoxRoute[] };
-type InventoryDeps = { store: Pick<Store, "tx">; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider"> };
+// `configured`: the provider was set up (a key saved, a plan signed in once), whatever its sign-in says now.
+type InventoryDeps = { store: Pick<Store, "tx">; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider">; configured(p: ProviderId): Promise<boolean> };
+
+/** A provider connection that was ever made and is not switched off: connected, with a problem, or signed out since it last worked. */
+export async function providerConnected(store: Pick<Store, "pool">, ws: WorkspaceId, p: ProviderId): Promise<boolean> {
+  const c = (await store.pool.query("select status, last_ok_at from core.connections where workspace_id = $1 and name = $2", [ws, p])).rows[0];
+  return c !== undefined && (c.status === "connected" || c.status === "problem" || (c.status === "needs_connect" && c.last_ok_at !== null));
+}
 
 /**
  * Every route the install's agent runs take now, on the provider in use: each role's pick, each enabled agent's own picks and
@@ -46,10 +53,7 @@ export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
   const provider = d.models.provider();
   const harness = harnessOf(provider);
   return d.store.tx(async (tx) => {
-    const conn = await tx.query("select status, last_ok_at from core.connections where workspace_id = $1 and name = $2", [d.ws, provider]);
-    const c = conn.rows[0];
-    const configured = c !== undefined && (c.status === "connected" || c.status === "problem" || (c.status === "needs_connect" && c.last_ok_at !== null));
-    if (!configured) return { provider, notConfigured: true, routes: [] };
+    if (!(await d.configured(provider))) return { provider, notConfigured: true, routes: [] };
     const out = new Map<string, BoxRoute>();
     const add = (raw: string, pick: () => { model: string; effort: string }) => {
       try {

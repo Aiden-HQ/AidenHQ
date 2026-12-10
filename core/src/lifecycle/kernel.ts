@@ -9,9 +9,9 @@ import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
+import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountHttpTimings, openCanaryTargets, proofResults, proveRelease, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountHttpTimings, openCanaryTargets, proofResults, proveRelease, providerConnected, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -198,11 +198,13 @@ export async function runKernel(env: Env): Promise<void> {
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
   // Graduation's release proof (`/api/box-proof`), on the core once it runs.
   const proofCore = () => startedCore ?? (() => { throw new Error("the core has not started yet: try again"); })();
+  // A saved OpenRouter key is its setup (OpenRouter has no sign-in row of its own to say so); a plan is set up once it was signed in.
+  const configured = (store: Store) => async (p: ProviderId) => (p === "openrouter" && keyed !== undefined && Boolean(vault.get(keyed.secret))) || providerConnected(store, ws, p);
   const boxProof = {
     release,
     ask: async () => {
       const c = proofCore();
-      const r = await proveRelease({ store: c.store, ws, models, release, run: c.incidents, log: (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "") }, { kind: "ask" });
+      const r = await proveRelease({ store: c.store, ws, models, release, configured: configured(c.store), run: c.incidents, log: (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "") }, { kind: "ask" });
       return { notConfigured: r.inventory.notConfigured, proofs: r.proofs };
     },
     results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
@@ -264,7 +266,7 @@ export async function runKernel(env: Env): Promise<void> {
     const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
     void gate.whenOpen().then(async () => {
       // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
-      proofs = startBoxProof({ store: core.store, ws, models, release, run: core.incidents, log, ...(review ? { review } : {}) });
+      proofs = startBoxProof({ store: core.store, ws, models, release, configured: configured(core.store), run: core.incidents, log, ...(review ? { review } : {}) });
       await proofs.ready;
       canary = startCanary({
         log,

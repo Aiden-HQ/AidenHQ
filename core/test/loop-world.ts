@@ -196,6 +196,8 @@ export async function loopWorld(
       const t = turnOf(r);
       for (const c of t.calls) {
         const out = await ac.call(caller, c.name, c.args);
+        // As the box's MCP does once the answer clears its release check.
+        if (!out.isError) await ac.released(caller, c.name, c.args);
         made.push({ agent: AgentId.parse(b.agent), box: b.id, name: c.name, args: c.args, text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}) });
       }
       if (t.text !== undefined) {

@@ -23,7 +23,8 @@ export const ProofEvidence = z.object({ episode: z.string().optional(), verdict:
 /** `detail`: the verdict's one-word reason (`fault`, `auth`, `model_skipped_call`, `deadline`…); `why`: what the kernel saw, for the incident. */
 export type ProofVerdict = { verdict: "pass" | "failed" | "inconclusive"; detail: string; why?: string };
 
-export const proofCause = (r: Pick<z.infer<typeof ProofRoute>, "harness" | "provider" | "model">) => `box:${r.harness}:${r.provider}:${r.model}`;
+// A model id goes into the cause as an incident key allows it (`~` and other marks become `_`).
+export const proofCause = (r: Pick<z.infer<typeof ProofRoute>, "harness" | "provider" | "model">) => `box:${r.harness}:${r.provider}:${r.model.replace(/[^A-Za-z0-9_.:/@-]/g, "_").slice(0, 120)}`;
 
 /**
  * A proof's verdict on its filing and the route's incident, in the transaction its run records it in: a failure raises (an open
