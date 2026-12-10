@@ -15,7 +15,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
     transport: { kind: worker }
     tools:
       read: [pr_state, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
-      write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread]
+      write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread, pr_request_review]
       destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair]
       # The real gated writes are checked by their own rule (an http tool's recheck); this worker stand-in only records the ask.
       review: { pr_merge: none, pr_close: none, github_issue_comment: none, pr_update_branch: none, pr_rerun: none, branch_delete: none, pr_apply_repair: none }
@@ -32,6 +32,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
       pr_note: { none: "posts a status note" }
       pr_assign: { none: "assigns a person" }
       pr_resolve_thread: { none: "resolves a review thread" }
+      pr_request_review: { none: "asks people to review" }
   github_approve:
     transport: { kind: worker }
     tools:
@@ -80,7 +81,7 @@ worker: { entry: src/main.ts }`,
   pr_resolve_thread: async (a, ctx) => { await ctx.db.query("insert into resolves (args) values ($1)", [JSON.stringify(a)]); return {}; },
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
-  branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),
+  branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}), pr_request_review: () => ({}),
 }, github_approve: { pr_approve: () => ({}) } } };`,
   },
   // The one-off review Ship asks of a fork's PR; the test plays the call's outcome.

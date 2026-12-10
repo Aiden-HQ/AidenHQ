@@ -759,6 +759,53 @@ export const codehostWrites: Record<string, Write> = {
       return { ...a, repo: `${owner}/${name}`, base: d.retarget };
     },
   ),
+  pr_request_review: write(
+    "Ask the people best placed to review a pull request for their review, at its head: GitHub's own suggested reviewers for it, then the people who approved the repository's recent merged pull requests; at most two, each with write access, never its author or its head commit's author, never a bot. Refused when the PR closed or moved, a review is already asked of anyone (code owners included), or nobody fits. Reversible, no text.",
+    z.object({ repo: repoArg, number, head: z.string().min(1).max(64) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const Login = z.object({ login: z.string() }).nullish();
+      const d = z.object({
+        repository: z.object({
+          pullRequest: z.object({
+            state: z.string(),
+            headRefOid: z.string(),
+            author: Login,
+            reviewRequests: z.object({ totalCount: z.number() }),
+            commits: z.object({ nodes: z.array(z.object({ commit: z.object({ author: z.object({ user: Login }).nullish() }) })) }),
+            suggestedReviewers: z.array(z.object({ reviewer: Login })).default([]),
+          }).nullable(),
+          pullRequests: z.object({ nodes: z.array(z.object({ reviews: z.object({ nodes: z.array(z.object({ author: z.object({ login: z.string(), __typename: z.string().optional() }).nullish() })) }).nullish() })) }),
+        }).nullable(),
+      }).parse(await gh.graphql("review_candidates", { owner, name, number: a.number }));
+      const pr = d.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      if (pr.state !== "OPEN") throw new Refused(`${owner}/${name}#${a.number} is ${pr.state.toLowerCase()}: no review to ask`);
+      if (pr.headRefOid !== a.head) throw new Refused(`${owner}/${name}#${a.number} moved past \`${a.head.slice(0, 12)}\`: asked again at its new head`);
+      if (pr.reviewRequests.totalCount > 0) throw new Refused(`a review is already asked on ${owner}/${name}#${a.number}`);
+      const not = new Set([pr.author?.login, pr.commits.nodes[0]?.commit.author?.user?.login].filter((x): x is string => Boolean(x)).map((x) => x.toLowerCase()));
+      // Suggested first (GitHub ranks them by the PR's own files), then recent approvers, newest first; the first two with write access.
+      const recent = [...(d.repository?.pullRequests.nodes ?? [])].reverse().flatMap((p) => (p.reviews?.nodes ?? []).filter((r) => r.author?.__typename !== "Bot").map((r) => r.author?.login));
+      const seen = new Set<string>();
+      const candidates = [...pr.suggestedReviewers.map((s) => s.reviewer?.login), ...recent].filter((l): l is string => {
+        if (!l || l.endsWith("[bot]") || not.has(l.toLowerCase()) || seen.has(l.toLowerCase())) return false;
+        seen.add(l.toLowerCase());
+        return true;
+      });
+      const reviewers: string[] = [];
+      for (const login of candidates.slice(0, 8)) {
+        if (reviewers.length >= 2) break;
+        try {
+          const p = Permission.parse(await gh.get(`/repos/${owner}/${name}/collaborators/${encodeURIComponent(login)}/permission`));
+          if (p.permission === "admin" || p.permission === "write") reviewers.push(login);
+        } catch (err) {
+          if (!(err instanceof HttpError && err.status === 404)) throw err;
+        }
+      }
+      if (!reviewers.length) throw new Refused(`nobody fits on ${owner}/${name}: no suggested or recent reviewer with write access other than its author`);
+      return { requests: [request("POST", `/repos/${owner}/${name}/pulls/${a.number}/requested_reviewers`, { reviewers })] };
+    },
+  ),
   pr_resolve_thread: write(
     "Resolve a pull request's review thread by its root comment (pr_state's `open_threads`): a repo may require resolved threads to merge. Reversible, no text; refused where the token can't resolve it.",
     z.object({ repo: repoArg, number, comment: z.number().int().min(1) }),

@@ -17,8 +17,8 @@ head keeps it, with its unpublished commits), make the job's change, commit, and
 (skill `publish`).
 Never open a new PR and never publish another branch: the push gate takes only this task's push onto this PR's branch. A push refused because the PR moved ends the task's work: say so in one line;
 Ship files a new task on the new head if work is left. A push GitHub refuses for its own reason (a repository rule) ends
-it too: finish with GitHub's reason in one line. A task that ends with nothing pushed holds the PR for a person, who reads
-that line.
+it too: finish with GitHub's reason in one line. A task that ends with nothing pushed has its fix asked again after a backoff;
+the next task reads that line.
 
 **Reading the PR.** `pr_state` gives its head, branch, checks and merge verdict. `code_review_findings` gives code review's
 open findings, each at its file and line. `github_pr_threads` (unresolved review threads) and `github_issue_read` (the

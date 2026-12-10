@@ -256,18 +256,15 @@ test("publish rules refuse what legacy refuses", async () => {
   const ship = { number: 9, generation: 1, expected: head, head, branch: "ship-pr-9", headRef: "ship-pr-9", current: 1 };
   expect(rules(b("ship-pr-9", { ship }))).toEqual([[0, "product-push-branch"]]);
   expect(rules(b("ship-pr-9", { ship: { ...ship, current: null } }))).toEqual([[2, "ship-generation"]]);
-  const held = (heldKind: string) => ({ ...ship, task: "t1", filedOn: ["t1"], hold: { kind: "held", heldKind } });
-  expect(rules(b("ship-pr-9", { ship: held("stall") }))).toEqual([[0, "product-push-branch"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...held("stall"), hold: { kind: "held", heldKind: "stall", heldFor: "reapprove" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...ship, hold: { kind: "held", heldKind: "stall" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: { number: 9, generation: 1, expected: head, head, headRef: "ship-pr-9", current: 1, task: "t1", filedOn: ["t1"], hold: { kind: "held", heldKind: "stall" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: held("cap") }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: held("fork") }))).toEqual([[2, "ship-generation"]]);
+  // A fix filed on the PR pushes; any hold Ship states (fork hand-off, stopped, paused) refuses: one decision, no exceptions.
+  const filed = { ...ship, task: "t1", filedOn: ["t1"] };
+  expect(rules(b("ship-pr-9", { ship: filed }))).toEqual([[0, "product-push-branch"]]);
+  expect(rules(b("ship-pr-9", { ship: { ...filed, hold: { kind: "fork", reason: "it needs a new hand-off" } } }))).toEqual([[2, "ship-generation"]]);
   expect(rules(b("ship-pr-9", { ship: { ...ship, hold: { kind: "stopped" } } }))).toEqual([[2, "ship-generation"]]);
   expect(rules(b("ship-pr-9", { ship: { ...ship, hold: { kind: "paused" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...held("stall"), head: "b".repeat(40) } }))).toEqual([[2, "ship-head-moved"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...held("stall"), headRepo: null } }))).toEqual([[2, "ship-fork"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...held("stall"), task: "t1", filedOn: [] } }))).toEqual([[2, "ship-scope"]]);
+  expect(rules(b("ship-pr-9", { ship: { ...filed, head: "b".repeat(40) } }))).toEqual([[2, "ship-head-moved"]]);
+  expect(rules(b("ship-pr-9", { ship: { ...filed, headRepo: null } }))).toEqual([[2, "ship-fork"]]);
+  expect(rules(b("ship-pr-9", { ship: { ...filed, task: "t1", filedOn: [] } }))).toEqual([[2, "ship-scope"]]);
   expect(rules(b("main", {}, "acme-agents/app"))).toEqual([[1, "default-branch"]]);
   expect(rules(b("feat", { files: ["src/a.ts", ".github/workflows/ci.yml"] }, "acme-agents/app"))).toEqual([[0, "agents-org-branch"], [1, "github-dir"]]);
 }, 60_000);
@@ -290,13 +287,13 @@ test("an open PR inside the namespace needs a verified owner", async () => {
   expect(await tip(bound, `agent/${q.number}/topic`)).toBe(head);
 }, 60_000);
 
-test("a held stall admits the push that resumes it; cap, fork, stopped and reapproval still refuse", async () => {
-  let hold: { kind: string; heldKind?: string; heldFor?: string; reason?: string } = { kind: "held", heldKind: "stall" };
+test("a filed fix pushes while Ship states no hold; fork, stopped and paused holds refuse", async () => {
+  let hold: { kind: string; reason?: string } | undefined;
   let task = "";
   let expected = "";
   const r = await setup({
     facts: {
-      facts: async (_repo, branch) => ({ ship: { number: 9, generation: 1, expected, head: expected, headRef: branch, branch, current: 1, task, filedOn: [task], hold } }),
+      facts: async (_repo, branch) => ({ ship: { number: 9, generation: 1, expected, head: expected, headRef: branch, branch, current: 1, task, filedOn: [task], ...(hold ? { hold } : {}) } }),
     },
   });
   const p = await pusher(r);
@@ -309,14 +306,13 @@ test("a held stall admits the push that resumes it; cap, fork, stopped and reapp
     await p.push({ name, session: sessionId });
     return { branch, head };
   };
-  const resumed = await land("stall");
-  expect(code(p.got.get("stall"))).toBe("ok");
-  expect(await tip(r, resumed.branch)).toBe(resumed.head);
+  const pushed = await land("fix");
+  expect(code(p.got.get("fix"))).toBe("ok");
+  expect(await tip(r, pushed.branch)).toBe(pushed.head);
   for (const [name, next] of [
-    ["cap", { kind: "held", heldKind: "cap", reason: "cap" }],
-    ["fork", { kind: "held", heldKind: "fork" }],
-    ["reapprove", { kind: "held", heldKind: "stall", heldFor: "reapprove" }],
+    ["fork", { kind: "fork", reason: "a fork's PR needs a new hand-off" }],
     ["stopped", { kind: "stopped" }],
+    ["paused", { kind: "paused" }],
   ] as const) {
     hold = next;
     const refused = await land(name);

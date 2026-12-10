@@ -6,25 +6,21 @@
 //            close (subscriber.ts). Author activity or new commits start the quiet spell over; a close that never landed sends
 //            the reminder again.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
-//   waiting  PRs whose next step waits on time, not an event: a merge asked long enough ago to ask again, a re-run past its
-//            grace, a repair still under way past its five minutes (it holds), a PR not rounded for a while (checks pending
-//            long enough are looked at for wedged jobs).
+//   due      the PRs whose next round is due (`adoptions.next_at`, which every round sets from what it waits on) or that have
+//            intents waiting (`pending`), each in its own transaction (subscriber.ts `workPr`): one that fails backs off alone.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { retryAtOf, z } from "@aidenhq/core-sdk";
+import { deliverOnce, retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
-import { REFUSES } from "./round.ts";
 import { effective } from "./settings.ts";
-import { again, call, drainPending, MERGE_WAIT, pass, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { call, pass, QUIET_MARKER, roomFor, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
-const WAITING_PER_TICK = 20;
+const DUE_PER_PASS = 20;
 const QUIET_PER_TICK = 100;
 const SWEEP_PER_TICK = 100;
 /** A reminder counts once GitHub holds it within this long of Ship asking for it (the wait runs from the ask). */
 const REMINDER_LAG_MS = 3_600_000;
-/** A held code-host refusal is rechecked this often: its rules change with no event of its own (a person lifts a rule). */
-const REFUSAL_RECHECK = "30 minutes";
 const DAILY_MS = 20 * 3_600_000;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
@@ -32,12 +28,12 @@ const nudgeWords = (days: number, closeIn: number, author: string) => `This pull
 type Halt = { at?: number };
 
 /** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). A read refused until a reset ends the loop: `undo` gets the items it never reached. */
-async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
+async function each<T>(q: Query, what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
   const out: Effect[] = [];
   for (const [i, item] of items.entries()) {
     try {
       out.push(...(await fn(item)));
-      health.passed(`${what} ${passKey(item)}`);
+      await health.passed({ query: q }, `${what} ${passKey(item)}`);
     } catch (err) {
       // A budget GitHub said is used up refuses every read until its reset: the rest of the tick would only meet it again.
       const at = retryAtOf(err);
@@ -46,7 +42,7 @@ async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect
         await undo?.(items.slice(i));
         break;
       }
-      health.failed(`${what} ${passKey(item)}`, err);
+      await health.failed({ query: q }, `${what} ${passKey(item)}`, err);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
   }
@@ -84,7 +80,7 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   );
   let full = false;
   let count = 0;
-  const out = await each("quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
+  const out = await each(q, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
     const out: Effect[] = [];
     const days = effective(cfg.raw, w.repo, cfg.fleet);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
@@ -136,7 +132,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
   const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
   let left = SWEEP_PER_TICK;
-  const out = await each("the branch sweep of", repos, async (repo) => {
+  const out = await each(q, "the branch sweep of", repos, async (repo) => {
     const out: Effect[] = [];
     let after: string | undefined;
     do {
@@ -151,62 +147,72 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   return out;
 }
 
-async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
-  // Only repos Ship works now, so a disabled repo's PRs never hold the page; each PR picked moves to the back, so one whose
-  // round fails or waits on something else never starves the rest.
-  const repos = (await q(`select distinct repo from adoptions where state = 'active' or (state = 'held' and held_for = 'repair') or (state <> 'closed' and rounded_at = ${PUT_OFF}) or (state = 'held' and held_kind = 'stall' and held_why like $1)`, [`${REFUSES}%`])).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
-  if (!repos.length) return [];
-  const { rows } = await q(
-    `update adoptions a set rounded_at = now() from (
-       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1)
-         -- A PR with events still pending is rounded once they have landed (a hand-back among them must come first).
-         and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number)
-         and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state = 'held' and a.held_kind = 'stall' and a.held_why like $2 and (a.rounded_at is null or a.rounded_at < now() - interval '${REFUSAL_RECHECK}')) or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
-         and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
-              or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
-              or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
-       order by a.rounded_at nulls first limit ${WAITING_PER_TICK}) p
-     where a.repo = p.repo and a.number = p.number
-     returning a.repo, a.number, p.prior`,
-    [repos, `${REFUSES}%`],
+/**
+ * The work pass's PRs: those due a round, and those with intents waiting, longest due first, a page a pass. Each is worked in its own
+ * transaction, its effects kept under its own key (`<pass>|<repo>#<n>`) so a pass tried again returns them and works the rest. One
+ * that fails is rolled back alone and backs off (doubling to an hour, or to the reset GitHub named), and its intents wait with it.
+ */
+async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
+  const out: Effect[] = [];
+  const prior = (await ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%`])).rows;
+  const done = new Set(prior.map((r) => String(r.position)));
+  for (const r of prior) out.push(...storedEffects(r.effects));
+  const { rows } = await ctx.db.query(
+    `select repo, number from (
+       select repo, number, ready_at as due from pending where ready_at <= now()
+       union all
+       select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
+         and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
+     ) d group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`,
   );
-  // A PR the tick never reached (GitHub's budget ran out) was stamped as rounded: it is due again at once, first in line (put off, so a held one stays due).
-  const unreached = async (prs: { repo: string; number: number }[]) => void (await q(`update adoptions set rounded_at = ${PUT_OFF} where (repo, number) in (select * from unnest($1::text[], $2::int[]))`, [prs.map((p) => p.repo), prs.map((p) => p.number)]));
-  // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
-  rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
-  const putOff = new Set(rows.filter((r) => r.prior !== null && new Date(String(r.prior)).getTime() === 0).map((r) => `${String(r.repo)}#${String(r.number)}`));
-  // A full page of rounds events put off leaves more of them now: the pass asks for another (`pass.more`). Rounds due on time
-  // (a merge waited on, a stale round) stay one page a tick, so a large fleet never chains passes.
-  if (rows.length === WAITING_PER_TICK && putOff.size === rows.length) pass.more = true;
-  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
-    try {
-      return await again(q, ctx, position, pr, cfg, true);
-    } catch (err) {
-      // A round an event put off stays due when its read fails (a held PR is rounded only while put off): the next pass tries again.
-      if (putOff.has(`${pr.repo}#${pr.number}`)) await unreached([pr]);
-      // A failing round asks for no pass at once: the tick tries it again.
-      pass.failed = true;
-      throw err;
+  if (rows.length === DUE_PER_PASS) pass.more = true;
+  for (const r of rows) {
+    const pr = { repo: String(r.repo), number: Number(r.number) };
+    const key = `${position}|${pr.repo}#${pr.number}`;
+    if (done.has(key)) continue;
+    if (!roomFor(ctx)) {
+      pass.more = true;
+      break;
     }
-  }, halt, unreached);
+    try {
+      out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg)))));
+      await health.passed(ctx.db, `the round of ${passKey(pr)}`);
+    } catch (err) {
+      // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass.
+      const at = retryAtOf(err);
+      const wait = [pr.repo, pr.number, at ?? null];
+      await ctx.db.query("update adoptions set fails = fails + 1, next_at = coalesce(to_timestamp($3::double precision / 1000), now() + least(power(2, fails), 60) * interval '1 minute') where repo = $1 and number = $2", wait);
+      await ctx.db.query("update pending set tries = tries + 1, ready_at = coalesce(to_timestamp($3::double precision / 1000), now() + least(power(2, tries), 60) * interval '1 minute') where repo = $1 and number = $2", wait);
+      if (at !== undefined) {
+        halt.at = at;
+        break;
+      }
+      await health.failed(ctx.db, `the round of ${passKey(pr)}`, err);
+      pass.failed = true;
+      console.error(`ship: the round of ${passKey(pr)} failed and backs off: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+    }
+  }
+  return out;
 }
 
 /** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty); nothing runs while Ship
- *  is paused. Its effects stay within a subscriber reply's 500
- *  (a daily duty pages: what it leaves is due on the next tick). */
-export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<Effect[]> {
+ *  is paused. Its effects stay within a subscriber reply's 500 (a daily duty pages: what it leaves is due on the next tick). */
+export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
-  // Paused, nothing runs and the pending events wait (an opening or a hand-off adopts once Ship resumes, as it would have).
+  // Paused, nothing runs and the intents wait (an opening or a hand-off adopts once Ship resumes, as it would have).
   if (cfg.paused) return [];
-  const pending = await drainPending(q, ctx, position, cfg);
   const halt: Halt = {};
-  const out = [...pending, ...(await waiting(q, ctx, position, cfg, halt))];
+  const out = await duePrs(ctx, position, cfg, halt);
   if (asked) return out;
   for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
-    if (halt.at !== undefined || !(await due(q, name))) continue;
-    out.push(...(await duty(q, ctx, position, cfg, halt)));
-    if (halt.at !== undefined) await release(q, name);
+    if (halt.at !== undefined) continue;
+    out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
+      if (!(await due(q, name))) return [];
+      const mine = await duty(q, ctx, position, cfg, halt);
+      if (halt.at !== undefined) await release(q, name);
+      return mine;
+    }))));
   }
   return out;
 }

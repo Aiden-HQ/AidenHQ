@@ -8,8 +8,8 @@ import { effective, type Settings } from "../src/settings.ts";
 
 // Ship's conflict repair as a decision over its own `repairs` row (migration 0003) and the kernel's answers: the check starts
 // at the base's live tip, a result with leftovers or a stopped generator goes to the Engineer, what the check kept becomes the
-// code host's gated `pr_apply_repair` call, a run that didn't finish is asked once more, and a repair still unfinished five
-// minutes after it began holds the PR. The kernel's host functions and the code host's read are stand-ins; the row is real SQL.
+// code host's gated `pr_apply_repair` call, and a run that didn't finish (or is still unfinished five minutes after it began) runs
+// again: at once, then after a wait that doubles. The kernel's host functions and the code host's read are stand-ins; the row is real SQL.
 
 const url = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const schema = `ship_repair_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -19,6 +19,8 @@ beforeAll(async () => {
   await client.query(`create schema ${schema}`);
   await client.query(`set search_path to ${schema}`);
   await client.query(readFileSync(new URL("../migrations/0003_repairs.sql", import.meta.url), "utf8"));
+  // 0014's part of the row: a repair held for a person keeps its words, and its runs are not capped.
+  await client.query("alter table repairs add column held text; alter table repairs drop constraint repairs_attempt_check");
 });
 afterAll(async () => {
   await client.query(`drop schema ${schema} cascade`);
@@ -68,7 +70,7 @@ const late = (p: { number: number }) => q("update repairs set started_at = now()
 test("the check starts at the base's live tip with the discovered plan; what it kept becomes the gated repair call, once", async () => {
   const { w, ctx } = world();
   const p = pr();
-  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "wait", why: "ship's repair check is running" });
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
   expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] }), attempt: "1" } }]);
   // Still running: nothing moves, and no second check starts.
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
@@ -81,11 +83,11 @@ test("the check starts at the base's live tip with the discovered plan; what it 
   });
   // The receipt binds this head, this recipe and the result's exact bytes, for the check Ship started.
   expect(w.asked).toContain("checks.verify");
-  // Asked for once: the merge commit's landing is a new head; past five minutes without it, the PR holds.
+  // Asked for once: the merge commit's landing is a new head; past five minutes without it, the repair runs again (never capped).
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
   await late(p);
-  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its merge commit didn't land) for 5 minutes" });
-  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
+  expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
 });
 
 test("the repo's generated setting wins over discovery, and `ci` takes the base side with no generator", async () => {
@@ -113,8 +115,8 @@ test("leftovers and a stopped generator go to the Engineer; a missing toolchain 
     const r = await repairConflict(q, ctx, p, settings());
     expect(r.kind).toBe(kind);
     expect("why" in r ? r.why : "").toMatch(words);
-    // Said once: the next pass at this head does nothing.
-    expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+    // Decided once: the next pass at this head says a hold again (it is derived from the row each round) and does nothing else.
+    expect((await repairConflict(q, ctx, p, settings())).kind).toBe(kind === "hold" ? "hold" : "wait");
   }
 });
 
@@ -128,24 +130,29 @@ test("the Engineer's conflict words say not to regenerate what the repo's CI reg
   expect(r).toMatchObject({ kind: "engineer", why: expect.stringContaining("don't regenerate them: the repo's CI does, in its `regen.yml` workflow") });
 });
 
-test("a run that didn't finish is asked once more, then holds; a check still running after five minutes holds", async () => {
+test("a run that didn't finish is run again at once, then after a wait that doubles, never held; a check stuck for five minutes runs again", async () => {
   const { w, ctx } = world();
   const p = pr();
   await repairConflict(q, ctx, p, settings());
-  // Ended with no receipt (lost or stopped): attempt 2.
+  // Ended with no receipt (lost or stopped): attempt 2, at once.
   w.view = { state: "exited", result: null, receipt: null };
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
   expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
-  // A receipt the kernel refuses is no result either: the second time, the PR holds.
+  // A receipt the kernel refuses is no result either: the next run waits ten minutes, then goes.
   w.view = finished({ changed: 1, conflicts: 1 });
   w.verified = { ok: false, why: "it didn't pass" };
-  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "hold", why: "ship's repair didn't finish twice at this head (its receipt is refused: it didn't pass)" });
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair didn't finish (its receipt is refused: it didn't pass): it runs again" });
+  expect(w.runs).toHaveLength(2);
+  await q("update repairs set started_at = now() - interval '11 minutes' where number = $1", [p.number]);
+  await repairConflict(q, ctx, p, settings());
+  expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2", "3"]);
 
   const other = world();
   const p2 = pr();
   await repairConflict(q, other.ctx, p2, settings());
   await late(p2);
-  expect(await repairConflict(q, other.ctx, p2, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its check stayed running) for 5 minutes" });
+  expect(await repairConflict(q, other.ctx, p2, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
+  expect(other.w.runs).toHaveLength(2);
 });
 
 test("a head that merges cleanly writes nothing and is repaired again only once the base moves", async () => {
@@ -174,13 +181,15 @@ test("a fork's PR is never repaired, and a head that moved starts nothing", asyn
 
 test("a repair starts only while the PR conflicts, and one under way is timed whatever GitHub's conflict state says", async () => {
   const { w, ctx } = world();
-  expect(await repairConflict(q, ctx, pr(false), settings())).toEqual({ kind: "wait", why: "the PR doesn't conflict with its base" });
+  expect(await repairConflict(q, ctx, pr(false), settings())).toMatchObject({ kind: "wait", why: "the PR doesn't conflict with its base" });
   expect(w.runs).toHaveLength(0);
   const p = pr();
   await repairConflict(q, ctx, p, settings());
   await late(p);
-  // A stale clean read while the check is stuck: still held, loudly.
-  expect(await repairConflict(q, ctx, { ...p, dirty: false }, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its check stayed running) for 5 minutes" });
+  // A stale clean read while the check is stuck: no new run on it; the next conflicting read runs it again.
+  expect(await repairConflict(q, ctx, { ...p, dirty: false }, settings())).toMatchObject({ kind: "wait", why: "the PR doesn't conflict with its base now: the retry waits for a conflicting read" });
+  await repairConflict(q, ctx, p, settings());
+  expect(w.runs).toHaveLength(2);
 });
 
 test("a plan over the check's input limit holds the PR with what to change", async () => {

@@ -1,52 +1,58 @@
 import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
+import { isWaitCode, waitOf } from "./round.ts";
 import { parseEvent, prsOf } from "./events.ts";
 import { effective } from "./settings.ts";
 import { readConfig } from "./subscriber.ts";
 
 // Ship's own health (legacy loop.ts healthOf): degraded while some repo's scan or PR's pass, keyed by repo or
 // `repo#number`, has failed every time it was tried for 15 minutes. The kernel's `module.health` carries it to the fleet's
-// settler (fleet_status `degraded_modules`, incident `module:ship`); a later success clears it. In memory: a restarted
-// worker starts over and reports ok once, clearing what an earlier process left.
+// settler (fleet_status `degraded_modules`, incident `module:ship`). Stored (health_failing, health_told), so a restarted worker
+// keeps what it saw: it reports ok only after observing the recovery (the pass succeeds, or its PR is no longer Ship's).
 
 /** How long a pass may keep failing before Ship says so: a few failed passes are a blip, not a stuck loop. */
 const DEGRADED_MS = 15 * 60_000;
-/** A key with no failure this long is no longer being tried (its PR closed, its events stopped): it is dropped. */
-const STALE_MS = 60 * 60_000;
-type Failing = { since: number; last: number; count: number; err: string };
 type State = { state: "ok" } | { state: "degraded"; detail: string; what: string };
+type Db = Pick<HostApi["db"], "query">;
 
 export class Health {
-  private readonly failing = new Map<string, Failing>();
-  private told: string | undefined;
-
-  failed(key: string, err: unknown, now = Date.now()): void {
-    const f = this.failing.get(key);
+  async failed(db: Db, key: string, err: unknown): Promise<void> {
     const words = (err instanceof Error ? err.message : String(err)).slice(0, 200);
-    this.failing.set(key, { since: f?.since ?? now, last: now, count: (f?.count ?? 0) + 1, err: words });
+    await db.query("insert into health_failing (key, since, last, count, err) values ($1, now(), now(), 1, $2) on conflict (key) do update set last = now(), count = health_failing.count + 1, err = $2", [key, words]);
   }
 
-  passed(key: string): void {
-    this.failing.delete(key);
+  async passed(db: Db, key: string): Promise<void> {
+    await db.query("delete from health_failing where key = $1", [key]);
   }
 
-  state(now = Date.now()): State {
-    for (const [k, f] of this.failing) if (now - f.last > STALE_MS) this.failing.delete(k);
-    const stuck = [...this.failing].filter(([, f]) => f.last - f.since >= DEGRADED_MS).sort(([, a], [, b]) => a.since - b.since);
-    const [what, f] = stuck[0] ?? [];
-    if (!what || !f) return { state: "ok" };
-    return { state: "degraded", what, detail: `${stuck.length} failing for 15+ min; ${what}: ${f.count} passes failed since ${new Date(f.since).toISOString()}, the latest: ${f.err}`.slice(0, 300) };
+  async state(db: Db): Promise<State> {
+    // A failing PR that is no longer Ship's (its adoption closed or gone, no quiet watch) is no longer tried: observed, it is dropped.
+    const keys = (await db.query("select key from health_failing")).rows.map((r) => String(r.key));
+    for (const key of keys) {
+      const pr = /([\w.-]+\/[\w.-]+)#(\d+)$/.exec(key);
+      if (!pr) continue;
+      const args = [pr[1]!.toLowerCase(), Number(pr[2])];
+      const kept = await db.query("select 1 from adoptions where repo = $1 and number = $2 and state <> 'closed' union all select 1 from watched where repo = $1 and number = $2", args);
+      if (!kept.rowCount) await db.query("delete from health_failing where key = $1", [key]);
+    }
+    const { rows } = await db.query(`select key, count, err, to_json(since) #>> '{}' as since from health_failing where last - since >= $1 * interval '1 millisecond' order by since, key`, [DEGRADED_MS]);
+    const f = rows[0];
+    if (!f) return { state: "ok" };
+    const what = String(f.key);
+    return { state: "degraded", what, detail: `${rows.length} failing for 15+ min; ${what}: ${String(f.count)} passes failed since ${String(f.since)}, the latest: ${String(f.err)}`.slice(0, 300) };
   }
 
-  /** Tells the kernel when the state, or the pass it names, changed (and once after a start). Never fails the pass it follows.
-   *  `refused`: the PRs whose merge GitHub refuses (`refusedMerges`), degraded while any is. */
-  async report(ctx: HostApi, now = Date.now(), refused?: State): Promise<void> {
-    const mine = this.state(now);
-    const s = mine.state === "ok" && refused ? refused : mine;
-    const said = s.state === "ok" ? "ok" : `degraded ${s.what}`;
-    if (said === this.told) return;
+  /** Tells the kernel when the state, or the pass it names, changed since what was last told (stored, so a restart repeats
+   *  nothing and clears nothing). Never fails the pass it follows. `stuck`: the PRs that are stuck (`stuckPrs`). */
+  async report(ctx: HostApi, stuck?: State): Promise<void> {
     try {
+      const mine = await this.state(ctx.db);
+      const s = mine.state === "ok" && stuck ? stuck : mine;
+      const said = s.state === "ok" ? "ok" : `degraded ${s.what}`;
+      const told = (await ctx.db.query("select said from health_told")).rows[0]?.said;
+      // Nothing was ever told: the kernel knows no trouble of Ship's, so an ok has nothing to clear.
+      if (said === (told ?? "ok")) return;
       await ctx.host("module.health", s.state === "ok" ? s : { state: s.state, detail: s.detail });
-      this.told = said;
+      await ctx.db.query("insert into health_told (said) values ($1) on conflict (one) do update set said = $1", [said]);
     } catch (err) {
       console.error(`ship: its health could not be reported: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -55,18 +61,26 @@ export class Health {
 
 export const health = new Health();
 
-/** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
- *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again hourly. Read from Ship's
- *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
-async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
-  // Only what Ship still asks: none while it is paused, none of a repo it is off for.
+/**
+ * The PRs that are stuck, as Ship's degraded state: a merge GitHub refuses (asked again hourly), or a wait owned by a machine (Ship
+ * itself, the Engineer's fix, GitHub, the approval checker, code review) past its bound (round.ts `WAITS`). The fleet's settler reads it
+ * (fleet_status `degraded_modules`) and sees to the cause while Ship keeps retrying. Read from Ship's rows, so it holds across restarts,
+ * names the oldest, and ends once each moves on or leaves Ship. A person's wait is never stuck: the PR says it, and a review is asked.
+ */
+async function stuckPrs(ctx: HostApi): Promise<State | undefined> {
+  // Only what Ship still works: none while it is paused, none of a repo it is off for.
   const cfg = await readConfig(ctx);
   if (cfg.paused) return undefined;
-  const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by refused_at desc nulls last, number");
-  const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
-  const first = rows[0];
+  const { rows } = await ctx.db.query("select repo, number, refused, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and (refused is not null or wait_since is not null) order by refused_at desc nulls last, wait_since nulls last, number");
+  const stuck = rows.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled).flatMap((r) => {
+    if (r.refused !== null) return [{ r, why: `GitHub refuses its merge, asked again hourly: ${String(r.refused)}` }];
+    if (!isWaitCode(r.wait_code)) return [];
+    const w = waitOf(r.wait_code);
+    return w.bound !== null && Number(r.age) > w.bound ? [{ r, why: `waits on ${w.owner} since ${String(r.since)}: ${String(r.wait_why)}` }] : [];
+  });
+  const first = stuck[0];
   if (!first) return undefined;
-  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
+  const detail = `${stuck.length} PR${stuck.length === 1 ? "" : "s"} stuck; ${String(first.r.repo)}#${String(first.r.number)}: ${first.why}`.slice(0, 300);
   return { state: "degraded", what: detail, detail };
 }
 
@@ -94,13 +108,13 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
   const keys = keysOf(handler, input);
   try {
     const out = await run();
-    for (const k of keys) h.passed(k);
+    for (const k of keys) await h.passed(ctx.db, k).catch(() => undefined);
     return out;
   } catch (err) {
     // Waiting for a reset the vendor named is not a failing pass: the kernel holds the batch until then.
-    if (retryAtOf(err) === undefined) for (const k of keys) h.failed(k, err);
+    if (retryAtOf(err) === undefined) for (const k of keys) await h.failed(ctx.db, k, err).catch(() => undefined);
     throw err;
   } finally {
-    await h.report(ctx, Date.now(), await refusedMerges(ctx).catch(() => undefined));
+    await h.report(ctx, await stuckPrs(ctx).catch(() => undefined));
   }
 }

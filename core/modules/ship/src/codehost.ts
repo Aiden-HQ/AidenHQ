@@ -22,6 +22,8 @@ export const RERUN = githubTool("pr_rerun");
 export const RETITLE = githubTool("pr_update");
 export const NOTE = githubTool("pr_note");
 export const ASSIGN = githubTool("pr_assign");
+/** A review asked of the people best placed to give it (the code host picks them), where a person's approval is all that is left. */
+export const REQUEST_REVIEW = githubTool("pr_request_review");
 /** Resolves a review thread by its root comment: reversible, carries no text. */
 export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
 /** Code review's one-off review of a pull request link: the review Ship asks of a fork before touching it. */
@@ -239,12 +241,13 @@ export async function workflowRun(ctx: HostApi, repo: string, head: string, work
 }
 
 /** The approval check's verdict reason for a failing head, as Ship reads it. `null`: nothing to act on (judging, or no verdict). */
-export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "person" | "substantive" | null> {
+export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "approval" | "changes" | "substantive" | null> {
   const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await readTool(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
   // The newest verdict is for another head: it says nothing of this one yet.
   if (r.head !== undefined && r.head !== head) return null;
   if (r.reason === "substantive") return "substantive";
-  if (r.reason === "missing_approval" || r.reason === "changes_requested") return "person";
+  if (r.reason === "missing_approval") return "approval";
+  if (r.reason === "changes_requested") return "changes";
   return r.reason === "outage" ? "outage" : null;
 }
 
