@@ -45,8 +45,8 @@ test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts n
     expect(by(msg("A2"))).toMatchObject({ data: { automated: "list", cc_only: true, category: "other" } });
     expect(by(msg("S1"))).toMatchObject({ text: "cc Aria please", data: { from_owner: true } });
     expect(by(file("F1", "e2"))).toMatchObject({ kind: "drive_file", text: "Plan.docx", data: { mime_type: "application/msword" } });
-    // from_owner is data only, as legacy: Microsoft never marked it for the kernel.
-    expect(ev.find((e) => e.id === msg("S1"))?.actor.attestedOwner).toBe(false);
+    // A message in Sent Items is the owner's: the kernel attests it from the top-level from_owner.
+    expect(ev.find((e) => e.id === msg("S1"))?.actor.attestedOwner).toBe(true);
     expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: deltaLink("d2") });
   }), 30_000);
 
@@ -126,3 +126,59 @@ test("microsoft: a OneDrive-only connection polls no Outlook folder", () =>
     await s.settle();
     expect((await s.scopes()).map((r) => r.scope)).toEqual(["drive"]);
   }), 30_000);
+
+// A history walk against a hand-written Graph: `routes` maps a URL fragment to its answer.
+async function history(routes: [string, unknown][], scope: string, from: { since: string; until: string }, fn: (urls: string[], page: Awaited<ReturnType<SourceImpl["fetch"]>>) => void) {
+  const urls: string[] = [];
+  const s = await sourceWorld({
+    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => microsoftSource({ now }), at: AT, pin: true,
+    http: async (req) => {
+      urls.push(decodeURIComponent(req.url));
+      const hit = req.url.includes("/me?") ? { mail: MAIL } : routes.find(([k]) => decodeURIComponent(req.url).includes(k))?.[1];
+      return { status: hit ? 200 : 404, headers: {}, body: JSON.stringify(hit ?? {}) };
+    },
+  });
+  try {
+    fn(urls, await s.impl.fetch({ account: "acct", scope }, from, "history", {}, s.ctx));
+  } finally {
+    await s.close();
+  }
+}
+const WIN = { since: "2030-06-01T00:00:00.000Z", until: "2030-06-02T00:00:00.000Z" };
+const msgOf = (id: string, sent: string, received: string) => ({ id, sentDateTime: sent, receivedDateTime: received, subject: id, conversationId: `c-${id}`, from: { emailAddress: { address: MAIL } }, toRecipients: [], uniqueBody: { content: "hi" } });
+
+test("microsoft: Sent Items are listed and classified by sent time, and carry the owner flag at the top level", () =>
+  history(
+    [
+      ["/mailFolders/sentitems/messages?", { value: [{ id: "IN" }, { id: "OUT" }, { id: "DEL" }] }],
+      // A delegate's send shows in the folder but is not the owner's own words.
+      ["/me/messages/DEL", { ...msgOf("DEL", "2030-06-01T10:00:00Z", "2030-06-01T10:00:01Z"), from: { emailAddress: { address: "boss@example.com" } } }],
+      // Sent inside the window, received after it (the delivery lagged): in by sent time.
+      ["/me/messages/IN", msgOf("IN", "2030-06-01T23:59:00Z", "2030-06-02T00:01:00Z")],
+      // Sent before the window, received inside it: out by sent time.
+      ["/me/messages/OUT", msgOf("OUT", "2030-05-31T23:59:00Z", "2030-06-01T00:01:00Z")],
+    ],
+    "mail:sentitems", WIN,
+    (urls, page) => {
+      expect(urls.some((u) => u.includes("sentDateTime ge 2030-06-01T00:00:00.000Z and sentDateTime lt 2030-06-02T00:00:00.000Z"))).toBe(true);
+      expect(page.done).toBe(true);
+      expect(page.items.map((i) => i.events?.[0]?.id).sort()).toEqual([`msg:${hash(MAIL, "DEL")}`, `msg:${hash(MAIL, "IN")}`].sort());
+      const byId = (id: string) => page.items.find((i) => i.events?.[0]?.id === `msg:${hash(MAIL, id)}`);
+      expect(byId("IN")?.events?.[0]).toMatchObject({ from_owner: true });
+      expect(byId("DEL")?.events?.[0]?.from_owner).toBeUndefined();
+      expect(byId("IN")?.at).toBe("2030-06-01T23:59:00.000Z");
+    },
+  ), 30_000);
+
+test("microsoft: a OneDrive history read keeps both window bounds and stamps files with their modification time", () => {
+  const file = (id: string, at: string) => ({ id, name: `${id}.docx`, file: { mimeType: "x" }, lastModifiedDateTime: at, eTag: `e-${id}` });
+  return history(
+    [["/me/drive/root/delta", { value: [file("IN", "2030-06-01T12:00:00Z"), file("NEW", "2030-06-02T00:00:00Z"), file("OLD", "2030-05-31T12:00:00Z")] }]],
+    "drive", WIN,
+    (_u, page) => {
+      expect(page.done).toBe(true);
+      expect(page.items.map((i) => i.events?.[0]?.id)).toEqual([`file:${hash(MAIL, "IN", "e-IN")}`]);
+      expect(page.items[0]?.at).toBe("2030-06-01T12:00:00.000Z");
+    },
+  );
+}, 30_000);

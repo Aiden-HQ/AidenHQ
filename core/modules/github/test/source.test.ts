@@ -596,3 +596,12 @@ test("a refused permission read or a repo that is gone does not fail the scopes 
     // The listing skipped what is gone and kept the rest.
     expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["feed:o/r", "velocity:o/r"]);
   }));
+
+test("a history walk over a feed, an emails read or a branch reports the range it could not read as lost, and ends", async () => {
+  const gh = fakeGithub();
+  const source = githubSource({ http: gh.http, now: () => T, config: config({ orgs: [], coverage: [], repos: [] }) });
+  const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
+  for (const scope of ["feed:acme/repo", "emails:acme", "branch:acme/repo@main"]) {
+    expect(await source.fetch(scope, from, "history", {}), scope).toEqual({ page: { items: [], done: true, lost: { from: from.since, to: from.until } } });
+  }
+});
