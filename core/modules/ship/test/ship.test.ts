@@ -1672,8 +1672,12 @@ test("open review threads: one fix names them, and after its push Ship resolves 
   const meanwhile = await feed(h, event("pull_request.synchronize", { number: 76, head: "h2" }));
   expect(tasks(meanwhile)).toEqual([]);
   expect(calls(meanwhile, "pr_resolve_thread")).toEqual([]);
-  // Once the task ended, its threads are resolved.
+  // A task that ended with no push of its own answered nothing: no thread is resolved (they stay its, should it reopen).
   await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
+  // Once the task ended with its push landed (the kernel's receipt), its threads are resolved.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = false, at = now()");
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true, pushed = 'h2'");
   const pushed = await feed(h, event("pull_request_review_comment.created", { number: 76 }));
   expect(tasks(pushed)).toEqual([]);
   expect(await h.resolved()).toEqual([]);
@@ -1686,7 +1690,7 @@ test("open review threads: one fix names them, and after its push Ship resolves 
   expect(calls(added, "pr_resolve_thread")).toEqual([]);
   expect(tasks(added)).toEqual([expect.objectContaining({ body: expect.stringContaining("104") })]);
   // One the token can't resolve, once its fix landed, is a person's.
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true, pushed = 'h4'");
   await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104, canResolve: false }], head: "h4" });
   await feed(h, event("pull_request.synchronize", { number: 76, head: "h4" }));
   expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "threads_unresolvable", wait_why: expect.stringContaining("resolve") });

@@ -45,6 +45,8 @@ const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
   z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string() }),
+  // A pass's ask for the next one (a full page), kept with the pass so a replay asks it too.
+  z.object({ position: z.string(), kind: z.literal("emit"), event: z.string(), body: z.object({}).strict().transform((): Record<string, never> => ({})) }),
 ]));
 /** Effects as a delivery stored them. */
 export const storedEffects = (effects: unknown): Effect[] => Stored.parse(effects);
@@ -432,16 +434,18 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     else if (f.dirty && !(await q(`select 1 from fixes where marker like $1 and marker ~ '${CONFLICTS}'`, [`${markerPrefix(e.repo, n, at)}%`])).rowCount) return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair", why: rep.why, ...(rep.in === undefined ? {} : { in: rep.in }) }))];
   }
   // The threads a fix task was asked to answer: Ship resolves them once that task ended at an earlier head; until then they wait for it.
-  const taken = (await q("select head, ended, threads from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
+  const taken = (await q("select head, ended, threads, pushed is not null as pushed, filed from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
   const ids = (rs: Record<string, unknown>[]) => rs.flatMap((x) => z.array(z.number()).catch([]).parse(x.threads));
-  // `waiting`: asked at this head, or by a task that has not ended (a push that came meanwhile is not its answer).
-  const waiting = taken.filter((x) => x.head === f.head || x.ended !== true);
+  // `waiting`: asked of a task that has not ended (a push that came meanwhile is not its answer). An ended task answered its threads
+  // only if its push landed (the kernel's receipt; an imported row's push is not known, so it counts as legacy did).
+  const waiting = taken.filter((x) => x.ended !== true);
+  const answered = taken.filter((x) => x.ended === true && x.head !== f.head && (x.pushed === true || x.filed !== true));
   // A passing check ends the retry: the next failure gets its own smaller retry first.
   if (f.holds === "pass" && r.carry_head !== null) {
     await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, carry_head: null };
   }
-  const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head && x.ended === true)), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
+  const partial = { carry, carryHead: r.carry_head, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const facts = leftover ? { ...f, dirty: true } : f;
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
   // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff
@@ -706,8 +710,7 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     return dueAll(q, rows);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
-  // A closed task answered its threads only if its push landed (the kernel's receipt); otherwise they go back to the next fix.
-  const { rows } = await q("update fixes set ended = true, ended_at = now(), threads = case when pushed is not null then threads else '[]'::jsonb end where task = $1 and not ended returning repo, number", [id]);
+  const { rows } = await q("update fixes set ended = true, ended_at = now() where task = $1 and not ended returning repo, number", [id]);
   return dueAll(q, rows);
 }
 
@@ -942,12 +945,14 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
       out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
     } else if (onPass) {
       const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      Object.assign(pass, { more: false, failed: false });
       const mine = prior ? stored(prior.effects) : await onPass(ctx, e.raw, cfg);
+      // A full page asks for the next pass directly.
+      if (!prior && pass.more && !pass.failed) mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
       if (!prior) await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
       out.push(...mine);
     }
   }
-  // A full page asks for the next pass directly; an outcome that made a PR due asks for one too.
-  if (pass.more && !pass.failed && last) return [...out, { position: last, kind: "emit", event: DUE, body: {} }];
+  // An outcome that made a PR due asks for a pass too.
   return outcome ? [...out, ...(await wake(ctx.db.query, last, cfg))] : out;
 }
