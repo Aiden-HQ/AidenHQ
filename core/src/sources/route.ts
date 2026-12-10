@@ -194,10 +194,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   if (e.kind === "message" && f.deleted === true && (f.object ?? f.id) !== undefined) {
     const { rows } = await tx.query(
       `update core.summon_claims c set events = array_append(c.events, $3::bigint)
-       where c.workspace_id = $1 and c.connection = $2 and c.state in ('pending', 'filed')
+       where c.workspace_id = $1 and c.connection = $2 and c.state in ('pending', 'filed') and split_part(c.conversation, '|', 2) = $5
          and (c.message = $4 or exists (select 1 from events.log l where l.workspace_id = c.workspace_id and l.position = any(c.events) and l.body->>'id' = $4))
        returning c.task_id`,
-      [ws, connection, e.position.toString(), f.object ?? f.id],
+      [ws, connection, e.position.toString(), f.object ?? f.id, f.ns ?? f.account ?? ""],
     );
     if (rows.length) {
       const task = rows.find((r) => r.task_id !== null)?.task_id;

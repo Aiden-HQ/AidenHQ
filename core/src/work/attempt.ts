@@ -525,16 +525,21 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // in preparation, before any write), nothing was posted and the owner's own account answers. Any other refusal, a held or an unknown
       // delivery stands: only these prove the words did not go out.
       let sent = to.first ? await send(name, to.first) : undefined;
-      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send(to.first ? `${name}:owner` : name, to);
+      let last = name;
+      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send((last = to.first ? `${name}:owner` : name), to);
       // The vendor turned the reply away because its target went (deleted while the reply was on its way): the claim now answers
       // through the summoner's line that stands, once.
-      // The choice is journaled, so a replay that already reads the new target still resumes the write it made.
+      // Compared with the message the failed write named (a replay may already read the new target), and journaled, so a replay
+      // resumes the write it made.
       if (sent.kind === "failed") {
         const moved = ReplyTarget.nullable().parse(
-          await ctx.step(`${name}:moved`, async () => {
-            const m = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
-            return m && m.conversation === to.conversation && m.message !== to.message ? m : null;
-          }),
+          await ctx.step(`${name}:moved`, () =>
+            tx(async (w) => {
+              const was = z.string().safeParse((await w.tx.query("select args->>'message' as m from core.writes where workspace_id = $1 and effect_key = $2", [w.ws, effectKey(i.item, last)])).rows[0]?.m).data ?? to.message;
+              const m = await replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt);
+              return m && m.conversation === to.conversation && m.message !== was ? m : null;
+            }),
+          ),
         );
         if (moved) sent = await send(`${name}:retarget`, moved, moved);
       }
