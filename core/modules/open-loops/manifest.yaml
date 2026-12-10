@@ -24,6 +24,7 @@ agents:
         - app_view
         - warehouse_query
         - source_new
+        - source_export
         - source_ack
       slack: write
       github?:

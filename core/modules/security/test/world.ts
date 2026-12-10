@@ -13,7 +13,7 @@ const STUBS: Record<string, { manifest: string; skills?: string[]; agent?: strin
     manifest: `connections:
   apps:
     transport: { kind: worker }
-    tools: { read: [app_list, app_status, app_view, app_page_canary, app_api, web_view, warehouse_query, source_new, source_ack] }
+    tools: { read: [app_list, app_status, app_view, app_page_canary, app_api, web_view, warehouse_query, source_new, source_export, source_ack] }
 worker: { entry: src/main.ts }`,
   },
   github: { manifest: `settings:\n  github_fleet_org:\n    title: Fleet org\n    default: ""\n    read_by: [security]\n    writers: [owner]` },

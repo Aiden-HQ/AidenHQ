@@ -27,15 +27,13 @@ const Record_ = z.object({
 }).loose();
 const State = z.object({ records: z.record(z.string(), z.unknown()).default({}) });
 
-// A hold decides the state: a stop stays stopped and a stall is held. Otherwise a round that ended the adoption (closed, or
-// done) is closed, and anything else is still being worked. A hand-back has no row at all: the new Ship has no state for "a
-// person took it" that a reopen would not undo, and only a fresh hand-off takes the PR again, which adopts it anew.
-// Legacy's hold on GitHub's BLOCKED read is no hold here: that merge state is advisory, and the merge is asked (migration 0014).
-const STALE_BLOCKED = "blocked by a branch rule ship doesn't handle";
-const stalled = (r: z.infer<typeof Record_>) => r.hold?.kind === "stalled" && r.hold.reason !== STALE_BLOCKED;
-function stateOf(r: z.infer<typeof Record_>): "active" | "stopped" | "held" | "closed" {
+// A hold decides the state: a stop stays stopped. A stall is worked again: what it waits on is derived by the first round from
+// GitHub (a PR closed meanwhile is closed by it, one still blocked says so again). Otherwise a round that ended the adoption
+// (closed, or done) is closed, and anything else is still being worked. A hand-back has no row at all: the new Ship has no state for
+// "a person took it" that a reopen would not undo, and only a fresh hand-off takes the PR again, which adopts it anew.
+function stateOf(r: z.infer<typeof Record_>): "active" | "stopped" | "closed" {
   if (r.hold?.kind === "stopped") return "stopped";
-  if (stalled(r)) return "held";
+  if (r.hold?.kind === "stalled") return "active";
   const last = r.counters?.lastRound;
   return last === "closed" || last?.endsWith(":done") ? "closed" : "active";
 }
@@ -49,6 +47,7 @@ export default legacyImport("ship", async (run) => {
   let malformed = 0;
   let titleFixes = 0;
   let handedBack = 0;
+  let stalled = 0;
   await run.db.tx(async (q) => {
     for (const raw of Object.values(records)) {
       const parsed = Record_.safeParse(raw);
@@ -64,6 +63,7 @@ export default legacyImport("ship", async (run) => {
         continue;
       }
       const repo = r.repo.toLowerCase();
+      if (r.hold?.kind === "stalled") stalled++;
       const head = r.counters?.head || r.seen?.head || r.trigger.head || "";
       const via = VIA[r.trigger.kind];
       // The Engineer's task for a member's PR is the record's own `task`; a fleet PR's is its owner. Both may push to the PR, so a
@@ -72,9 +72,9 @@ export default legacyImport("ship", async (run) => {
       const task = taskOf(r.owner?.kind === "task" ? r.owner.task : r.task);
       const fixTask = taskOf(r.task ?? (r.owner?.kind === "task" ? r.owner.task : undefined));
       const added = await q.query(
-        `insert into adoptions (repo, number, state, via, head, generation, handed_by, held_why, held_kind, merge_asked, merge_asked_at, fork, task, wakes, rounds, at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::text is null then null else 'stall' end, $9, case when $9::text is null then null else now() end, $10, $11, $12, $13, $14) on conflict (repo, number) do nothing`,
-        [repo, r.number, stateOf(r), via, head, r.generation, via === "task" ? null : (r.trigger.actor ?? null), stalled(r) ? (r.hold?.reason ?? "") : null, r.merge?.head ?? null, r.fork === true, task, r.counters?.wakes ?? 0, r.counters?.rounds ?? 0, r.trigger.at ?? new Date(0).toISOString()],
+        `insert into adoptions (repo, number, state, via, head, generation, handed_by, merge_asked, merge_asked_at, fork, task, wakes, rounds, at, next_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::text is null then null else now() end, $9, $10, $11, $12, $13, case when $3 = 'closed' then null else now() end) on conflict (repo, number) do nothing`,
+        [repo, r.number, stateOf(r), via, head, r.generation, via === "task" ? null : (r.trigger.actor ?? null), r.merge?.head ?? null, r.fork === true, task, r.counters?.wakes ?? 0, r.counters?.rounds ?? 0, r.trigger.at ?? new Date(0).toISOString()],
       );
       t.carried("records");
       // Already there (a re-run): its fixes went in with it.
@@ -105,6 +105,7 @@ export default legacyImport("ship", async (run) => {
     { table: "contributor-prs.json", why: "quiet-PR nudges (the `watched` table): not staged by the cutover; the feed's first read of each repo starts a quiet watch for every person's PR open then, from the cutover, so a PR legacy already reminded is reminded again after a full quiet period before it can close" },
   ];
   if (titleFixes) dropped.push({ table: "records.counters.acted", why: `${titleFixes} title-only wake(s): the new Ship files no title fixes` });
+  if (stalled) dropped.push({ table: "records.hold", why: `${stalled} stall reason(s): Ship derives what a PR waits on from GitHub each round, so the first round says it again (or closes a PR closed meanwhile)` });
   if (handedBack) dropped.push({ table: "records.hold", why: `${handedBack} hand-back(s): a person took the PR; Ship adopts it again only on a fresh hand-off` });
   if (malformed) dropped.push({ table: "records", why: `${malformed} record(s) not in the legacy shape (no repo or number)` });
   return { counts: t.counts, dropped };

@@ -76,6 +76,7 @@ agents:
         - web_view
         - warehouse_query
         - source_new
+        - source_export
         - source_ack
         - app_request_from_owner
       grafana?: read

@@ -177,6 +177,7 @@ agents:
         - web_view
         - warehouse_query
         - source_new
+        - source_export
         - source_ack
       security:
         - scan_status

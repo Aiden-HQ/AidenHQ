@@ -138,6 +138,8 @@ export type ModuleHost = {
   // One row of a view in a module's own schema (the Board's teammate card reads an app's state this way), as the module's own role:
   // `state` and `detail` where its `agent` is the key; undefined when it has no row, or the view is not readable.
   agentStatus(module: string, view: string, agent: string): Promise<{ state: string; detail: string } | undefined>;
+  // One read statement in a loaded module's own schema as its runtime role (the detector's worklist count); a module not loaded has no rows.
+  ownRows(module: string, sql: string, params: unknown[]): Promise<Record<string, unknown>[]>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -786,6 +788,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const r = await db.query(module, `select state, detail from "${view}" where agent = $1 limit 1`, [agent], Date.now() + 5_000).catch(() => undefined);
       const row = z.object({ state: z.string(), detail: z.string() }).safeParse(r?.rows[0]);
       return row.success ? row.data : undefined;
+    },
+    async ownRows(module, sql, params) {
+      return registry.modules.has(module) ? (await db.query(module, sql, params, Date.now() + 5_000)).rows : [];
     },
     workers,
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),

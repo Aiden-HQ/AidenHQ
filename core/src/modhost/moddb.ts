@@ -185,6 +185,10 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         await migrator.query(`alter default privileges in schema ${ident(schema)} grant usage, select, update on sequences to ${ident(role.runtime)}`);
         const r = await migrate(m, migrator, schema);
         if ("refused" in r) return r;
+        for (const w of m.manifest.worklist ?? []) {
+          const col = await migrator.query("select 1 from information_schema.columns where table_schema = $1 and table_name = $2 and column_name = $3 and data_type = 'timestamp with time zone'", [schema, w.table, w.due]);
+          if (!col.rowCount) return { refused: `worklist ${w.table}.${w.due} is not a timestamptz column of this module's schema` };
+        }
         await migrator.query(`grant select, insert, update, delete on all tables in schema ${ident(schema)} to ${ident(role.runtime)}`);
       } finally {
         await migrator.end();

@@ -195,6 +195,10 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
 async function filerOf(w: Pick<W, "tx" | "ws">, task: TaskId, by: Actor): Promise<Filer | undefined> {
   if (by.kind === "agent") return { kind: "agent", agent: by.agent };
   if (by.kind !== "system") return undefined;
+  // A module's filing makes the task its own, whatever input it carries (an owner task gets none).
+  const owner = await w.tx.query("select filer from core.task_markers where workspace_id = $1 and task_id = $2 and role = 'owner' order by marker limit 1", [w.ws, task]);
+  const filer = z.string().optional().parse(owner.rows[0]?.filer);
+  if (filer) return { kind: "module", module: filer };
   const { rows } = await w.tx.query(
     `select i.body->>'module' as module from core.inputs i
      where i.workspace_id = $1 and i.task_id = $2 and i.body->>'kind' = 'subscriber' order by i.revision limit 1`,
@@ -342,7 +346,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "owner_replied":
       await emit(w, "task.owner_replied", {
         task,
-        body: { task, module: fx.module, ...(fx.comment ? { comment: fx.comment } : {}) },
+        body: { task, module: fx.module, ...(fx.comment ? { comment: fx.comment } : {}), ...(await filingFacts(w, task)) },
         ...(fx.comment ? { sourceId: `task.owner_replied:${fx.comment}` } : {}),
       });
       return;
@@ -362,6 +366,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;
       // a reassignment also names its new assignee (an agent's key, or the owner) and the task's markers.
       const end = fx.event === "task.done" || fx.event === "task.cancelled";
+      if (fx.event === "task.reopened") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body: await filingFacts(w, task) }));
       if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}) }));
       const { rows } = await w.tx.query(
         `select t.number, a.key as agent, array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers
@@ -369,7 +374,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
         [w.ws, task],
       );
       const row = z.object({ number: z.coerce.number(), agent: z.string().nullable(), markers: z.array(z.string()) }).parse(rows[0]);
-      const body = end ? { number: row.number, data: await endFacts(w, task) } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
+      const body = end ? { number: row.number, data: await endFacts(w, task), ...(await filingFacts(w, task)) } : { number: row.number, to: row.agent ?? "owner", markers: row.markers, ...(await filingFacts(w, task)) };
       await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body });
       return;
     }
@@ -381,6 +386,19 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
 }
 
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
+
+const FilingRow = z.object({ key: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]) });
+/** A task's labels and filings (keys and filers only: evidence is read through `tasks.find`), for its lifecycle events. */
+async function filingFacts(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<{ labels: string[]; filings: FilingRef[] }> {
+  const { rows } = await w.tx.query(
+    `select t.labels, coalesce((select jsonb_agg(jsonb_build_object('key', m.marker, 'filer', m.filer, 'role', m.role) order by m.marker)
+       from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null), '[]'::jsonb) as filings
+     from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task],
+  );
+  const r = z.object({ labels: z.array(z.string()), filings: z.array(FilingRow) }).parse(rows[0] ?? { labels: [], filings: [] });
+  return { labels: r.labels, filings: r.filings };
+}
 
 const EndFacts = z.object({ holds_write: z.boolean(), reported: z.boolean(), last_run: z.string(), last_why: z.string().nullable() });
 /**
@@ -473,7 +491,13 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
 // is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent.
 // `needsRequest`: the Board or an agent's tool made it, so one with no body starts nothing and its asker is told (`greetEmpty`).
-export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean };
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent" };
+
+// A filing (C4): the producer's own key for the work, on the task it filed. `role` 'owner' (the producer, which may close it) or
+// 'evidence' (attached to another producer's task). `closed`: a closed task carrying the key also counts, so nothing the owner
+// closed is filed again. The key is opaque to the kernel; its evidence (origin, counterparty, due, action) is the producer's.
+export type Filing = { key: string; filer: string; closed?: boolean; evidence?: Record<string, unknown> };
+export type FilingRef = { key: string; filer: string; role: "owner" | "evidence" };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
 const delivered = (body: unknown): boolean => {
@@ -597,10 +621,11 @@ export async function createTask(
     // Work delegated to an agent (a task filed for it, a routine's run): one given to a team's address goes to a member.
     // Self-tasks, chats and conversations stay with the agent they name.
     route?: boolean;
-    // Filed once ever by this module: a task in any status that carries one of its markers and that the system filed for
-    // this module's own subscriber (its first subscriber input names the module) is returned instead. An agent's task_create
-    // may set any marker, so its tasks never count.
-    once?: { module: string };
+    // A filing: the task already carrying `file.key` as a filing (open, or in any status with `closed`) is returned instead of
+    // a new one; a new task carries the key as its filing row.
+    file?: Filing;
+    // Told the task's id only when this call inserted it (not when an effect replay or a filing returned an earlier one).
+    inserted?: (task: TaskId) => void;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -616,24 +641,20 @@ export async function createTask(
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await lockNumbering(w.tx, w.ws);
-  // Under the workspace's numbering lock, which every new task takes, so two filings of one marker cannot both pass.
-  if (b.once && b.markers?.length) {
-    const prior = await w.tx.query(
-      `select m.task_id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-       where m.workspace_id = $1 and m.marker = any($2) and ${filedByModule("$3")}
-       limit 1`,
-      [w.ws, b.markers, b.once.module],
-    );
-    if (prior.rows[0]) {
-      const id = TaskId.parse(prior.rows[0].task_id);
-      if (b.effect) await recordEffect(w, b.effect.key, id);
-      return id;
+  // Under the workspace's numbering lock, which every new task takes, so two filings of one key cannot both pass.
+  if (b.file) {
+    const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
+    if (prior) {
+      if (b.effect) await recordEffect(w, b.effect.key, prior.id);
+      return prior.id;
     }
   }
+  const labels = [...new Set((b.labels ?? []).map((l) => l.trim()).filter(Boolean))].sort();
+  for (const name of labels) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
      returning id, number`,
     [
       w.ws,
@@ -654,9 +675,12 @@ export async function createTask(
       b.conversation?.channel ?? null,
       b.conversation?.thread ?? null,
       b.conversation?.url ?? null,
+      labels,
+      b.priority ?? "none",
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
+  b.inserted?.(id);
   // Work made from an untrusted task is untrusted too, whoever files it: the creating run's task and the parent it files under
   // hold code from outside the repository, and a task made from that say-so (a part the system files after the owner's reply, too)
   // must not start trusted. Legacy marked only the task itself.
@@ -669,9 +693,11 @@ export async function createTask(
   );
   // A task that names a GitHub issue tracks it: `issue:<owner/name>#<n>` lets a module find every task on that issue.
   const markers = [...new Set([...(b.markers ?? []), ...issueRefs(`${b.title}\n${b.body ?? ""}`).map((r) => `issue:${r}`)])];
-  for (const m of markers) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
-  // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
-  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers } });
+  for (const m of markers) if (m !== b.file?.key) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
+  if (b.file) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, $4, 'owner', $5)", [w.ws, b.file.key, id, b.file.filer, b.file.evidence ? JSON.stringify(b.file.evidence) : null]);
+  const filings: FilingRef[] = b.file ? [{ key: b.file.key, filer: b.file.filer, role: "owner" }] : [];
+  // The number people see, the markers a source conversation finds the task by, its labels and its filings, for subscribers that map them.
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers, labels, filings } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
   if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
   // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
@@ -1165,6 +1191,42 @@ export async function stopRecurring(w: W, task: TaskId, by: Actor): Promise<bool
   if (!gone.rows[0]) return false;
   await emit(w, "task.recurring_stopped", { actor: by, task, body: { schedule: z.string().parse(gone.rows[0].id) } });
   return true;
+}
+
+/**
+ * The task already carrying `key` as a filing, under the numbering lock (the caller holds it): open, or in any status with
+ * `closed`. Plain markers never match: only a filing row proves the key.
+ */
+// `filer`: only that producer's own filing counts (a key another module wrote never stands in for this one's).
+export async function filed(w: Pick<W, "tx" | "ws">, d: { key: string; closed: boolean; filer?: string }): Promise<{ id: TaskId; number: number; status: string } | undefined> {
+  const { rows } = await w.tx.query(
+    `select t.id, t.number, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($4::text is null or m.filer = $4) and ($3::boolean or t.status not in ('done', 'cancelled'))
+     order by t.number desc limit 1`,
+    [w.ws, d.key, d.closed, d.filer ?? null],
+  );
+  const r = rows[0];
+  return r ? { id: TaskId.parse(r.id), number: z.coerce.number().parse(r.number), status: z.string().parse(r.status) } : undefined;
+}
+
+/**
+ * A second filing on the open task carrying the filing `onto` (a second origin of the same obligation, or an adoption): `role`
+ * 'evidence' grants nothing; 'owner' only for a module the caller let close the task's label. Once per key: a task already
+ * carrying `file.key` comes back. The caller holds the task's row lock (taken before the event head).
+ */
+export async function attachFiling(w: W, onto: string, file: Filing & { role: "owner" | "evidence" }, by: Actor): Promise<TaskId | Refusal> {
+  await lockNumbering(w.tx, w.ws);
+  const prior = await filed(w, { key: file.key, closed: true, filer: file.filer });
+  if (prior) return prior.id;
+  const target = await filed(w, { key: onto, closed: false });
+  if (!target) return refuse("not_found", `no open task carries the filing ${onto}`);
+  // One row per marker on a task: the same string there already (another producer's filing, or a plain marker) is a collision.
+  if ((await w.tx.query("select 1 from core.task_markers where workspace_id = $1 and marker = $2 and task_id = $3", [w.ws, file.key, target.id])).rowCount) {
+    return refuse("conflict", `task #${target.number} already carries ${file.key}`);
+  }
+  await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, $4, $5, $6)", [w.ws, file.key, target.id, file.filer, file.role, file.evidence ? JSON.stringify(file.evidence) : null]);
+  await emit(w, "task.filed", { actor: by, task: target.id, body: { number: target.number, ...(await filingFacts(w, target.id)) } });
+  return target.id;
 }
 
 /** A filing key as legacy stored it (`<!-- source:<key> -->`): one `source:` prefix, however many the caller wrote. */

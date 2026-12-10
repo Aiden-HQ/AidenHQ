@@ -6,6 +6,9 @@ name: board
 title: Board
 description: "The screen you work from: Home, tasks, approvals and settings. Other modules add their own pages and setup steps to it. Always on."
 labels:
+  # A promise owed to the owner, or the owner's own ask of someone: any producer files it (Intake, Meetings); Open Loops chases it.
+  - name: waiting-on
+    color: "#7c3aed"
   - name: needs-review
     color: "#d97706"
   - name: daily-brief

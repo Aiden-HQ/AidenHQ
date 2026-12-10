@@ -165,7 +165,7 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 
 ## Reading
 
-apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents three tools:
+apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
@@ -177,7 +177,26 @@ apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents three tool
   `rows_truncated` marks a delivered row that was cut to `row_chars`. The page fits the agent-facing tool result, and its
   cursor names the last delivered row, so no omitted row is skipped. Rows younger than five seconds wait, so a transaction
   that took a lower `seq` but committed later is not missed.
-- `source_ack(view, cursor)`: advances the cursor to what `source_new` returned, after the rows were handled.
+- `source_export(view, filter, rows, bytes)`: the bulk path for a large backlog. It writes the rows after the caller's own
+  cursor for that filter (the same start as `source_new`) as JSON Lines to
+  `/workspace/.aidenhq/exports/source-export-<id>.jsonl` in the calling agent attempt's own sandbox workspace, and returns
+  `{file, rows, first_seq, last_seq, cursor, bytes}`; the file is complete before the cursor exists. One line is one row
+  object (no `tsv`), oldest first. A batch holds at most `rows` (default 5,000, max 20,000) and about `bytes` of row JSON
+  (default 16 MB, min 256 KB, max 32 MB), ending at a row boundary, so no row inside the last written seq is cut or skipped.
+  The first row always goes, so a batch may pass the byte bound by at most that one row. A row larger than the 32 MB file is
+  refused rather than truncated, naming the row and the way past it (read it with `source_new`, ack that cursor, export again);
+  every smaller row is written whole, however large. An empty batch returns
+  `{file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0}`. It needs the attempt's own workspace: a
+  call outside an agent attempt is refused, and `source_new` stays its path. The transport is one bounded kernel host call
+  (`apps.workspace_export`): the kernel checks the box is the calling attempt's own (same agent, task and generation), reads
+  with the same agents' reader login and filter SQL, then re-checks the caller's authority in a short transaction before and
+  again after the launcher writes through that generation's container only, under `.aidenhq/exports`, never elsewhere in the
+  volume: a grant revoked before the write withholds the file, one revoked during the write removes the file it wrote, refuses
+  the result and advances no cursor, and no connection or row lock is held across the write.
+- `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
+  handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
+  only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows
+  at worst. Export files stay in the task's workspace until its volume is reclaimed or the agent removes them.
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when
