@@ -598,7 +598,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if (!(await holds(w.tx, ref))) return;
         await notice(w, i.task, { body: note, by: actor, effectKey: effectKey(i.item, `notice:${name}`), item: i.item });
         const number = await numberOf(w, i.task);
-        await recordNotice(w.tx, w.ws, { source: "core", key: `summon-reply:${i.task}`, actor, task: i.task, notice: { kind: "alert", text: `Task #${number}: ${agentName.slice(0, 80)} answered the conversation it was summoned in. ${note}`.slice(0, 4_000) } });
+        await recordNotice(w.tx, w.ws, { source: "core", key: `summon-reply:${i.task}`, actor, task: i.task, notice: { kind: "alert", text: `Task #${number}: ${agentName.slice(0, 80)}'s answer to the conversation it was summoned in: ${note}`.slice(0, 4_000) } });
       });
     },
     async notice(name, text, on) {
