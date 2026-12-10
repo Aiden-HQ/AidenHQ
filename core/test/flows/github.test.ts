@@ -217,6 +217,17 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   const text = String(json(comment).body);
   expect(text.startsWith("The kernel restarts in a loop after update.\n\n**Module:** kernel@abc1234")).toBe(true);
   expect(text).toMatch(/Origin: instance=[0-9a-f]{12} agent=[0-9a-f]{12}\n\nproduct-bug:boot-loop\n\nSent by assistant/);
+  // A completed closure is reopened after the comment, in one plan the gate accepts.
+  g.vendor.state.answer = (r) => {
+    if (path(r) === "/search/issues") return { status: 200, body: { items: [{ number: 43, html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", body: "report\n\nproduct-bug:boot-loop" }] } };
+    if (r.method === "POST") return { status: 201, body: { id: 78, html_url: "https://github.com/acme/product/issues/43#issuecomment-78" } };
+    return { status: 200, body: { id: 4300, html_url: "https://github.com/acme/product/issues/43" } };
+  };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "open", reopened: true, url: "https://github.com/acme/product/issues/43" } });
+  const [again, open] = writes(g).slice(-2);
+  expect(path(again!)).toBe("/repos/acme/product/issues/43/comments");
+  expect(`${open?.method} ${path(open!)}`).toBe("PATCH /repos/acme/product/issues/43");
+  expect(json(open)).toEqual({ state: "open" });
   // The report as posted carries its fingerprint; a person's issue that only mentions it, then goes on, does not.
   g.vendor.state.answer = (r) =>
     path(r) === "/search/issues"
