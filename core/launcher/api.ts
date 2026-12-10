@@ -28,6 +28,8 @@ class Problem extends Error {
 }
 
 const JSON_MAX = 1024 * 1024;
+// A ranged file read is bounded here too: a caller asking for a transcript page gets bytes, never the file.
+const FILE_RANGE_MAX = 256 * 1024;
 // A bulk export file: the kernel's own bound (32 MB) is the most one request may carry.
 const WORKSPACE_MAX = 32 * 1024 * 1024;
 // The labels an app image may carry of ours: the ones its build set.
@@ -1282,11 +1284,36 @@ export function controlServer(cfg: Config, runtime: string) {
       return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
     }
     const rel = sub.slice(6);
+    const asked = url.searchParams.get("max");
+    let range: { max: number; from: number } | undefined;
+    if (asked !== null) {
+      const max = z.coerce.number().int().min(1).max(FILE_RANGE_MAX).catch(0).parse(asked);
+      if (!max) throw new Problem(400, "bad_range", `a read is 1 to ${FILE_RANGE_MAX} bytes`);
+      range = { max, from: z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("from") ?? "0") };
+    }
     let fd: number;
     try {
       fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
+    }
+    if (range) {
+      const { max, from } = range;
+      let size: number;
+      try {
+        size = fstatSync(fd).size;
+      } catch (e) {
+        closeSync(fd);
+        throw e;
+      }
+      const start = Math.min(from, size), end = Math.min(size, start + max) - 1;
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(Math.max(0, end - start + 1)), "x-file-size": String(size) });
+      if (end < start) {
+        closeSync(fd);
+        return res.end();
+      }
+      void pipeline(createReadStream("", { fd, start, end }), res).catch(() => res.destroy());
+      return;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
     // Torn down with the response: a client that stops reading never leaves the file open.
