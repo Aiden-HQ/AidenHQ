@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { disposition } from "../../src/models/index.ts";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { applyPending, assign, block, close, comment, reopen, createTask, enqueue, enqueueRoutineWork, episodeKey, stop, syncRoutineSubscription, Selector, wake, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
@@ -230,6 +231,38 @@ test("a run the machinery lost resumes the same item on a fresh execution, and i
   expect(await w.marks("sent")).toBe(1);
   // The resumed run's own answer is posted (it is not taken for the lost run's).
   expect((await w.q("select body from core.comments where task_id = $1 and author->>'kind' = 'agent'", [task])).map((r) => r.body)).toEqual(["sent it"]);
+});
+
+test("a provider failure resumes when its outcome says so (transient, ambiguous) and parks with one report otherwise (model_unavailable)", async () => {
+  w = await world({ attempts: 1 });
+  const f = await family({ kids: 2 });
+  const [resumes, parks] = f.kids;
+  if (!resumes || !parks) throw new Error("no kids");
+  const gens: number[] = [];
+  const provider = (kind: Parameters<typeof disposition>[0]) => ({ unfinished: { why: `the model provider: ${kind}`, cause: "provider" as const, disposition: disposition(kind) } });
+  let n = 0;
+  w.bodies.set(f.child, async (ctx) => {
+    if (ctx.task === resumes) {
+      gens.push(ctx.gen);
+      return ctx.gen === 0 ? provider("transient") : { reply: "done after the blip" };
+    }
+    n++;
+    return provider("model_unavailable");
+  });
+  await w.settled(resumes);
+  await w.settled(parks);
+  // The transient one is told to nobody and runs again by itself after its backoff.
+  expect(await w.events("notice.owner")).toHaveLength(0);
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await w.settled(resumes, 2);
+  expect(gens).toEqual([0, 1]);
+  // The one with no route parks: nothing runs on its own, and its requester hears once.
+  for (let i = 0; i < 3; i++) await w.core.pass();
+  expect(n).toBe(1);
+  expect(await w.attempts(parks)).toHaveLength(1);
+  const failed = (await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.failed");
+  expect(failed).toHaveLength(1);
 });
 
 test("a Stop stays stopped: its run's input is acked, newer input runs once, and no result is delivered", async () => {

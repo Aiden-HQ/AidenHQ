@@ -1,4 +1,4 @@
-import { refusalStatus } from "../models/index.ts";
+import { z } from "zod";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
@@ -77,15 +77,26 @@ export function problemOf(model: string, provider: BoxProvider, route: ModelRout
       if (!e) continue;
       if (e.output) return undefined;
       const c = e.failure ? classify(provider, a.status, data) : undefined;
-      if (c?.kind === "refused") return { model, provider, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
+      if (c?.kind === "request" || c?.kind === "model_unavailable") return { model, provider, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
     }
     return undefined;
   }
-  // 402 is the gateway's own spend refusal (or a vendor's no-credit): never the model's.
-  if (!refusalStatus(a.status) || a.status === 402) return undefined;
-  const c = classify(provider, a.status, a.text);
-  return c.kind === "refused" ? { model, provider, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
+  // The gateway answers a terminal upstream failure as a 400 whose `error.type` is its outcome: only a request the model would not
+  // take, or a model with no route, is the release's to answer for (a 402 is the gateway's own spend refusal, never the model's).
+  if (a.status !== 400) return undefined;
+  const t = Typed.safeParse(safeJson(a.text));
+  // A catalog that never loaded says nothing about the model: no request reached any provider.
+  if (!t.success || t.data.error.cold === true || !["request", "model_unavailable", "model_not_allowed"].includes(t.data.error.type)) return undefined;
+  return { model, provider, route, status: a.status, error: t.data.error.message.slice(0, MESSAGE_MAX) };
 }
+const Typed = z.looseObject({ error: z.looseObject({ type: z.string(), message: z.string(), cold: z.boolean().optional() }) });
+const safeJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
 
 export type CanaryDeps = {
   store: Store;
@@ -115,36 +126,39 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   }
   const ref = { ws: d.ws, id: env.id };
   // The gateway cuts a silent upstream at its idle bound, so every call has ended (settled or aborted) before the envelope closes.
-  const gateway = { ...d.gateway, idleMs: d.idleMs ?? PROBE_IDLE_MS };
-  const probeOnce = async ({ model, provider, route = "responses" }: CanaryTarget): Promise<CanaryProblem | "answered" | "skipped"> => {
+  const gateway = { ...d.gateway, idleMs: d.idleMs ?? PROBE_IDLE_MS, firstTokenMs: d.idleMs ?? PROBE_IDLE_MS };
+  const probeOnce = async ({ model, provider, route = "responses" }: CanaryTarget, confirm = false): Promise<CanaryProblem | "answered" | "skipped"> => {
     const body = route === "responses" ? BODY : route === "messages" ? MESSAGES_BODY : CHAT_BODY;
-    const req = new Request(`http://gateway.invalid${PATH[route]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, model }) });
+    // The probe's own deadline ends the gateway's retries too: nothing outlives the check.
+    const stop = new AbortController();
+    const req = new Request(`http://gateway.invalid${PATH[route]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, model }), signal: stop.signal });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const asked = (async () => {
-        const res = await forwardModel({ env: ref, models: null, route, req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
+        const res = await forwardModel({ env: ref, models: null, route, req, token: "", provider, affinity: `${d.ws}:canary`, ...(confirm ? { confirm } : {}) }, gateway);
         // Read to its end: the call settles on its usage. Neither a problem nor output (a limit, a 5xx): it says nothing.
         const a = { status: res.status, text: await res.text() };
         const p = problemOf(model, provider, route, a, gateway.classify);
         return p ?? (answered(a) ? "answered" : "skipped");
       })();
       // An upstream that keeps the stream alive without finishing holds no other model's answer back; its call is settled by the close below.
-      return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => r("skipped"), 2 * gateway.idleMs)))]);
+      return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => (stop.abort(), r("skipped")), 2 * gateway.idleMs)))]);
     } catch (e) {
       // A stream cut off, or a call that could not run: nothing to say about the model.
       d.log("model canary: the probe failed to run", { model, err: errText(e).slice(0, 200) });
       return "skipped";
     } finally {
       clearTimeout(timer);
+      stop.abort();
     }
   };
   const probe = async (target: CanaryTarget): Promise<CanaryProblem | "answered" | "skipped"> => {
     const first = await probeOnce(target);
     if (first === "answered" || first === "skipped") return first;
     // A refusal once can be the provider's routing (a transient ZDR 404), not the release: ask the same provider, model and route
-    // once more after a pause, and report only that answer.
+    // once more after a pause (bypassing what the gateway remembered), and report only that answer.
     await Bun.sleep(d.confirmMs ?? CONFIRM_MS);
-    return await probeOnce(target);
+    return await probeOnce(target, true);
   };
   const results = await Promise.all(distinct.map(probe));
   const costUsd = await d.store.tx(async (tx) => {
