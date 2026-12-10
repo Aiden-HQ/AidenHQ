@@ -339,7 +339,7 @@ export function createModels(o: ModelsOptions): Models {
       const generationId = gen ?? streamGen;
       // Nothing came back that names a call, prices it or carries output: nothing ran, so it is a retryable pre-output failure,
       // never an estimated row.
-      if (!generationId && !s.usage && s.costUsd === undefined && !s.turn.text && !s.turn.output.length) {
+      if (!generationId && !s.usage && s.costUsd === undefined && !s.produced && !s.turn.text && !s.turn.output.length) {
         await x.release(rec("transient", res.status));
         throw new ModelError("transient", "the model answered with nothing: no generation, no usage and no output", { unsent: true, status: res.status });
       }
