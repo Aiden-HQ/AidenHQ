@@ -353,7 +353,9 @@ test("a check-in run's own task takes one comment, its final message: task_comme
   w = await loopWorld();
   const l = w;
   const rhea = await l.agent("rhea");
-  const scheduleFor = async (key: string) => String((await l.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{\"title\":\"run\"}', '0 */4 * * *', 'UTC', now(), $3, $4) returning id", [l.ws, rhea, key, key.split(".")[0]]))[0]?.id);
+  // Due tomorrow: the schedule lends its key and module, while the owner's comment is the only thing that starts the run (a
+  // due one would have the scheduler file its own task beside the test's, and the scripted box could take the other's script).
+  const scheduleFor = async (key: string) => String((await l.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{\"title\":\"run\"}', '0 */4 * * *', 'UTC', now() + interval '1 day', $3, $4) returning id", [l.ws, rhea, key, key.split(".")[0]]))[0]?.id);
   // A run's task points at its schedule, as the scheduler files it; quiet, so the owner's comment is the input that starts it.
   const runTask = async (key: string) => {
     const schedule = await scheduleFor(key);

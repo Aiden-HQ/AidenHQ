@@ -719,7 +719,9 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
   const proven = { ...paired, apps: [...(paired.apps ?? []).filter((a) => a.agent !== app.agent), { agent: app.agent, app_id: app.app_id, bot_user: app.bot_user }] };
   const channel = str(ev.channel);
   // The DM's members as every other copy of it says them (the DM is the app's bot's, whoever reads it).
-  const dm = ev.channel_type === "im" && channel ? { ...(await dmOf(push.ask(account), proven, channel, push.now())), target: receiver } : undefined;
+    const dm = ev.channel_type === "im" && channel
+      ? { ...(await dmOf(push.ask(account), proven, channel, push.now())), target: receiver }
+      : ev.channel_type === "mpim" && channel ? await groupOf(push.ask(account), proven, channel, push.now()) : undefined;
   const route = routeFor(push.read, team, proven, dm);
   await route.observe?.(str(ev.text) ?? "");
   const e = eventOf(body, owner, route)?.event;

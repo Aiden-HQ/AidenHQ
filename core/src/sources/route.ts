@@ -149,6 +149,11 @@ async function eventDisposition(tx: Tx, ws: WorkspaceId, e: Logged, outcome: str
 const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, r: "held" | "pending" | "released", task?: string) =>
   tx.query("insert into core.event_routes (workspace_id, position, route, task_id) values ($1, $2, $3, $4) on conflict (workspace_id, position) do update set route = excluded.route, task_id = excluded.task_id", [ws, position.toString(), r, task ?? null]);
 
+// Whether an owner's line in a conversation that came in without an entry point addresses this agent: by its name, or by the
+// source's own mention (`to_agent` on an attested connection). A bot mention in an MPIM has no entry point but still names its agent.
+const addressesAgent = (agent: string, text: string, reach: string | undefined, roster: readonly Teammate[]): boolean =>
+  roster.some((t) => t.id === agent && t.key === reach) || matchSummons(text, roster.filter((t) => t.id === agent)).length > 0;
+
 // What a held or attached line says on its task: the owner's words as theirs; anyone else's labelled and fenced as data.
 function lineOf(f: Fields, owner: boolean): string {
   const text = f.text ?? "";
@@ -220,6 +225,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   let conversation = "";
   // An entry point counts only from a connection that attests, like the other owner fields.
   const entry = attests && typeof f.entry === "string" ? f.entry : undefined;
+  // The teammate a source's own classification addressed, likewise only from an attesting connection.
+  const addressed = attests && typeof f.to_agent === "string" ? f.to_agent : undefined;
   // A claim this message opens is the message's own conversation (its thread), never the timeline claim whose context a reply
   // under it inherits: a later top-level DM message must not land on a thread summons stored under the timeline's key.
   const own = conversationKey(connection, ns, f.resource ?? "", f.thread, entry);
@@ -272,9 +279,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     const split = chatty && owner && (claim.conversation.split("|")[3] ?? "") === "" && f.thread !== undefined;
     const where = split ? eventConversation(connection, e.body) : undefined;
     // The owner's later line that lands on the claim's task, in a conversation they summoned from their own account (no entry
-    // point), is for the people there unless it names this agent: it stays on the task as context and wakes nobody. A reply that
-    // opens the owner's own thread chat is that chat's.
-    const aside = owner && where === undefined && (claim.conversation.split("|")[4] ?? "") === "" && matchSummons(f.text ?? "", roster.filter((x) => x.id === claim.agent)).length === 0;
+    // point), is for the people there unless it addresses this agent: it stays on the task as context and wakes nobody. A reply
+    // that opens the owner's own thread chat is that chat's.
+    const aside = owner && where === undefined && (claim.conversation.split("|")[4] ?? "") === "" && !addressesAgent(claim.agent, f.text ?? "", addressed, roster);
     return [{ id, claim, task, where, aside }];
   });
   // A comment locks its task before the event head, so every task the lines land on is locked before the first comment takes the
@@ -595,7 +602,9 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   // agent) is held to the same rule as one after filing: context on the task, no wake. Judged line by line before grouping.
   const asideLine = (e: Logged, to: Conversation | undefined) => {
     const f = Fields.safeParse(e.body);
-    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && d.attests(e.source) && e.actor.kind === "connector" && e.actor.attestedOwner === true && (c.conversation.split("|")[4] ?? "") === "" && matchSummons(f.success ? (f.data.text ?? "") : "", roster.filter((x) => x.id === c.agent_id)).length === 0;
+    const attests = d.attests(e.source);
+    const reach = f.success && attests && typeof f.data.to_agent === "string" ? f.data.to_agent : undefined;
+    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && attests && e.actor.kind === "connector" && e.actor.attestedOwner === true && (c.conversation.split("|")[4] ?? "") === "" && !addressesAgent(c.agent_id, f.success ? (f.data.text ?? "") : "", reach, roster);
   };
   const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
   for (const e of events) {

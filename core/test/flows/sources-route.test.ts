@@ -454,6 +454,33 @@ test("the owner's later line in a conversation they summoned from wakes the agen
     await s.w.settled(task.id, before + 2);
   }));
 
+test("an explicit mention on an entry-less MPIM follow-up wakes its agent, not an aside", () =>
+  run({}, async (s) => {
+    // An MPIM mention has no bot entry (`entry: ""`): the agent is addressed only through `to_agent`.
+    await s.post({ id: "G9:1", resource: "G9", text: "<@UADABOT> please look", owner: true, to_agent: "ada" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    await s.w.settled(task.id);
+    const comments = await s.comments(task.id);
+    expect(comments.at(-1)?.body).toContain("please look");
+    expect(comments.at(-1)?.authority).toBe("owner");
+    const before = (await s.w.attempts(task.id)).length;
+    // A later top-level line there that names no one stays context.
+    await s.post({ id: "G9:2", resource: "G9", text: "an FYI for everyone", owner: true });
+    await pass(s.w);
+    const note = (await s.comments(task.id)).at(-1);
+    expect(note?.body).toContain("not addressed to you");
+    // The same explicit mention wakes its agent again.
+    await s.post({ id: "G9:3", resource: "G9", text: "<@UADABOT> and this one too", owner: true, to_agent: "ada" });
+    await pass(s.w);
+    await s.w.settled(task.id, before + 1);
+    const last = (await s.comments(task.id)).at(-1);
+    expect(last?.body).toContain("and this one too");
+    expect(last?.body).not.toContain("not addressed to you");
+    expect(last?.authority).toBe("owner");
+  }));
+
 test("while a summons is pending, an owner line for others after another sender spoke files as context, and a named one as the owner's words", async () => {
   const gate: { open?: (a: Answer) => void } = {};
   await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
@@ -471,6 +498,27 @@ test("while a summons is pending, an owner line for others after another sender 
     expect(comments.map((c) => c.authority)).toEqual(["owner", "external", expect.not.stringMatching(/^owner$/), "owner"]);
     expect(comments[2]?.body).toContain("an FYI for everyone");
     expect(comments[3]?.body).toBe("cc Ada the March one");
+  });
+});
+
+test("while a summons is pending, an entry-less MPIM mention that names its agent is the owner's words", async () => {
+  const gate: { open?: (a: Answer) => void } = {};
+  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+    // An MPIM mention has no bot entry (`entry: ""`): the agent is addressed only through `to_agent`.
+    await s.post({ id: "G9:1", resource: "G9", text: "<@UADABOT> please look", owner: true, to_agent: "ada" });
+    await s.post({ id: "G9:2", resource: "G9", text: "which one?", owner: false, author: "U9" });
+    await s.post({ id: "G9:3", resource: "G9", text: "an FYI for everyone", owner: true });
+    await s.post({ id: "G9:4", resource: "G9", text: "<@UADABOT> the March one", owner: true, to_agent: "ada" });
+    await pass(s.w);
+    await until("the lines reach the subscriber", async () => s.seen.length === 4 || (await pass(s.w), false));
+    await until("the source is asked", async () => gate.open !== undefined && true);
+    gate.open?.("ok");
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    const comments = await s.comments(task.id);
+    expect(comments.map((c) => c.authority)).toEqual(["owner", "external", expect.not.stringMatching(/^owner$/), "owner"]);
+    expect(comments[2]?.body).toContain("an FYI for everyone");
+    expect(comments[3]?.body).toBe("<@UADABOT> the March one");
   });
 });
 
