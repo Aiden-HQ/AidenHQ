@@ -342,11 +342,14 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
   const pkg = kind === "docker" ? name.replace(/:[^:/]*$/, "") : name;
   // An exception that names a digest or sha covers only that exact image: a later rebuild of the same tag is not it.
   const scopedFor = (e: Exception, v: VersionInfo) => (e.digest === undefined || e.digest === v.digest) && (e.sha === undefined || e.sha === v.sha);
-  // An unscoped exception keeps covering its version even when the registry no longer lists it.
+  // An unscoped exception keeps covering its version even when the registry no longer lists it. An apt source is the
+  // exception: its index lists every version the suite carries, so a version it does not list belongs to another suite
+  // (a trixie fix asked of bookworm) and recommending it would pin a version that source can never serve.
+  const listedInSource = (e: Exception) => !kind.startsWith("apt") || all.some((x) => x.version === e.version);
   const listed = exceptions
     .filter((e) => !e.owner && e.package === pkg && (e.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(e.version!, ok[0]!.version) > 0))
     .map((e) => ({ e, v: all.find((x) => x.version === e.version && scopedFor(e, x)) }))
-    .find(({ e, v }) => v || (e.digest === undefined && e.sha === undefined));
+    .find(({ e, v }) => v || (listedInSource(e) && e.digest === undefined && e.sha === undefined));
   if (listed) return finish(listed.v || { version: listed.e.version!, published: new Date(now).toISOString() }, `security exception ${listed.e.advisory} (listed in the exceptions file)`);
   if (!ok.length) throw new Error(`${kind} ${name}: no version is ${minDays} days old`);
   const vuln = await osvFix(kind, name, ok[0]!.version);
