@@ -100,16 +100,18 @@ test("pins: best-version recommends a tag only at the digest its exception scope
   }
 });
 
-test("pins: an apt exception is recommended only from a source whose index lists that version", async () => {
+test("pins: an apt exception is recommended only from a source whose release serves it", async () => {
   const { gzipSync } = await import("node:zlib");
   const { bestVersion } = await import("../../modules/ci/template/.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
-  // Two suites serve `locales`: bookworm never carried the exception's version, trixie does.
-  const published = { "2.41-12+deb13u6": day(2), "2.41-12+deb13u4": day(2), "2.41-12+deb13u3": day(30) };
+  // Two Debian releases serve `locales`: only trixie's -security pocket carries the exception's version.
+  const published: Record<string, string> = { "2.41-12+deb13u6": day(2), "2.41-12+deb13u4": day(2), "2.41-12+deb13u3": day(30) };
   const entry = (version: string) => `Package: locales\nVersion: ${version}\nFilename: pool/main/g/glibc/locales_${version}_all.deb\n\n`;
   const indexes: Record<string, string[]> = {
     bookworm: ["2.41-12+deb13u4", "2.41-12+deb13u3"],
-    trixie: ["2.41-12+deb13u6", "2.41-12+deb13u4", "2.41-12+deb13u3"],
+    "bookworm-security": ["2.41-12+deb13u4", "2.41-12+deb13u3"],
+    trixie: ["2.41-12+deb13u4", "2.41-12+deb13u3"],
+    "trixie-security": ["2.41-12+deb13u6", "2.41-12+deb13u4", "2.41-12+deb13u3"],
   };
   const exceptions = ["libc6", "libc-bin", "libc-l10n", "locales"].map((name) => ({ ecosystem: "apt", package: name, version: "2.41-12+deb13u6", advisory: "CVE-2026-84243" }));
   try {
@@ -117,17 +119,18 @@ test("pins: an apt exception is recommended only from a source whose index lists
       const u = String(url);
       if (init?.method === "HEAD") {
         const version = /locales_(.+)_all\.deb$/.exec(u)?.[1];
-        return new Response(null, { headers: { "last-modified": new Date(published[version as keyof typeof published]).toUTCString() } });
+        if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
+        return new Response(null, { headers: { "last-modified": new Date(published[version]).toUTCString() } });
       }
-      const suite = /dists\/(bookworm|trixie)\//.exec(u)?.[1];
+      const suite = /dists\/([a-z-]+)\//.exec(u)?.[1];
       if (!suite) throw new Error(`unexpected ${u}`);
       return new Response(gzipSync(Buffer.from((indexes[suite] ?? []).map(entry).join(""))), { status: 200 });
     }) as typeof fetch;
-    // Trixie lists the exception's version, so it stays the pick there (the fix this PR records).
+    // Trixie main does not carry the fix yet; its -security pocket does, so the exception stays the pick there.
     const trixie = await bestVersion("apt", "locales", { now, source: "https://deb.debian.org/debian trixie main", exceptions });
     assert.deepEqual([trixie.version, trixie.ageDays], ["2.41-12+deb13u6", 2]);
     assert.match(trixie.note!, /CVE-2026-84243/);
-    // Bookworm never published it: the picker keeps to bookworm's own newest 7-day-old version instead.
+    // Bookworm's pockets never carry it: the picker keeps to bookworm's own newest 7-day-old version instead.
     const bookworm = await bestVersion("apt", "locales", { now, source: "https://deb.debian.org/debian bookworm main", exceptions });
     assert.deepEqual([bookworm.version, bookworm.ageDays], ["2.41-12+deb13u3", 30]);
     assert.equal(bookworm.note, undefined);

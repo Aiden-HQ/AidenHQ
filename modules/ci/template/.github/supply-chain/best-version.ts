@@ -342,14 +342,32 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
   const pkg = kind === "docker" ? name.replace(/:[^:/]*$/, "") : name;
   // An exception that names a digest or sha covers only that exact image: a later rebuild of the same tag is not it.
   const scopedFor = (e: Exception, v: VersionInfo) => (e.digest === undefined || e.digest === v.digest) && (e.sha === undefined || e.sha === v.sha);
-  // An unscoped exception keeps covering its version even when the registry no longer lists it. An apt source is the
-  // exception: its index lists every version the suite carries, so a version it does not list belongs to another suite
-  // (a trixie fix asked of bookworm) and recommending it would pin a version that source can never serve.
-  const listedInSource = (e: Exception) => !kind.startsWith("apt") || all.some((x) => x.version === e.version);
-  const listed = exceptions
-    .filter((e) => !e.owner && e.package === pkg && (e.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(e.version!, ok[0]!.version) > 0))
-    .map((e) => ({ e, v: all.find((x) => x.version === e.version && scopedFor(e, x)) }))
-    .find(({ e, v }) => v || (listedInSource(e) && e.digest === undefined && e.sha === undefined));
+  // A Debian release serves a fresh fix from its -security and -updates pockets before the plain suite carries it.
+  const releasePockets = (src?: string): string[] => {
+    const [url = "", dist = "", comp = "main"] = (src || "").trim().split(/\s+/);
+    if (!url || !dist || dist.includes("/") || !/^https?:\/\/(?:deb|archive)\.debian\.org\/(?:debian|debian-security)\/?$/.test(url)) return [];
+    const release = dist.replace(/-(?:updates|security|backports|proposed-updates)$/, "");
+    return [`${release}-security`, `${release}-updates`].filter((d) => d !== dist).map((d) => `${url} ${d} ${comp}`);
+  };
+  // An apt exception's version when this Debian release serves it from a pocket other than the one asked for.
+  const aptVersionInPockets = async (version: string): Promise<VersionInfo | undefined> => {
+    for (const pocket of releasePockets(source)) {
+      try {
+        const p = (await aptIndex(pocket)).find((x) => x.Package === name && x.Version === version);
+        if (p) return { version, published: await debPublished(p), via: "the .deb's Last-Modified", source: pocket };
+      } catch { /* no such pocket, or one that cannot be read: the asked source stays the evidence */ }
+    }
+    return undefined;
+  };
+  // An unscoped exception covers a version the registry dropped, but an apt one only from a pocket its own release serves.
+  let listed: { e: Exception; v?: VersionInfo } | undefined;
+  for (const e of exceptions.filter((x) => !x.owner && x.package === pkg && (x.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(x.version!, ok[0]!.version) > 0))) {
+    const v = all.find((x) => x.version === e.version && scopedFor(e, x));
+    if (v) { listed = { e, v }; break; }
+    if (e.digest !== undefined || e.sha !== undefined) continue;
+    const pocket = kind === "apt" ? await aptVersionInPockets(e.version!) : undefined;
+    if (!kind.startsWith("apt") || pocket) { listed = { e, v: pocket }; break; }
+  }
   if (listed) return finish(listed.v || { version: listed.e.version!, published: new Date(now).toISOString() }, `security exception ${listed.e.advisory} (listed in the exceptions file)`);
   if (!ok.length) throw new Error(`${kind} ${name}: no version is ${minDays} days old`);
   const vuln = await osvFix(kind, name, ok[0]!.version);
