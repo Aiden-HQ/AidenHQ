@@ -199,6 +199,7 @@ describe("manifest", () => {
       ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
       ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
       ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
+      ["tools.owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: ["fleet_ops"] }],
@@ -219,6 +220,8 @@ describe("manifest", () => {
         expect(errors).toContain("product-only list");
       }
     }
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], owner_actions: { list: ["pinned"] } } }) } })).join()).toContain("not a write or destructive tool");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned", "pinned"] } } }) } })).join()).toContain("repeats an action");
     const open = base({
       prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "demo" } } }],
       connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "${settings.review}" } }, sends: { wipe: { none: "no outward words here" } } }) },

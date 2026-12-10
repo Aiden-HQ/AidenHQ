@@ -4,8 +4,8 @@
 import { createHash } from "node:crypto";
 import { deliverBatch, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { entryOf, rowAuthorKind, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
-import { capped, openOnlyPr, verdict } from "./rubric.ts";
+import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
+import { capped, openOnlyPr, verdict, waitsOn, type Facts } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
@@ -347,6 +347,19 @@ async function rerunsOf(tx: Tx, cfg: TierCfg, at: { repo: string; number: number
   return again.length ? again : [...mandatory(cfg.on_open, "open"), ...(have ? mandatory(cfg.on_push, "push") : [])];
 }
 
+/** The mandatory reviews the gate waits on that failed, were refused or were skipped, run again at this head. A sibling opening review that posted still stands, so it is never run again. */
+function retriesOf(cfg: TierCfg, facts: Facts, head: string): { combo: Combo; moment: Moment }[] {
+  const out: { combo: Combo; moment: Moment }[] = [];
+  const seen = new Set<string>();
+  for (const r of waitsOn(cfg, facts.rounds, facts.runs, head).runs) {
+    if (!(r.status === "failed" || r.status === "skipped" || (r.status === "done" && r.posted === "refused"))) continue;
+    const combo = (r.moment === "open" ? cfg.on_open : cfg.on_push).find((c) => c.mandatory && sameCombo(c, r));
+    if (!combo || seen.has(`${r.moment}|${combo.engine}|${combo.model}|${combo.effort}`)) continue;
+    seen.add(`${r.moment}|${combo.engine}|${combo.model}|${combo.effort}`);
+    out.push({ combo, moment: r.moment });
+  }
+  return out;
+}
 
 /**
  * The board's "Review fork PR": what an `aiden review` from a member queues for a fork PR waiting under `forks: manual`, the head's mandatory opening
@@ -572,7 +585,8 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
   const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
   const before = await queued();
   await queueOwedOpening(tx, entry, at);
-  const v = verdict(await factsFor(tx, entry, at, at.head));
+  const facts = await factsFor(tx, entry, at, at.head);
+  const v = verdict(facts);
   const found = v.tier ? tierOf(entry, v.tier) : undefined;
   // Only a combo's newest attempt at the head counts: an unconfirmed post a later attempt replaced holds nothing.
   const unconfirmed = (await tx.query(
@@ -590,7 +604,10 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
       [at.repo, at.number],
     )).rows[0];
     // The PR's failure and skip count names the run, so a replayed tick queues nothing twice and each new failed or skipped attempt gets one.
-    if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) await queueRuns(tx, at, await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
+    if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) {
+      const retries = retriesOf(found.cfg, facts, at.head);
+      await queueRuns(tx, at, retries.length ? retries : await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
+    }
   }
   return (await queued()) > before;
 }

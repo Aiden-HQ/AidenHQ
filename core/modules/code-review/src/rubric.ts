@@ -129,7 +129,7 @@ export function verdict(f: Facts): Verdict {
       reasons.push({ code: "failed", text: `the mandatory review of ${short(r.head)} failed (${(r.why ?? "").slice(0, 200)})`, unblock: "it runs again by itself, sooner after a first failure and then less often; `aiden review` on the pull request runs it now" });
       caused(r);
     } else if (r.status === "skipped") {
-      reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
+      reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "it runs again by itself at the current head; on a manual fork, `aiden review` on the pull request runs it now" });
     }
   }
   if (f.open.length) findings();
