@@ -312,7 +312,7 @@ const backoffMin = (fails: number) => (fails === 0 ? 0 : Math.min(2 ** (fails - 
  * for (a create under its key, which the core never files twice; a close by key; a note) and the item waits its backoff
  * before the next look, so a refused or lost effect is asked again. Runs on `intake.due`, `intake.decided` and the minute tick.
  */
-async function work(q: Query, host: HostApi["host"]): Promise<Out[]> {
+async function work(q: Query, host: HostApi["host"], position: string): Promise<Out[]> {
   const out: Out[] = [];
   let again = false;
   const { rows } = await q("select id, filings, fails from items where next_at <= now() order by next_at, seq limit 100 for update skip locked");
@@ -325,8 +325,8 @@ async function work(q: Query, host: HostApi["host"]): Promise<Out[]> {
       const o: Op = ops[0];
       if (o.op === "note") {
         out.push({ kind: "comment", task: o.task, body: o.body, open_only: true });
-        // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item names its task.
-        await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, o.task]);
+        // The refusal, if the task closed meanwhile, echoes this pass's position, not the item's: the item records both.
+        await q("update items set hint = coalesce(hint, '{}'::jsonb) || jsonb_build_object('noted', $2::text) where id = $1", [r.id, `${position}:${o.task}`]);
         ops = ops.slice(1);
         continue;
       }
@@ -358,7 +358,7 @@ async function noteRefused(q: Query, e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   if (b.outcome !== "refused" || typeof b.position !== "string") return [];
   const hint = { action: "judge", closed: typeof b.task === "string" ? b.task : null };
-  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_at = null where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $3)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
+  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_at = null where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $1::text || ':' || $3::text)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
   return rowCount ? [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE }] : [];
 }
 
@@ -380,7 +380,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     for (const e of events) {
       const prior = (await q("select effects from deliveries where handler = $1 and position = $2", [handler, e.position])).rows[0];
       const fresh = async (): Promise<Out[]> => {
-        if (handler === "work") return e.kind === NOTE_OUTCOME ? noteRefused(q, e) : e.position === wake ? work(q, host) : [];
+        if (handler === "work") return e.kind === NOTE_OUTCOME ? noteRefused(q, e) : e.position === wake ? work(q, host, e.position) : [];
         if (!b) return [];
         return handler === "batch" ? onItem(q, host, b, e) : onTask(q, host, b, e);
       };
