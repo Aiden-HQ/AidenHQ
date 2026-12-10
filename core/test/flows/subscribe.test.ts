@@ -20,7 +20,9 @@ const CONN = "attesting";
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
 async function setup() {
   const sent: { tool: string; args: unknown }[] = [];
-  const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
+  // `sendMs`: how long the vendor takes to answer each write.
+  const vendor = { sendMs: 0 };
+  const executor: Executor = { execute: async (c) => (await Bun.sleep(vendor.sendMs), sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
   const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> } } = { handle: async () => [], calls: { tools: {} } };
@@ -55,7 +57,7 @@ async function setup() {
     return z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_due'"))[0]?.id);
   };
   const emitOwn = (id: string) => w.tx((x) => append(x.tx, x.ws, { source: "watcher", sourceId: `sub:test:${id}`, kind: "watcher.due", actor: { kind: "system" }, body: { id } }));
-  return { w, sent, handled, asked, ref, post, postAll, position, sub, subRow, head, ownSub, emitOwn };
+  return { w, sent, vendor, handled, asked, ref, post, postAll, position, sub, subRow, head, ownSub, emitOwn };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(fn: (s: S) => Promise<void>) {
@@ -638,6 +640,25 @@ test("an event delivery that breaks its contract opens the module's incident onc
     expect(broke).toBe(2);
     expect(await incidentOf(s, "watcher")).toHaveLength(1);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [open?.id])).toHaveLength(0);
+  }));
+
+test("an event delivery whose calls take it past its budget is delivered as is and opens the module's incident", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post"] } };
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: {} }));
+    s.vendor.sendMs = 5_100;
+    await s.post({ id: "v1" });
+    await drained(s, sub);
+    expect(s.sent).toHaveLength(1);
+    expect(await s.subRow(sub)).toMatchObject({ tries: 0, state: "active" });
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    const [open] = await incidentOf(s, "watcher");
+    expect(open?.body).toContain("on_chat returned calls whose filing took its event delivery past its 5 s budget");
+    expect(open?.body).toContain("nothing is retried or set aside");
   }));
 
 test("an event delivery cannot hold its cursor with a reset: it counts as a failure", () =>

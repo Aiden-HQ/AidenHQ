@@ -813,15 +813,20 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     return [...(timings.get(module)?.values() ?? [])].filter((t) => now - t.at.getTime() <= RECENT_MS).sort((a, b) => b.ms - a.ms)[0];
   };
   // A broken delivery opens the module's incident at once (one while it is open), even when the batch then succeeds event by event.
-  const breached = async (s: z.infer<typeof ModuleSub>, kind: DeliveryKind, b: { reason: HandlerBreach["reason"]; ms: number }, events: Delivered[]) => {
+  // `calls`: the handler kept its budget, but the calls it returned took the delivery past it. The delivery stands (its effects
+  // applied, nothing retried or set aside): a slow vendor never drops events, and the incident says where the time went.
+  const breached = async (s: z.infer<typeof ModuleSub>, kind: DeliveryKind, b: { reason: HandlerBreach["reason"] | "calls"; ms: number }, events: Delivered[]) => {
     lastBreach.set(s.module, deps.now());
-    const what = b.reason === "timeout" ? `ran past its ${(strict(s.module, kind) ? EVENT_MS : WORK_MS) / 1000} s budget` : "made a host call an event handler may not make (event handlers do database work only)";
+    const budget = `${(strict(s.module, kind) ? EVENT_MS : WORK_MS) / 1000} s budget`;
+    const what = b.reason === "timeout" ? `ran past its ${budget}` : b.reason === "calls" ? `returned calls whose filing took its event delivery past its ${budget}` : "made a host call an event handler may not make (event handlers do database work only)";
     const slow = slowestOf(s.module);
     const body = [
       `Module ${s.module}'s handler ${s.handler} ${what}, on ${events.length} event(s) from position ${events[0]?.position ?? "?"} (${b.ms} ms).`,
-      "Its batch is retried one event at a time; an event that fails three times is set aside (fleet_status dead_events) and the subscription moves on. Other modules are not held up.",
+      b.reason === "calls"
+        ? "Its events were delivered and its calls filed; nothing is retried or set aside. Only this module's own lane waited. Other modules are not held up."
+        : "Its batch is retried one event at a time; an event that fails three times is set aside (fleet_status dead_events) and the subscription moves on. Other modules are not held up.",
       slow ? `Its slowest recent handler: ${slow.handler} (${slow.kind}), ${slow.ms} ms for ${slow.events} event(s), ${slow.outcome}.` : "",
-      `Fix it in the module: an event handler records what it owes and emits its own \`${s.module}.due\`; network, vendor and model calls run in that work pass. Then replay the set-aside events on the Board.`,
+      `Fix it in the module: an event handler records what it owes and emits its own \`${s.module}.due\`; network, vendor and model calls run in that work pass.${b.reason === "calls" ? "" : " Then replay the set-aside events on the Board."}`,
     ].filter(Boolean).join("\n\n");
     await store
       .tx(async (tx) => {
@@ -905,6 +910,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return false;
+    if (done.overrun !== undefined) await breached(s, batch.kind, { reason: "calls", ms: done.overrun }, batch.events);
     try {
       const moved = await oneAtATime(() => store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return false;
@@ -925,7 +931,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
   // checkpoint commits, so a re-run batch files each once.
-  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, kind: DeliveryKind, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> => {
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, kind: DeliveryKind, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[]; overrun?: number } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> => {
     const started = performance.now();
     let outcome = "ok";
     try {
@@ -937,7 +943,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (took >= SLOW_HANDLER_MS) console.warn(`consumer: handler ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
     }
     // A call's own failure to be filed is not the handler's: it is thrown, and the batch runs again with no try counted.
-    async function answer(): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> {
+    async function answer(): Promise<{ effects: Keyed[]; overrun?: number } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> {
       const dbOnly = strict(s.module, kind);
       let raw: unknown;
       try {
@@ -970,7 +976,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           throw err;
         });
       }
-      return { effects: keyed };
+      // An event delivery's calls count toward its budget: one that ran over only because of them is reported, never failed.
+      const took = Math.round(performance.now() - started);
+      return dbOnly && took > EVENT_MS && keyed.some((k) => k.effect.kind === "call") ? { effects: keyed, overrun: took } : { effects: keyed };
     }
   };
 
