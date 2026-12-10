@@ -13,6 +13,7 @@ import { DUE, postOwed, resolveThreads, settleFinished, startQueued, statusFor, 
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
+import { stuckReviews } from "./stuck.ts";
 import { markDue, POST_CONFIRM_MS, prRuns, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -691,6 +692,9 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
   else out.push(...(await wake(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean).at(-1))));
   // A one-off ask whose last run the pass settled tells its asker.
   out.push(...(await toldAsks(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean))));
+  // Once a tick, the reviews waiting past their bound are raised as incidents, and those that moved on resolved. A failure is
+  // said and tried again at the next tick; it never fails the pass.
+  if (events.some((e) => isMap(e) && e.kind === TICK)) await stuckReviews(ctx).catch((err: unknown) => console.error(`code-review: its stuck reviews could not be reconciled: ${err instanceof Error ? err.message : String(err)}`));
   return out;
 }
 
