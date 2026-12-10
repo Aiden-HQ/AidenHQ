@@ -1082,8 +1082,27 @@ test("source_replay clamps to the retained start: live_since - history_days, nev
     const floor = new Date(new Date(sc.live_since).getTime() - 7 * DAY).toISOString();
     const tooOld = new Date(new Date(sc.live_since).getTime() - 30 * DAY).toISOString();
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", tooOld)).toMatchObject({ from: floor });
+    // A walk the replay started is never replaced: the older range would be lost.
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "superseded" });
+    await s.api.due();
+    await until("the first replay walk ends", async () => {
+      const row = await s.scope();
+      return row.state === "live" && row.live_run === null && row.resync === null && row;
+    });
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ from: floor });
+    await s.api.due();
+    await until("the second replay walk ends", async () => {
+      const row = await s.scope();
+      return row.state === "live" && row.live_run === null && row.resync === null && row;
+    });
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", undefined)).toMatchObject({ from: floor });
+  }), 30_000);
+
+test("source_replay refuses a scope that keeps no history", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await s.idle();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "not_replayable" });
   }), 30_000);
 
 test("source_replay refuses superseded while a pass holds the scope", () =>

@@ -3,7 +3,7 @@ import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type E
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { errText, type Actor, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
 import { accountLimit, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
@@ -979,6 +979,12 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
 // An agent's backfill: S7 moves the re-read cursor to `from` (or the scope's retained start) and leaves the live position,
 // its start and the module state as they are. The normal pass walks the range silently and idempotently, under the account's
 // own pacing; a pass holding the scope refuses `superseded`.
+type ReplayClaim = { agent: AgentId; attempt: AttemptId } | { failed: string };
+const claimRefusal = (failed: string): Refusal => {
+  const i = failed.indexOf(":");
+  return i < 0 ? refuse(failed, failed) : refuse(failed.slice(0, i), failed.slice(i + 1).trim() || failed);
+};
+
 export async function replay(
   deps: SourcesDeps,
   ws: WorkspaceId,
@@ -986,7 +992,7 @@ export async function replay(
   account: string,
   scope: string,
   from: string | undefined,
-  o: { actor?: Actor; reason?: string; effectKey?: string } = {},
+  o: { reason?: string; effectKey?: string; claim?: (tx: Tx) => Promise<ReplayClaim> } = {},
 ): Promise<{ from: string; to: string } | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
@@ -998,6 +1004,8 @@ export async function replay(
   if (s.state === "needs_resync") return refuse("not_replayable", "the scope's live cursor needs the Board's resync; a replay keeps it");
   if (!s.liveSince) return refuse("not_replayable", "the scope has no start");
   if (s.liveRun !== null) return refuse("superseded", "a pass is running on the scope: replay after it ends");
+  if (s.historyDays <= 0) return refuse("not_replayable", "the scope keeps no history to replay");
+  if (s.state === "history") return refuse("superseded", "a history walk is pending on the scope: replay after it finishes");
   const now = deps.now();
   const acct = z.object({ paused_until: z.date().nullable() }).safeParse(
     (await deps.store.pool.query("select paused_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account])).rows[0],
@@ -1027,17 +1035,22 @@ export async function replay(
     if (locked.state === "retired" || locked.state === "starting" || locked.state === "needs_resync") return refuse("not_replayable", "the scope changed while the replay ran");
     if (locked.liveRun !== null) return refuse("superseded", "a pass is running on the scope: replay after it ends");
     if (!locked.liveSince) return refuse("not_replayable", "the scope has no start");
+    if (locked.historyDays <= 0) return refuse("not_replayable", "the scope keeps no history to replay");
+    if (locked.state === "history") return refuse("superseded", "a history walk is pending on the scope: replay after it finishes");
     // Retention is accepted again under the row lock: a window that moved past the cursor means the range is no longer retained.
     const floorNow = new Date(locked.liveSince.getTime() - locked.historyDays * DAY);
     if (new Date(at) < floorNow) return refuse("superseded", "the scope's retained window changed while the replay ran: file it again");
+    // Authority is checked in the transaction that acts: a grant or task revoked while the vendor call ran changes nothing.
+    const by = o.claim ? await o.claim(tx) : undefined;
+    if (by && "failed" in by) return claimRefusal(by.failed);
     const step = await transition(tx, ws, key, locked, { kind: "resync", live: null, history, from: at, to }, { decl: src.decl, now: deps.now() });
     if ("kind" in step) return step;
-    if (o.actor !== undefined && o.effectKey !== undefined) {
+    if (by && o.effectKey !== undefined) {
       await append(tx, ws, {
         source: "core",
         sourceId: `source_replay:${o.effectKey}`,
         kind: "source.replayed",
-        actor: o.actor,
+        actor: { kind: "agent", agent: by.agent, attempt: by.attempt },
         body: { source: key.source, account: key.account, scope: key.scope, from: at, to, reason: o.reason ?? "" },
       });
     }

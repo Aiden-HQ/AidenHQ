@@ -75,6 +75,9 @@ export function sourceReplayOps(d: { store: Store; now: () => Date; sources: () 
       if (s.state === "retired") return refuse("not_replayable", "a retired scope has no live position to keep");
       if (s.state === "starting") return refuse("not_replayable", "the scope has not started yet");
       if (s.state === "needs_resync") return refuse("not_replayable", "the scope's live cursor needs the Board's resync; a replay keeps it");
+      if (s.liveRun !== null) return refuse("superseded", "a pass is running on the scope: replay after it ends");
+      if (s.historyDays <= 0) return refuse("not_replayable", "the scope keeps no history to replay");
+      if (s.state === "history") return refuse("superseded", "a history walk is pending on the scope: replay after it finishes");
       const now = d.now();
       const at = target(s, a.data.from);
       if (!at) return refuse("not_replayable", "the scope has no start");
@@ -90,14 +93,15 @@ export function sourceReplayOps(d: { store: Store; now: () => Date; sources: () 
       const p = Prepared.safeParse(x.args);
       if (!p.success) return { outcome: "failed", error: "bad_args: the write's arguments are not a prepared source replay" };
       const a = p.data;
-      const who = await d.store.tx((tx) => claimedWrite(tx, x.writeId, SOURCE_REPLAY));
-      if ("failed" in who) return { outcome: "failed", error: who.failed };
       const deps = d.sources();
       if (!deps) return { outcome: "failed", error: "not_wired: the source runner is not up yet: file it again" };
-      const r = await replay(deps, who.ws, a.source, a.account, a.scope, a.bound.from, {
-        actor: { kind: "agent", agent: who.agent, attempt: who.attempt },
+      const r = await replay(deps, x.ws, a.source, a.account, a.scope, a.bound.from, {
         reason: a.reason,
         effectKey: x.effectKey,
+        claim: async (tx) => {
+          const who = await claimedWrite(tx, x.writeId, SOURCE_REPLAY);
+          return "failed" in who ? who : { agent: who.agent, attempt: who.attempt };
+        },
       });
       if ("kind" in r) return { outcome: "failed", error: `${r.code}: ${r.why}` };
       return { outcome: "delivered", result: { text: `Replaying ${a.source}/${a.account}/${a.scope} from ${r.from} to ${r.to}; the next pass reads it under the account's pacing.` } };
