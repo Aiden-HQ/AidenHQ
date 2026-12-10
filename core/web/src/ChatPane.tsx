@@ -335,6 +335,9 @@ const filesOnly = (n: number) => (n === 1 ? "Attached a file" : `Attached ${n} f
 /** A chat that doesn't exist yet: the composer alone. Its first message makes the chat, then the pane shows the thread. */
 function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeeded, starters, empty, started, onOpening }: Chat & { started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening: (opening: boolean) => void }) {
   const requests = useRef(sendRequests());
+  // The words the kernel has taken: the composer drops them from its own state at once, not only from storage.
+  const [accepted, setAccepted] = useState<{ text: string; n: number } | undefined>(undefined);
+  const acceptedN = useRef(0);
   // The chat the words made when an attachment after it failed: the composer keeps the file and the error, and this offers
   // a way into the chat instead of leaving the owner on a composer whose chat already exists.
   const [unattached, setUnattached] = useState<string | null>(null);
@@ -352,6 +355,7 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
       // and could send them twice.
       dropDraft(`draft:first:${agent.key}`, text);
       dropDraft(`draft:${r.task}`, text);
+      setAccepted({ text, n: ++acceptedN.current });
       task = r.task;
       for (const f of files) await chatApi.attach(r.task, f);
       requests.current.landed();
@@ -374,7 +378,7 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
       {unattached && (
         <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => started(unattached)}>Open the chat</button></div>
       )}
-      <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:first:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} />
+      <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:first:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} />
     </>
   );
 }
@@ -629,9 +633,11 @@ function dropDraft(key: string, text: string) {
   }
 }
 
-export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFrom, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
+export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
   // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
   const migrated = useRef<string | null>(null);
+  // A fallback that only arrives after the box mounts (the chat list naming this the current chat) seeds an empty box once.
+  const checkedFrom = useRef<string | null>(draftFrom ?? null);
   const [text, setText] = useState(() => {
     const own = savedDraft(draftKey);
     const from = own ? "" : savedDraft(draftFrom);
@@ -665,6 +671,23 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
     } catch {}
     shown.current = text;
   }, [draftKey, text, draftFrom]);
+  useEffect(() => {
+    if (!draftFrom || checkedFrom.current === draftFrom) return;
+    checkedFrom.current = draftFrom;
+    const from = savedDraft(draftFrom);
+    if (!from) return;
+    setText((t) => {
+      if (t) return t;
+      migrated.current = from;
+      return from;
+    });
+  }, [draftFrom]);
+  // The kernel has the words: an accepted first message clears them from the live box too, leaving the file that failed
+  // after them (and its error) to retry, where clearing storage alone left them to be saved again by an edit.
+  useEffect(() => {
+    if (!accepted?.n) return;
+    setText((t) => (t === accepted.text ? "" : t));
+  }, [accepted?.n, accepted?.text]);
   // The box grows with its text. Resetting its height lays out the whole conversation above it, so that happens only
   // when the text got shorter (it may need to shrink) or no longer fits; a keystroke that fits costs nothing.
   const typedLength = useRef(text.length);

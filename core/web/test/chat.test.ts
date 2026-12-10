@@ -113,6 +113,25 @@ describe("Ask Aiden", () => {
     expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
   });
 
+  it("moves a first-message draft into the current chat when it is opened from history", async () => {
+    localStorage.setItem("draft:first:chief-of-staff", "unsent first");
+    const state = { current: null as string | null };
+    const { el } = await open({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer(chats(state.current)) : undefined));
+    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
+    await settle();
+    // Another view made the channel chat while the history is open.
+    state.current = "t-chat";
+    await act(async () => refetchMounted());
+    await settle();
+    const row = el.querySelector<HTMLAnchorElement>('#ask-aiden .ask-row[aria-current="page"]')!;
+    expect(row.getAttribute("href")).toBe("#/agents/t/chief-of-staff/c/t-chat");
+    await act(async () => row.click());
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("unsent first");
+    expect(localStorage.getItem("draft:t-chat")).toBe("unsent first");
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+  });
+
   it("hands '@Max …' to Max's chat and shows it", async () => {
     const { el, sent } = await open({ thread: thread() });
     await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
@@ -352,6 +371,7 @@ describe("a chat that doesn't exist yet", () => {
     await settle();
     // The words are in the chat already, so they are not still an unsent first-message draft.
     expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
     expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("Ask about anything");
