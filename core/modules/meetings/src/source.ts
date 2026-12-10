@@ -82,16 +82,22 @@ function source(rest: string, input: unknown, ctx: HostApi): unknown {
 async function fetch(input: unknown, ctx: HostApi): Promise<unknown> {
   const from = isMap(input) && isMap(input.from) ? input.from : {};
   // A history walk reads the meetings whose current revision moved inside its window (an earlier revision a later one
-  // replaced was read live as that later one), by offset in revision-time order.
+  // replaced was read live as that later one), in revision-time order, each page after the last row read: a row edited out
+  // of the window between pages never shifts the rest.
   if (isMap(input) && input.mode === "history") {
     if (typeof from.since !== "string" || typeof from.until !== "string") throw new Error("a history read names a window");
-    const offset = typeof from.page === "string" && /^\d+$/.test(from.page) ? Number(from.page) : 0;
+    const [at, rev] = typeof from.page === "string" ? from.page.split("|") : [];
+    const after = at && rev && /^\d+$/.test(rev) ? [at, rev] : [from.since, "0"];
     const { rows } = await ctx.db.query(
-      `select * from meetings where published_at is not null and changed_at >= $1 and changed_at < $2 order by changed_at, rev limit ${PAGE} offset $3`,
-      [from.since, from.until, offset],
+      `select *, to_char(changed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as page_at from meetings where published_at is not null and changed_at >= $1 and changed_at < $2 and (changed_at, rev) > ($3::timestamptz, $4::bigint)
+        order by changed_at, rev limit ${PAGE}`,
+      [from.since, from.until, ...after],
     );
     const { items, done } = pageOf(rows);
-    return { page: { items, done, ...(done ? {} : { next: { kind: "token", token: "history", page: String(offset + items.length) } }) } };
+    const last = rows[items.length - 1];
+    // The cursor keeps the database's microseconds: a millisecond JS time would read its own row again.
+    const next = last ? `${String(last.page_at)}|${String(last.rev)}` : undefined;
+    return { page: { items, done, ...(done || !next ? {} : { next: { kind: "token", token: "history", page: next } }) } };
   }
   const token = typeof from.token === "string" && /^\d+$/.test(from.token) ? from.token : "0";
   const { rows } = await ctx.db.query(`select * from meetings where published_at is not null and rev > $1 order by rev limit ${PAGE}`, [token]);

@@ -843,6 +843,8 @@ test("a history walk over the meetings source reads the meetings published insid
   expect(page.items.map((i) => [i.row.meeting_id, i.at])).toEqual([["in-1", "2026-11-01T10:05:00.000Z"], ["in-2", "2026-11-01T12:05:00.000Z"]]);
   expect(page.done).toBe(true);
   expect(page.lost).toBeUndefined();
-  // A later page of the window starts past the rows already read.
-  expect((await read({ ...from, page: "1" })).page.items.map((i) => i.row.meeting_id)).toEqual(["in-2"]);
+  // A later page starts past the last row read, so one edited out of the window between pages shifts nothing.
+  const [first] = await store(h, `select to_char(changed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at, rev from mod_meetings.meetings where id = 'in-1'`);
+  await store(h, "update mod_meetings.meetings set changed_at = '2026-11-03T00:00Z' where id = 'in-1'");
+  expect((await read({ ...from, page: `${String(first?.at)}|${String(first?.rev)}` })).page.items.map((i) => i.row.meeting_id)).toEqual(["in-2"]);
 });
