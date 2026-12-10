@@ -19,6 +19,8 @@ export type AgentCalls = {
   // `images`: data URLs a tool returned (a file read), shown to Codex beside its text.
   // `id`: the MCP request's id, so a transport retry of the same call is the same step (answered from its journal, never done twice).
   // `as`, `ack`: the tool that answered and its `ack`, when it is not the one listed under `name` (a tail tool's call, by the name it gives).
+  // A call's answer went back to the box (it cleared the release check), answered without error.
+  released(caller: SandboxCaller, name: string, args: Record<string, unknown>): Promise<void>;
   call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[]; as?: string; ack?: boolean }>;
   // Whether the run can call `name` now, listed or not.
   offers(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string): Promise<boolean>;
@@ -74,6 +76,8 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
     // is: it says what was done (a handoff that gave the task back ends this run's hold on it by design).
     const real = ("as" in out && out.as) || name;
     const ack = "ack" in out && out.ack !== undefined ? out.ack : listed.find((t) => t.name === name)?.ack === true;
+    // What the box was answered (its release check below still decides): recorded first, so the check is the last word.
+    if (!out.isError && "at" in out && out.at) await o.calls.released(out.at, real, r.params.arguments ?? {});
     if ("at" in out && out.at && !ack) {
       const after = await o.again();
       if (!after?.ref || after.gen !== out.at.gen || after.ref.attempt !== out.at.ref.attempt || after.ref.fence !== out.at.ref.fence) {

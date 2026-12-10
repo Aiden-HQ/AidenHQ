@@ -2,7 +2,7 @@ import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
-import { AgentModels, type ProviderId } from "../models/index.ts";
+import { AgentModels, disposition, type Disposition, type ProviderId } from "../models/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
@@ -17,6 +17,7 @@ import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
+import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
@@ -172,7 +173,7 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // lane's failure reply), never a silent note.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 // `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or never started): it resumes by itself, unsaid.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; cause?: Unfinished["cause"]; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -208,6 +209,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}` };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out", ...close };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
+  // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
+  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, cause: "provider", disposition: disposition(state.provider.kind), ...close };
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started" };
@@ -279,6 +282,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
+    const proof = row.executor?.proof;
+    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt }, { once: true }));
 
     // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
@@ -429,6 +435,19 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, cause: "interrupted" as const } };
         }
+        // The provider's own answer ended the run: a transient or ambiguous one resumes the item unsaid, any other parks it and its
+        // requester hears once (the episode's report).
+        if (out.failed && out.cause === "provider") {
+          const closing = out.close ? { close: out.close } : {};
+          const unfinished = { why: out.failed, cause: "provider" as const, ...(out.disposition ? { disposition: out.disposition } : {}) };
+          if (out.disposition === "resume") {
+            if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
+            return { ...closing, unfinished };
+          }
+          if (chat) return { reply: out.notice ?? out.failed, ...closing, unfinished };
+          if (out.notice) await a.notice(`outcome:${T(turn)}`, out.notice);
+          return { ...closing, unfinished };
+        }
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
         if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`${T(t)}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `${T(t)}`)));
@@ -482,7 +501,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+  // `once`: a launch the spend limits hold or refuse comes back as that refusal (a release proof's verdict), never waited out or thrown.
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }, o: { once?: true } = {}): Promise<z.infer<typeof End>> {
     // What the box would serve now, read when the launch happens: a connection's status can change while the attempt waits (a
     // pause, a held launch), and the thread resumes only under the catalog the box's tools/list serves, never the snapshot
     // the attempt began with.
@@ -498,7 +518,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           agentProvider(ask.provider) ? d.runs.launch(a, launchedAsk, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
         ),
       );
-      if (!("kind" in launched) || launched.code !== "spend_held") break;
+      if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;
       // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
       // again, as legacy's spend-held job did on a later tick.
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
@@ -506,7 +526,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     }
     // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
     // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
-    if ("kind" in launched && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
+    if ("kind" in launched && !o.once && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

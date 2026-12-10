@@ -3,7 +3,7 @@
 # takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -78,7 +78,7 @@ pages:
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, pr_changes, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
   # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
   github_approve: [pr_approve]
   # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
@@ -94,7 +94,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure]
-      github: [github_issue_read, pr_close, pr_state, pr_changes, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, branch_sweep, branch_delete, pr_resolve_thread]
+      github: [github_issue_read, pr_close, pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, branch_sweep, branch_delete, pr_resolve_thread]
       # Ship's own approving review (its `calls`, made as this agent): gated by its own recheck.
       github_approve: [pr_approve]
       approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
@@ -157,9 +157,10 @@ subscribes:
     handler: on_ship
     filter:
       kind: [ship.tick, ship.due, call.outcome]
-# The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
-# lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
-# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: the run's number at this head (a run that didn't finish is run again, with a wait that doubles)
+# The repair, no credential and a model token: the PR's head merged with its base, a few small text conflicts resolved by one
+# model call per file (recipe/resolve.ts; anything unsure or larger is the Engineer's), generated paths and conflicted lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
+# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; model: the model or role of the conflict calls; intent: the PR's title and
+# description (data); attempt: the run's number at this head (a run that didn't finish is run again, with a wait that doubles)
 # of a run that didn't finish.
 checks:
   ship-repair:
@@ -167,6 +168,7 @@ checks:
     argv: [node, /aidenhq-judge/repair.ts]
     timeout_min: 30
     title: ship's repair
-    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int }
+    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int, model: text, intent: text }
+    model: true
     result: true
     keep: true

@@ -79,9 +79,12 @@ async function main(): Promise<{ out: string[]; code: number }> {
   const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : shipBase ? "the PR's head" : "merge base"}) head ${head.slice(0, 12)}`;
   if (git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) return { out: [`self-review: ${at}: incomplete: uncommitted changes (commit them first; the review reads the committed head)`], code: 2 };
   if (from === head) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete: nothing to review`], code: 2 }; }
-  if (runs >= REVIEWS) {
+  // A ship round that merged something in on top of the PR's head (the base for a conflict fix, or the PR's new head after a base
+  // merge under the fix) gets one review: the merge is mostly reviewed code, and the PR's own review judges the head it pushes.
+  const reviews = shipBase && Number(git("rev-list", "--merges", "--count", `${shipBase}..${head}`)) > 0 ? 1 : REVIEWS;
+  if (runs >= reviews) {
     remember(INCOMPLETE); // a record of this head for aidenhq publish, not a review
-    return { out: [`self-review: ${at}: not reviewed: this branch had its ${REVIEWS} reviews; publish this head and list in the PR body any finding still open`], code: 0 };
+    return { out: [`self-review: ${at}: not reviewed: this branch had its ${reviews} review${reviews === 1 ? "" : "s"}; publish this head and list in the PR body any finding still open`], code: 0 };
   }
 
   // The reviews the gate runs on this change: its tier from the whole change as GitHub lists it (renames detected), asked of code review

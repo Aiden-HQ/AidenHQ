@@ -45,8 +45,8 @@ test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts n
     expect(by(msg("A2"))).toMatchObject({ data: { automated: "list", cc_only: true, category: "other" } });
     expect(by(msg("S1"))).toMatchObject({ text: "cc Aria please", data: { from_owner: true } });
     expect(by(file("F1", "e2"))).toMatchObject({ kind: "drive_file", text: "Plan.docx", data: { mime_type: "application/msword" } });
-    // from_owner is data only, as legacy: Microsoft never marked it for the kernel.
-    expect(ev.find((e) => e.id === msg("S1"))?.actor.attestedOwner).toBe(false);
+    // A message in Sent Items is the owner's: the kernel attests it from the top-level from_owner.
+    expect(ev.find((e) => e.id === msg("S1"))?.actor.attestedOwner).toBe(true);
     expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: deltaLink("d2") });
   }), 30_000);
 
@@ -65,27 +65,40 @@ test("microsoft: same input, same events as legacy, except an agent's own send",
     expect(await diffLegacy(s.impl.decl, s, { ...legacy, events: legacy.events.filter((k) => k !== echo) })).toEqual(EMPTY);
   }), 30_000);
 
-test("microsoft: a lost mail delta link re-reads since the last poll, then adopts the new link", () =>
+test("microsoft: a lost mail delta link restarts from now and the recovery walk announces the mail since its coverage, once", () =>
   graph("graph-mail-repair", ["mail:inbox"], async (s) => {
     await s.connect();
     await s.settle();
     await s.advance(2 * 60_000);
-    await until("the re-read mail is stored", async () => (await log(s)).length === 1);
-    // Mail received during the outage is one event; mail older than the folder's connect time stays silent.
-    expect((await log(s))[0]?.id).toBe(`msg:${hash(MAIL, "R1")}`);
-    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired"]);
-    expect((await scope(s, "mail:inbox")).live).toMatchObject({ kind: "token", token: expect.stringContaining("r2") });
-  }), 30_000);
+    // The owed window starts one overlap (10 minutes) before the connect time and ends when the walk claimed it: the two messages in
+    // it are announced as recovered, the one older than that stays silent.
+    await until("the recovery walk announces the window's mail", async () => (await log(s)).length === 2);
+    expect((await log(s)).map((e) => e.id).sort()).toEqual([`msg:${hash(MAIL, "R1")}`, `msg:${hash(MAIL, "R2")}`].sort());
+    expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    const row = await scope(s, "mail:inbox");
+    expect(row.live).toMatchObject({ kind: "token", token: expect.stringContaining("r2") });
+    expect(row.state).toBe("live");
+    expect(row.owed_from).toBeNull();
+    expect(row.resync).toBeNull();
+  }), 60_000);
 
-test("microsoft: a lost OneDrive delta link re-lists the drive for changes since the last poll", () =>
+test("microsoft: a lost OneDrive delta link restarts from now and the recovery walk announces the files changed since its coverage", () =>
   graph("graph-drive-repair", ["drive"], async (s) => {
     await s.connect();
     await s.settle();
     await s.advance(2 * 60_000);
-    await until("the re-listed change is an event", async () => (await log(s)).length === 1);
-    expect((await log(s))[0]?.id).toBe(`file:${hash(MAIL, "N1", "n1")}`);
-    expect((await scope(s, "drive")).live).toMatchObject({ kind: "token", token: expect.stringContaining("x2") });
-  }), 30_000);
+    await until("the recovery walk announces the window's files", async () => (await log(s)).length === 2);
+    // The walk lists the drive and keeps the files modified inside the owed window; the one modified a day before stays silent.
+    expect((await log(s)).map((e) => e.id).sort()).toEqual([`file:${hash(MAIL, "N1", "n1")}`, `file:${hash(MAIL, "N2", "n2")}`].sort());
+    expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    const row = await scope(s, "drive");
+    expect(row.live).toMatchObject({ kind: "token", token: expect.stringContaining("x2") });
+    expect(row.state).toBe("live");
+    expect(row.owed_from).toBeNull();
+    expect(row.resync).toBeNull();
+  }), 60_000);
 
 test("microsoft: with bulk ingest off only the mail Intake needs is read", () =>
   graph("graph-live", undefined, async (s) => {
@@ -126,3 +139,62 @@ test("microsoft: a OneDrive-only connection polls no Outlook folder", () =>
     await s.settle();
     expect((await s.scopes()).map((r) => r.scope)).toEqual(["drive"]);
   }), 30_000);
+
+// A history walk against a hand-written Graph: `routes` maps a URL fragment to its answer.
+async function history(routes: [string, unknown][], scope: string, from: { since: string; until: string }, fn: (urls: string[], page: Awaited<ReturnType<SourceImpl["fetch"]>>) => void) {
+  const urls: string[] = [];
+  const s = await sourceWorld({
+    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => microsoftSource({ now }), at: AT, pin: true,
+    http: async (req) => {
+      urls.push(decodeURIComponent(req.url));
+      const hit = req.url.includes("/me?") ? { mail: MAIL } : routes.find(([k]) => decodeURIComponent(req.url).includes(k))?.[1];
+      return { status: hit ? 200 : 404, headers: {}, body: JSON.stringify(hit ?? {}) };
+    },
+  });
+  try {
+    fn(urls, await s.impl.fetch({ account: "acct", scope }, from, "history", {}, s.ctx));
+  } finally {
+    await s.close();
+  }
+}
+const WIN = { since: "2030-06-01T00:00:00.000Z", until: "2030-06-02T00:00:00.000Z" };
+const msgOf = (id: string, sent: string, received: string) => ({ id, sentDateTime: sent, receivedDateTime: received, subject: id, conversationId: `c-${id}`, from: { emailAddress: { address: MAIL } }, toRecipients: [], uniqueBody: { content: "hi" } });
+
+test("microsoft: Sent Items are listed and classified by sent time, and carry the owner flag at the top level", () =>
+  history(
+    [
+      ["/mailFolders/sentitems/messages?", { value: [{ id: "IN" }, { id: "OUT" }, { id: "DEL" }, { id: "OBO" }] }],
+      // A delegate's send shows in the folder but is not the owner's own words.
+      ["/me/messages/DEL", { ...msgOf("DEL", "2030-06-01T10:00:00Z", "2030-06-01T10:00:01Z"), from: { emailAddress: { address: "boss@example.com" } } }],
+      // On the mailbox's behalf: `from` is the mailbox, `sender` the delegate who sent it.
+      ["/me/messages/OBO", { ...msgOf("OBO", "2030-06-01T11:00:00Z", "2030-06-01T11:00:01Z"), sender: { emailAddress: { address: "delegate@example.com" } } }],
+      // Sent inside the window, received after it (the delivery lagged): in by sent time.
+      ["/me/messages/IN", msgOf("IN", "2030-06-01T23:59:00Z", "2030-06-02T00:01:00Z")],
+      // Sent before the window, received inside it: out by sent time.
+      ["/me/messages/OUT", msgOf("OUT", "2030-05-31T23:59:00Z", "2030-06-01T00:01:00Z")],
+    ],
+    "mail:sentitems", WIN,
+    (urls, page) => {
+      expect(urls.some((u) => u.includes("sentDateTime ge 2030-06-01T00:00:00.000Z and sentDateTime lt 2030-06-02T00:00:00.000Z"))).toBe(true);
+      expect(page.done).toBe(true);
+      expect(page.items.map((i) => i.events?.[0]?.id).sort()).toEqual([`msg:${hash(MAIL, "DEL")}`, `msg:${hash(MAIL, "IN")}`, `msg:${hash(MAIL, "OBO")}`].sort());
+      const byId = (id: string) => page.items.find((i) => i.events?.[0]?.id === `msg:${hash(MAIL, id)}`);
+      expect(byId("IN")?.events?.[0]).toMatchObject({ from_owner: true });
+      expect(byId("DEL")?.events?.[0]?.from_owner).toBeUndefined();
+      expect(byId("OBO")?.events?.[0]?.from_owner).toBeUndefined();
+      expect(byId("IN")?.at).toBe("2030-06-01T23:59:00.000Z");
+    },
+  ), 30_000);
+
+test("microsoft: a OneDrive history read keeps both window bounds and stamps files with their modification time", () => {
+  const file = (id: string, at: string) => ({ id, name: `${id}.docx`, file: { mimeType: "x" }, lastModifiedDateTime: at, eTag: `e-${id}` });
+  return history(
+    [["/me/drive/root/delta", { value: [file("IN", "2030-06-01T12:00:00Z"), file("NEW", "2030-06-02T00:00:00Z"), file("OLD", "2030-05-31T12:00:00Z")] }]],
+    "drive", WIN,
+    (_u, page) => {
+      expect(page.done).toBe(true);
+      expect(page.items.map((i) => i.events?.[0]?.id)).toEqual([`file:${hash(MAIL, "IN", "e-IN")}`]);
+      expect(page.items[0]?.at).toBe("2030-06-01T12:00:00.000Z");
+    },
+  );
+}, 30_000);

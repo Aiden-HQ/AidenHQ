@@ -60,3 +60,9 @@ export async function sourcesDb() {
     },
   };
 }
+
+/** An event key's namespace and object, `ns/id`, without its revision: what a test names an announcement by. */
+export const objectOf = (key: string) => {
+  const [ns = "", id = ""] = key.split("/");
+  return `${decodeURIComponent(ns)}/${decodeURIComponent(id)}`;
+};

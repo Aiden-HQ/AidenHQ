@@ -318,7 +318,7 @@ test("late commit is seen by a checkpointed reader", async () => {
       a.release();
       b.release();
     }
-    expect(reader.seen.map((id) => id.slice(id.lastIndexOf("/") + 1))).toEqual(["slow", "fast"]);
+    expect(reader.seen.map((id) => decodeURIComponent(id.split("/")[1] ?? "").split("/").at(-1))).toEqual(["slow", "fast"]);
     expect(reader.rows).toEqual(["slow", "fast"]);
   } finally {
     await w.close();
@@ -326,7 +326,7 @@ test("late commit is seen by a checkpointed reader", async () => {
 });
 
 // Counts and the faults injected, never a key list (the capture is private).
-const summary = (r: ReplayReport) => ({ liveSince: r.liveSince, expected: r.expected, missing: r.events.missing.length, extra: r.events.extra.length, twice: r.events.twice.length, rows: { missing: r.rows.missing.length, extra: r.rows.extra.length, baselineWrong: r.rows.baselineWrong.length, dataWrong: r.rows.dataWrong.length }, injected: r.injected, scopes: r.scopes });
+const summary = (r: ReplayReport) => ({ liveSince: r.liveSince, expected: r.expected, missing: r.events.missing.length, extra: r.events.extra.length, twice: r.events.twice.length, day0Wrong: r.day0Wrong.length, rows: { missing: r.rows.missing.length, extra: r.rows.extra.length, baselineWrong: r.rows.baselineWrong.length, dataWrong: r.rows.dataWrong.length }, injected: r.injected, scopes: r.scopes });
 
 test("the capture reader keeps sources, skips views and internal emitters, and names capped tables", () => {
   const dir = scratch();
@@ -350,9 +350,9 @@ test("captured traffic replays with no gaps or duplicates", async () => {
   expect(news.expected).toEqual({ events: 240, rows: 80 });
   // Each fault fired at least once.
   expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late, news.injected.pushed)).toBeGreaterThan(0);
-  // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
+  // From mid-capture: the half before `live_since` is the first connect's Day 0, announced once with `day0` (checked by `clean`).
   expect(clean(mid)).toBe(true);
-  expect(mid.expected.events).toBeLessThan(240);
+  expect(mid.expected.events).toBe(240);
 }, 240_000);
 
 // The private capture (every day from 2026-12-03), run locally before the PR is marked ready: AIDENHQ_CAPTURE_DIR names it.

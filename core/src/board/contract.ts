@@ -836,6 +836,15 @@ export const SecretMapInput = z.object({
 });
 // --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
 // `name` is what the provider calls it (the id when it gives none); `created` is when the provider released it (null when unknown), the order the list comes in.
+// The release proof graduation runs (runtime/box-proof.ts): one proof per route this release's agents take, and each one's verdict.
+export const BoxProofAsk = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofs = z.object({
+  release: z.string(),
+  notConfigured: z.boolean(),
+  routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable() })),
+});
+
 export const ModelCatalog = z.object({
   provider: z.string(),
   models: z.array(
@@ -982,7 +991,7 @@ export const ConnectionTile = z.object({
 });
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
 /**
- * One warehouse source's scope as the owner reads it: what it last brought in (`polledAt`) and how it stands. `behind`: a live scope that
+ * One warehouse source's scope as the owner reads it: how far its reading is proven (`coveredTo`) and how it stands. `behind`: a live scope that
  * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `empty`: the source's tables
  * hold no rows while a recent pass reported rows; `why`: why a retired scope was left out (`retired` only); `resync`: the owner may press
  * Resync (it restarts a scope behind its cursor, walks a gap, clears a refused authorisation, or re-baselines a retired one or an empty
@@ -993,8 +1002,8 @@ export const SourceRow = z.object({
   source: z.string(),
   account: z.string(),
   scope: z.string(),
-  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization", "retired"]),
-  polledAt: At.nullable(),
+  state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
+  coveredTo: At.nullable(),
   fails: z.number(),
   error: Fenced.nullable(),
   auth: z.object({ cause: z.string(), message: Fenced, url: z.string().optional() }).nullable(),

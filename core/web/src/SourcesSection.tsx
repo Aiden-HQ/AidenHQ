@@ -12,10 +12,9 @@ type Standing = { tone: "ok" | "needs" | "failed" | "busy"; word: string; why: s
 
 /** One scope in words: what the owner should read first. */
 function standingOf(s: SourceRow): Standing {
-  const last = s.polledAt ? `last pass ${ago(s.polledAt)} ago` : "no pass yet";
+  const last = s.coveredTo ? `read through ${ago(s.coveredTo)} ago` : "no pass yet";
   // A refused authorisation comes first, whatever else the scope is doing: its action clears the refusal, it does not walk a gap.
   if (s.auth !== null || s.state === "needs_authorization") return { tone: "needs", word: "Needs you", why: s.auth?.message.text ?? "The vendor refused the sign-in." };
-  if (s.state === "needs_resync") return { tone: "failed", word: "Behind", why: `It fell behind what the vendor keeps: resync to start again from now, ${last}.` };
   if (s.gap) return { tone: "failed", word: "Gap", why: `A range the vendor no longer lists is missing; resync walks what is left, ${last}.` };
   if (s.state === "retired") return { tone: "needs", word: "Retired", why: `${s.why ?? "The source no longer reads this scope."} Resync reads it again and turns on Ingest everything for the connection.` };
   if (s.empty) return { tone: "failed", word: "Empty", why: `Its passes report rows but the warehouse tables hold none; resync re-reads its history and turns on Ingest everything for the connection, ${last}.` };

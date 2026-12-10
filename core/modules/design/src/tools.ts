@@ -1,6 +1,6 @@
 // The design connection's tools. A run belongs to the agent that started it (the live call's attempt), and only that agent
 // writes to it. design_pass_start asks for a pass: the subscriber on its `design.pass` event files the task.
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { ceiling, DEPTHS, MODES, readApps, type Mode } from "./apps.ts";
 import { appsOf } from "./subscriber.ts";
 import { finishRun, image, noteIssue, putEvidence, runOf, runs, startRun, stopPass, sweep } from "./store.ts";
@@ -12,7 +12,7 @@ export const Inputs = {
   design_run_finish: z.object({ run: str, report: z.record(z.string(), z.unknown()) }),
   design_runs: z.object({ app: str.optional(), limit: z.number().int().min(1).max(200).optional() }),
   design_run: z.object({ run: str }),
-  design_issue_note: z.object({ app: str, marker: str, repo: str, number: z.number().int().min(1) }),
+  design_issue_note: z.object({ app: str, marker: str, repo: z.string().min(1).max(300), number: z.number().int().min(1) }),
   design_apps: z.object({}),
   design_overview: z.object({}),
   design_configure: z.object({ apps: z.array(z.record(z.string(), z.unknown())).max(100) }),
@@ -90,12 +90,14 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     const a = Inputs.design_configure.parse(i);
     // The apps are the owner's: their page proposes (no attempt), or an agent doing the owner's own work.
     if (ctx.call.ref && ctx.call.ref.authority !== "owner") throw new Error("the apps under UI testing are the owner's: they set them on the UI testing page");
-    const { errors } = readApps({ apps: a.apps });
+    // A repo is kept as owner/name, whatever form it was given in (an address that isn't one stays as given and is refused below).
+    const apps = a.apps.map((x) => (typeof x.repo === "string" ? { ...x, repo: repoName(x.repo) ?? x.repo } : x));
+    const { errors } = readApps({ apps });
     if (errors.length) throw new Error(errors.join("; "));
     const was = new Set((await appsOf(ctx)).map((x) => x.name));
-    const now = new Set(a.apps.map((x) => String(x.name)));
+    const now = new Set(apps.map((x) => String(x.name)));
     const changes = [...[...now].filter((n) => !was.has(n)).map((n) => `add ${n}`), ...[...was].filter((n) => !now.has(n)).map((n) => `remove ${n}`)];
-    return { changes: changes.length ? changes : ["update the apps' settings"], _aidenhq: { settings_change: [{ kind: "setting", key: "ui_testing", value: { apps: a.apps } }] } };
+    return { changes: changes.length ? changes : ["update the apps' settings"], _aidenhq: { settings_change: [{ kind: "setting", key: "ui_testing", value: { apps } }] } };
   },
   design_pass_start: async (i, ctx) => {
     const a = Inputs.design_pass_start.parse(i);

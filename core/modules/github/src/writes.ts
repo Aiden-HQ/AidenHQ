@@ -1,4 +1,4 @@
-import { z } from "@aidenhq/core-sdk";
+import { RepoInput, z } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
@@ -102,7 +102,7 @@ type Run = { id: number; name: string; html_url: string; status: string; conclus
 const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out"].includes(r.conclusion ?? "");
 
 const issueInput = z.object({
-  repo: z.string().max(200).optional().describe("owner/repo; optional when `project` is given"),
+  repo: RepoInput.optional().describe("owner/repo, or its GitHub address; optional when `project` is given"),
   title: z.string().min(1).max(256),
   body: z.string().min(1).max(60_000),
   labels: z.array(z.string().min(1).max(100)).max(10).optional(),

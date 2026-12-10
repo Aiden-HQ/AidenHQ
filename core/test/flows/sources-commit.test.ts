@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type { SourceKey } from "../../src/kinds/index.ts";
 import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
-import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { MESSAGE, objectOf, sourcesDb, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
 
 const HOUR = 3_600_000;
@@ -42,7 +42,7 @@ async function setup(o: { liveSince?: Date; history?: boolean } = {}) {
     return w.db.store.tx((tx) => commitPage(tx, w.ws, key(o.scope), page, guard, ctx(o.d)));
   };
   const q = async (sql: string, p: unknown[] = []) => (await w.db.owner.pool.query(sql, p)).rows;
-  const events = () => q("select position, source, source_id, kind, actor, body from events.log where kind not like 'source.%' order by position");
+  const events = async () => (await q("select position, source, source_id, kind, actor, body from events.log where kind not like 'source.%' order by position")).map((r) => ({ ...r, source_id: objectOf(String(r.source_id)) }));
   // A database failure that is not about the data: writing message `ts` raises, failing the whole page.
   const boom = (ts: string) =>
     w.db.owner.pool.query(`create function public.boom() returns trigger language plpgsql as $$ begin if new.ts = '${ts}' then raise exception 'boom'; end if; return new; end $$;
@@ -202,7 +202,7 @@ test("a page with nothing to write never waits on the event head; one that can w
       expect(await s.commit([], { page: { next: { kind: "time", high: at(5000) }, done: true, state: { set: { etag: "e" } } } })).toEqual({ rows: 0, events: 0 });
       expect(await s.commit([], { guard: { kind: "webhook" } })).toEqual({ rows: 0, events: 0 });
       // A page that reports an uncovered range appends its resync event, so it queues behind the holder.
-      const lostPage = s.commit([], { page: { done: true, lost: { from: at(-HOUR), to: at(0) } } });
+      const lostPage = s.commit([], { page: { done: true, lost: [{ from: at(-HOUR), to: at(0) }] } });
       await until("the page waits on the event head", async () =>
         (await s.q("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%events.heads%'")).length === 1);
       await holder.query("commit");

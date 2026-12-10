@@ -20,7 +20,7 @@ import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fl
 import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, oweAccountTx, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -44,6 +44,7 @@ export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
 export { consumerGate } from "./routing.ts";
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
+export { boxInventory, carryForward, fileProof, PROOF_AGENT, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxProofDeps, type BoxRoute, type Inventory, type ProofRef } from "./box-proof.ts";
 export { mountHttpTimings } from "./timings.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -364,7 +365,7 @@ export async function startCore(
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
   let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
+  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}), owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined) });
   const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
@@ -470,7 +471,9 @@ export async function startCore(
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
       const decl = await applySchema(schemaDeps, srcCfg.ws, l.module, l.decl);
-      sourceList.set(decl.name, loadedSource(l.module, l, decl, l.listen ?? false));
+      const loaded = loadedSource(l.module, l, decl, l.listen ?? false);
+      await recordConnection(store, srcCfg.ws, decl.name, loaded.connection);
+      sourceList.set(decl.name, loaded);
     }
     if (host && !deps.sources) for (const l of await hostSources(host, schemaDeps, srcCfg.ws, undefined, declFailed)) sourceList.set(l.decl.name, l);
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
@@ -880,7 +883,7 @@ export async function startCore(
     return forBox(ref, item, sandbox);
   });
   // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
-  const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
+  const gateway = sb ? { limits, price: sb.price, ...(sb.account ? { account: sb.account } : {}), ...(sb.memory ? { memory: sb.memory } : {}), ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
   if (http && sb && git && reconciler && gateway) {
     const routes = sb.kit.sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -1020,7 +1023,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
     resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
-    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from?: string) => replay(d, ws, source, account, scope, from),
+    replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
     due: () => dueSources(d),
     spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).

@@ -5,7 +5,7 @@
 # jobs they take.
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: ci
 title: Build runners
 description: Runs your repositories' GitHub Actions checks on this server, each job in a fresh container.

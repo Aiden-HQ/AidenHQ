@@ -15,7 +15,7 @@ beforeAll(async () => {
   const write = (name: string, due: string, sql: string, fails = "") => {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     mkdirSync(join(dir, name, "migrations"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\nworklist:\n  - { table: items, due: ${due}${fails} }\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\nworklist:\n  - { table: items, due: ${due}${fails} }\n`);
     writeFileSync(join(dir, name, "migrations", "0001_items.sql"), sql);
     writeFileSync(join(dir, name, "src", "main.ts"), "export default { ops: {} };");
   };

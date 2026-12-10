@@ -450,6 +450,41 @@ async function unchanged(ctx: HostApi, name: string, image: string, settings: un
 // app's claim. An ask whose build outlasts its call is handed to the kernel (`apps.deploy_when_built`), which files it again
 // as `waited` once the build has ended; the tick re-arms handed asks after a kernel restart (pending.ts).
 export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boolean } = {}): Promise<unknown> {
+  const out = await deployAsk(input, ctx, o);
+  // A waited ask is the deploy an agent's call handed to the kernel when its build outlasted the call: the wait that call armed ends
+  // with the ask's outcome, at the same point the incident decision above is made (`failed`, the claim's own failure). Busy and
+  // `building` asks go on and are filed again, so their wait stays.
+  if (isMap(input) && input.waited === true && typeof input.req === "string" && !(isMap(out) && (out.busy === true || out.building === true))) {
+    await endDeployWait(ctx, nameOf(input), input.req, out);
+  }
+  return out;
+}
+
+const deployWaitKey = (app: string, req: string) => `deploy:${app}:${req}`;
+const deploySummary = (app: string, out: unknown): string => {
+  if (!isMap(out)) return `the deploy of ${app} ended`;
+  if (out.ok === true) return `${app} deployed${typeof out.gen === "number" ? ` as generation ${out.gen}` : ""}`;
+  if (out.superseded === true) return `the deploy of ${app} was replaced by a newer one`;
+  return `the deploy of ${app} did not run: ${String(out.detail ?? "it failed").slice(0, 300)}`;
+};
+/** The app's newest ask becomes `req`, and the ask it displaced is named by that same statement: `null` when there was none to
+ *  displace. A waited deploy that claimed (deleted) its own row first is no longer in conflict, so its running deploy is never
+ *  ended as superseded by a newer call; one this call did replace can no longer start. */
+export async function replaceAsk(db: Pick<HostApi["db"], "query">, app: string, req: string, grace: number | null, auto: string | null): Promise<string | null> {
+  const { rows } = await db.query(
+    "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now() returning old.req as replaced",
+    [app, req, grace, auto],
+  );
+  const replaced = rows[0]?.replaced;
+  return typeof replaced === "string" ? replaced : null;
+}
+
+/** Ends the wait a deploy's hand-off armed (an ask the kernel gave up on ends it too: pending.ts). */
+export async function endDeployWait(ctx: HostApi, app: string, req: string, out: unknown): Promise<void> {
+  await ctx.host("waits.end", { key: deployWaitKey(app, req), outcome: typeof out === "string" ? out : deploySummary(app, out) }).catch((err: unknown) => console.error(`apps: ending the wait on the deploy of ${app} failed`, err));
+}
+
+async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }): Promise<unknown> {
   const name = nameOf(input);
   // The health tick's filing for a deploy a restart cut off: it is settled under the claim, and nothing new is deployed.
   if (isMap(input) && input.resume === true)
@@ -469,7 +504,7 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   } catch (err) {
     // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
-    return { ok: false, app: name, detail: message(err) };
+    return { ok: false, app: name, detail: message(err), ...(waited ? { busy: true } : {}) };
   }
   // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's
   // executor raised it). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
@@ -489,10 +524,9 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
     // The pass's filing of an ask a newer push (or the app's leaving auto-deploy) replaced since: it touches nothing.
     if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
     autoAsk = asked;
-    await ctx.db.query(
-      "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
-      [name, req, shorter ?? null, autoAsk],
-    );
+    // The ask this one replaces ends with it: its waiting task is told it was superseded, whether or not its build watch survives a restart.
+    const replaced = await replaceAsk(ctx.db, name, req, shorter ?? null, autoAsk);
+    if (replaced !== null && replaced !== req) await endDeployWait(ctx, name, replaced, superseded);
   }
   let image = given;
   // A built image's compose settings (a digest-pinned image given as is has none).
@@ -512,8 +546,16 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   };
   // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).
   const handOff = async (at: string) => {
+    // The calling task waits for the deploy, armed before the ask becomes eligible for the tick (`handed`) so its end can never come first;
+    // the waited ask ends it, and an ask found replaced ends it here.
+    const armed = !waited && ctx.call.ref
+      ? await ctx.host("waits.arm", { key: deployWaitKey(name, req), label: `deploy of ${name} at ${at.slice(0, 12)}` }).then(() => true, (err: unknown) => (console.error(`apps: arming the wait on the deploy of ${name} failed`, err), false))
+      : false;
     const { rows } = await ctx.db.query("update pending_deploys set handed = true, tries = tries + 1 where app = $1 and req = $2 returning tries", [name, req]);
-    if (!rows[0]) return superseded;
+    if (!rows[0]) {
+      if (armed) await endDeployWait(ctx, name, req, superseded);
+      return superseded;
+    }
     await ctx.host("apps.deploy_when_built", { name, sha: at, req, attempt: num(rows[0].tries), ...(shorter ? { grace_sec: shorter } : {}) });
     return { ok: true, app: name, building: true, sha: at, detail: `the image of ${at.slice(0, 12)} is still building: it deploys by itself once built (app_status shows the deploy; a build that fails raises an incident)` };
   };

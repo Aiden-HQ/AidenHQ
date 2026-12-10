@@ -152,8 +152,9 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, ownerOf: () => undefined };
   const now = Date.now();
   const at = (minutes: number) => new Date(now - minutes * 60_000);
-  const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object = {}, account = "") =>
-    x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account, ...body }, at: at(minutesAgo) }));
+  // Each event carries its own id in its body, as a source's events do; an account's events are keyed under the account.
+  const ev = (source: string, id: string, kind: string, minutesAgo: number, body: object = {}, account = "") =>
+    x.tx((t) => append(t.tx, x.ws, { source, sourceId: account ? `${encodeURIComponent(account)}/${id}/` : id, kind, actor: { kind: "system" }, body: { id, account, ...body }, at: at(minutesAgo) }));
   // PR 1 merged after 60 minutes, PR 2 closed after 20, PR 3 is still open; the feed's own ids end in what happened and when.
   await ev("github", "acme/api#1:opened", "pull_request.opened", 300, { url: "https://github.com/acme/api/pull/1", text: "Fix the export\n\nlong body" });
   await ev("github", "acme/api#1:merged:abc123", "pull_request.closed", 240);
@@ -165,7 +166,7 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   // and another connector's events with the same ids are not these.
   await ev("ghfeed", "acme/api#5:opened", "pull_request.opened", 20);
   await ev("github", "acme/api#9:merged:def456", "pull_request.closed", 5);
-  await ev("github", "work%40acme.test/acme/api#4:opened", "pull_request.opened", 50, {}, "work@acme.test");
+  await ev("github", "acme/api#4:opened", "pull_request.opened", 50, {}, "work@acme.test");
   await ev("other", "acme/api#3:closed:2026-12-07T12:00:00Z", "pull_request.closed", 2);
   const flow = z.object({ lifecycles: z.array(z.object({ module: z.string(), name: z.string(), open: z.number(), finished: z.number(), medianMs: z.number().nullable(), rows: z.array(z.object({ subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), endedAt: z.string().nullable() })) })) }).parse((await x.call("GET", "/api/flow", { input: { days: 1 } })).body);
   // Two modules declaring a journey of one name are two journeys, each its own module's.
@@ -739,14 +740,15 @@ test("every route's output parses with its contract", async () => {
     ["/api/refs", { input: { ids: "T-1" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],
+    ["/api/box-proof", { input: { release: "r" } }],
     ["/api/marketplaces", {}],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
+    // `/api/why`, `/api/models` and `/api/box-proof` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" || path === "/api/box-proof" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
@@ -912,4 +914,23 @@ test("a module's internal identity is not a Board assignee and takes no task", a
   // A normal agent still takes work.
   const worker = await x.agent("worker");
   expect((await x.call("POST", "/api/tasks", { input: { title: "work", assignee: worker } })).status).toBe(200);
+});
+
+test("an internal identity's tasks (the kernel's release proofs) are nobody's delegated work, nor on Home's digest or team strip", async () => {
+  const x = await open();
+  const helper = await x.agent("helper");
+  const prover = await x.agent("core-box-proof");
+  await x.q("update core.agents set internal = true where id = $1", [prover]);
+  x.bodies.set(prover, async () => ({ close: "done" as const }));
+  x.bodies.set(helper, async () => ({ close: "done" as const }));
+  const proof = await x.tx((t) => createTask(t, { title: "Release proof", assignee: { agent: prover }, by: { kind: "system" }, authority: "external" }));
+  const work = await x.task(helper, { title: "Real work" });
+  await until("both closed", async () => (await x.q("select 1 from core.tasks where id = any($1) and status = 'done'", [[proof, work]])).length === 2);
+  const board = JSON.stringify((await x.call("GET", "/api/board")).body);
+  expect(board).toContain(work);
+  expect(board).not.toContain(proof);
+  const home = z.object({ since: z.object({ items: z.array(z.object({ task: z.object({ id: z.string() }).nullable() })) }), team: z.array(z.object({ agent: z.object({ key: z.string() }) })) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.since.items.map((i) => i.task?.id)).toContain(work);
+  expect(home.since.items.map((i) => i.task?.id)).not.toContain(proof);
+  expect(home.team.map((t) => t.agent.key)).toEqual(["helper"]);
 });

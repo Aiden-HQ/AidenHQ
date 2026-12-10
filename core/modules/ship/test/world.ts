@@ -14,7 +14,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
   github:
     transport: { kind: worker }
     tools:
-      read: [pr_state, pr_changes, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
+      read: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
       write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread, pr_request_review]
       destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair]
       # The real gated writes are checked by their own rule (an http tool's recheck); this worker stand-in only records the ask.
@@ -74,6 +74,8 @@ worker: { entry: src/main.ts }`,
   },
   // The PR's net change: \`changes\` in the facts (none by default), with what the base changed since \`since_base\`.
   pr_changes: async (a, ctx) => { const c = (await ctx.db.query("select f from facts")).rows[0].f.changes ?? { base: "b".repeat(40), files: [] }; return { base: c.base, files: c.files, cut: false, ...(a.since_base ? { base_changed: c.base_changed ?? [] } : {}) }; },
+  // Whether the head moved only by a base merge: \`mergesOnly\` in the facts (no by default: someone's own push).
+  pr_head_moved: async (a, ctx) => { await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify({ moved: a })]); return { merges_only: (await ctx.db.query("select f from facts")).rows[0].f.mergesOnly === true }; },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
   workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "running" ? "in_progress" : "completed", conclusion: r === "done" ? "success" : r === "failed" ? "failure" : null } : null }; },
@@ -98,7 +100,7 @@ worker: { entry: src/main.ts }`,
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
-  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
+  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
   changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
@@ -133,7 +135,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   cpSync(here, join(dir, "ship"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries({ ...stubs(), ...(o.carry ? { "approval-carry": CARRY_STUB } : {}) })) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });

@@ -85,7 +85,7 @@ export type DispatchDeps = {
  * Runs one validated call as step `name` of the attempt. `detach`: a write the gate escalates, or whose delivery is
  * unknown, is held by a self-task and the call returns at once (the owner chat's rule, and every Codex turn's).
  */
-export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; tool: ToolView; args: unknown; detach: boolean }): Promise<CallOutcome> {
+export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; tool: ToolView; args: unknown; detach: boolean; epoch?: string }): Promise<CallOutcome> {
   const { name, tool, args } = c;
   const a: AttemptCtx = env.a;
   if (tool.connection === "core" && coreToolOf(tool.tool)) {
@@ -112,7 +112,7 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
       : await d.waiting(() => d.beating(() => code.run(a, name, args)));
     return { output: resultText("kind" in r ? r : { kind: "ok", result: r }, tool), moved: !("kind" in r) };
   }
-  const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDelivery: true } : {}) }));
+  const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDelivery: true } : {}), ...(c.epoch ? { epoch: c.epoch } : {}) }));
   // A write may wait on the owner's decision or its delivery; that wait is not idle time.
   const r = await (tool.access === "read" ? use() : d.waiting(use));
   // An install limit refuses the call before it runs, and the answer alone never ends the attempt: page the owner here,

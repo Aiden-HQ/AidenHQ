@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, type MaintainedRepo } from "./maintained.ts";
 import { signedClean } from "./product.ts";
@@ -144,7 +144,7 @@ export async function assertTrusted(gh: GitHub, r: MaintainedRepo, number: numbe
   return { labels, pull_request: Boolean(issue.pull_request) };
 }
 
-const repo = z.string().min(1).max(200).describe("owner/repo, one of the maintained repos");
+const repo = RepoInput.describe("owner/repo, or its GitHub address: one of the maintained repos");
 const issueNo = z.number().int().min(1).describe("the issue number on that repo");
 
 /** The setting as the owner set it (each entry as written), what applies to each repo, and the defaults a new entry gets. */

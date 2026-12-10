@@ -40,12 +40,12 @@ async function rig(history = false) {
       await p.exited;
       procs.delete(p);
     },
-    // Every message's event (by id, with how many times it was appended) and every stored row, once the walk is done.
+    // Every message's event (by the message id that ends its key's id part, with how many times it was appended) and every stored row, once the walk is done.
     async result() {
       await until("all forty are read", async () => (await q("select count(distinct ts) as n from src_test.message"))[0]?.n === "40" && (await q("select live_run from core.source_scopes"))[0]?.live_run === null, 60_000);
       const events = await q("select source_id, count(*) as n from events.log where source = 'test' group by 1 order by 1");
       const rows = await q("select ts, baseline from src_test.message order by ts");
-      return { events: events.map((e) => [String(e.source_id).slice(String(e.source_id).lastIndexOf("/") + 1), Number(e.n)]), rows: rows.map((r) => [String(r.ts), r.baseline]) };
+      return { events: events.map((e) => [decodeURIComponent(String(e.source_id).split("/")[1] ?? "").split("/").at(-1), Number(e.n)]), rows: rows.map((r) => [String(r.ts), r.baseline]) };
     },
     async close() {
       for (const p of procs) await this.kill(p);

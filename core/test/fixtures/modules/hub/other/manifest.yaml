@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: other
 title: Other
 description: Another of the instance's local modules.

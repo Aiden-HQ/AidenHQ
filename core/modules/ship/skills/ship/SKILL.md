@@ -15,8 +15,10 @@ take the head the task names with `aidenhq ship checkout <PR link> <head sha>` (
 `git checkout -B <head branch> ship-pr-<n>` (a resumed task whose workspace already has `<head branch>` containing that
 head keeps it, with its unpublished commits), make the job's change, commit, and `aidenhq publish <org/repo> <head branch>`
 (skill `publish`).
-Never open a new PR and never publish another branch: the push gate takes only this task's push onto this PR's branch. A push refused because the PR moved ends the task's work: say so in one line;
-Ship files a new task on the new head if work is left. A push GitHub refuses for its own reason (a repository rule) ends
+Never open a new PR and never publish another branch: the push gate takes only this task's push onto this PR's branch. A
+publish refused with `branch_moved` (the PR's head moved): take the new head with `aidenhq ship checkout <PR link> <new head
+sha>`, `git merge ship-pr-<n>` into your branch, and publish again. When the move was another's push
+rather than a base merge, Ship ends the task and that publish is refused with `ship-scope`: say so in one line. A push GitHub refuses for its own reason (a repository rule) ends
 it too: finish with GitHub's reason in one line. A task that ends with nothing pushed has its fix asked again after a backoff;
 the next task reads that line.
 
@@ -29,11 +31,8 @@ log).
 sides' intent, and for generated paths take the base side and run the repo's generate command (its AGENTS.md or CI says
 which). If the repo's generator differs from what Ship's settings name, propose the right one with `ship_configure`
 (`generated: { globs, command }`, or `{ globs, ci: <workflow file> }` when a workflow regenerates those paths on the PR).
-Test the merged tree where the PR's code meets the base: the conflicted paths (`git diff --name-only --diff-filter=U` before
-resolving), any file you regenerated or edited after the merge, and the files the PR itself changed (`git diff --name-only
-origin/<base>...<head>` before the merge). Run each of their suites once; config, skills and manifests count as code. A clean
-merge puts base changes beside the PR's code in files that did not conflict, so the base having passed its own run says
-nothing about them. A PR that changes only prose docs needs no local run: CI checks the push.
+Check the conflicted paths (`git diff --name-only --diff-filter=U` before resolving) with the repo's typecheck and lint only;
+CI runs the suites on the push.
 
 **Red checks.** Ship has already re-run the head's red Actions jobs once, fixed a title the title check rejected and
 brought in a base the branch had to take, so a red check in your task is one that stayed red. Read each failed job's
@@ -56,7 +55,7 @@ strict as you found it.
 - When a fix reverses what the PR body records, update the body before the merge and say so on the task.
 
 **Every fix:**
-- Test what the fix touches: the suites its changed paths belong to, once each (for a conflict, the paths **Conflicts**
-  names). Never the repo's whole local CI.
+- Test what the fix touches: the suites its changed paths belong to, once each (a conflict: **Conflicts** says what). Never
+  the repo's whole local CI.
 - When the task lists protected paths and the fix needs one: change nothing, say so on the task and stop.
 - Finish the task with one line: what you pushed (its sha) or why nothing was.

@@ -50,6 +50,8 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
     declared("scope", t.scope ? [t.scope] : []);
     declared("url", t.url ? [t.url] : []);
     declared("announce.resource", t.announce ? [t.announce.resource] : []);
+    // A derived event has only its row, which names no namespace: an event-keyed source announces through its own events.
+    if (t.announce && d.namespace === "event") throw new Error(`${where}: announce derives events with no namespace, and this source keys events by their own (namespace: event): emit the events on the item instead`);
     declared("deleted", t.deleted ? [t.deleted] : []);
     declared("edited", t.edited ? [t.edited] : []);
     if (t.deleted && t.cols[t.deleted] !== "boolean") throw new Error(`${where} column ${t.deleted}: deleted must be a boolean column`);
@@ -106,6 +108,12 @@ function commonDdl(schema: string): string[] {
 
 const Col = z.object({ table: z.string(), column: z.string(), type: z.string() });
 const Key = z.object({ table: z.string(), cols: z.array(z.string()) });
+
+// The connection a loaded source's events are logged under: the receipt prune keeps a connection's receipts back to the oldest
+// range its sources still owe.
+export async function recordConnection(store: Store, ws: WorkspaceId, source: string, connection: string): Promise<void> {
+  await store.pool.query("update core.source_schemas set connection = $3 where workspace_id = $1 and source = $2 and connection is distinct from $3", [ws, source, connection]);
+}
 
 // Each source has its own schema, owned by its own login that holds no other role: all module-supplied DDL and view SQL
 // runs as that login, so nothing a module writes can reach beyond its schema. Role names are cluster-wide, so they carry

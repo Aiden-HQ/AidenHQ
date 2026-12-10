@@ -191,19 +191,18 @@
   }
 
   // ---- Add repo: a name field under the page's header. Adding lists the repo with the Maintainer's defaults and opens it to adjust; Save applies it.
-  const NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
-  const nameError = (v) => !v ? "" : !NAME.test(v) ? "Use owner/name, for example acme/api." : repos().some((r) => r.repo.toLowerCase() === v.toLowerCase()) ? `${v} is already listed: change it below.` : "";
+  const nameError = (v) => !v ? "" : !repoName(v) ? `Use ${REPO_EXAMPLE}.` : repos().some((r) => r.repo.toLowerCase() === repoName(v).toLowerCase()) ? `${repoName(v)} is already listed: change it below.` : "";
   function closeAdder() { $("adder").hidden = true; $("adder").replaceChildren(); $("addbtn").setAttribute("aria-expanded", "false"); }
   function openAdder() {
     if (!$("adder").hidden) return $("adder").querySelector("input").focus();
-    const input = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repo to add", autocomplete: "off", spellcheck: false });
+    const input = h("input", { type: "text", placeholder: "owner/name or GitHub address", ariaLabel: "Repo to add", autocomplete: "off", spellcheck: false });
     const msg = h("p", { className: "msg", role: "status" }), go = h("button", { type: "button", className: "primary", textContent: "Add" }), cancel = h("button", { type: "button", textContent: "Cancel" });
     const check = (typed) => { const v = input.value.trim(), bad = nameError(v); msg.textContent = bad && (typed || v) ? bad : "Lists it with the Maintainer's defaults: fixes labelled issues, triages new ones. Save in the bar above applies it."; msg.className = bad ? "msg err" : "msg"; return !bad && !!v; };
     const submit = () => {
       const v = input.value.trim();
-      if (!v) { msg.textContent = "Type the repo as owner/name, for example acme/api."; msg.className = "msg err"; return input.focus(); }
+      if (!v) { msg.textContent = `Type the repo as ${REPO_EXAMPLE}.`; msg.className = "msg err"; return input.focus(); }
       if (!check()) return input.focus();
-      const slug = v; added = [...added, slug]; openRepo = slug; closeAdder(); redraw(); propose();
+      const slug = repoName(v); added = [...added, slug]; openRepo = slug; closeAdder(); redraw(); propose();
     };
     input.addEventListener("input", () => check(true));
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); else if (e.key === "Escape") closeAdder(); });
