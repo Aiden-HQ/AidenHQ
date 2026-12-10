@@ -72,39 +72,53 @@ describe("reducers", () => {
 
   test("a run cut short by its agent going off leaves its input owed, with nothing failed", () => {
     const started = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
-    const r = pendingStep({ ...started, agentOff: true }, { kind: "failed", run: started.liveRun ?? "", now: t0 });
-    expect([r.state.liveRun, r.state.failedRev, r.state.fails, r.state.acked, r.state.item, r.state.revision]).toEqual([null, null, 0, 0n, null, 1n]);
-    expect(kinds(r.effects)).toEqual(["end_item"]);
-    // Nothing starts while the agent is off; the same input runs once it is back.
+    const r = pendingStep({ ...started, agentOff: true }, { kind: "failed", run: started.liveRun ?? "", now: t0, recovery: { kind: "park" } });
+    expect([r.state.liveRun, r.state.failedRev, r.state.fails, r.state.acked, r.state.item?.toRev, r.state.revision]).toEqual([null, null, 0, 0n, 1n, 1n]);
+    expect(kinds(r.effects)).toEqual([]);
+    // Nothing starts while the agent is off; the same item runs once it is back, as its next execution.
     expect(kinds(pendingStep({ ...r.state, agentOff: true }, { kind: "due", now: at(5) }).effects)).toEqual([]);
-    expect(kinds(pendingStep({ ...r.state, agentOff: false }, { kind: "due", now: at(5) }).effects)).toEqual(["open_item", "spawn"]);
+    expect(kinds(pendingStep({ ...r.state, agentOff: false }, { kind: "due", now: at(5) }).effects)).toEqual(["extend_item", "spawn"]);
   });
 
-  test("failed work waits for new input or an explicit retry", () => {
+  test("a parked item waits for new input or an explicit retry, and keeps its range and identity", () => {
     const keys: string[] = [];
     const run = (p: PendingState, e: Parameters<typeof pendingStep>[1]) => {
       const r = pendingStep(p, e);
       for (const f of r.effects) if (f.kind === "spawn") keys.push(f.key);
       return r.state;
     };
-    const failed = (p: PendingState) => run(p, { kind: "failed", run: p.liveRun ?? "", now: t0 });
+    const failed = (p: PendingState) => run(p, { kind: "failed", run: p.liveRun ?? "", now: t0, recovery: { kind: "park" } });
     let p = failed(run(fresh, { kind: "enqueue", due: t0, now: t0 }));
-    expect([p.liveRun, p.failedRev, p.fails]).toEqual([null, 1n, 1]);
+    expect([p.liveRun, p.failedRev, p.fails, p.acked]).toEqual([null, 1n, 1, 0n]);
     p = run(run(p, { kind: "due", now: at(5) }), { kind: "due", now: at(3600) });
     expect(keys.length).toBe(1);
 
+    // New input runs the same item over the whole owed range, as its next generation: nothing is dropped.
     const viaInput = run(p, { kind: "enqueue", due: at(1), now: at(1) });
-    expect([viaInput.seq, viaInput.item?.fromRev, viaInput.item?.toRev]).toEqual([2, 1n, 2n]);
+    expect([viaInput.seq, viaInput.item?.id, viaInput.item?.fromRev, viaInput.item?.toRev, viaInput.item?.gen, viaInput.acked]).toEqual([2, p.item?.id, 0n, 2n, 1, 0n]);
 
+    // An explicit Retry runs it at once.
     const retried = run(p, { kind: "retry", now: at(0) });
-    expect(run(retried, { kind: "due", now: at(59) }).liveRun).toBeNull();
-    const after = run(retried, { kind: "due", now: at(60) });
-    expect([after.seq, after.item?.id]).toEqual([2, p.item?.id]);
+    expect([retried.seq, retried.item?.id, retried.item?.gen, retried.liveRun]).toEqual([2, p.item?.id, 1, keys.at(-1)]);
+  });
 
-    const late = run(fresh, { kind: "enqueue", due: t0, now: t0 });
-    const lateFail = failed({ ...late, revision: 2n });
-    expect([lateFail.item?.fromRev, lateFail.item?.toRev, lateFail.seq]).toEqual([1n, 2n, 2]);
-    expect(keys.slice(0, 2)).toEqual([`attempt:${A}:${T}:1`, `attempt:${A}:${T}:2`]);
+  test("machinery that lost a run resumes the same item after a backoff, and a Stop ends that", () => {
+    const started = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
+    const lost = pendingStep(started, { kind: "failed", run: started.liveRun ?? "", now: t0, recovery: { kind: "resume" } });
+    expect([lost.state.liveRun, lost.state.failedRev, lost.state.dueAt, kinds(lost.effects)]).toEqual([null, null, at(60), []]);
+    expect(kinds(pendingStep(lost.state, { kind: "due", now: at(59) }).effects)).toEqual([]);
+    const again = pendingStep(lost.state, { kind: "due", now: at(60) });
+    expect([kinds(again.effects), again.state.item?.gen, again.state.item?.id]).toEqual([["extend_item", "spawn"], 1, started.item?.id]);
+    const stopped = pendingStep(lost.state, { kind: "stopped", run: null, now: at(1) });
+    expect([stopped.state.item, stopped.state.acked, kinds(stopped.effects)]).toEqual([null, 1n, ["end_item"]]);
+  });
+
+  test("input held until a later time stays held when it arrives while a run is live", () => {
+    const live = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
+    const held = pendingStep(live, { kind: "enqueue", due: at(1_000_000), now: at(1) }).state;
+    expect(held.dueAt).toEqual(at(1_000_000));
+    const r = pendingStep(held, { kind: "finished", run: live.liveRun ?? "", now: at(2) });
+    expect([kinds(r.effects), r.state.revision, r.state.acked]).toEqual([["end_item"], 2n, 1n]);
   });
 
   test("input after everything was acked keeps its own due time", () => {
@@ -154,6 +168,9 @@ describe("shells", () => {
   test("a returning assignee processes fresh input", async () => {
     w = await world();
     const [a, b] = [await w.agent("a"), await w.agent("b")];
+    // Both first runs do nothing; the recording body replaces a's between settled runs.
+    w.bodies.set(a, async () => ({}));
+    w.bodies.set(b, async () => ({}));
     const task = await w.task(a);
     await w.settled(task);
     await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner" }));

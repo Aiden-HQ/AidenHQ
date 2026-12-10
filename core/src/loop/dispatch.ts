@@ -1,14 +1,20 @@
 import { z } from "zod";
 import type { AttemptCtx } from "../work/index.ts";
+import { pageSpendLimit } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
+import { holds } from "../policy/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { cap, fence } from "./fence.ts";
 import { fitText, resultText } from "../tool-text/index.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf, runCore, type Status, type ToolEnv } from "./tools.ts";
+import { refOf } from "./core-kit.ts";
 import { WEB } from "../tool-rows/index.ts";
 import { runWeb } from "./web.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
+import { scheduled } from "./scheduled.ts";
+
+export { scheduled };
 
 // One granted tool call, as every runtime runs it: the loop's own turns and a Codex box's MCP calls go through this, so
 // grants, fencing, the write record's gates and the signature are the same whoever asks. [R:core.fence-untrusted]
@@ -58,13 +64,6 @@ export function callKind(tool: ToolView, args: unknown, ownRecord: boolean): { r
   return ownRecord ? {} : { wrote: true };
 }
 
-/** A run a schedule started: its routine's own run, or a task a schedule filed and handed over. */
-export const scheduled = (inputs: AttemptCtx["inputs"]): boolean =>
-  inputs.some((n) => {
-    const kind = z.object({ kind: z.string() }).safeParse(n.body).data?.kind;
-    return kind === "schedule" || kind === "run_now" || (kind === "assigned" && n.sender.kind === "schedule");
-  });
-
 /** A record with the reads the run made, when it has words and made any. */
 export function checkedNote(note: string, reads: readonly string[]): string {
   const seen = [...new Set(reads)];
@@ -86,7 +85,7 @@ export type DispatchDeps = {
  * Runs one validated call as step `name` of the attempt. `detach`: a write the gate escalates, or whose delivery is
  * unknown, is held by a self-task and the call returns at once (the owner chat's rule, and every Codex turn's).
  */
-export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; tool: ToolView; args: unknown; detach: boolean }): Promise<CallOutcome> {
+export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; tool: ToolView; args: unknown; detach: boolean; epoch?: string }): Promise<CallOutcome> {
   const { name, tool, args } = c;
   const a: AttemptCtx = env.a;
   if (tool.connection === "core" && coreToolOf(tool.tool)) {
@@ -113,8 +112,19 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
       : await d.waiting(() => d.beating(() => code.run(a, name, args)));
     return { output: resultText("kind" in r ? r : { kind: "ok", result: r }, tool), moved: !("kind" in r) };
   }
-  const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDelivery: true } : {}) }));
+  const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDelivery: true } : {}), ...(c.epoch ? { epoch: c.epoch } : {}) }));
   // A write may wait on the owner's decision or its delivery; that wait is not idle time.
   const r = await (tool.access === "read" ? use() : d.waiting(use));
+  // An install limit refuses the call before it runs, and the answer alone never ends the attempt: page the owner here,
+  // where the refusal surfaces, as an attempt ending at the limit would.
+  if ("kind" in r && r.kind === "refused" && r.code === "spend_limit") {
+    try {
+      await env.store.tx(async (tx) => {
+        if (await holds(tx, refOf(env.a))) await pageSpendLimit(tx, env.a.ws, env.a);
+      });
+    } catch (e) {
+      console.error("spend-limit page failed; the call is answered without it", String(e).slice(0, 200));
+    }
+  }
   return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}) };
 }

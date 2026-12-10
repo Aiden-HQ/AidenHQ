@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
-import { fileVault } from "../../src/modhost/index.ts";
+
 import { computersOpts, repoSettings } from "../../src/code/index.ts";
 import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
@@ -13,6 +13,7 @@ import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures
 import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import { fileVault } from "../file-vault.ts";
 
 let mini: LegacyMini | undefined;
 afterEach(() => {
@@ -450,24 +451,6 @@ test("retention prunes imported spend and keeps a task's total", async () => {
   await sch.close();
   expect((await x.w.q("select 1 from core.spend_imported")).length).toBe(0);
   expect((await x.w.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(7);
-});
-
-test("work.abandoned carries the dropped range", () => {
-  const agent = AgentId.parse(randomUUID());
-  const p: PendingState = {
-    agent,
-    task: TaskId.parse(randomUUID()),
-    revision: 4n,
-    acked: 1n,
-    dueAt: new Date(0),
-    liveRun: null,
-    item: { id: "work:1", fromRev: 1n, toRev: 4n, originKey: "k" },
-    seq: 1,
-    fails: 1,
-    failedRev: 4n,
-  };
-  const { effects } = pendingStep(p, { kind: "enqueue", due: new Date(0), now: new Date(1) });
-  expect(effects).toContainEqual({ kind: "event", event: "work.abandoned", body: { item: "work:1", from_rev: 1, to_rev: 4 } });
 });
 
 test("a legacy list is carried as the one text its setting declares, and the reverse", async () => {

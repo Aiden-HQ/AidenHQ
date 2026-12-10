@@ -172,7 +172,7 @@ test("code.publish refuses what code.push refuses: scope, nothing uploaded, an u
 
 test("code.apply lands one local module's folder from a branch on the instance's main, and nothing else", async () => {
   const r = await rig();
-  const kit = { "modules/kit/manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A module.\n", "modules/kit/skills/hello/SKILL.md": "# hello\n" };
+  const kit = { "modules/kit/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A module.\n", "modules/kit/skills/hello/SKILL.md": "# hello\n" };
   const instance = "local/instance";
   const main = async () => (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
   const was = await main();
@@ -189,7 +189,7 @@ test("code.apply lands one local module's folder from a branch on the instance's
   expect(await refusedWith(await apply("a/outside"))).toContain("one_module");
   expect(await main()).toBe(was);
   // The library module goes through library_change, whose checks apply would bypass.
-  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nname: library\ntitle: Library\ndescription: x\n" } });
+  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: x\n" } });
   expect(await refusedWith(await apply("a/lib"))).toContain("use_library_change");
   // PLAN.md is apply's own: an edit to it is refused, never silently dropped.
   await r.upload("a/plan", { repo: instance, files: { ...kit, "modules/kit/PLAN.md": "my plan\n" } });

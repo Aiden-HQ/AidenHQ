@@ -5,14 +5,14 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { Today, UpdateStatus, WhyHit } from "./contract.ts";
+import type { Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "./search.ts";
 
 // Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
 // they serve is left out (or refuses `not_wired`), never guessed.
 
-/** The owner's calendar for today, read through the module host. */
-export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<Today | undefined> };
+/** The owner's calendar for today as the board last read it (never a vendor call on a request): the day's events, and when the read landed or why the last one failed. Undefined when no module declares one. */
+export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<{ today?: Today; read: TodayRead } | undefined> };
 
 /** What Home's Get started card shows of connections: the model key, the reach channels and the sources that are connected. */
 export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[] }; connected: string[] };
@@ -54,7 +54,17 @@ type UpdatesPort = {
 };
 /** The loaded modules' skills, for the every-agent list on Settings. */
 type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
-export type BoardPorts = { skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
+/**
+ * The release proof (runtime/box-proof.ts) as graduation asks it: `ask` files or joins one proof per route this release's agents take,
+ * `results` reads every proof of the release, newest first (graduation judges the exact ones `ask` returned). `release` is the running one; `notConfigured`: the provider in use was never connected.
+ */
+export type BoxProofPort = {
+  release: string;
+  ask(): Promise<{ notConfigured: boolean; proofs: BoxProofRow[] }>;
+  results(): Promise<BoxProofRow[]>;
+};
+export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined };
+export type BoardPorts = { boxProof?: BoxProofPort; skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };

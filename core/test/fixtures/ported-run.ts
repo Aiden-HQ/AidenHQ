@@ -80,7 +80,7 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
     for (const [key, value] of Object.entries(o.settings ?? {})) await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3)", [h.ws, key, JSON.stringify(value)]);
     const r = await api.connect(h.ws, o.source, o.account);
     if (r) throw new Error(`connect ${o.source}/${o.account}: ${r.why}`);
-    const scopes = () => h.q("select state, live_run, polled_at, last_error, runs, next_at from core.source_scopes where source = $1 and account = $2 order by scope", [o.source, o.account]);
+    const scopes = () => h.q("select state, live_run, covered_to, last_error, runs, next_at from core.source_scopes where source = $1 and account = $2 order by scope", [o.source, o.account]);
     // A time column as the driver reads it (a Date), to the millisecond.
     const ms = (v: unknown) => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
     // Every scope live and idle, and each recurring one (`since`: the scopes due again) polled at or after `at`.
@@ -91,7 +91,7 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
           const rows = await scopes();
           const failed = rows.find((s) => s.last_error !== null);
           if (failed) throw new Error(`a ${o.source} pass failed: ${String(failed.last_error)}`);
-          const fresh = (s: Record<string, unknown>, i: number) => s.polled_at !== null && (!since.has(i) || ms(s.polled_at) >= at);
+          const fresh = (s: Record<string, unknown>, i: number) => s.covered_to !== null && (!since.has(i) || ms(s.covered_to) >= at);
           return rows.length > 0 && rows.every((s, i) => s.state === "live" && s.live_run === null && fresh(s, i)) && rows;
         },
         o.timeoutMs ?? 60_000,

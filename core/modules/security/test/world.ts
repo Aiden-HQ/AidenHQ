@@ -13,7 +13,7 @@ const STUBS: Record<string, { manifest: string; skills?: string[]; agent?: strin
     manifest: `connections:
   apps:
     transport: { kind: worker }
-    tools: { read: [app_list, app_status, app_view, app_page_canary, app_api, web_view, warehouse_query, source_new, source_ack] }
+    tools: { read: [app_list, app_status, app_view, app_page_canary, app_api, web_view, warehouse_query, source_new, source_export, source_ack] }
 worker: { entry: src/main.ts }`,
   },
   github: { manifest: `settings:\n  github_fleet_org:\n    title: Fleet org\n    default: ""\n    read_by: [security]\n    writers: [owner]` },
@@ -25,7 +25,7 @@ function root(): string {
   cpSync(here, join(dir, "security"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), "export default { tools: {} };\n");
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });

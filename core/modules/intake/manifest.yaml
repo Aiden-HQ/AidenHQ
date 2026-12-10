@@ -1,6 +1,8 @@
 # Ported from modules/intake/module.yaml (phase 3b Task 3). The legacy service's log reader, outbox and timers are gone: the
-# subscriber returns keyed effects applied with its checkpoint, and the agent's judgment and day 0 runs are keyed work.
+# subscriber returns keyed effects applied with its checkpoint, and the agent's judgment runs are keyed work its dispatcher asks for.
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: intake
 title: Intake
 description: Turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into tasks, without duplicates.
@@ -12,15 +14,11 @@ connections:
     returns: untrusted
     tools:
       read: [intake_items, intake_rules, intake_decisions_recent]
-      write: [intake_decide, intake_day0, intake_rule_add, intake_rule_undo]
-      # A learned rule settles a sender's future items without anyone seeing them: the AI reviewer checks it first.
-      destructive: [intake_rule_learn]
+      write: [intake_decide, intake_rule_add, intake_rule_undo]
     sends:
       intake_decide: { none: "records the agent's outcome in Intake's own store; nothing leaves the workspace" }
-      intake_day0: { none: "settles a source's first items in Intake's own store; nothing leaves the workspace" }
       intake_rule_add: { none: "the owner's own rule in Intake's store; nothing leaves the workspace" }
       intake_rule_undo: { none: "removes a rule from Intake's store; nothing leaves the workspace" }
-      intake_rule_learn: { none: "activates a learned rule in Intake's store; nothing leaves the workspace" }
 # Its subscriber clears `Aiden` from a Gmail thread whose owner task closed, so the label marks open work only.
 calls:
   as: inbox-agent
@@ -29,14 +27,29 @@ migrations: true
 legacy_import:
   files: [data/modules/intake/intake/intake.db]
 worker: { entry: src/worker.ts }
-# Every item of every source Intake's agent may read, and the core's task closes (a closed task closes its conversations).
+# Every item of every source Intake's agent may read; the core's task reassignments and closes of Intake's own tasks; and the
+# dispatcher of the judgment and filings Intake owes (src/subscriber.ts `work`): its handlers' `intake.due`, the agent's
+# decisions (`intake.decided`, appended by intake_decide), its minute tick, and a note the core refused on a closed task. The
+# dispatcher converges from its own rows, so a gap in its wakes is skipped (`on_behind: resync`): the next tick finds the work.
 subscribes:
   "*":
     handler: batch
     filter: { resource: "*" }
   core:
     handler: on_task
-    filter: { kind: [task.created, task.assigned, task.done, task.cancelled] }
+    filter: { kind: [task.assigned, task.owner_replied, task.done, task.cancelled] }
+  intake:
+    handler: work
+    filter: { kind: [intake.due, intake.decided, intake.tick, comment.outcome] }
+    on_behind: resync
+events:
+  kinds: [intake.decided]
+ticks:
+  work: { schedule: "* * * * *" }
+# Items owing judgment or a filing past ten minutes, or asked about again and again, show in Fleet status: a wedged
+# dispatcher, or work the kernel keeps refusing, is visible even when nothing else says so.
+worklist:
+  - { table: items, due: next_at, fails: fails }
 agents:
   inbox-agent:
     name: Intake
@@ -44,13 +57,13 @@ agents:
     description: Turns what needs the owner in Slack (asks, promises, pinned messages, the live feed), in Telegram and WhatsApp (the live feed of their chats) and in their inbox (each thread that needs them, and every thread they label Aiden) into deduplicated tasks, pages the owner only for urgent asks, places each new task in the owner's day and closes it once its source shows it answered or delivered.
     reports_to: chief-of-staff
     web_search: disabled # reads untrusted email, Slack and chats: no web out (owner, 2026-11-11)
-    skills: [intake.triage, intake.day0, primer.primer-digest?, tasks.delegate-work, tasks.owner-triage]
+    skills: [intake.triage, primer.primer-digest?, tasks.delegate-work, tasks.owner-triage]
     effort: high
-    # A judgment run never waits behind day 0 or the Primer digest.
+    # A judgment run never waits behind the Primer digest.
     max_parallel: 3
     connections:
       # No web: it reads untrusted email and Slack, so no outbound fetch (owner, 2026-11-11).
-      apps?: [app_view, source_new, source_ack, warehouse_query]
+      apps?: [app_view, source_new, source_export, source_ack, warehouse_query]
       primer?: [primer_get_digest]
       slack?: read
       slack_live?: [slack_owner]
@@ -61,10 +74,10 @@ agents:
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace?: [gmail_search, gmail_read_thread, gmail_label]
       microsoft_365?: [outlook_search, outlook_read_thread]
-      intake: [intake_items, intake_rules, intake_decisions_recent, intake_decide, intake_day0, intake_rule_learn]
+      intake: [intake_items, intake_rules, intake_decisions_recent, intake_decide]
 routines:
-  # The standing task Intake's judgment and day-0 work is enqueued onto (`routine: intake.intake-work`). Its own filter
-  # matches nothing: the work arrives only as enqueued input.
+  # The standing task Intake's judgment is enqueued onto (`routine: intake.intake-work`). Its own filter matches nothing:
+  # the work arrives only as enqueued input.
   intake-work:
     title: Intake
     agent: inbox-agent
@@ -72,7 +85,7 @@ routines:
     concurrency: skip_if_active
     description: |
       Today is {{date}}. Your user's email address is ${settings.owner_email}. Each input names its work: `intake.judgment`
-      (follow your skill triage) or `intake.day0` for one source (follow your skill day0). Finish with a count line.
+      (follow your skill triage) or `intake.owner_replied` (the owner wrote on a task Intake filed). Finish with a count line.
     event: { connection: intake, resource: "*", kind: [work] }
   primer-digest:
     title: Primer digest
@@ -85,14 +98,17 @@ routines:
     schedules:
       - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: every morning }
 labels:
-  # Intake's tasks: `waiting-on` (a promise made to the owner, which open-loops chases) and `email` (a thread labelled Aiden).
-  - { name: waiting-on, color: "#7c3aed" }
+  # Intake's tasks: `email` (a thread labelled Aiden). `waiting-on` is the board's (any producer files it).
   - { name: email, color: "#ea580c" }
 points:
   # Other modules' rules for their own items (Aria leaves calendar replies to herself).
   rules: { schema: schemas/rules.json }
   # How each source module names its items (marker prefix, label); no list lives in Intake's code.
   sources: { schema: schemas/sources.json }
-# Intake's page: the queue and every rule with its counts (Undo on the owner's and learned ones).
+# The label that asks the agents to take an email thread: Google reports a thread crossing in or out of it.
+contributes:
+  google.labels?:
+    - { id: aiden, name: Aiden }
+# Intake's page: the queue and every rule with its counts (the owner's ignore list: add and remove).
 pages:
-  intake: { title: Intake, icon: list, order: 30, connection: intake, view: ui://intake/page, tools: [intake_rules, intake_rule_add, intake_rule_undo] }
+  intake: { title: Intake, icon: list, order: 30, connection: intake, view: ui://intake/page, tools: [intake_rules, intake_rule_add, intake_rule_undo], static: true }

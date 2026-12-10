@@ -1,14 +1,21 @@
 import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
-import type { Config } from "./api.ts";
+import { client as sourceClient, type Config } from "./api.ts";
+import type { GitHub } from "./client.ts";
 import { entriesOf } from "./maintained.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
-import { githubSource } from "./source.ts";
+import { githubSource, watchedRepos } from "./source.ts";
 
 // The github source's ops (decl, scopes, start, fetch), answered from the source mapping over the host's http.fetch.
 // What to cover comes from the module's settings.
 const list = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 const Row = z.object({ value: z.unknown() });
+
+// Whether the change feed reports a repository's events: the same definition its scopes come from (source.ts `watchedRepos`).
+export async function feedWatches(gh: GitHub, ctx: HostApi, full: string): Promise<boolean> {
+  const source = sourceClient({ http: watched(ctx), now: () => Date.now() }, rates, "call", "tool", gh.api.rest);
+  return (await watchedRepos(source, configOf(ctx), undefined, full)).some((r) => r.toLowerCase() === full.toLowerCase());
+}
 
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
 export function configOf(ctx: HostApi): Config {
@@ -41,10 +48,30 @@ export function configOf(ctx: HostApi): Config {
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
   const fleetOrg = async () => {
     const v = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["github_fleet_org"] }))["github_fleet_org"]?.value;
-    return typeof v === "string" ? v : "";
+    return typeof v === "string" ? v.trim() : "";
+  };
+  // Ship's fleet entries (`owner/name` or `org/*`; Ship works them with no entry of its own): an exact repo is watched like a
+  // named one, an org's repos like the fleet org's. A `*/…` pattern names no account to list: said, and not watched.
+  const shipFleet = async (): Promise<{ repos: string[]; orgs: string[] }> => {
+    const out: { repos: string[]; orgs: string[] } = { repos: [], orgs: [] };
+    for (const e of list(await one("ship_fleet")).map((x) => x.trim()).filter(Boolean)) {
+      const [owner = "", name = ""] = e.split("/");
+      if (owner === "*") process.stderr.write(`github: Ship's fleet entry ${e} names no account, so no feed watches it\n`);
+      else if (name === "*") out.orgs.push(owner);
+      else out.repos.push(e);
+    }
+    return out;
   };
   const noEmail = async (after: string) => z.array(z.object({ user_id: z.string(), handle: z.string() })).parse(await readOwn(ctx, "no_email", [after]));
-  return { noEmail, fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Map([...(await named()), ...(await get("github_repos")), ...Object.keys(await enabled())].map((r) => [r.toLowerCase(), r])).values()], queued: enabled, deployBranches };
+  return {
+    noEmail,
+    watchedOrgs: async () => [await fleetOrg(), ...(await shipFleet()).orgs].filter(Boolean),
+    orgs: () => get("github_orgs"),
+    coverage: () => get("github_warehouse_coverage"),
+    repos: async () => [...new Map([...(await named()), ...(await get("github_repos")), ...Object.keys(await enabled()), ...(await shipFleet()).repos].map((r) => [r.toLowerCase(), r])).values()],
+    queued: enabled,
+    deployBranches,
+  };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });
@@ -63,7 +90,7 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
   // "now" is the kernel's (a start's live_since, a fetch's read time), so a replay at another time asks what its tape holds and
   // names its events as the recording did.
   const kernelNow = op === "start" ? Start.parse(input).now : op === "fetch" ? Fetch.parse(input).now : undefined;
-  const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), rates, warn: (m) => process.stderr.write(`${m}\n`) });
+  const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), appLogin: async () => z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}))?.login, rates, warn: (m) => process.stderr.write(`${m}\n`) });
   if (op === "decl") return { decl: source.decl, listen: false };
   if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);
   if (op === "start") {

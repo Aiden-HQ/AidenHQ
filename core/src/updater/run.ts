@@ -4,27 +4,42 @@
 import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, nightFiling, next, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
-import { Busy, type StateStore, nodeFs } from "./state.ts";
+import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
 
 /** What the updater does to the host. Each method throws on failure; the step's result carries the message. */
 export interface Host {
   pull(images: string[]): Promise<void>;
   /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace). */
   stop(): Promise<void>;
+  /** Every database writer stops before a dump a rollback may restore: every service but Postgres and the app boxes, the running
+   * apps recorded first (`resumeApps` starts them again); `all` stops every launcher box too, before a restore drops the database
+   * under them. Idempotent. */
+  quiesce(o?: { all?: boolean }): Promise<void>;
+  /** The apps `quiesce` stopped, started again; the ones that did not start, with Docker's reason. The record stays until all did. */
+  resumeApps(): Promise<string[]>;
+  /** Postgres accepts connections within the time (false when it does not). */
+  dbReady(timeoutMs: number): Promise<boolean>;
+  /** Returns once no restore this updater started (dropdb, pg_restore) still runs in the Postgres container. */
+  restoreEnded(): Promise<void>;
+  /** What can run while the new kernel is held, checked before anything opens: the launcher and every reserved service the release
+   * rendered are running, and the board's loopback route answers with this release's held (or, for a force run, ready) identity.
+   * Throws naming the first failed check. */
+  heldChecks(release: string, force: boolean): Promise<void>;
   /** The one pre-upgrade dump: written to a .partial, checked, renamed; a failure deletes the .partial and keeps the old dump. */
-  dump(): Promise<void>;
-  /** Drop and recreate the database, then restore the dump into it. */
-  restoreDump(): Promise<void>;
+  dump(of?: CoreManifest): Promise<void>;
+  /** Drop and recreate the database, then restore the dump into it (from `dump`/`rolesFile` when another folder's backup is restored). */
+  restoreDump(o?: { roles?: boolean; dump?: string; rolesFile?: string }): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
   migrate(image: string): Promise<void>;
   /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */
   migrationEnded(): Promise<void>;
   /** How many migrations core_meta.migrations holds (0 when the table is absent). */
   installedSchema(): Promise<number>;
-  /** Render compose with this release's digests and start it. */
-  up(release: CoreManifest): Promise<void>;
+  /** Render compose with this release's digests and start it; `core` starts only the release's reserved services (a run that
+   * quiesced the writers keeps the module services down until the reopen decision). */
+  up(release: CoreManifest, o?: { force?: boolean; core?: boolean }): Promise<void>;
   /** The held kernel passed its gate (`aidenhq prepared`) within the time. */
   prepared(timeoutMs: number): Promise<void>;
   /** `aidenhq open --release <r>` on the target image: inserts its reopen row (idempotent). */
@@ -32,15 +47,20 @@ export interface Host {
   /** /ready answered 200 within the time. */
   ready(timeoutMs: number): Promise<void>;
   verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
-  /** Switch the exposure to `local` after its route failed. */
-  exposeLocal(): Promise<void>;
   disk(): Promise<{ free: number; total: number }>;
   dbBytes(): Promise<number>;
   missingImageBytes(images: string[]): Promise<number>;
-  /** Remove unused images outside these releases, and cap the build cache. */
-  prune(keep: CoreManifest[]): Promise<void>;
-  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling). */
-  capBuildCache(): Promise<void>;
+  /** Whether the target image packages other official-module migrations than the running one (they run at the kernel's start, so
+   * they need the pre-upgrade dump as core migrations do). An image that cannot say counts as different. */
+  moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
+  /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
+   * A line when it did something, null when there was nothing to do. */
+  tidySecrets(backup: () => Promise<void>): Promise<string | null>;
+  /** Remove unused images outside these releases, and cap the build cache (`cache: false`: images only, as an update's settle does:
+   * the health loop caps the cache on its own schedule). */
+  prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
+  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling); `tight` removes all unused build cache with no age filter. */
+  capBuildCache(tight?: boolean): Promise<void>;
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
   /** Replace the updater binary with the release's (replaceBinary). */
@@ -52,8 +72,12 @@ export class Restart extends Error {}
 /** A newer-format release replaced the binary: the caller runs the same command again, by the new one. */
 export class SelfUpdated extends Error {}
 export const EXIT_RESTART = 75;
-/** A step whose outcome could not be read: the run stops at its recorded phase and the next start (resume) decides. */
-class Uncertain extends Error {}
+/** A step whose outcome could not be read, or that needs a database that is not up yet: the run stops at its recorded phase and the
+ * next attempt (the resume loop's retry) decides. */
+export class Uncertain extends Error {}
+/** The steps that read or write the database: a failure while Postgres does not answer is not the step's failure. */
+const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting", "good"]);
+const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
@@ -61,10 +85,27 @@ const images = (m: CoreManifest) => Object.values(m.images);
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** An alert id: once per attempt (a resumed step never tells twice; a retry of the same release tells again). */
 const said = (s: UpdaterState, what: string) => `${s.to.release}:${s.attempt}:${what}`;
+/** An update incident (incident-contract.md): cause `update:<what>`, the attempt its episode. Its id is `<cause>:<episode>`. */
+const incident = (store: StateStore, s: UpdaterState, what: string, text: string, critical = false) =>
+  store.alert(`update:${what}:${s.attempt}`, text, "alert", { cause: `update:${what}`, episode: s.attempt, ...(critical ? { severity: "critical" as const } : {}) });
 
-// After mark-good: check the route (a failure moves to local, loudly, and never touches the data), prune, tell the owner.
-async function settle(host: Host, store: StateStore, s: UpdaterState) {
+// After mark-good: the writers a dump-bearing run held start again, then the route is checked (a miss records the failed hop and
+// leaves the configured exposure alone: an update does not change it), then the secrets tidy and the prune.
+async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<string | null> {
   const r = s.to.release;
+  if (s.dumpDue) {
+    // The release is open and ready: a module service or an app that will not start is its own problem, raised for the fleet,
+    // never a reason to go back to `reopening` (the kernel already answers).
+    try {
+      await host.up(s.to);
+    } catch (e) {
+      await incident(store, s, "module-start", `${r} is installed and serving, but starting its module services after the update failed (${why(e)}).`);
+    }
+  }
+  // Every app an update stopped and that is still recorded (this run's dump, or an earlier attempt that ended before it could
+  // restart them, such as a failed_forward its repair now fixes) starts once the release answers.
+  const failed = await host.resumeApps().catch((e: unknown) => [why(e)]);
+  if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for an update did not start again: ${failed.join("; ")}.`);
   let hop: string | null = null;
   try {
     const route = await host.verifyRoute();
@@ -72,25 +113,43 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
   } catch (e) {
     hop = `the route check failed: ${why(e)}`;
   }
-  if (hop) {
-    // Told before the switch, so a kill after it never leaves the owner on local without knowing why.
-    await store.alert(said(s, "route"), `${r} is installed, but its route failed (${hop}): the board moves to local only.`);
-    try {
-      await host.exposeLocal();
-    } catch (e) {
-      await store.alert(said(s, "local"), `Switching ${r} to local after its route failed did not work either (${why(e)}): run the installer again to repair access.`);
-    }
+  if (hop) await incident(store, s, "route", `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again until it answers.`);
+  let tidied: string | null = null;
+  try {
+    tidied = await host.tidySecrets(() => host.dump(s.to));
+  } catch (e) {
+    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${why(e)}): it is tried again when the updater next starts.`);
+  }
+  if (tidied) {
+    console.error(`updater: ${tidied}`);
+    // The tidy restarted the services on the vault's files: the release must answer again before the run settles. A miss throws,
+    // so the run stays unsettled and the next pass starts the services and waits for /ready again.
+    await host.ready(GATE_MS);
   }
   try {
-    await host.prune(s.from ? [s.to, s.from] : [s.to]);
+    await host.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
   } catch (e) {
-    await store.alert(said(s, "prune"), `Pruning old images after ${s.to.release} failed: ${why(e)}`);
+    await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${why(e)}`);
+  }
+  // This run settled the release: a failure an earlier attempt raised is over (and an app or module start an earlier attempt could not
+  // make, once this run's own starts went through).
+  const open = openEpisodes(await store.alerts());
+  for (const what of ["failed", "failed_forward", "failed_hard", "module-start", "app-start"]) {
+    const episode = open.get(`update:${what}`);
+    if (episode === undefined || episode === s.attempt) continue;
+    await store.alert(`update:${what}:${episode}:resolved`, `${r} is installed and answering.`, "resolved", { cause: `update:${what}`, episode });
   }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
-  if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}.`, "info");
+  const dark = phaseSeconds(s, s.phases?.good ?? s.at).dark;
+  if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}${dark !== undefined ? ` (the board was down ${dark} s)` : ""}.`, "info");
+  return hop;
 }
 
 async function step(host: Host, store: StateStore, s: UpdaterState): Promise<StepResult> {
+  // A database that does not answer yet (a boot, a restarting Postgres) is not this step failing: it waits, and if Postgres stays
+  // down the phase is kept for the resume loop's next try.
+  const dbDown = async () => NEEDS_DB.has(s.phase) && !(await host.dbReady(DB_WAIT_MS));
+  if (await dbDown()) throw new Uncertain(`the database did not answer within ${DB_WAIT_MS / 1000} s`);
   try {
     switch (s.phase) {
       case "verified": {
@@ -109,9 +168,16 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       }
       case "pulled":
         await host.pull(images(s.to));
+        if (!s.dumpDue && s.from && (await host.moduleMigrationsChanged(s.from, s.to))) {
+          // A module's migration makes the dump due after preflight reserved none: its room is checked now, while the old release serves.
+          const pf = preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true });
+          return pf.ok ? { ok: true, dumpDue: true } : { ...pf, as: "preflight" };
+        }
         break;
+      // A dump a rollback may restore is taken with every writer stopped, and they stay stopped until the reopen decision.
       case "stopped":
-        await host.stop();
+        if (s.dumpDue) await host.quiesce();
+        else await host.stop();
         break;
       case "dumped":
         await host.dump();
@@ -123,7 +189,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
           // With none due the failure stands (a still-running migrator has nothing to apply). With migrations due, a lost reply
           // is not a failed migration: once the migrator has ended the schema says whether it applied; if that cannot be read,
           // the state stays `migrated` (Uncertain) for the next start.
-          if (!s.dumpDue) throw e;
+          if (!coreDue(s)) throw e;
           const installed = await host.migrationEnded().then(() => host.installedSchema()).catch((u: unknown) => {
             throw new Uncertain(`the migration's outcome is unknown (${why(e)}; ${why(u)})`);
           });
@@ -131,13 +197,16 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         }
         break;
       case "started":
-        await host.up(s.to);
+        await host.up(s.to, { force: s.force, core: s.dumpDue });
         break;
       case "prepared":
         await host.prepared(GATE_MS);
+        await host.heldChecks(s.to.release, s.force);
         break;
-      // A lost reply from open may still have written the row: /ready decides.
+      // A lost reply from open may still have written the row: /ready decides. A run resumed after it reopened (a kill in settle,
+      // e.g. while the vault's retirement had the services stopped) starts the release's services again first.
       case "reopening": {
+        if (s.phases?.good) await host.up(s.to);
         const opened = await host.open(s.to.release).then(() => null, (e: unknown) => why(e));
         await host.ready(GATE_MS).catch((e: unknown) => {
           throw new Error(opened ? `${opened}; /ready: ${why(e)}` : why(e));
@@ -145,24 +214,33 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         break;
       }
       case "good":
-        await settle(host, store, s);
-        break;
+        return { ok: true, routeHop: await settle(host, store, s) };
+      // Every writer stopped again (a replay after a kill), and any restore a killed attempt left running has ended, before the
+      // database is dropped and restored.
       case "rollback":
-        await host.stop();
-        if (s.dumped) await host.restoreDump();
+        if (s.dumped) {
+          await host.quiesce({ all: true });
+          await host.restoreEnded();
+          await host.restoreDump();
+        } else await host.stop();
         break;
       // The previous release (its reopen row is in its database) opens by itself.
       case "restored":
       case "reverting":
         if (s.from) {
-          await host.up(s.from);
+          // A restore replaced the database, the key and every projected file: the stopped containers must be made again on them.
+          await host.up(s.from, { force: true });
           await host.ready(GATE_MS);
+          const failed = await host.resumeApps();
+          if (failed.length) await incident(store, s, "app-start", `${s.from.release} is running again, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for the update did not start: ${failed.join("; ")}.`);
         }
         break;
     }
     return { ok: true };
   } catch (e) {
     if (e instanceof Uncertain) throw e;
+    // Postgres went away during the step: its outcome is the next attempt's to read, never a rollback or a hard failure.
+    if (await dbDown()) throw new Uncertain(`the database stopped answering (${why(e)})`);
     return { ok: false, why: why(e) };
   }
 }
@@ -191,23 +269,25 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
 
 async function tell(store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
-  if (s.phase === "failed" && s.force) return store.alert(said(s, "failed"), `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
+  if (s.phase === "failed" && s.force) return incident(store, s, "failed", `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
   if (pullOnlyFailure(s) && !s.force) {
     // `attempts` counts failed nightly retries, so the record reads 0 after the first failure whoever started it.
     const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
     const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
     return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. ${next}; after that Update now does.`);
   }
-  if (s.phase === "failed") return store.alert(said(s, "failed"), `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
-  if (s.phase === "failed_forward") return store.alert(said(s, "failed_forward"), `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`);
-  if (s.phase === "failed_hard") return store.alert(said(s, "failed_hard"), `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`);
+  if (s.phase === "failed") return incident(store, s, "failed", `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
+  if (s.phase === "failed_forward") return incident(store, s, "failed_forward", `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`, true);
+  if (s.phase === "failed_hard") return incident(store, s, "failed_hard", `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`, true);
   return Promise.resolve();
 }
 
 async function drive(host: Host, store: StateStore, from: UpdaterState, now: () => Date): Promise<UpdaterState> {
   let s = from;
   for (;;) {
-    s = { ...s, at: now().toISOString() };
+    const at = now().toISOString();
+    // A phase's first start stays: a resumed or retried phase keeps it, so its time covers the whole wait.
+    s = { ...s, at, phases: s.phases?.[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
     await store.write(s);
     if (settled(s)) {
       await keepRetries(store, s, now);
@@ -223,6 +303,22 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
       throw new Restart(`the updater replaced itself for ${s.to.release}`);
     }
   }
+}
+
+/** Whether an upgrade is unfinished (recorded and not settled): until it resumes and settles, nothing else changes the host. */
+export async function unfinished(store: StateStore): Promise<boolean> {
+  const s = await store.read();
+  return Boolean(s && !settled(s));
+}
+
+/** The updater lock for every host change outside an upgrade (a settings push, a module restart, a prune, a restore): Busy while
+ * the lock is held, and also while an upgrade is unfinished, so a change never lands between a resume's retries. */
+export async function withSettled<T>(dir: string, store: StateStore, fn: () => Promise<T>): Promise<T> {
+  return withLock(dir, async () => {
+    const s = await store.read();
+    if (s && !settled(s)) throw new Busy(`the update to ${s.to.release} is unfinished (${s.phase}): it resumes first`);
+    return fn();
+  });
 }
 
 export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date };
@@ -244,7 +340,7 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the
   // backoff.
   const nightly = o.origin === "kernel" ? o.nightly !== false : false;
-  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
+  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly, dumpDue: false, dumped: false, replaced: false, why: null, at: "", phases: {} };
   return drive(host, store, start, now);
 }
 
@@ -263,11 +359,17 @@ export async function resume(host: Host, store: StateStore, now: () => Date = ()
   // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op, and its retry record
   // names this attempt already.
   if (settled(s)) return (await keepRetries(store, s, now), await tell(store, s), s);
-  if (s.phase === "migrated") await host.migrationEnded();
+  if (s.phase === "migrated") {
+    if (!(await host.dbReady(DB_WAIT_MS))) throw new Uncertain(`the database did not answer within ${DB_WAIT_MS / 1000} s`);
+    await host.migrationEnded();
+  }
   const p: Phase = resumeAction(s, s.phase === "migrated" ? await host.installedSchema() : 0);
   // resumeAction maps an unsettled phase to an in-flight one; the guard only narrows the type.
   if (p === "good" || p === "failed" || p === "failed_forward" || p === "failed_hard") return s;
-  return drive(host, store, { ...s, phase: p }, now);
+  // An unsettled `good` had reopened: `reopening` starts its services again first (an older state has no phase times: its last
+  // write stands for the reopen).
+  const phases = s.phase === "good" ? { ...s.phases, good: s.phases?.good ?? s.at } : s.phases;
+  return drive(host, store, { ...s, phase: p, ...(phases ? { phases } : {}) }, now);
 }
 
 /** An executable written whole and fsynced, so a power loss never leaves a half binary behind a later rename. */

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { noteProblem } from "../../modules/github/src/maintainer.ts";
 import { securityPrsFrom, securityPrsKnown } from "../../src/code/index.ts";
+import { checkOwnerCall, type OwnerCall } from "../../src/work/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../github-world.ts";
 
@@ -53,13 +54,39 @@ test("labels change only the Maintainer's own labels, and never on an issue whos
   g.vendor.state.answer = labelled([event("owen")]);
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-build" })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner's label") });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "wontfix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only the") });
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision" })).toMatchObject({ kind: "ok" });
+  // needs-decision is the owner's authority alone: without a typed authority and its evidence the fleet decides with the fix label.
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision" })).toMatchObject({ kind: "refused", why: expect.stringContaining("add agent-fix") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money" })).toMatchObject({ kind: "refused" });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "engineering", evidence: "A design choice between two options." })).toMatchObject({ kind: "refused", why: expect.stringContaining("authority") });
+  expect(writes(g)).toHaveLength(0);
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision", authority: "user_visible", evidence: "The fix adds a banner every user sees." })).toMatchObject({ kind: "ok" });
   const [add] = writes(g);
   expect(path(add!)).toBe("/repos/acme/api/issues/7/labels");
   expect(json(add)).toEqual({ labels: ["needs-decision"] });
+  // Delivered, it says once which authority is at stake, for the Maintainer's subscriber to ask the owner.
+  const asked = (await g.h.q("select body from events.log where workspace_id = $1 and kind = 'github.decision_asked'", [g.h.ws])).map((e) => e.body);
+  expect(asked).toEqual([expect.objectContaining({ resource: "acme/api", data: { number: 7, authority: "user_visible", evidence: "The fix adds a banner every user sees." } })]);
   g.vendor.state.answer = labelled([event("mallory")]);
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "duplicate" })).toMatchObject({ kind: "refused", why: expect.stringContaining("untrusted") });
   expect(writes(g)).toHaveLength(1);
+});
+
+test("the owner-only agent-build action reaches owner routing while the worker still refuses agents", async () => {
+  g = await pool("bare");
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  g.vendor.state.answer = labelled([event("owen")]);
+  // The manifest's declaration is persisted on the tool the worker serves.
+  expect((await g.h.q("select owner_actions from core.tools where connection = 'github' and tool = 'github_issue_label'"))[0].owner_actions).toEqual(["agent-build"]);
+  // The module still refuses the owner's label to every agent, and sends nothing.
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-build" })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner's label") });
+  expect(g.vendor.seen).toHaveLength(0);
+  // Owner routing sees the declared action, through either shape of owner call.
+  const route = (call: OwnerCall) => g!.h.tx((t) => checkOwnerCall(t.tx, t.ws, call));
+  expect(await route({ class: "grant", connection: "github", tool: "github_issue_label" })).toBeUndefined();
+  expect(await route({ class: "access", connection: "github", need: "agent-build" })).toBeUndefined();
+  // An undeclared action, and a tool with no owner action, keep the existing refusal.
+  expect(await route({ class: "access", connection: "github", need: "agent-fix" })).toMatchObject({ kind: "refused", code: "not_owner_only" });
+  expect(await route({ class: "grant", connection: "github", tool: "github_issue_comment" })).toMatchObject({ kind: "refused", code: "not_owner_only" });
 });
 
 test("a close posts its note signed with the owner's data replaced, then changes the state once", async () => {

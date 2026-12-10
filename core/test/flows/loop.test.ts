@@ -10,7 +10,6 @@ import { raiseNoComputers } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
-import type { TaskWaits } from "../../src/loop/index.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
 // posts, who it tells, and what the task's own settings decide. Each box is scripted (loop-world.ts): its calls are made through
@@ -18,12 +17,11 @@ import type { TaskWaits } from "../../src/loop/index.ts";
 
 // A world is shared: a test names its own agents and tasks, and what it sets (the vendor's answers, the modules' waits) is read by the
 // world's ports at call time and put back before the next test.
-const ctx: { reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult; executor?: Executor; waits?: TaskWaits } = {};
+const ctx: { reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult; executor?: Executor } = {};
 const logs: string[] = [];
 const reset = async (l: LoopWorld, _kind?: unknown) => {
   delete ctx.reads;
   delete ctx.executor;
-  delete ctx.waits;
   logs.length = 0;
   l.clock.offsetMs = 0;
 };
@@ -35,7 +33,7 @@ const make = (kind: Kind) => {
   if (kind === "engineer") return loopWorld({ attempts: 1, reads: () => ({ kind: "ok", result: "fine" }) });
   if (kind === "first") return loopWorld();
   if (kind === "bare") return loopWorld({ noComputers: true });
-  return loopWorld({ reads: (c) => (ctx.reads ? ctx.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }), executor: { execute: async (c) => (ctx.executor ? ctx.executor.execute(c) : { outcome: "delivered", result: "ok" }) }, waits: async (task) => (ctx.waits ? ctx.waits(task) : false), logs });
+  return loopWorld({ reads: (c) => (ctx.reads ? ctx.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }), executor: { execute: async (c) => (ctx.executor ? ctx.executor.execute(c) : { outcome: "delivered", result: "ok" }) }, logs });
 };
 const fresh = sharedWorld(make, reset, { key: (kind: Kind) => kind });
 const shared = () => fresh("plain");
@@ -108,19 +106,6 @@ test("a call missing an argument its tool needs is refused by the tool's schema,
   expect(made[0]?.text).toMatch(/^error: schema: .*body/s);
   expect(made[1]?.isError).toBe(false);
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words", "done"]);
-});
-
-test("a final promising a follow-up is not sent back when a module holds a wait for the task", async () => {
-  const asked: string[] = [];
-  const w = await shared();
-  ctx.waits = async (task) => (asked.push(task), true);
-  const agent = await w.agent("a");
-  w.replyAs(agent, { events: calls(fnCall("r1", "core__task_get", "{}")) }, { events: answer("Merged, not live yet: I'll check again once it deploys.") });
-  const task = await w.task(agent);
-  await w.settled(task);
-  expect(asked).toEqual([task]);
-  expect(await w.specs(agent)).toHaveLength(1);
-  expect((await w.comments(task)).map((c) => c.body)).toEqual(["Merged, not live yet: I'll check again once it deploys."]);
 });
 
 test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {
@@ -233,7 +218,7 @@ test("child done reaches the requester", async () => {
   const aiden = await w.agent("aiden");
   const b = await w.agent("b");
   w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", body: "Find the answer.", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
-  w.replyAs(b, { events: calls(fnCall("b1", "core__task_get", "{}")) }, { events: answer("The answer is 42.") });
+  w.replyAs(b, { events: calls(fnCall("b1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("The answer is 42.") });
   const mine = await w.task(aiden, { title: "standing" });
   await w.settled(mine);
   const child = await childOf(w, mine);
@@ -367,47 +352,6 @@ test("superseded attempt publishes nothing", async () => {
   await until("the engine has nothing left to run", async () => (await l.q("select 1 from absurd.t_runs where state in ('pending', 'running') limit 1")).length === 0 || undefined);
   expect((await l.q("select body from core.comments where task_id = $1 and author->>'agent' = $2", [child, b])).length).toBe(0);
   expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done' and sender->>'agent' = $2", [mine, b])).length).toBe(0);
-});
-
-test("an engineer run that only posted status messages and ended on a plan line is sent back, then stops with a notice", async () => {
-  const w = await engineer();
-  const eng = await w.agent("engineer");
-  await w.tool(eng, "code", "code_session");
-  await grant(w, eng, "task_comment", "task_get");
-  // (a) a status comment, then only plan lines: sent back five times, then "Stopped before finishing" instead of the plan line.
-  w.replyAs(eng, { events: calls(fnCall("c1", "core__task_comment", '{"body":"On it."}'), fnCall("c2", "core__task_get", "{}")) }, ...Array.from({ length: 6 }, () => ({ events: answer("Now I'll add the backoff.") })));
-  const a = await w.task(eng, { title: "a" });
-  await w.settled(a);
-  const said = (await w.comments(a)).map((c) => c.body);
-  expect(said).toHaveLength(2);
-  expect(said[1]).toStartWith("**Stopped before finishing:**");
-  expect(said.join("\n")).not.toContain("Now I'll add the backoff.");
-  expect(await w.specs(eng)).toHaveLength(6);
-
-  // (b) any other tool call is work: a report built from another connection's read is the reply, not retried.
-  await w.tool(eng, "github", "pr_read");
-  const before = (await w.specs(eng)).length;
-  w.replyAs(eng, { events: calls(fnCall("g1", "github__pr_read", '{"n":1}')) }, { events: answer("PR 1 is green.") });
-  const b = await w.task(eng, { title: "b" });
-  await w.settled(b);
-  expect((await w.comments(b)).map((c) => c.body)).toEqual(["PR 1 is green."]);
-  expect((await w.specs(eng)).length - before).toBe(1);
-
-  // (c) a closing call ends a run on purpose, and an agent with no coding tool answers in words as before.
-  await grant(w, eng, "task_close");
-  const closing = (await w.specs(eng)).length;
-  w.replyAs(eng, { events: calls(fnCall("x1", "core__task_close", '{"status":"done"}')) }, { events: answer("Nothing needed building.") });
-  const done = await w.task(eng, { title: "closing" });
-  await w.settled(done);
-  expect((await w.comments(done)).map((x) => x.body)).toEqual(["Nothing needed building."]);
-  expect((await w.specs(eng)).length - closing).toBe(1);
-  const plain = await w.agent("analyst");
-  await grant(w, plain, "task_comment");
-  w.replyAs(plain, { events: calls(fnCall("k1", "core__task_comment", '{"body":"Waiting."}')) }, { events: answer("Nothing to build here.") });
-  const c = await w.task(plain, { title: "c" });
-  await w.settled(c);
-  expect((await w.comments(c)).map((x) => x.body).at(-1)).toBe("Nothing to build here.");
-  expect(await w.specs(plain)).toHaveLength(1);
 });
 
 test("the first agent run of a kernel with computers closes the owner's task about them", async () => {

@@ -58,7 +58,10 @@ async function mount(node: React.ReactElement, routes: Record<string, (body: unk
     const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ path, method, body });
     const r = routes[`${method} ${path}`];
-    return r ? reply(200, r(body)) : reply(404, { code: "not_found", why: path });
+    const out = r?.(body);
+    // A route may answer a refusal: `{ refuse: [status, body] }`.
+    if (out && typeof out === "object" && "refuse" in out) return reply(...(out.refuse as [number, unknown]));
+    return r ? reply(200, out) : reply(404, { code: "not_found", why: path });
   }));
   const el = document.createElement("div");
   document.body.append(el);
@@ -515,6 +518,201 @@ describe("the pairing step of a setup flow", () => {
     }
   });
 
+});
+
+describe("a paste step needed only while unsaved", () => {
+  // Slack's bot token: an https Allow saves it, so the page passes the step by; through localhost the owner pastes it.
+  const flows = (saved: boolean) => ({ module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token", if_unsaved: true, saved }, { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token" }] }] });
+  const open = (el: HTMLElement) => el.querySelector(".setup-step.open h2")?.textContent;
+  for (const saved of [true, false])
+    it(saved ? "is done once an earlier step saved its secret" : "asks for the value when nothing saved it", async () => {
+      const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+        "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" })] }),
+        "GET /api/connections/setup/slack": () => flows(saved),
+      });
+      expect(open(el)).toContain(saved ? "App-level token" : "Bot token");
+    });
+});
+
+describe("a press that saves a later step's secret", () => {
+  // Slack's Create saves the client id: the steps are read again after the press, so its paste is passed by.
+  it("reads the steps again, and the saved paste is done", async () => {
+    let created = false;
+    const flows = () => ({ module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "create_app", kind: "action", title: "Create the app" }, { id: "slack_client_id", kind: "paste", secret: "slack_client_id", title: "Client ID", if_unsaved: true, saved: created }, { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token" }] }] });
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" })] }),
+      "GET /api/connections/setup/slack": () => flows(),
+      "POST /api/connections/setup/slack": () => ((created = true), { result: { ok: true } }),
+    });
+    await act(async () => button(el, "Create app").click());
+    await settle();
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("App-level token");
+  });
+});
+
+describe("a press whose credential save failed", () => {
+  // Slack made the app, but its signing secret did not save (a vault error): the page says so and reopens that paste.
+  it("shows the failure and opens the credential's step, even though an older value is saved", async () => {
+    const flows = () => ({ module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [
+      { id: "create_app", kind: "action", title: "Create the app" },
+      { id: "slack_signing_secret", kind: "paste", secret: "slack_signing_secret", title: "Signing secret", if_unsaved: true, saved: true },
+      { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token" },
+    ] }] });
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" })] }),
+      "GET /api/connections/setup/slack": () => flows(),
+      "POST /api/connections/setup/slack": () => ({ result: { ok: true }, unsaved: [{ secret: "slack_signing_secret", why: "the vault refused it" }] }),
+    });
+    await act(async () => button(el, "Create app").click());
+    await settle();
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Signing secret");
+    expect(el.textContent).toContain("could not be saved");
+  });
+});
+
+describe("reopening a finished setup to pair again", () => {
+  // An install set up before (its bot and app tokens saved, the one-off setup token never kept) opens at the pairing, never at step one.
+  it("opens at the pairing step past a one-off token left unsaved", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [
+      { id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Make your Slack app" },
+      { id: "create_app", kind: "action", title: "Create the app" },
+      { id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token", if_unsaved: true, saved: true },
+      { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token", saved: true },
+      { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
+    ] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing: { connection: "slack", paired: false } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: false }),
+      "POST /api/connections/slack/owner-pairing": () => ({ code: "c0de-c0de", expires_at: new Date(Date.now() + 900_000).toISOString() }),
+    });
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Pair with the bot");
+  });
+});
+
+describe("Connect before the sign-in has an app of its own", () => {
+  // Slack's client is the one AidenHQ makes in setup: until it exists the kernel refuses `no_client`, and Connect opens the setup instead of failing.
+  const slack = tile("slack", { state: "not_connected", label: "Not connected", action: { kind: "connect", label: "Connect" } }, { title: "Slack" });
+  const noClient = { refuse: [409, { code: "no_client", why: "slack's client isn't set up: add its client id (and secret) on the setup page" }] };
+  const guide = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
+  const routes = (flows: unknown = guide) => ({
+    "GET /api/connections": () => ({ ...list, tiles: [slack] }),
+    "POST /api/connections/slack/connect": () => noClient,
+    "GET /api/connections/setup/slack": () => flows,
+  });
+  it("opens the module's setup and closes the dialog", async () => {
+    stubGlobal("open", () => null);
+    location.hash = "#/connections";
+    const { el, calls } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routes());
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(calls.some((c) => c.path === "/api/connections/slack/connect")).toBe(true);
+    expect(location.hash).toBe("#/connections/setup/slack");
+    expect(document.querySelector("dialog[open]")).toBeNull();
+    expect(document.body.textContent).not.toContain("client isn't set up");
+    location.hash = "";
+  });
+
+  it("closes the connection's own detail when Connect was pressed inside it", async () => {
+    stubGlobal("open", () => null);
+    location.hash = "#/connections";
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routes());
+    await act(async () => button(el, "Slack").click());
+    expect(document.querySelector("dialog[open]")).not.toBeNull();
+    await act(async () => button(document.body.querySelector("dialog[open]")!, "Connect").click());
+    await settle();
+    await act(async () => void window.dispatchEvent(new Event("hashchange")));
+    expect(location.hash).toBe("#/connections/setup/slack");
+    expect(document.querySelector("dialog[open]")).toBeNull();
+    location.hash = "";
+  });
+
+  it("keeps the reason when the module has no setup to open, or the press was on its setup page", async () => {
+    stubGlobal("open", () => null);
+    location.hash = "#/connections";
+    const bare = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routes({ module: "slack", flows: [] }));
+    await act(async () => button(bare.el, "Connect").click());
+    await settle();
+    expect(document.body.textContent).toContain("client isn't set up");
+    expect(location.hash).toBe("#/connections");
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+    location.hash = "#/connections/setup/slack";
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      ...routes(),
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" }, { signin: { mode: "redirect", groups: [] } })] }),
+    });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(document.body.textContent).toContain("client isn't set up");
+    expect(location.hash).toBe("#/connections/setup/slack");
+    location.hash = "";
+  });
+});
+
+describe("reopening a setup with an unconfirmed step", () => {
+  // The confirmation is never skipped, wherever it sits among the saved pastes before the pairing.
+  it("keeps a confirmation that comes before a saved paste", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack-http", label: "Connect Slack (public address)", steps: [
+      { id: "events", kind: "wait", title: "Point Slack at this instance", confirm: "I pointed the app's URLs at this instance" },
+      { id: "slack_signing_secret", kind: "paste", secret: "slack_signing_secret", title: "Signing secret", saved: true },
+      { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
+    ] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing: { connection: "slack", paired: false } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: false }),
+    });
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Point Slack at this instance");
+  });
+
+
+  // An HTTP setup's Events API step has no saved value to prove it ran: a reload before its confirm keeps it open, not the pairing.
+  it("opens at the confirmation, not the pairing", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack-http", label: "Connect Slack (public address)", steps: [
+      { id: "create_app", kind: "action", title: "Create the app" },
+      { id: "slack_signing_secret", kind: "paste", secret: "slack_signing_secret", title: "Signing secret", if_unsaved: true, saved: true },
+      { id: "events", kind: "wait", title: "Point Slack at this instance", confirm: "I pointed the app's URLs at this instance" },
+      { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
+    ] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing: { connection: "slack", paired: false } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: false }),
+    });
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Point Slack at this instance");
+  });
+});
+
+describe("a step that waits for the sign-in", () => {
+  // The module's own Connect is right on the step, so the setup page stays open while the vendor's tab signs in.
+  it("offers the module's Connect in place", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" }, { signin: { mode: "redirect", groups: [] } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+    });
+    expect(el.querySelector(".setup-step.open button.primary, .setup-step.open .btn.primary")?.textContent).toBe("Connect");
+    expect(el.querySelector(".setup-step.open a[href='#/connections']")).toBeNull();
+  });
+
+  // An old grant stays connected while a new app is made: another connection's event must not pass the Allow.
+  it("ends only on an event naming its own sign-in", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { signin: { mode: "redirect", groups: [] } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+    });
+    const emit = async (info: object) => {
+      await act(async () => FakeEventSource.last!.emit("connections", JSON.stringify(info)));
+      await act(async () => void (await new Promise((r) => setTimeout(r, 300))));
+    };
+    await emit({ connection: "slack_bot", module: "slack" });
+    expect(el.textContent).not.toContain("Set up.");
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Allow it in Slack");
+    await emit({ connection: "slack", module: "slack" });
+    expect(el.textContent).toContain("Set up.");
+  });
 });
 
 describe("Connect dialog: paste way, device code", () => {

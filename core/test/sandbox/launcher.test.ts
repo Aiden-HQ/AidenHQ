@@ -9,7 +9,7 @@ import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { sweepJobs } from "../../launcher/api.ts";
-import { inDir, outDir } from "../../launcher/kinds.ts";
+import { PKG_CACHE_VOLUME, inDir, outDir } from "../../launcher/kinds.ts";
 import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
 import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
@@ -273,6 +273,9 @@ test("launcher restart forgets nothing it needs", async () => {
   expect(progress.next).toBeGreaterThan(10);
   // The cursor is a byte offset: from the end there is nothing more.
   expect(await (await api(`/runs/${id}/progress?after=${progress.next}`)).json()).toEqual({ lines: [], next: progress.next });
+  // A generation's own file is read by its number; one with no folder is missing, never an empty file.
+  expect(await (await api(`/runs/${id}/progress?gen=1&after=0`)).json()).toEqual(progress);
+  expect((await api(`/runs/${id}/progress?gen=2&after=0`)).status).toBe(404);
 });
 
 test("exit is hinted and listed", async () => {
@@ -310,11 +313,15 @@ test("a claude-harness session and a model check hold no credential but their ow
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
   writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: canary, refreshToken: canary } }));
-  // Each mount is exactly the one the launcher means, and nothing in it holds the login or the launcher's key.
+  // Each mount is exactly the one the launcher means, and nothing in it holds the login or the launcher's key. A named
+  // volume (the shared package cache) has no host path to resolve: its name is what Docker gives it.
+  const VOLUME = "volume:";
   const mounts = (id: string, want: Record<string, string>) => {
-    const got = sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Destination}}|{{.Source}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]);
-    expect(Object.fromEntries(got.map(([d, src]) => [d, realpathSync(src)]))).toEqual(Object.fromEntries(Object.entries(want).map(([d, src]) => [d, realpathSync(src)])));
+    const got = sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Type}}|{{.Destination}}|{{.Source}}|{{.Name}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string, string, string]);
+    expect(Object.fromEntries(got.map(([type, d, src, name]) => [d, type === "volume" ? `${VOLUME}${name}` : realpathSync(src)])))
+      .toEqual(Object.fromEntries(Object.entries(want).map(([d, src]) => [d, src.startsWith(VOLUME) ? src : realpathSync(src)])));
     for (const src of Object.values(want)) {
+      if (src.startsWith(VOLUME)) continue;
       const files = statSync(src).isDirectory() ? readdirSync(src, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)) : [src];
       for (const f of files) expect(readFileSync(f, "utf8")).not.toMatch(new RegExp(`${canary}|${KEY}`));
     }
@@ -337,7 +344,7 @@ test("a claude-harness session and a model check hold no credential but their ow
   await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", kernelUrl: loadConfig(env()).boxUrl } } });
   await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
   clean(await (await file(id, "env.json")).json(), id);
-  mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id) });
+  mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id), "/aidenhq-cache": `${VOLUME}${PKG_CACHE_VOLUME}` });
   const calls = kernel.seen.slice(before).filter((x) => x.url === "/sandbox/api/v1/messages");
   expect(calls.map((x) => x.headers.authorization)).toEqual([`Bearer token-${id}`]);
 
@@ -391,8 +398,14 @@ test("files never escape the run folder", async () => {
   await exited(id);
   expect(await view(id)).toMatchObject({ hasResult: false });
   expect((await resultOf(id)).result).toBeNull();
-  writeFileSync(join(state, "runs", id, "secret.txt"), "secret");
+  writeFileSync(join(outDir(state, id, 1), "secret.txt"), "secret");
   expect((await file(id, "progress.jsonl")).status).toBe(200);
+  // A ranged read returns only the range and the file's whole size; a range off either end is refused or empty, never the file.
+  const ranged = await api(`/runs/${id}/files/secret.txt?from=2&max=3`);
+  expect(ranged.status).toBe(200);
+  expect(ranged.headers.get("x-file-size")).toBe("6");
+  expect(await ranged.text()).toBe("cre");
+  expect((await api(`/runs/${id}/files/secret.txt?max=0`)).status).toBe(400);
   expect((await file(id, "escape-file")).status).toBe(404);
   expect((await file(id, "escape-dir/hostname")).status).toBe(404);
   // fetch would normalise `..`: send the raw path.
@@ -536,6 +549,9 @@ test("an app restarts after a crash, keeps its data across generations and rolls
   // A redeploy with a rotated secret, then a rollback to the first image: each a new generation on the same volume.
   await port.start(name, 2, appSpec(b, { stateful: true, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k2" } }));
   await appLog(name, "boot=3 secrets=AIDENHQ_APP_TOKEN,API_KEY key=k2");
+  // The replaced generation stays, stopped (and stopped through a Docker restart), until the new one is released once routed.
+  expect(sh("docker", ["inspect", "-f", "{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}", appContainer(name, 1)]).trim()).toBe("exited no");
+  await port.release(name, 2);
   expect(spawnSync("docker", ["inspect", appContainer(name, 1)]).status).not.toBe(0);
   await port.start(name, 3, appSpec(a, { stateful: true }));
   await appLog(name, "boot=4");
@@ -552,6 +568,26 @@ test("an app restarts after a crash, keeps its data across generations and rolls
   expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=aidenhq-app-${name}-data`]).trim()).toBe("");
   expect(spawnSync("docker", ["network", "inspect", `aidenhq-app-${name}`]).status).not.toBe(0);
   expect(spawnSync("ls", [join(state, "runs", `app-${name}`)]).status).not.toBe(0);
+}, 180_000);
+
+test("a failed verdict brings the kept generation back at its own address, once; a release takes what the routed one replaced", async () => {
+  const name = `${RUN}k`, port = apps();
+  await port.start(name, 1, appSpec(appImage(4)));
+  await appLog(name, "app up");
+  const first = await until("generation 1's address", async () => (await port.status(name))?.address ?? undefined);
+  await port.start(name, 2, appSpec(appImage(6)));
+  // Generation 2 never takes the kept one's address.
+  expect((await port.status(name))?.address).not.toBe(first);
+  const back = await port.restore(name, 1, 2);
+  expect(back).toMatchObject({ gen: 1, address: first });
+  expect(await until("generation 1 to run again", async () => ((await port.status(name))?.state === "running" ? await port.status(name) : undefined))).toMatchObject({ gen: 1, address: first });
+  // Its own restart policy is back; generation 2 is gone.
+  expect(sh("docker", ["inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", appContainer(name, 1)]).trim()).toBe("unless-stopped");
+  expect(spawnSync("docker", ["inspect", appContainer(name, 2)]).status).not.toBe(0);
+  // A retry after a lost answer is the same restore: generation 1 at its address.
+  expect(await port.restore(name, 1, 2)).toMatchObject({ gen: 1, address: first });
+  await port.stop(name, 2, { remove: true });
+  expect(await port.status(name)).toBeNull();
 }, 180_000);
 
 test("an app reaches its gate and Postgres by name and nothing else, and the gate reaches it", async () => {
@@ -915,6 +951,44 @@ test("an agent's workspace volume is removed on request, and kept while a contai
     await expect(client.removeVolume("aidenhq-app-x-data")).rejects.toThrow("400");
   } finally {
     spawnSync("docker", ["rm", "-f", box]);
+    spawnSync("docker", ["volume", "rm", "-f", vol]);
+  }
+}, 60_000);
+
+test("an export file is written into the running session's own workspace and nowhere else", async () => {
+  const client = launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
+  const id = `${RUN}ws`;
+  const vol = `ws-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
+  sh("docker", ["volume", "create", vol]);
+  const body = session(id, "sleep=60");
+  try {
+    expect((await put(id, { ...body, spec: { ...body.spec, volume: vol } })).status).toBe(200);
+    const name = "source-export-0123456789ab.jsonl";
+    const text = `${Array.from({ length: 5 }, (_, i) => JSON.stringify({ seq: i + 1, text: `row-${i}` })).join("\n")}\n`;
+    const saved = await client.workspace(id, 1, name, new TextEncoder().encode(text));
+    expect(saved).toEqual({ file: `/workspace/.aidenhq/exports/${name}`, bytes: Buffer.byteLength(text) });
+    // The box's own tools read the file where it was written, whole.
+    const got = sh("docker", ["exec", `aidenhq-sbx-${id}-g1`, "sh", "-c", `wc -l < /workspace/.aidenhq/exports/${name}; cat /workspace/.aidenhq/exports/${name}`]);
+    const [count = "", ...lines] = got.split("\n");
+    expect(count.trim()).toBe("5");
+    expect(lines.join("\n").trim()).toBe(text.trim());
+    // A refused export removes its file again; a name already gone counts as removed, another generation is refused.
+    await client.workspaceRemove(id, 1, name);
+    expect(sh("docker", ["exec", `aidenhq-sbx-${id}-g1`, "sh", "-c", `test ! -e /workspace/.aidenhq/exports/${name} && echo gone`]).trim()).toBe("gone");
+    await client.workspaceRemove(id, 1, name);
+    await expect(client.workspaceRemove(id, 2, name)).rejects.toThrow("not_running");
+    // A symlinked export folder cannot redirect the bytes into another mount of the box: the write goes through a helper
+    // that mounts only the workspace volume, and the path's canonical form must be the export path itself.
+    const container = `aidenhq-sbx-${id}-g1`, escape = "/aidenhq-cache/export-escape";
+    sh("docker", ["exec", container, "sh", "-c", `rm -rf /workspace/.aidenhq/exports ${escape} && mkdir -p /workspace/.aidenhq ${escape} && ln -s ${escape} /workspace/.aidenhq/exports`]);
+    await expect(client.workspace(id, 1, "source-export-0123456789ad.jsonl", new TextEncoder().encode("{}\n"))).rejects.toThrow();
+    expect((spawnSync("docker", ["exec", container, "sh", "-c", `ls -A ${escape}`], { encoding: "utf8" }).stdout ?? "").trim()).toBe("");
+    sh("docker", ["exec", container, "rm", "-f", "/workspace/.aidenhq/exports"]);
+    // A path outside the export folder, or another generation, is refused.
+    await expect(client.workspace(id, 1, "../../etc/passwd", new TextEncoder().encode("x"))).rejects.toThrow();
+    await expect(client.workspace(id, 2, "source-export-0123456789ac.jsonl", new TextEncoder().encode("{}\n"))).rejects.toThrow("not_running");
+  } finally {
+    spawnSync("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
     spawnSync("docker", ["volume", "rm", "-f", vol]);
   }
 }, 60_000);

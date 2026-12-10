@@ -7,10 +7,11 @@ import { endsSigned } from "@aidenhq/core-sdk";
 import { argsDigest, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type SendAuth, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import { WriteId, type TaskId } from "../../src/kinds/index.ts";
-import { adapterClient, fileVault, mcpCall } from "../../src/modhost/index.ts";
+import { adapterClient, mcpCall } from "../../src/modhost/index.ts";
 import { agentSignature, DEFAULT_SIGNATURE, signText } from "../../src/writes/index.ts";
 import { until } from "../until.ts";
 import { gate, type Gate } from "./kill.ts";
+import { fileVault } from "../file-vault.ts";
 
 const fakeAdapter = new URL("../fakes/adapter.ts", import.meta.url).pathname;
 const SIG = agentSignature(DEFAULT_SIGNATURE, "Gate");

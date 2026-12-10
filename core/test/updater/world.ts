@@ -61,12 +61,13 @@ export function memFs(log: string[], files = new Map<string, string>()): Fs & { 
 /** The process died here: no step or store catches it. */
 export class Killed extends Error {}
 
-type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; route: { ok: true } | { ok: false; hop: string } };
+/** `dbDown`: how many more `dbReady` asks Postgres refuses; `appsFailed`: what `resumeApps` reports did not start. */
+type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[] };
 
 /** A Host whose every method succeeds and logs its name (and the release for up/open), unless `fail[name]` holds a reason. */
 export function fakeHost(log: string[], o: { installed?: number; digest?: string } = {}): FakeHost {
   const host: FakeHost = {
-    calls: log, fail: {}, installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
+    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
     pull: async () => rec("pull"),
     stop: async () => rec("stop"),
     dump: async () => rec("dump"),
@@ -79,12 +80,19 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     open: async (r) => rec("open", r),
     ready: async () => rec("ready"),
     verifyRoute: async () => (rec("verifyRoute"), host.route),
-    exposeLocal: async () => rec("exposeLocal"),
+    quiesce: async (o) => rec(o?.all ? "quiesce all" : "quiesce"),
+    resumeApps: async () => (rec("resumeApps"), host.appsFailed),
+    // Not recorded unless it says no: every database step asks, and the order of the steps is what the tests read.
+    dbReady: async () => (host.dbDown > 0 ? (host.dbDown--, rec("dbDown"), false) : true),
+    restoreEnded: async () => rec("restoreEnded"),
+    heldChecks: async (r) => rec("heldChecks", r),
     disk: async () => (rec("disk"), { free: 500e9, total: 1000e9 }),
     dbBytes: async () => (rec("dbBytes"), 1e9),
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
     prune: async () => rec("prune"),
     capBuildCache: async () => rec("capBuildCache"),
+    moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
+    tidySecrets: async () => (rec("tidySecrets"), null),
     selfDigest: async () => (rec("selfDigest"), host.digest),
     selfReplace: async () => rec("selfReplace"),
   };

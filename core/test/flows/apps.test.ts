@@ -152,7 +152,7 @@ test("an app reads only the sources it declares, and only while it declares them
   const a = await appsWorld();
   h = a;
   const role = await a.host.apps.login("beta");
-  const pool = await loginPool(a.db.url, role, a.host.apps.password("beta"), 1);
+  const pool = await loginPool(a.db.url, role, await a.host.apps.password("beta"), 1);
   try {
     expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
     // The tables behind the views, and its own schema is where it writes.
@@ -200,7 +200,7 @@ test("an app name belongs to the module that declared it first", async () => {
 }, 60_000);
 
 test("the apps schema refuses what a manifest may not declare", () => {
-  const base = { protocol: 2, name: "m", title: "M", description: "A module." };
+  const base = { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module." };
   const errors = (apps: unknown[], tier: "local" | "third-party" = "local") => {
     const r = parseManifest({ ...base, apps }, tier);
     return r.ok ? [] : r.errors;

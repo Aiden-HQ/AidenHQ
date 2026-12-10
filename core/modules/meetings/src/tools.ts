@@ -3,10 +3,10 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import { canonicalJson, listDriveFiles, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
-import { renderNote } from "./note.ts";
-import { parseMeetDocTitle } from "./parse.ts";
+import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
+import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
 import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
@@ -34,7 +34,6 @@ const answering = (t: Tool): Tool => async (input, ctx) => {
   }
 };
 
-const MAX_ATTEMPTS = 3;
 const WORK_PAGE = 25;
 const PAGE_BUDGET = 7_800;
 const READ_PAGE = 6_000;
@@ -75,8 +74,6 @@ function window(s: Source, cfg: MatchConfig): { start: string; end: string } {
 }
 
 function nextStep(s: Source): string {
-  // A revision given up on (three tries, the scan no longer lists it) is done: nothing more is asked of it.
-  if ((s.status === "unmatched" || s.status === "failed") && s.attempts >= MAX_ATTEMPTS) return "none (given up after three tries)";
   switch (s.status) {
     case "pending":
     case "unmatched":
@@ -89,6 +86,27 @@ function nextStep(s: Source): string {
     default:
       return "none";
   }
+}
+
+const KNOWN_BUDGET = 3_500;
+/**
+ * Every action a meeting ever published, newest publication first, by key: what a later document's extraction may name as
+ * `same_as`. Each is clipped and the list stops at a budget (`more` counts the rest, which `meeting_actions` pages through).
+ */
+async function knownActions(q: Query, meetingId: string): Promise<{ known_actions: Dict[]; known_actions_more?: number }> {
+  const { rows } = await q("select actions from publications where meeting_id = $1 order by rev desc", [meetingId]);
+  const seen = new Set<string>();
+  const out: Dict[] = [];
+  let more = 0;
+  for (const r of rows) for (const x of Array.isArray(r.actions) ? stored<Action[]>(r.actions) : []) {
+    const key = x.key ?? "";
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const entry = { key, owner: x.owner, action: fence(x.action.slice(0, 200), "action") };
+    if (JSON.stringify([...out, entry]).length > KNOWN_BUDGET) more++;
+    else out.push(entry);
+  }
+  return { known_actions: out, ...(more ? { known_actions_more: more } : {}) };
 }
 
 async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: string): Promise<Dict> {
@@ -110,6 +128,8 @@ async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: strin
     drive_file_id: s.file_id,
     ...(s.account ? { drive_account: s.account } : {}),
     ...(ownerName ? { user_name: ownerName } : {}),
+    // The revision the extractor starts from, 0 for a meeting nothing was published for: a publish from an older reading is refused.
+    ...(m ? { known_rev: m.pub_rev ?? 0, ...(m.pub_rev !== undefined ? await knownActions(q, m.id) : {}) } : {}),
     next_step: nextStep(s),
   };
 }
@@ -122,8 +142,9 @@ const candidateList = (c: StoredCandidate[], cfg: MatchConfig) =>
     return { n: i + 1, event_id: x.event_id, title: x.title, when: `${p.date} ${p.time}`, score: x.score };
   });
 
-// The statuses a scan lists for work: a review waits on the owner, and a failed or unmatched revision is given up after three tries.
-const WORK = "(status in ('pending', 'matched', 'needs_review') or (status in ('unmatched', 'failed') and attempts < $2))";
+// The statuses a scan lists for work: a review waits on the owner; every other revision owed work is listed once its `next_at`
+// (the shared backoff) has come, or while a dispatch holds it (`claim`, $2). Nothing is given up on.
+const WORK = "(status = 'needs_review' or claim = $2 or (status in ('pending', 'matched', 'unmatched', 'failed') and next_at <= now() and (claim is null or claim_until < now())))";
 
 async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
   const after = isMap(input) && typeof input.after === "number" ? input.after : 0;
@@ -131,7 +152,7 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
   const q = ctx.db.query;
   const { rows } = await q(
     `select * from sources where ${WORK} and seq > $1 order by seq limit ${WORK_PAGE + 1}`,
-    [after, MAX_ATTEMPTS],
+    [after, isMap(input) && typeof input.claim === "string" ? input.claim : ""],
   );
   const work: Dict[] = [];
   let last = after;
@@ -146,36 +167,10 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
     work.push(item);
     last = s.seq;
   }
-  return { work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
-}
-
-const SCAN_LOOK_BACK_MS = 2 * 86_400_000;
-// What a scan lists for the agent to act on: not a review, which waits for the owner's answer on its own task.
-const ACTIONABLE = "(status in ('pending', 'matched') or (status in ('unmatched', 'failed') and attempts < $1))";
-
-/**
- * What a meeting scan has to do, in code: the Meet documents Drive lists as changed in the last two days that are not registered
- * at that modifiedTime yet (`files`), and the sources already registered that wait for matching or publishing (`work`). The scan
- * routine files a run only when either is not empty.
- */
-async function due(_input: unknown, ctx: HostApi): Promise<Dict> {
-  const listed = await listDriveFiles(ctx, "drive_list_meeting_documents", new Date(Date.now() - SCAN_LOOK_BACK_MS).toISOString(), 100);
-  const ids = listed.files.map((f) => f.id);
-  const { rows } = ids.length
-    ? await ctx.db.query("select file_id, max(at) as seen from (select file_id, coalesce(drive_modified_at, modified_at) as at from sources union all select file_id, skipped_at from skipped_files) s where file_id = any($1) group by file_id", [ids])
-    : { rows: [] };
-  const seen = new Map(rows.map((r) => [String(r.file_id), r.seen instanceof Date ? r.seen.getTime() : Date.parse(String(r.seen))]));
-  const files = listed.files.filter((f) => {
-    const at = seen.get(f.id);
-    return at === undefined || f.modifiedTime === undefined || Date.parse(f.modifiedTime) > at;
-  });
-  const waiting = await ctx.db.query(`select count(*)::int as n from sources where ${ACTIONABLE}`, [MAX_ATTEMPTS]);
-  return {
-    files: files.slice(0, WORK_PAGE).map((f) => ({ file_id: f.id, account: f.account ?? null, title: f.name ?? "", modified: f.modifiedTime ?? null })),
-    ...(files.length > WORK_PAGE ? { more: files.length - WORK_PAGE } : {}),
-    work: Number(waiting.rows[0]?.n ?? 0),
-    ...(listed.failed.length ? { accounts_failed: listed.failed } : {}),
-  };
+  // The Drive documents a dispatch handed this run (register each with source_register_drive_document).
+  const claim = isMap(input) && typeof input.claim === "string" ? input.claim : "";
+  const files = claim && after === 0 ? (await q("select file_id, account, title from files where claim = $1 order by file_id", [claim])).rows.map((r) => ({ file_id: String(r.file_id), account: r.account ?? null, title: r.title ?? "" })) : [];
+  return { ...(files.length ? { files } : {}), work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
 }
 
 // google_workspace refuses a page whose revision moved during its export: the read starts again.
@@ -235,10 +230,20 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const { cfg, name } = await owner(ctx);
   let doc: Awaited<ReturnType<typeof readDrive>>;
   try {
-    doc = await readDrive(ctx, a.file_id, a.account);
+    // The account that announced it may have lost access since: Drive's own answer for any other connected account stands.
+    doc = await readDrive(ctx, a.file_id, a.account).catch(async (err: unknown) => {
+      // Only a lost access switches accounts (a rate limit or a 5xx retries the same one). If the others fail transiently, that is the failure; if they lost it too, the first answer stands.
+      if (!a.account || !(err instanceof Refused) || !REFUSED_FOR_GOOD.test(err.message)) throw err;
+      return readDrive(ctx, a.file_id).catch((other: unknown) => {
+        throw other instanceof Refused && !REFUSED_FOR_GOOD.test(other.message) ? other : err;
+      });
+    });
   } catch (err) {
     // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
-    if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) await ctx.db.query("insert into skipped_files (file_id, skipped_at, why) values ($1, now(), $2) on conflict (file_id) do update set skipped_at = now(), why = excluded.why", [a.file_id, err.message.slice(0, 300)]);
+    if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) {
+      // Remembered as of now and owed again after a day, or at once when Drive moves the file: a permission repair recovers it.
+      await ctx.db.query("insert into files (file_id, account, read_at, why, next_at) values ($1, $2, now(), $3, now() + interval '24 hours') on conflict (file_id) do update set read_at = now(), why = excluded.why, next_at = excluded.next_at, claim = null, claim_until = null", [a.file_id, a.account ?? null, err.message.slice(0, 300)]);
+    }
     throw err;
   }
   const title = str(doc.file.name) ?? a.file_id;
@@ -249,7 +254,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     await lockFile(q, a.file_id);
     const id = `${a.file_id}@${hash.slice(0, 12)}`;
     const ins = await q(
-      `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, next_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '-infinity')
        on conflict (file_id, content_hash) do nothing returning id`,
       [id, a.file_id, doc.revision, doc.account ?? null, title, modified, str(doc.file.webViewLink) ?? null, doc.text, hash,
         JSON.stringify({ ...(hints.title ? { title_hint: hints.title } : {}), ...(hints.date ? { date_hint: hints.date } : {}), ...(hints.startMs !== undefined ? { start_hint: toIso(hints.startMs) } : {}) })],
@@ -258,7 +263,15 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     // The listing's modifiedTime this revision was read at, so the same document is not asked for again until Drive moves it.
     await q("update sources set drive_modified_at = greatest(coalesce(drive_modified_at, modified_at), $3::timestamptz) where file_id = $1 and content_hash = $2", [a.file_id, hash, modified]);
     // A new revision replaces the file's earlier ones still waiting for work; a published one keeps its meeting until this one publishes.
-    if (created) await q("update sources set status = 'superseded' where file_id = $1 and id <> $2 and status in ('pending', 'unmatched', 'needs_review', 'failed')", [a.file_id, id]);
+    if (created) await q("update sources set status = 'superseded', next_at = null, claim = null where file_id = $1 and id <> $2 and status in ('pending', 'unmatched', 'needs_review', 'failed')", [a.file_id, id]);
+    // The file is read as of its modifiedTime: nothing is owed on it until Drive moves it again.
+    await q(
+      `insert into files (file_id, account, title, listed_at, read_at) values ($1, $2, $3, $4, $4)
+       on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title, read_at = greatest(files.read_at, excluded.read_at),
+         listed_at = greatest(files.listed_at, excluded.listed_at), fails = 0, why = null, claim = null, claim_until = null,
+         next_at = case when greatest(files.listed_at, excluded.listed_at) > greatest(files.read_at, excluded.read_at) then '-infinity'::timestamptz end`,
+      [a.file_id, doc.account ?? a.account ?? null, title, modified],
+    );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
     const s = sourceOf(rows[0] ?? {});
     return { created, ...(await describe(q, s, cfg, name)) };
@@ -278,8 +291,10 @@ async function read(input: unknown, ctx: HostApi): Promise<Dict> {
   return page(chunk);
 }
 
-/** The window an earlier revision of this file was matched to still fits this revision's edit: it carries forward. */
-async function carried(q: Query, s: Source): Promise<{ id: string; title: string; series_id?: string; start: string; end: string } | undefined> {
+type PriorMeeting = { id: string; title: string; series_id?: string; start: string; end: string };
+
+/** The meeting the newest earlier revision of this file was matched to. */
+async function priorMeeting(q: Query, s: Source): Promise<PriorMeeting | undefined> {
   const { rows } = await q(
     `select m.id, m.title, m.series_id, m.start_at, m.end_at from meetings m join meeting_sources l on l.meeting_id = m.id join sources o on o.id = l.source_id
      where o.file_id = $1 and o.id <> $2 and not m.deleted order by o.seq desc limit 1`,
@@ -288,9 +303,16 @@ async function carried(q: Query, s: Source): Promise<{ id: string; title: string
   const r = rows[0];
   if (!r) return undefined;
   const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v));
+  return { id: String(r.id), title: String(r.title), ...(typeof r.series_id === "string" ? { series_id: r.series_id } : {}), start: iso(r.start_at), end: iso(r.end_at) };
+}
+
+/** The window an earlier revision of this file was matched to still fits this revision's edit: it carries forward. */
+async function carried(q: Query, s: Source): Promise<PriorMeeting | undefined> {
+  const prior = await priorMeeting(q, s);
+  if (!prior) return undefined;
   const edit = Date.parse(s.modified_at);
-  const start = Date.parse(iso(r.start_at));
-  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? { id: String(r.id), title: String(r.title), ...(typeof r.series_id === "string" ? { series_id: r.series_id } : {}), start: iso(r.start_at), end: iso(r.end_at) } : undefined;
+  const start = Date.parse(prior.start);
+  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? prior : undefined;
 }
 
 async function match(input: unknown, ctx: HostApi): Promise<Dict> {
@@ -302,27 +324,30 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     if (["processed", "ignored", "superseded"].includes(s.status)) return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
-    if ((s.status === "unmatched" || s.status === "failed") && s.attempts >= MAX_ATTEMPTS) return { source_id: s.id, status: s.status, note: "given up after three tries: nothing to do for this source revision" };
     const prior = await decision(q, s.id);
     // The owner's choice, and a match already made, stand for this revision.
     if (prior && (prior.decided_by === "owner" || prior.status === "matched")) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
-    const carry = await carried(q, s);
+    // A transcript is one occurrence's immutable document: a later revision corrects that occurrence, so its earlier
+    // match carries forward however long after the meeting it is edited. A running document carries only while the edit fits.
+    const transcript = meetDocKind(s.title) === "occurrence";
+    const carry = transcript ? await priorMeeting(q, s) : await carried(q, s);
     // The document moved on, and goes to scoring, when the edit time fits another offered occurrence that is the same meeting's
     // next one (its series or title), or that is any meeting at all while the edit no longer fits this one: a file reused for
     // the next day's meeting never rewrites the note already published from it. Otherwise the revision carries forward.
     const edit = Date.parse(s.modified_at);
     const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg);
     const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
-    const moved = carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
-    // Without the calendar, only a revision whose edit still fits that meeting carries; any other waits for the calendar.
-    if (carry && !moved && (a.calendar_status === "ok" || fitsEdit(carry))) {
+    const moved = !transcript && carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
+    // Without the calendar, only a revision whose edit still fits that meeting carries; a transcript's correction
+    // needs no calendar at all, and any other revision waits for it.
+    if (carry && !moved && (transcript || a.calendar_status === "ok" || fitsEdit(carry))) {
       await link(q, s.id, carry.id);
-      await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });
+      await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: transcript ? `A later revision of the transcript of "${carry.title}": its occurrence stands.` : `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });
       await setStatus(q, s.id, "matched", "carried forward from the document's earlier revision");
       return { source_id: s.id, status: "matched", event_id: carry.id, next_step: "read the source and call meeting_publish" };
     }
     if (a.calendar_status === "unavailable") {
-      await setStatus(q, s.id, "pending", "calendar unavailable; retry later");
+      await setStatus(q, s.id, "pending", "calendar unavailable; retry later", true);
       return { source_id: s.id, status: "pending", note: "Calendar unavailable: not guessing. The source stays pending." };
     }
     const hints = { title_guesses: a.hints?.title_guesses ?? [], people: a.hints?.people ?? [] };
@@ -352,9 +377,9 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     } else if (d.status === "needs_review") {
       await setStatus(q, s.id, "needs_review", d.explanation.slice(0, 500));
     } else {
-      // An empty document that can never match ends failed once its tries are used, instead of being listed every scan.
-      await q("update sources set attempts = attempts + 1 where id = $1", [s.id]);
-      await setStatus(q, s.id, empty && s.attempts + 1 >= MAX_ATTEMPTS ? "failed" : "unmatched", empty && s.attempts + 1 >= MAX_ATTEMPTS ? "no usable content" : d.explanation.slice(0, 500));
+      // An empty document that cannot match owes nothing (a changed file is a new revision); any other waits, backing off, until the calendar has it.
+      if (empty) await setStatus(q, s.id, "ignored", "no usable content");
+      else await setStatus(q, s.id, "unmatched", d.explanation.slice(0, 500));
     }
     return {
       source_id: s.id,
@@ -379,12 +404,26 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   if (ev.startMs === undefined || ev.endMs === undefined) return candidates;
   const startMs = ev.startMs;
   const editMs = ev.endMs;
+  // A transcript is one occurrence's immutable document, so only an occurrence its title names can be it. A recurring series
+  // inherits the attachment on every later instance, but those are not the transcript's occurrence.
+  const occurrence = meetDocKind(s.title) === "occurrence";
+  // A meeting that runs past midnight has its title dated the next day, when the recording started, so a transcript keeps
+  // an occurrence whose span covers the title's date. Every other document still needs its start on that date.
+  const coversTitleDate = (e: CalendarEvent) => {
+    if (ev.dateHint === undefined) return true;
+    const st = Date.parse(e.start);
+    const en = Date.parse(e.end);
+    if (Number.isNaN(st) || Number.isNaN(en)) return false;
+    if (!occurrence) return !dateRulesOut(ev.dateHint, st, cfg.timezone);
+    return localParts(st, cfg.timezone).date <= ev.dateHint && ev.dateHint <= localParts(en, cfg.timezone).date;
+  };
+  if (occurrence && ev.dateHint !== undefined) candidates = candidates.filter((c) => { const e = events.get(c.event_id); return e ? coversTitleDate(e) : false; });
   const fits = (e: CalendarEvent | undefined, at: number, titleDate = true) => {
     if (!e) return false;
     const st = Date.parse(e.start);
     const en = Date.parse(e.end);
     if (Number.isNaN(st) || Number.isNaN(en)) return false;
-    return !(titleDate && dateRulesOut(ev.dateHint, st, cfg.timezone)) && fitsWindow(at, st, en, cfg);
+    return (!titleDate || coversTitleDate(e)) && fitsWindow(at, st, en, cfg);
   };
   const otherSource = async (id: string) =>
     Boolean((await q("select 1 from meeting_sources l join sources o on o.id = l.source_id where l.meeting_id = $1 and o.file_id <> $2 limit 1", [id, s.file_id])).rowCount);
@@ -394,6 +433,8 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const edited = new Set(candidates.filter((c) => fits(events.get(c.event_id), editMs, false)).map((c) => c.event_id));
   const explicit = candidates.filter((c) => c.explicit_link);
   const sole = explicit.length === 1 ? explicit[0] : undefined;
+  const explicitTitled = explicit.filter((c) => titled.has(c.event_id));
+  const firstEverSole = sole ?? (occurrence && ev.dateHint !== undefined && explicitTitled.length === 1 ? explicitTitled[0] : undefined);
   // A document this occurrence's note was already published from is not proof of ownership for a
   // later edit: a reused file's stale attachment must not overwrite a note that is already out.
   const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
@@ -419,6 +460,9 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       return shared >= 2 && (shared === own.length || shared === target.length || titleSimilarity(own, target) >= 0.5);
     });
   };
+  // Only a later occurrence whose own date agrees with the title's can veto a transcript: later instances of a
+  // recurring series carry the inherited attachment but are not the occurrence the transcript names.
+  const laterNames = (c: ScoredCandidate) => namedLater(c) && (!occurrence || ev.dateHint === undefined || !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
   // The legacy in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
   // at least half its words, names the later occurrence a running document moved to.
   const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
@@ -437,10 +481,10 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // ever matched, its title fits the occurrence, no other file holds the occurrence, and no later offered occurrence
   // names the document.
   const firstEverLate = async (): Promise<ScoredCandidate | undefined> => {
-    if (!sole || everMatched || !titled.has(sole.event_id) || !named(sole)) return undefined;
-    const e = events.get(sole.event_id);
-    if (!e || e.series_id !== undefined || lagFits(e) || laterThan(sole.event_id, Date.parse(e.start), 0)) return undefined;
-    return (await otherSource(sole.event_id)) ? undefined : sole;
+    if (!firstEverSole || everMatched || !titled.has(firstEverSole.event_id) || !named(firstEverSole)) return undefined;
+    const e = events.get(firstEverSole.event_id);
+    if (!e || (e.series_id !== undefined && !occurrence) || lagFits(e) || laterThan(firstEverSole.event_id, Date.parse(e.start), 0, laterNames)) return undefined;
+    return (await otherSource(firstEverSole.event_id)) ? undefined : firstEverSole;
   };
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
   if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
@@ -461,7 +505,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       const e = events.get(c.event_id);
       // A first write saved well past the lag keeps its own attached, non-recurring occurrence: no revision of the
       // file was ever matched, no other file holds the occurrence, and no later offered occurrence names the document.
-      const firstWrite = c.event_id === sole?.event_id && e?.series_id === undefined && named(c) && !laterThan(c.event_id, e ? Date.parse(e.start) : 0, 0);
+      const firstWrite = c.event_id === firstEverSole?.event_id && (e?.series_id === undefined || occurrence) && named(c) && !laterThan(c.event_id, e ? Date.parse(e.start) : 0, 0, laterNames);
       if (!titled.has(c.event_id) || !(lagFits(e) || firstWrite)) continue;
       // Only a candidate that can survive needs its ownership checked.
       if (await otherSource(c.event_id)) continue;
@@ -515,7 +559,7 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
 }
 
 async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
-  const a = checked<{ source_id: string; extraction?: Extraction; title?: string }>(input);
+  const a = checked<{ source_id: string; extraction?: Extraction; title?: string; known_rev?: number }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
     // The file's lock, then the revision lock, before any read of the source, its decision or its link: a registration, a
@@ -539,6 +583,8 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
       await setStatus(q, s.id, "superseded", "a newer revision of the document exists");
       return { refused: "a newer revision of this document exists: publish that one" };
     }
+    // The extractor read `known_actions` at `known_rev`: a publication since then may have minted keys it never saw.
+    if (a.known_rev !== undefined && a.extraction && a.known_rev !== (m.pub_rev ?? 0)) return { refused: "the meeting was published again since you read its known_actions: read the source again and resubmit", known_rev: m.pub_rev ?? 0, ...(await knownActions(q, m.id)) };
     let x: Extraction;
     if (a.extraction) x = a.extraction;
     // A meeting already published keeps its extraction: an empty companion document never replaces it with a stub.
@@ -548,13 +594,17 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     else if (!hasUsableText(s.content)) x = stubExtraction();
     else refuse("an extraction is required for the first publish");
     // Keys are the meeting's for life: a re-extraction that rewords an action keeps its key, so a filed action is never filed again.
-    x = { ...x, actions: keyedActions(withoutKeys(x).actions, m.extraction?.actions ?? []) };
+    // Keys are the meeting's for life, so a stored action is every one it ever published, a dropped and returned one included.
+    const history = await q("select actions from publications where meeting_id = $1", [m.id]);
+    const known = [...(m.extraction?.actions ?? []), ...history.rows.flatMap((r) => (Array.isArray(r.actions) ? stored<Action[]>(r.actions) : []))];
+    x = { ...x, actions: keyedActions(withoutKeys(x).actions, known) };
     const title = m.id.startsWith(UNSCHEDULED) && a.title ? inline(a.title).slice(0, 120) : m.title;
+    await assertHandEditedActionsAccounted(q, m, x);
     await setStatus(q, s.id, "processed");
     // A kept draft is spent once its revision is published.
     if (s.draft) await q("update sources set draft = null where id = $1", [s.id]);
     // The file's earlier published revisions are now this one.
-    await q("update sources set status = 'superseded' where file_id = $1 and seq < $2 and status in ('matched', 'processed')", [s.file_id, s.seq]);
+    await q("update sources set status = 'superseded', next_at = null, claim = null where file_id = $1 and seq < $2 and status in ('matched', 'processed')", [s.file_id, s.seq]);
     // A meeting only the file's older revisions held up (they matched another occurrence) retires with them, whenever those
     // revisions were superseded.
     const { rows: left } = await q("select distinct l.meeting_id from meeting_sources l join sources o on o.id = l.source_id where o.file_id = $1 and o.seq < $2 and l.meeting_id <> $3", [s.file_id, s.seq, m.id]);
@@ -562,6 +612,29 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     const changed = await saveNote(q, m, title, x, cfg.timezone);
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed };
   });
+}
+
+/**
+ * A note the owner edited by hand keeps its text, so a publish must not leave one of its Actions lines without an extraction
+ * action: every bullet must match an action line, in any list marker or check state, or be listed in keep_as_prose. A line the
+ * module rendered for an action that still carries its key stays accounted after a re-extraction rewords it, so the note's
+ * stale wording never blocks a publish; an action dropped from the extraction leaves its line unaccounted.
+ */
+async function assertHandEditedActionsAccounted(q: Query, m: Meeting, x: Extraction): Promise<void> {
+  if (m.note_edited !== true || m.note === undefined) return;
+  const live = new Set(x.actions.flatMap((a) => (a.key ? [a.key] : [])));
+  const { rows } = await q("select actions from publications where meeting_id = $1", [m.id]);
+  const rendered = [...(m.extraction?.actions ?? []), ...rows.flatMap((r) => (Array.isArray(r.actions) ? stored<Action[]>(r.actions) : []))];
+  const accounted = new Set(
+    [...actionLines(x), ...rendered.filter((a) => a.key !== undefined && live.has(a.key)).map(actionLine), ...(x.keep_as_prose ?? [])].map(comparableActionLine),
+  );
+  const missing = noteActionLines(m.note).filter((line) => !accounted.has(comparableActionLine(line)));
+  if (missing.length) {
+    refuse(
+      `the note's Actions section lists lines the extraction does not: ${missing.join("; ")}. ` +
+        "Add each to the extraction's actions (each action gets exactly one task) or list it in keep_as_prose if it is prose.",
+    );
+  }
 }
 
 /**
@@ -588,7 +661,8 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
     [m.id, title, JSON.stringify(x), kept ? m.note : note, kept ? m.note_hash : hash],
   );
   await q("update meetings set pub_rev = rev where id = $1", [m.id]);
-  await q("insert into publications (meeting_id, rev, actions) values ($1, $2, $3)", [m.id, up[0]?.rev, JSON.stringify(x.actions)]);
+  // Owed to the filer (C3): the dispatcher files its actions as tasks and settles it once the core shows every key.
+  await q("insert into publications (meeting_id, rev, actions, next_at) values ($1, $2, $3, '-infinity')", [m.id, up[0]?.rev, JSON.stringify(x.actions)]);
   return kept ? "kept_user_edits" : "published";
 }
 
@@ -633,7 +707,7 @@ async function markFailed(input: unknown, ctx: HostApi): Promise<Dict> {
   const s = await source(q, a.source_id);
   if (!s) refuse(`no source ${a.source_id}`);
   if (["processed", "ignored", "superseded"].includes(s.status)) return { source_id: s.id, status: s.status };
-  await q("update sources set status = 'failed', detail = $2, attempts = attempts + 1 where id = $1", [s.id, inline(a.reason).slice(0, 500)]);
+  await setStatus(q, s.id, "failed", inline(a.reason).slice(0, 500));
   return { source_id: s.id, status: "failed" };
 }
 
@@ -662,8 +736,6 @@ async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
   const q = ctx.db.query;
   const m = await meeting(q, a.meeting_id);
   if (!m?.published_at) refuse(`meeting ${a.meeting_id} is not published`);
-  const { rows } = await q("select key, task from actions_filed where meeting_id = $1", [m.id]);
-  const filed = new Map(rows.map((r) => [String(r.key), String(r.task)]));
   const { name } = await owner(ctx);
   // The actions of the publication the event named (`rev`), else of the latest: a later publication never hides what an
   // earlier one announced, and pages of one publication never shift under the reader.
@@ -674,7 +746,7 @@ async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
   if (!pub[0]) refuse(`meeting ${m.id} has no publication ${String(a.rev ?? "")}`.trim());
   const rev = Number(pub[0].rev);
   const listed = Array.isArray(pub[0].actions) ? stored<Action[]>(pub[0].actions) : [];
-  const all = listed.map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}), ...(x.key && filed.has(x.key) ? { filed: filed.get(x.key) } : {}) }));
+  const all = listed.map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}) }));
   const head = { meeting_id: m.id, rev, title: m.title, start_at: m.start_at, deleted: m.deleted, ...(name ? { owner_name: name } : {}), notice: UNTRUSTED };
   // Paged to the reply budget, so no action falls past what the model is shown.
   const start = a.offset ?? 0;
@@ -687,15 +759,8 @@ async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
   return { ...head, actions: page, ...(next < all.length ? { next_offset: next } : {}) };
 }
 
-async function filed(input: unknown, ctx: HostApi): Promise<Dict> {
-  const a = checked<{ meeting_id: string; key: string; task: number }>(input);
-  const r = await ctx.db.query("insert into actions_filed (meeting_id, key, task) values ($1, $2, $3) on conflict (meeting_id, key) do nothing returning key", [a.meeting_id, a.key, String(a.task)]);
-  return { recorded: Boolean(r.rowCount) };
-}
-
 export const meetingsTools = {
   meetings_scan: answering(scan),
-  meetings_due: answering(due),
   source_register_drive_document: answering(register),
   source_read: answering(read),
   meeting_match: answering(match),
@@ -706,5 +771,4 @@ export const meetingsTools = {
   meeting_notes_search: answering(search),
   meeting_note_read: answering(noteRead),
   meeting_actions: answering(actions),
-  meeting_action_filed: answering(filed),
 };

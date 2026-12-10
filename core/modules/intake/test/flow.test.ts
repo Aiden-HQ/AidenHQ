@@ -1,7 +1,7 @@
 // Intake end to end on the real kernel: events in the log, the consumer delivering them to Intake's subscribers, its
 // effects applied with the checkpoint, the core's task events, a restart, and a pushed source with bulk ingest off.
 import { afterEach, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../../src/kinds/index.ts";
 import { assign, close, createTask } from "../../../src/work/index.ts";
@@ -26,26 +26,35 @@ const settledOn = (x: IW, what: string, check: () => Promise<boolean>) =>
     return check();
   });
 
-/** Files the owner task the agent would for a conversation, records it with intake_decide, and returns its number and id. */
-async function fileFor(x: IW, item: string, conv: string): Promise<{ number: number; id: TaskId }> {
-  const id = await x.tx((w) => createTask(w, { title: "Email from Dana", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", markers: [`source:${conv}`] }));
-  const number = Number((await x.q("select number from core.tasks where id = $1", [id]))[0]?.number);
-  const r = await x.host.workers.invoke("intake", "tool:intake.intake_decide", { decisions: [{ item, outcome: "owner", task: number }] }, 20_000, { bound: { connection: "intake", account: "default" } });
+/**
+ * The agent decides an owner task for the item (its words only); code files it: `intake.decided` wakes Intake's dispatcher,
+ * whose `create_task` the kernel applies under the item's own filing key. Returns the filed task's number and id.
+ */
+async function fileFor(x: IW, item: string, _conv: string): Promise<{ number: number; id: TaskId }> {
+  // The dispatcher claims the item and asks inbox-agent; its run reads it and records the outcome.
+  await settledOn(x, "the dispatcher asks for judgment", async () => (await rows(x, "select 1 from intake.items where id = $1 and claim is not null", [item])).length === 1);
+  const ref = { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: `run-${randomUUID()}`, fence: 1, authority: "external" } as never;
+  const call = (tool: string, args: unknown) => x.host.workers.invoke("intake", `tool:intake.${tool}`, args, 20_000, { bound: { connection: "intake", account: "default" }, ref });
+  expect(await call("intake_items", {})).toMatchObject({ ok: true, value: { items: expect.arrayContaining([expect.objectContaining({ item })]) } });
+  const r = await call("intake_decide", { decisions: [{ item, outcome: "owner", title: "Reply to Dana", body: "Dana asks you to sign off." }] });
   expect(r).toMatchObject({ ok: true, value: { decided: 1 } });
-  // The core's task.created reaches Intake, which maps the number to the id its notes need.
-  await settledOn(x, "intake maps the task number", async () => (await rows(x, "select 1 from intake.tasks where number = $1", [String(number)])).length === 1);
-  return { number, id };
+  const key = `intake:item:${createHash("sha256").update(item).digest("hex").slice(0, 32)}`;
+  await settledOn(x, "code files the task", async () => (await x.q("select 1 from core.task_markers where marker = $1 and filer = 'intake'", [key])).length === 1);
+  const [t] = await x.q("select t.id, t.number from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = $1", [key]);
+  return { number: Number(t?.number), id: TaskId.parse(t?.id) };
 }
 
 test("intake files once per conversation across a restart", async () => {
   h = await intakeWorld();
   await post(h, "google_workspace", "message", mail("m1", "t1"));
   await settledOn(h, "the first message is queued for judgment", async () => (await processed(h as IW, "google_workspace:owner@example.com:m1")).length === 1);
-  // Its judgment work landed on Intake's standing task, as inbox-agent's input.
+  // The dispatcher asked for its judgment on Intake's standing task, as inbox-agent's input.
+  await settledOn(h, "the dispatcher claims it", async () => (await rows(h as IW, "select 1 from intake.items where claim is not null")).length === 1);
   const standing = await h.q("select s.task_id from core.subscriptions s where s.routine = 'intake.intake-work'");
   expect(standing[0]?.task_id).toBeTruthy();
   expect((await h.q("select 1 from core.inputs where task_id = $1 and key like 'sub:%'", [standing[0]?.task_id])).length).toBeGreaterThan(0);
   const { id } = await fileFor(h, "google_workspace:owner@example.com:m1", "gmail:t1");
+  // Filed once: the agent's decision delivered again files nothing more.
 
   // The kernel stops and starts again on the same database.
   const again = { db: h.db, ws: h.ws, ownerId: h.ownerId, dir: h.dir };
@@ -56,6 +65,8 @@ test("intake files once per conversation across a restart", async () => {
   // The same conversation's later message is noted on its one task, never filed again.
   await settledOn(h, "the note lands on the task", async () => (await (h as IW).q("select 1 from core.comments where task_id = $1 and body like '%wrote%'", [id])).length === 1);
   expect(await h.q("select count(*)::int as n from core.task_markers where marker = 'source:gmail:t1'")).toEqual([{ n: 1 }]);
+  // The owed filing settled once the core showed it (read back on the dispatcher's next look): nothing is owed any more.
+  await settledOn(h, "the filing is settled", async () => (await rows(h as IW, "select 1 from intake.items where filings <> '[]'")).length === 0);
   expect(await processed(h, "google_workspace:owner@example.com:m2")).toEqual([{ action: "note+judge" }]);
 }, 120_000);
 

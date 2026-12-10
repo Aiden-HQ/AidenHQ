@@ -8,17 +8,17 @@ export const DEPTHS = ["scan", "signed-in", "tester"] as const;
 export type Depth = (typeof DEPTHS)[number];
 const SCHEDULES = ["on-request", "after-deploy", "always"] as const;
 const SPEND = {
-  scan: { depth: "scan", fixes: 0, clicking: 0, design: undefined },
-  standard: { depth: "tester", fixes: 3, clicking: 1, design: undefined },
-  thorough: { depth: "tester", fixes: 5, clicking: 2, design: "role:advisor" },
-} as const satisfies Record<string, { depth: Depth; fixes: number; clicking: number; design: string | undefined }>;
+  scan: { depth: "scan", fixes: 0, clicking: 0 },
+  standard: { depth: "tester", fixes: 3, clicking: 1 },
+  thorough: { depth: "tester", fixes: 5, clicking: 2 },
+} as const satisfies Record<string, { depth: Depth; fixes: number; clicking: number }>;
 const MODEL = /^~?[\w.-]+\/[\w.:~-]{1,100}$/;
 const model = z.string().regex(MODEL, "an OpenRouter model id");
 
 const AppSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, "lowercase letters, digits and -, 2-31 long, starting with a letter"),
   url: z.string().refine((u) => /^https?:\/\//.test(u) && URL.canParse(u), "an http(s) address"),
-  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name").optional(),
+  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "is owner/name, for example acme/api").optional(),
   aidenhq_app: z.boolean().optional(),
   live_mode: z.enum(MODES).default("read"),
   schedule: z.enum(SCHEDULES).default("on-request"),

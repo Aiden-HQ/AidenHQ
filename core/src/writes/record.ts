@@ -1,4 +1,4 @@
-import { writeDigest } from "@aidenhq/core-sdk";
+import { canonicalJson, writeDigest } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
@@ -74,6 +74,12 @@ const ABANDONED_MS = 15 * 60_000;
 /** An attempt's write still in `intent` this long after its run ended, with no decision and no run holding its item, was never going to be reviewed. */
 const INTENT_ABANDONED_MS = 60 * 60_000;
 
+/** The typed wait's key for a write's delivery. */
+const deliveryKey = (id: string) => `write:${id}`;
+/** The typed wait's source for the write record's own facts: a module name never holds a colon. */
+const WRITES_SOURCE = "core:writes";
+const PROOF_RETRY_S = 120;
+
 const WriteRow = z.object({
   id: WriteId,
   task_id: TaskId.nullable(),
@@ -117,7 +123,6 @@ const ToolResultRow = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("unknown") }),
 ]);
 const Refused = z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() });
-const Held = z.union([z.object({ stale: z.literal(true) }), z.object({ settled: ToolResultRow }), z.object({ task: TaskId })]);
 const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
@@ -367,6 +372,46 @@ export function createWrites(d: WriteDeps) {
     return { kind: "write", id: WriteId.parse(rows[0]?.id) };
   }
 
+  // A write made by a box, as one operation of its work item: the same call (connection, tool, arguments as the caller made them) at the same place among the item's identical calls,
+  // made again in a later generation of the box, is the write already recorded, so a lost reply and a recovery never send it twice.
+  // An earlier write still settling, delivered or unknown answers as it stands (unknown is parked, never sent again); one that failed,
+  // was refused or cancelled sent nothing, so the call is a new write. The first of a call's retries (the same step key) is itself.
+  async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string; call: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
+    if (!op) return record(tx, ws, owner, key, r, rules);
+    // The item's execution generation (a recovered execution keeps the item and advances it) joins the box's own generation: either moving is a new epoch.
+    const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
+    op = { ...op, epoch: `${gen}:${op.epoch}` };
+    const seen = await tx.query("select o.write_id, o.prepared as digest from core.write_ops o where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
+    // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
+    if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
+    const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
+    const prior = await tx.query(
+      `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+       where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
+         and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
+      [ws, op.item, op.call, n, op.epoch],
+    );
+    // A write from before this table has no raw-call digest; its prepared request is the only identity it kept. Use it only
+    // when no exact call match exists, and never choose between several: one ambiguous reissue is parked, not sent twice.
+    const old = prior.rows[0]
+      ? undefined
+      : await tx.query(
+          `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+           where o.workspace_id = $1 and o.item = $2 and o.legacy and o.prepared = $3 and o.ordinal = $4
+             and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at`,
+          [ws, op.item, r.digest, n],
+        );
+    if ((old?.rowCount ?? 0) > 1) return refuse("ambiguous", "more than one pre-upgrade write matches this call; nothing was sent");
+    const match = prior.rows[0] ?? old?.rows[0];
+    // The same call now preparing differently (another default account) is not the write made earlier: nothing is reused, nothing sent.
+    if (match && match.digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
+    // A send an earlier generation began may still be running: neither sent again nor settled from here; the caller asks again later.
+    if (match?.state === "sending") return refuse("in_flight", "this write is being sent right now");
+    const out: { kind: "write"; id: WriteId } | Refusal = match ? { kind: "write", id: WriteId.parse(match.write_id) } : await record(tx, ws, owner, key, r, rules);
+    if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id) values ($1, $2, $3, $4, $5, $6, $7, $8)", [ws, op.item, op.epoch, op.call, n, key, r.digest, out.id]);
+    return out;
+  }
+
   // Keyed on the row's state, not a journal: `sending` means a process died after its claim, so it never sends again.
   // `recheck` runs in the claim's transaction, so the authority it checks is the authority the claim commits under.
   // `claimant`: the run asking. A recent claim made by anyone else (an unattended retry, another attempt of the item) is
@@ -422,7 +467,7 @@ export function createWrites(d: WriteDeps) {
     if (w.state === "sending") {
       const s = await statusOf(ws, w);
       return store.tx(async (tx) => {
-        await move(tx, ws, w, { kind: "lost", status: s.status }, actor, s.result);
+        await move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, actor, s.result);
         return result(await loadWrite(tx, ws, id));
       });
     }
@@ -431,8 +476,8 @@ export function createWrites(d: WriteDeps) {
 
   // What the executor proves about a claim no process is sending, with the vendor's result when it kept one. The
   // workspace goes with it, so an executor serving several workspaces proves only its own writes.
-  async function statusOf(ws: WorkspaceId, w: WriteRow): Promise<{ status: "delivered" | "failed" | "unknown"; result?: unknown }> {
-    const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unknown";
+  async function statusOf(ws: WorkspaceId, w: WriteRow): Promise<{ status: "delivered" | "failed" | "unknown" | "unsupported"; result?: unknown }> {
+    const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unsupported";
     if (typeof s === "string") return { status: s };
     return s.state === "failed" ? { status: "failed", result: s.error } : { status: s.state, result: s.result };
   }
@@ -444,7 +489,7 @@ export function createWrites(d: WriteDeps) {
     const key = (name: string) => effectKey(a.item, name);
 
     // Authorizes the call, then runs a read through the read port or records a write's intent.
-    const first = (name: string, call: ToolCall) =>
+    const first = (name: string, call: ToolCall & { epoch?: string }) =>
       a.step(name, async (): Promise<First> => {
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
         if (v.kind === "refused") return v;
@@ -463,7 +508,7 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs } : rec;
@@ -551,28 +596,6 @@ export function createWrites(d: WriteDeps) {
       return { kind: "refused", code: dec.state, why: `${OWNER_DECISION}${dec.state}` };
     }
 
-    // Only the owner's `resolveUnknown` ends this wait; past its deadline the task shows the owner and the run waits on.
-    async function delivery(id: string): Promise<ToolResult> {
-      const read = () => store.tx((tx) => loadWrite(tx, a.ws, id));
-      let w = await read();
-      if (w.state !== "unknown") return result(w);
-      const expiresAt = new Date(d.now().getTime() + d.deliveryExpiry * 1000);
-      await a.waitFor(id, { kind: "delivery", expiresAt, schema: Resolved });
-      w = await read();
-      if (w.state !== "unknown") return result(w);
-      await a.step(`delivery:${id}:escalated`, () =>
-        store.tx(async (tx) => {
-          await lockTask(tx, a.ws, a.task);
-          if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
-          // The owner may have resolved it since the deadline passed: then there is nothing to show them.
-          if ((await loadWrite(tx, a.ws, id)).state !== "unknown") return;
-          await d.taskWaits.wait(tx, a.ws, a.task, { kind: "delivery", run: a.runId, wait: waitName(a.origKey, "delivery", id), write: WriteId.parse(id) });
-        }),
-      );
-      await a.waitFor(`${id}:escalated`, { kind: "delivery", schema: Resolved });
-      return result(await read());
-    }
-
     // The claim's recheck: the stored write is what will be sent, so it is what gets authorized, under the rules it was
     // recorded and reviewed by; then the gate, for a write the owner did not approve.
     const recheck = (f: Rules, detach: boolean) => async (tx: Tx, w: WriteRow): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
@@ -595,41 +618,43 @@ export function createWrites(d: WriteDeps) {
       return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach) };
     };
 
-    // A tool whose declaration says the agent can read its effect back (`sends.readback`): an unknown delivery goes back to the agent
-    // that wrote, never to the owner.
-    const readsBack = async (name: string, id: string) =>
-      z.boolean().parse(
-        await a.step(`${name}:readback`, async () => {
-          const { rows } = await store.pool.query("select t.sends->>'readback' = 'true' as r from core.writes x join core.tools t on t.workspace_id = x.workspace_id and t.connection = x.connection and t.tool = x.tool where x.workspace_id = $1 and x.id = $2", [a.ws, id]);
-          return rows[0]?.r === true;
-        }),
+    // A write whose delivery is unknown: the owning module's proof is read now, and an outcome it proves settles the write. Anything
+    // else leaves it unknown (never sent again, no task made); the task is told once, and a task waiting on a tool whose module can
+    // prove it is woken, once, when the outcome is proven.
+    const unproven = async (name: string, id: string): Promise<ToolResult> => {
+      const proof = z.enum(["delivered", "failed", "unknown", "unsupported"]).parse(await a.step(`${name}:prove`, () => proveUnknown(a.ws, WriteId.parse(id))));
+      if (proof === "delivered" || proof === "failed") return result(await store.tx((tx) => loadWrite(tx, a.ws, id)));
+      // Only a module that answered "not yet" can prove it later; one with no way to prove it leaves nothing to wait for.
+      const arm = proof === "unknown";
+      const held = z.enum(["held", "settled", "stale"]).parse(
+        await a.step(`${name}:wait`, () =>
+          store.tx(async (tx) => {
+            await lockTask(tx, a.ws, a.task);
+            if (!(await holds(tx, ref))) return "stale";
+            const w = await loadWrite(tx, a.ws, id);
+            if (w.state !== "unknown") return "settled";
+            await d.taskWaits.report(tx, a.ws, a.task, {
+              body: `${w.connection}.${w.tool}: whether it was delivered is unknown, and nothing was sent again.${arm ? " This task runs again when the module proves the outcome." : ""}`,
+              by: agent,
+              key: `delivery:${id}:unknown`,
+            });
+            if (arm) await d.taskWaits.arm(tx, a.ws, a.task, { source: WRITES_SOURCE, key: deliveryKey(id), label: `delivery of ${w.connection}.${w.tool}`, item: a.item });
+            return "held";
+          }),
+        ),
       );
+      if (held === "settled") return result(await store.tx((tx) => loadWrite(tx, a.ws, id)));
+      return { kind: "unknown" };
+    };
 
     // The detached disposition, as the model sees it: a typed refusal naming the self-task that holds the write. It is a
     // refusal, never a `failed`, so no vendor's error text can pass for it.
-    const heldBy = async (id: string, why: "delivery_unknown" | "awaiting_owner"): Promise<ToolResult> => {
+    const heldBy = async (id: string, why: "awaiting_owner"): Promise<ToolResult> => {
       const { rows } = await store.tx((tx) =>
         tx.query("select x.connection, x.tool, t.number from core.writes x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.wait_task where x.workspace_id = $1 and x.id = $2", [a.ws, id]),
       );
       const r = z.object({ connection: z.string(), tool: z.string(), number: z.coerce.number() }).parse(rows[0]);
       return { kind: "refused", code: why, why: `${r.connection}.${r.tool}; followed up on task ${r.number}` };
-    };
-
-    // A detached write's next step after the owner's word: an unknown delivery goes to a self-task under this task (once
-    // this attempt still holds it), a settled one is its result, and a stale run leaves the write to the owner.
-    const detached = async (name: string, id: WriteId): Promise<ToolResult> => {
-      const held = Held.parse(
-        await a.step(`${name}:detach`, () =>
-          store.tx(async (tx) => {
-            await lockTask(tx, a.ws, a.task);
-            if (!(await holds(tx, ref))) return { stale: true };
-            return detachDelivery(tx, a.ws, id);
-          }),
-        ),
-      );
-      if ("settled" in held) return held.settled;
-      if ("stale" in held) return { kind: "unknown" };
-      return heldBy(id, "delivery_unknown");
     };
 
     // The self-task holding a detached decision sends that write once the owner approved it: the same write, digest and
@@ -726,28 +751,7 @@ export function createWrites(d: WriteDeps) {
         if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
-      if (await readsBack(name, id)) return out;
-      // An attempt's own write (no self-task holds it) hands its unknown delivery to a self-task, as a detached call does.
-      const own = z.boolean().parse(await a.step(`${name}:own`, async () => (await store.tx((tx) => loadWrite(tx, a.ws, id))).wait_task === null));
-      if (own) return detached(`${name}:own`, id);
-      // Its delivery is unknown: this self-task now holds that, and the owner's word reopens it. A resolution that won the
-      // race is the result instead.
-      const held = Held.parse(
-        await a.step(`${name}:hold`, () =>
-          store.tx(async (tx) => {
-            await lockTask(tx, a.ws, a.task);
-            // A closed or reassigned self-task is left alone: the write stays unknown for the owner.
-            if (!(await holds(tx, ref))) return { stale: true };
-            const w = await loadWrite(tx, a.ws, id);
-            if (w.state !== "unknown") return { settled: result(w) };
-            await d.taskWaits.hold(tx, a.ws, a.task, { kind: "delivery", wait: `write:${id}:delivery`, write: id });
-            return { task: a.task };
-          }),
-        ),
-      );
-      if ("settled" in held) return held.settled;
-      if ("stale" in held) return { kind: "unknown" };
-      return heldBy(id, "delivery_unknown");
+      return unproven(name, id);
     }
 
     return async (name, call) => {
@@ -757,7 +761,9 @@ export function createWrites(d: WriteDeps) {
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
       const route = f.route ?? (f.review === "destructive" ? "review" : "run");
-      if (route !== "run" || f.review === "destructive") {
+      // A write an earlier generation already took past its decision (sent, delivered, unknown) answers as it stands: its decision is history.
+      const past = z.boolean().parse(await a.step(`${name}:past`, async () => !["intent", "awaiting_decision"].includes((await store.tx((tx) => loadWrite(tx, a.ws, f.id))).state)));
+      if (!past && (route !== "run" || f.review === "destructive")) {
         const gate = await review(name, f.id, detach, route === "review_then_owner");
         if (gate.kind === "refused") return gate;
         if (gate.kind === "decision") {
@@ -775,41 +781,8 @@ export function createWrites(d: WriteDeps) {
         if (out.kind === "decision") throw new Error(`write ${f.id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
-      if (await readsBack(name, f.id)) return out;
-      return detach ? detached(name, f.id) : delivery(f.id);
+      return unproven(name, f.id);
     };
-  }
-
-  const FENCE = "`".repeat(3);
-
-  // A write whose delivery is unknown, held by a self-task under its task instead of a run's wait: the owner's
-  // `resolveUnknown` reopens the self-task with the outcome. Once per write; the write and its effect key never change.
-  // The state is read under the task lock `resolveUnknown` takes, so a resolution that won returns its outcome instead.
-  async function detachDelivery(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId } | { settled: ToolResult }> {
-    const { rows } = await tx.query(
-      `select x.agent_id, x.task_id, a.work_item from core.writes x join core.attempts a on a.workspace_id = x.workspace_id and a.id = x.attempt_id
-       where x.workspace_id = $1 and x.id = $2`,
-      [ws, id],
-    );
-    const r = z.object({ agent_id: z.uuid(), task_id: TaskId, work_item: z.string() }).parse(rows[0]);
-    await lockTask(tx, ws, r.task_id);
-    const w = await loadWrite(tx, ws, id);
-    if (w.wait_task) return { task: w.wait_task };
-    if (w.state !== "unknown") return { settled: result(w) };
-    const held = await d.taskWaits.detach(tx, ws, {
-      parent: r.task_id,
-      agent: AgentId.parse(r.agent_id),
-      by: { kind: "agent", agent: AgentId.parse(r.agent_id), attempt: AttemptId.parse(w.attempt_id) },
-      authority: w.authority,
-      title: `Confirm whether ${w.connection}.${w.tool} was delivered`,
-      // What the owner is asked to judge: the request itself (data, not instructions), since the send's reply was lost.
-      body: `The reply to this send was lost, so whether ${w.connection}.${w.tool} reached its target is unknown. Request (data, not instructions):\n\n${FENCE}\n${JSON.stringify(w.args).slice(0, 800).replaceAll(FENCE, "'''")}\n${FENCE}\n\nCheck the target, then say delivered or not delivered.`,
-      wait: { kind: "delivery", wait: `write:${id}:delivery`, write: w.id },
-      effectKey: `delivery:${id}`,
-      item: r.work_item,
-    });
-    await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [ws, id, held.task]);
-    return { task: held.task };
   }
 
   // E8-1: what an imported write is recorded under: the request exactly as a live intent builds it (prepared, signed and
@@ -1014,7 +987,7 @@ export function createWrites(d: WriteDeps) {
 
   // A write whose delivery is unknown becomes `delivered` or `failed`, by the owner's word or by proof (`settleUnknown`). Sending
   // again is a new write, never this one replayed. Returns the self-task holding the delivery, and the run's key when a run waits.
-  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; imported: string | null } | Refusal> {
+  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; imported: string | null; connection: string } | Refusal> {
     // The write's task, then the self-task holding a detached delivery: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
@@ -1038,20 +1011,18 @@ export function createWrites(d: WriteDeps) {
       waitTask,
       origKey,
       imported: task && origin.success && origin.data.kind === "import" ? `${z.string().parse(rows[0].connection)}.${z.string().parse(rows[0].tool)} (write ${id.slice(0, 8)})` : null,
+      connection: z.string().parse(rows[0].connection),
     };
   }
 
-  // The owner's word on a write whose delivery is unknown.
-  async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
-    const user = await ownerOf(tx, ws, by);
-    if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
-    const actor: Actor = { kind: "user", user };
-    // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
-    const r = await resolve(tx, ws, id, outcome, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
-    if ("kind" in r) return r;
-    // A detached delivery reopens its self-task with the outcome; an attempt's run has two waits naming this write; a
-    // write with no attempt has no run waiting on it.
+  // The one place an unknown write's settled outcome reaches whoever waits on it, whoever settled it (the owner's word or a module's
+  // proof): the typed wait on the write (once), a detached delivery's self-task, a run's own wait, or an imported write's task.
+  async function deliver(tx: Tx, ws: WorkspaceId, id: string, r: Exclude<Awaited<ReturnType<typeof resolve>>, Refusal>, outcome: "delivered" | "failed", actor: Actor): Promise<void> {
+    await d.taskWaits.end(tx, ws, { source: WRITES_SOURCE, key: deliveryKey(id), outcome: outcome === "delivered" ? "delivered: the write reached its target" : "failed: the write did not reach its target, and nothing was sent again" });
+    // A detached delivery (an imported write's self-task) reopens with the outcome.
     if (r.waitTask) await d.taskWaits.resumed(tx, ws, r.waitTask, `write:${id}:delivery`, { outcome }, actor);
+    // A run an earlier kernel parked on this write's delivery (it waits on the owner's word, with no deadline once escalated) is released
+    // by whoever settles the write. No new run waits here; this line goes once every such run has ended.
     else if (r.task && r.origKey) {
       await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
@@ -1065,7 +1036,92 @@ export function createWrites(d: WriteDeps) {
         key: `delivery:${id}:report`,
       });
     }
+  }
+
+  // The owner's word on a write whose delivery is unknown.
+  async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
+    const user = await ownerOf(tx, ws, by);
+    if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
+    const actor: Actor = { kind: "user", user };
+    // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
+    const r = await resolve(tx, ws, id, outcome, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
+    if ("kind" in r) return r;
+    await deliver(tx, ws, id, r, outcome, actor);
     return { id };
+  }
+
+  // The owning module's proof for an unknown write (its `hook:status`, through the executor): a proven outcome moves the write through
+  // the same transition as the owner's word and reaches its waiters, once. An answer that proves nothing (inconclusive, no handler, a
+  // vendor error) changes nothing, sends nothing and makes no task. Read outside any transaction; the move re-checks the state under the locks.
+  async function proveUnknown(ws: WorkspaceId, id: WriteId): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
+    const w = await store.tx((tx) => loadWrite(tx, ws, id));
+    if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
+    const s = await statusOf(ws, w).catch((err: unknown) => (console.error(`writes: proving ${id} failed`, err), { status: "unknown" as const }));
+    if (s.status === "unknown" || s.status === "unsupported") {
+      // Tried and nothing proven: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
+      await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);
+      return s.status;
+    }
+    const proved = s.status;
+    return store.tx(async (tx) => {
+      const r = await resolve(tx, ws, id, proved, { kind: "system" }, proved === "delivered" ? (s.result ?? { resolvedBy: "proof" }) : typeof s.result === "string" ? s.result : "the module proved it was not delivered");
+      if ("kind" in r) return (await loadWrite(tx, ws, id)).state === "delivered" ? "delivered" : "failed";
+      await deliver(tx, ws, id, r, proved, { kind: "system" });
+      return proved;
+    });
+  }
+
+  // The periodic pass: an unknown write nobody has tried to prove yet (the backlog from before proofs settled anything), and one a task
+  // still waits on, again once a while after its last try.
+  async function proveUnknowns(): Promise<void> {
+    // The confirm tasks an earlier kernel made for these writes (the agent's own, linked by the write's wait task, its parent and its
+    // title): the task only asked the owner to confirm, so it goes first, with no notice, and the write is proved without it.
+    const legacy = await store.pool.query(
+      `select w.workspace_id, w.id, w.wait_task from core.writes w join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.wait_task
+       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import' and w.wait_task is not null
+         and t.status in ('open', 'waiting_owner') and t.parent_id = w.task_id and t.title like 'Confirm whether %' and t.created_by->>'kind' = 'agent' limit 100`,
+    );
+    for (const r of legacy.rows) {
+      const ws = WorkspaceId.parse(r.workspace_id);
+      try {
+        const id = WriteId.parse(r.id);
+        // The task goes first, so a proof that settles the write finds no self-task to reopen; its question is the proof's now.
+        await store.tx(async (tx) => {
+          const task = TaskId.parse(r.wait_task);
+          // The locks `resolve` takes, in its order (the write's task, then the self-task holding it), and the link read again under them: an
+          // owner's word that settled the write meanwhile has reopened the self-task, and it is left to its agent.
+          const filed = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
+          if (filed.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(filed.rows[0].task_id));
+          await lockTask(tx, ws, task);
+          const held = await tx.query("select 1 from core.writes where workspace_id = $1 and id = $2 and state = 'unknown' and wait_task = $3 for update", [ws, id, task]);
+          if (!held.rowCount) return;
+          await d.taskWaits.retire(tx, ws, task);
+          await tx.query("update core.writes set wait_task = null where workspace_id = $1 and id = $2 and wait_task = $3", [ws, id, task]);
+        });
+        await proveUnknown(ws, id);
+      } catch (err) {
+        console.error(`writes: retiring the confirm task of ${String(r.id)} failed`, err);
+      }
+    }
+    const { rows } = await store.pool.query(
+      `select w.workspace_id, w.id from core.writes w
+       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import'
+         and (w.proved_at is null
+           or (w.proved_at < now() - make_interval(secs => $1) and exists (
+                select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
+                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))
+             -- a run an earlier kernel suspended on this write's delivery waits for the same proof
+             or exists (select 1 from core.tasks t where t.workspace_id = w.workspace_id and t.id = w.task_id and t.waiting_on->>'kind' = 'delivery' and t.waiting_on->>'write' = w.id::text)))
+       order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
+      [PROOF_RETRY_S],
+    );
+    for (const r of rows) {
+      try {
+        await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id));
+      } catch (err) {
+        console.error(`writes: proving ${String(r.id)} failed`, err);
+      }
+    }
   }
 
   // The system's word on an unknown delivery, from proof read at the vendor: the same transition as the owner's, with the proof as its
@@ -1126,7 +1182,7 @@ export function createWrites(d: WriteDeps) {
       try {
         const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
         const s = await statusOf(ws, w);
-        await store.tx((tx) => move(tx, ws, w, { kind: "lost", status: s.status }, { kind: "system" }, s.result));
+        await store.tx((tx) => move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, { kind: "system" }, s.result));
       } catch (err) {
         // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.
         console.error(`writes: reconciling ${String(r.id)} failed`, err);
@@ -1134,6 +1190,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, detachDelivery, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
 }
 export type Writes = ReturnType<typeof createWrites>;

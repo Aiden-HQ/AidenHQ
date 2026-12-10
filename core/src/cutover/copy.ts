@@ -187,8 +187,9 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
       if (existsSync(join(instance, PROFILE))) copy(join(instance, PROFILE), join(o.to, "instance", PROFILE));
     }
   }
-  // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
-  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; }), ...local];
+  // The staged `.env` holds only what the import reads: the instance folder, the repositories legacy's kernel named and the board's
+  // address its sign-in callbacks were built on (not secrets).
+  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...[...ENV_REPO_SETTINGS.map(([, name]) => name), "BOARD_LAN_URL"].flatMap((name) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; }), ...local];
   rmSync(join(o.to, ".env"), { force: true });
   if (env.length) writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log

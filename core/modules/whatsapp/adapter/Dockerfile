@@ -11,7 +11,7 @@ RUN go mod download
 COPY modules/whatsapp/adapter/wa/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wa .
 
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /src
 # core/ is one Bun workspace (its sdk and each adapter are members, one lockfile): only this member's manifest is copied, so only its dependencies install.
@@ -23,7 +23,9 @@ COPY sdk sdk
 COPY modules/whatsapp/adapter/src modules/whatsapp/adapter/src
 RUN cd modules/whatsapp/adapter && bun run build && cd /src && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production --filter whatsapp-adapter
 
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+ARG SECURITY_REFRESH=unset
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 # The workspace layout is kept (the member's node_modules links into the root's store by relative path).
 WORKDIR /app/modules/whatsapp/adapter
 COPY --from=build /src/node_modules /app/node_modules
@@ -34,8 +36,8 @@ RUN mkdir -p /data && chown 10001:10001 /data
 # wa verifies WhatsApp's TLS with the system trust store, from the pinned Go stage.
 COPY --from=wa /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=wa /out/wa /usr/local/bin/wa
-ARG REVISION=unknown
-LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ org.opencontainers.image.revision=$REVISION
+LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ
+RUN npm install -g npm@11.21.2 && npm cache clean --force && rm -rf /usr/local/lib/node_modules/npm/node_modules/tar
 USER 10001:10001
 ENV NODE_ENV=production
 EXPOSE 8090

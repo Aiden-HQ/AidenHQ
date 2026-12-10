@@ -1,6 +1,7 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
 import { sourceOps } from "./source.ts";
+import { handle } from "./subscriber.ts";
 import { meetingsTools } from "./tools.ts";
 
 const text = (max: number) => ({ type: "string", maxLength: max });
@@ -35,8 +36,9 @@ const extraction = objectSchema(
     actions: {
       type: "array",
       maxItems: 100,
-      items: objectSchema({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000) }, ["owner", "action", "deadline"]),
+      items: objectSchema({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000), mine: { type: "boolean" }, due: { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, same_as: text(40) }, ["owner", "action", "deadline"]),
     },
+    keep_as_prose: texts(100, 1000),
     open_questions: texts(50, 1000),
     context: texts(50, 1000),
     people: texts(100, 200),
@@ -50,12 +52,7 @@ export const DECLARED = {
     meetings_scan: {
       description:
         "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, or one waiting on the owner's choice. Page with after = next.",
-      input_schema: objectSchema({ after: { type: "integer", minimum: 0 } }),
-    },
-    meetings_due: {
-      description:
-        "What the meeting scan has to do now: `files` are the Meet documents Drive lists as changed in the last two days that are not registered at that change yet (register each with source_register_drive_document; `more` counts those beyond the list), and `work` counts the sources registered and waiting for matching or publishing (meetings_scan lists them). Reviews waiting on the owner are not counted: each has its own task. `accounts_failed` names an account Drive would not list.",
-      input_schema: objectSchema({}),
+      input_schema: objectSchema({ after: { type: "integer", minimum: 0 }, claim: text(100) }),
     },
     source_register_drive_document: {
       description:
@@ -86,15 +83,15 @@ export const DECLARED = {
     },
     meeting_publish: {
       description:
-        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting.",
-      input_schema: objectSchema({ source_id: id, extraction, title: text(120) }, ["source_id"]),
+        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
+      input_schema: objectSchema({ source_id: id, extraction, title: text(120), known_rev: { type: "integer", minimum: 0 } }, ["source_id"]),
     },
     meeting_note_correct: {
       description: "Correct a published note: replace every occurrence of find (exact text in the note) with replace, in the note and the extraction it came from.",
       input_schema: objectSchema({ meeting_id: id, find: { type: "string", minLength: 2, maxLength: 500 }, replace: text(500) }, ["meeting_id", "find", "replace"]),
     },
     source_mark_failed: {
-      description: "Mark a source failed with the reason (a document you could not extract). After three tries a scan stops listing it.",
+      description: "Mark a source failed with the reason (a document you could not extract). It is listed again after a backoff; nothing is given up on.",
       input_schema: objectSchema({ source_id: id, reason: text(500) }, ["source_id", "reason"]),
     },
     meeting_notes_search: {
@@ -106,12 +103,8 @@ export const DECLARED = {
       input_schema: objectSchema({ meeting_id: id, offset }, ["meeting_id"]),
     },
     meeting_actions: {
-      description: "A published meeting's action items, each with its key, its task marker, and the task it was already filed as (if any). Pass the event's data.rev as rev to read what that publication announced (without it, the latest). Read on with offset = next_offset and the same rev until there is no next_offset.",
+      description: "A published meeting's action items, each with its key and its filing key (`marker`). Code files them as tasks. Pass the event's data.rev as rev to read what that publication announced (without it, the latest). Read on with offset = next_offset and the same rev until there is no next_offset.",
       input_schema: objectSchema({ meeting_id: id, offset, rev: { type: "integer", minimum: 0 } }, ["meeting_id"]),
-    },
-    meeting_action_filed: {
-      description: "Record that a meeting's action (by key) was filed as a task, so it is never filed again.",
-      input_schema: objectSchema({ meeting_id: id, key: { type: "string", minLength: 1, maxLength: 40 }, task: { type: "integer", minimum: 1 } }, ["meeting_id", "key", "task"]),
     },
   },
 };
@@ -119,5 +112,10 @@ export const DECLARED = {
 export default defineModule({
   tools: { meetings: meetingsTools },
   hooks: { tools: () => DECLARED },
-  ops: { ...sourceOps, legacy_import: legacyImport },
+  ops: {
+    ...sourceOps,
+    legacy_import: legacyImport,
+    // `subscriber:meetings.<handler>`, the handler each `subscribes` entry names.
+    subscriber: (rest, input, ctx) => handle(rest.startsWith("meetings.") ? rest.slice("meetings.".length) : rest, input, ctx),
+  },
 });

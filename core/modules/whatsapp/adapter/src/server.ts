@@ -4,12 +4,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { AuthInputError, type Auth } from "./auth.js";
 import type { Aliases, Excluded } from "./filter.js";
+import type { HistoryArgs, HistoryPage } from "./history.js";
 import { fail, json, registerReads } from "./reads.js";
 import { ACTIONS, type Action, type WriteArgs, type sender } from "./send.js";
 import type { Store } from "./store.js";
 import { WRITES } from "./writes.js";
 
-type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; store: Store; aliases: Aliases; excluded: Excluded; feed?: { page(after: number, limit: number): unknown } };
+type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; store: Store; aliases: Aliases; excluded: Excluded; feed?: { page(after: number, limit: number): unknown }; history?: (args: HistoryArgs) => HistoryPage };
 
 // Pairing is the adapter's reserved `aidenhq_pair_*` tools (the kernel's `signins` relays them): a QR code to scan, or, for a number, a
 // code to type in WhatsApp. The connection's health read is `whatsapp_owner`, which fails while the account is not signed in or
@@ -64,8 +65,17 @@ export function buildServer(d: ServerDeps): McpServer {
   server.registerTool("whatsapp_notices", { description: "What the owner is to be told about the link's session: a halt WhatsApp caused, under a stable key.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ notices: d.auth.notices() }));
   // The module's source reads this, and a manifest `named` tool reaches no agent by a plain `read` grant: the queue's text is unfenced and a read trims it.
   // Outside `read()`: the queue answers while the link is down, so a halted session's last updates still reach the source.
-  const { feed } = d;
+  const { feed, history } = d;
   if (feed) server.registerTool("whatsapp_updates", { description: "The source's feed: updates after the cursor `after` (what the last page ended at, which also acknowledges everything up to it), in order, with the cursor to pass next.", inputSchema: z.strictObject({ after: z.string().regex(/^[0-9]{1,15}$/), limit: z.number().int().min(1).max(200).optional() }), annotations: { readOnlyHint: true } }, async (a) => json(feed.page(Number(a.after), a.limit ?? 100)));
+  if (history)
+    server.registerTool("whatsapp_history", { description: "The source's history read: a range served from what this adapter retained, a page per call; pass `page` back from the previous answer until it names none.", inputSchema: z.strictObject({ since: z.iso.datetime({ offset: true }), until: z.iso.datetime({ offset: true }), page: z.string().max(10_000).optional() }), annotations: { readOnlyHint: true } }, async (a) => {
+      if (d.auth.status().state !== "ok") return fail("WhatsApp isn't connected: link it from its setup page");
+      try {
+        return json(history(a));
+      } catch (e) {
+        return fail(e instanceof Error ? e.message : String(e));
+      }
+    });
   server.registerTool(ACCOUNT_TOOL, { description: "The account this adapter is signed in as now, which the kernel ties a write to at intent.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ account: d.guard.account() ?? null }));
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
   for (const [name, w] of Object.entries(WRITES)) {

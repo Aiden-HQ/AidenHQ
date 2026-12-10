@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: dash
 title: Dash
 description: A local module with an app that has a database, a secret and calls, and a second app another agent owns.
@@ -7,7 +9,7 @@ agents:
     name: Dash bot
     description: Owns the dash app.
     connections:
-      apps: [app_list, app_status, app_restart]
+      apps: [app_list, app_status, app_logs, app_deploy, app_restart]
   pad-bot:
     name: Pad bot
     description: Owns the pad app.

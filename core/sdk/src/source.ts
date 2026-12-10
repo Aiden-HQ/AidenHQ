@@ -40,6 +40,10 @@ export const Table = z.strictObject({
   // A history write never revives a row whose `deleted` column is true, nor overwrites one whose `edited` time is newer.
   deleted: Ident.optional(),
   edited: Ident.optional(),
+  // A timestamptz column that takes the written row's value on every write of an existing row, whether or not anything else
+  // changed: when the vendor last showed the row. Writing it is never a change (no `seq` move, no change-log entry), so a
+  // module can tell what a complete listing did not return.
+  seen: Ident.optional(),
   // Readers (agents' warehouse_query, an app's reads) select the table itself, as they do a view: a people table that other
   // tables' rows join (`USERS`).
   open: z.boolean().optional(),
@@ -60,19 +64,18 @@ export const SourceDecl = z.strictObject({
   overlapMs: z.number().int().min(0).default(0),
   historyDays: z.number().int().min(0),
   everyMs: z.number().int().min(0),
+  // Where an event's id is unique (C2): "account" when the account key is the vendor namespace itself (a verified mailbox, a
+  // Telegram account), "event" when each event names it (`SourceEvent.ns`: a Slack team, Drive's global file ids).
+  namespace: z.enum(["account", "event"]).default("account"),
+  // A fixed limit of what the vendor lets a recovery read, stated once (edits to older messages cannot be listed).
+  note: z.string().min(1).max(1000).optional(),
 });
 export type SourceDecl = z.input<typeof SourceDecl>;
 export type ParsedSourceDecl = z.infer<typeof SourceDecl>;
 
 export const Cursor = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("time"), high: iso, page: z.string().optional() }),
-  z.strictObject({
-    kind: z.literal("token"),
-    token: z.string(),
-    page: z.string().optional(),
-    // A repair listing since `since` runs before `token` is read (S4).
-    repair: z.strictObject({ since: iso, page: z.string().optional() }).optional(),
-  }),
+  z.strictObject({ kind: z.literal("token"), token: z.string(), page: z.string().optional() }),
 ]);
 export type Cursor = z.infer<typeof Cursor>;
 
@@ -85,11 +88,18 @@ export const ScopeDecl = z.strictObject({
   historyDays: z.number().int().min(0).optional(),
   everyMs: z.number().int().min(0).optional(),
   requiredBy: z.array(z.string().min(1)).optional(),
+  // When the vendor created the conversation, where it says: a scope created after the account's activation (a DM opened
+  // during a gap) is read from then; one without it, or older, starts silent at now.
+  created: iso.optional(),
 });
 export type ScopeDecl = z.infer<typeof ScopeDecl>;
 
 export const SourceEvent = z.strictObject({
   connection: z.string().optional(),
+  // The vendor namespace the id is unique in, for a source that declares `namespace: "event"`.
+  ns: z.string().min(1).max(500).optional(),
+  // Routing facts: the vendor ids of the other parties (recipients, the DM peer, mentioned users).
+  parties: z.array(z.string().min(1).max(500)).max(200).optional(),
   resource: z.string().optional(),
   id: z.string().min(1),
   kind: z.string().min(1),
@@ -120,7 +130,13 @@ export const Item = z.strictObject({
   row: RowSchema.optional(),
   // Blank text, keep no copy: earlier text revisions in the change log are blanked too.
   tombstone: z.literal(true).optional(),
+  // The module has just read this object at the vendor, available to the account (a listing page, a read of the one object): the
+  // row revives a deleted one without a newer edit (a file shared again, restored), but never replaces a newer edit it holds.
+  present: z.literal(true).optional(),
   events: z.array(SourceEvent).optional(),
+  // The features that need this item with bulk ingest off; it replaces its table's `requiredBy` for the row and its events.
+  // `[]`: only with bulk ingest on.
+  requiredBy: z.array(z.string().min(1)).optional(),
   // After a complete refresh: delete rows of `table` matching `where` whose key is not in `keys`.
   replace: z.strictObject({ table: Ident, where: RowSchema, keys: z.array(RowSchema) }).optional(),
 });
@@ -129,6 +145,9 @@ export type Item = z.infer<typeof Item>;
 export const Page = z.strictObject({
   // Items are parsed one by one by the kernel, so one malformed item never fails its page.
   items: z.array(z.unknown()),
+  // Records of the vendor's feed the module could not read as an item (a malformed or corrupt one): each becomes a visible
+  // `invalid_item` disposition naming `ref` (its place in the feed) and `why`, never the record, and the cursor moves past it.
+  invalid: z.array(z.strictObject({ ref: z.string().max(500), why: z.string().max(1000) })).optional(),
   next: Cursor.optional(),
   done: z.boolean(),
   // The vendor asked for a pause on a good page (a limit it paces by): the whole account waits it.
@@ -140,7 +159,8 @@ export const Page = z.strictObject({
   // the vendor, such as an authorization the scope is waiting on.
   unread: z.literal(true).optional(),
   state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(),
-  lost: z.strictObject({ from: iso, to: iso }).optional(),
+  // Ranges the vendor can no longer serve: each a `window_expired` with exact bounds.
+  lost: z.array(z.strictObject({ from: iso, to: iso, why: z.string().max(1000).optional() })).optional(),
   measured: z.strictObject({ total: z.number().int().min(0).optional(), fetched: z.number().int().min(0).optional() }).optional(),
 });
 export type Page = Omit<z.infer<typeof Page>, "items"> & { items: Item[] };
@@ -149,7 +169,6 @@ export type Page = Omit<z.infer<typeof Page>, "items"> & { items: Item[] };
 export type FetchFrom =
   | { since: string; page?: string }
   | { token: string; page?: string }
-  | { token: string; repair: { since: string; page?: string } }
   | { since: string; until: string; page?: string };
 
 // An authorization refusal only the owner can clear (a sign-in that expired or was revoked, an org's SAML SSO, an OAuth app an
@@ -172,8 +191,9 @@ export const FetchResult = z.union([
 ]);
 export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number; why?: string } } | { needsAuthorization: AuthNeed };
 
-export const StartResult = z.union([Cursor, WindowExpired]);
-export type StartResult = Cursor | WindowExpired;
+// A `start` answers its first cursor, a window the vendor cannot list, or the same authorization refusal a fetch can answer.
+export const StartResult = z.union([Cursor, WindowExpired, z.strictObject({ needsAuthorization: AuthNeed })]);
+export type StartResult = Cursor | WindowExpired | { needsAuthorization: AuthNeed };
 
 // One pushed delivery, as the kernel hands it to `webhook`: a verified HTTP request or a held connection's frame (Socket
 // Mode pushes the same shape through `sources.push`), so one mapping serves both transports.
@@ -184,13 +204,14 @@ export const Envelope = z.strictObject({
 });
 export type Envelope = z.infer<typeof Envelope>;
 
-// What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, and for a
-// held connection the resume point; or a refusal of a payload for an installation this instance does not hold.
+// What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, for a held connection the
+// resume point, and the scope's module state to change with the last of them (the state a push keeps current, as a fetch does); or a
+// refusal of a payload for an installation this instance does not hold.
 export const WebhookResult = z.union([
   z.strictObject({ reject: z.literal("foreign_installation") }),
-  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional() }),
+  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional(), state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional() }),
 ]);
-export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string };
+export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string; state?: { set?: Record<string, Json>; del?: string[] } };
 
 // What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
 export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });

@@ -26,14 +26,15 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, setup_pending]
-      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup]
+      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, setup_pending, pr_review_runs]
+      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup, github_pr_thread_resolve]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
       github_pr_line_comment: { none: "a stand-in with no effect" }
       github_issue_comment: { none: "a stand-in with no effect" }
       github_commit_status: { none: "a stand-in with no effect" }
       pr_setup: { none: "a stand-in with no effect" }
+      github_pr_thread_resolve: { none: "a stand-in with no effect" }
 migrations: true
 worker: { entry: src/main.ts }`,
     main: `import { readFileSync } from "node:fs";
@@ -41,10 +42,32 @@ worker: { entry: src/main.ts }`,
 const ans = async (ctx) => (await ctx.db.query("select f from answers")).rows[0].f;
 export default { tools: { github: {
   // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
-  github_pr_files: async (a, ctx) => { const FILES = (await ans(ctx)).files; return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }; },
+  github_pr_files: async (a, ctx) => {
+    await ctx.db.query("insert into reads (tool) values ('github_pr_files')");
+    const answer = await ans(ctx);
+    // A journey may hold a classification between its row read and its write: the file read waits on a named advisory lock.
+    if (answer.hold) await ctx.db.query("select pg_advisory_xact_lock($1)", [Number(answer.hold)]);
+    const FILES = answer.files;
+    return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] };
+  },
   repo_permission: (a) => ({ member: a.login === "maya" }),
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
-  github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr, github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
+  github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
+  // A PR the test names in \`live\` (\`{ "<number>": facts }\`, or "fail" for a failing read) answers as GitHub has it now; any other answers from \`pr\`.
+  pr_facts: async (a, ctx) => {
+    await ctx.db.query("insert into reads (tool) values ('pr_facts')");
+    const f = await ans(ctx);
+    const live = (f.live ?? {})[String(a.number)];
+    if (live === "fail") throw new Error("GitHub is down");
+    if (live) return { state: "OPEN", base: "e".repeat(40), base_ref: "main", draft: false, fork: false, author: "dev", merged: false, merge_parent: null, ...live };
+    const x = f.pr ?? {}; const pull = x.pull_request ?? {};
+    return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null };
+  },
+  github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), github_pr_thread_resolve: () => ({}),
+  // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
+  pr_setup: async (_a, ctx) => { if ((await ans(ctx)).refuse_setup) throw new Error("nothing to add"); return {}; },
+  // The review and line-comment markers on the PR, as the test names them ({ reviews: [{ run, commit }], comments: [...] }); \`fail\` makes the read fail.
+  pr_review_runs: async (_a, ctx) => { await ctx.db.query("insert into reads (tool) values ('pr_review_runs')"); const m = (await ans(ctx)).markers ?? { reviews: [], comments: [] }; if (m.fail) throw new Error("GitHub is down"); return m; },
   // The open setup PR the test names (or none): { pr: { number, files } }.
   setup_pending: async (_a, ctx) => (await ans(ctx)).pending
 } } };`,
@@ -66,6 +89,8 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
   seen.delete(h);
   keptFiles.clear();
+  // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
+  await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
   // The owner's save is the real settings path: the module reads its setting through `settings.read`.
   const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
@@ -84,9 +109,9 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     if (name === "github") {
       mkdirSync(join(dir, name, "migrations"), { recursive: true });
-      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n");
+      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n");
     }
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n"));
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
@@ -98,6 +123,8 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
     }
   }
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
+  // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
+  await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.
@@ -119,8 +146,8 @@ export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; mark
   const s = seen.get(h) ?? new Set<string>();
   seen.set(h, s);
   // Another handler (the head's status subscriber, the gate) may be starting a run this moment: wait for it to have its check.
-  await until("claimed runs to get their checks", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where status = 'running' and check_id is null`)).rowCount === 0 || undefined, 20_000);
-  const { rows } = await h.db.owner.pool.query(`select id from "mod_code-review".runs where check_id is not null order by created_at, id`);
+  await until("claimed runs to get their checks", async () => (await h.db.owner.pool.query(`select 1 from "mod_code_review".runs where status = 'running' and check_id is null`)).rowCount === 0 || undefined, 20_000);
+  const { rows } = await h.db.owner.pool.query(`select id from "mod_code_review".runs where check_id is not null order by created_at, id`);
   const fresh = rows.map((r) => String(r.id)).filter((id) => !s.has(id));
   for (const id of fresh) s.add(id);
   return fresh.map((id) => ({ kind: "create_task", markers: [`review:${id}`] }));
@@ -131,8 +158,8 @@ let position = 900_000;
 let outcomes = 0;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
  *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
-export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string } = {}): Promise<unknown> {
-  const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code-review".runs where id = $1`, [run])).rows[0];
+export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string; position?: string } = {}): Promise<unknown> {
+  const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code_review".runs where id = $1`, [run])).rows[0];
   if (!r?.check_id) throw new Error(`run ${run} has no check`);
   const spec = z.object({ recipe: z.object({ hash: z.string() }) }).parse((await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec);
   const text = JSON.stringify(review);
@@ -141,14 +168,63 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
     verdict: o.verdict ?? "pass", ran: true, summary: o.summary ?? (o.verdict === "fail" ? "no finder finished" : "the code review came out"), at: new Date().toISOString(), result: resultHash(text),
   });
   await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: text, log: "" }), JSON.stringify(receipt)]);
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: o.position ?? String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  // The handler only records the check: the work pass it asks for settles it and files the post.
+  return workPass(h);
+}
+
+let ticks = 0;
+/** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed. */
+let duePosition = 700_000;
+const noEmit = (v: unknown) => (Array.isArray(v) ? v.filter((e) => !(typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")) : v);
+/** The work pass an event handler asks for with its `code-review.due` (the live subscription would run it next). */
+export async function workPass(h: HostWorld): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const out = noEmit(res.value);
+  return Array.isArray(out) ? out : [];
+}
+
+/** Sets what the github stand-in's `pr_facts` answers for each PR named (`{ <number>: facts | "fail" }`), GitHub's state now. */
+export async function setLive(h: HostWorld, live: Record<number, Record<string, unknown> | "fail">): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{live}', $1::jsonb)", [JSON.stringify(live)]);
+}
+
+/** A batch of `github.pr_state` snapshots on the state subscription, then the work pass: the effects of both. */
+export async function deliverState(h: HostWorld, events: unknown[]): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const first = noEmit(res.value);
+  return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
+}
+
+/** A batch of pull request events, then the work pass it asked for: the effects of both, the pass's after the batch's. */
+export async function deliverPr(h: HostWorld, events: unknown[]): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const first = noEmit(res.value);
+  return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
+}
+
+/** `deadlineMs`: how long the tick's call has (the kernel gives 30 s). */
+export async function tick(h: HostWorld, deadlineMs = 20_000): Promise<unknown> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, deadlineMs, {});
   if (!("ok" in res)) throw new Error(res.why);
   return res.value;
 }
 
 /** The kernel's `call.outcome` for a run's review post (what it sends the module once the post was delivered, failed or refused): appended to the log as the kernel does, so the live subscription settles the run and sets the head's status. */
 export async function postOutcome(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown" = "delivered", why?: string): Promise<void> {
-  const body = { position: "0", ref: run, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
+  // The post's ref names its send (`run@tries`): the outcome answers the newest one.
+  const tries = Number((await h.db.owner.pool.query(`select post_tries from "mod_code_review".runs where id = $1`, [run])).rows[0]?.post_tries ?? 0);
+  const body = { position: "0", ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
   await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:${outcomes++}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
-  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where id = $1 and posted <> 'pending'`, [run])).rowCount === 1 || undefined, 20_000);
+  const settled = outcome === "unknown" ? "post_claimed_at < now() - interval '30 minutes'" : "posted <> 'pending'";
+  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code_review".runs where id = $1 and ${settled}`, [run])).rowCount === 1 || undefined, 20_000);
+}
+
+/** Sets what the github stand-in's `pr_review_runs` answers: the markers on the PR (or a failing read). */
+export async function setMarkers(h: HostWorld, markers: { reviews?: { run: string; commit: string }[]; comments?: { run: string; finding: string; comment?: number }[]; fail?: boolean }): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{markers}', $1::jsonb)", [JSON.stringify({ reviews: [], comments: [], ...markers })]);
 }

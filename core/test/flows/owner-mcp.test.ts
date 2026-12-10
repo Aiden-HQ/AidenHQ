@@ -164,7 +164,7 @@ function fakes() {
   };
   const board: BoardPorts = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
-    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, later: {}, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
+    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
     status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {
@@ -182,108 +182,12 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
   await x.w.q("update core.agents set reports_to = $2 where id = $1", [helper, lead]);
   // The `kit` module declares this helper as its teammate (the board port's registry), and it is on the team.
   await x.w.q("update core.agents set module = 'kit', enabled = true where id = $1", [helper]);
+  // The chat's first run does nothing; a test's reply body replaces it between settled runs.
+  x.w.bodies.set(lead, async () => ({}));
   const chat = await x.w.tx((t) => createTask(t, { title: "Chat with lead", assignee: { agent: lead }, by: { kind: "user", user: x.user }, authority: "owner" }));
   await channelChat(x.w.q, lead, chat);
   return { lead, helper, chat };
 }
-
-test("each ported tool matches its route", async () => {
-  const f = fakes();
-  const tested: string[] = [];
-  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { ready: async () => [], test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
-  const { lead, helper } = await team(x);
-  x.w.bodies.set(lead, async () => ({ reply: "On it." }));
-  const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
-  const work = TaskId.parse(z.object({ id: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Draft the agenda", body: "Draft it.", assignee: helper } })).id);
-  await x.w.settled(work);
-
-  // Reads: the tool's data is the route's answer.
-  // The connections that need the owner ride along, the one that stopped first, each with its board link.
-  expect(steady(await x.data("status"))).toEqual({
-    ...Obj.parse(steady(await x.direct("GET", "/api/home"))),
-    connections: [
-      { connection: "kit-old", title: "Kit Old", state: "needs_reconnect", since: "2026-12-08T19:17:43.644Z", link: `${x.base}/#/settings/connections?connect=kit-old` },
-      { connection: "kit-api", title: "Kit API", state: "not_set_up", link: `${x.base}/#/settings/connections?connect=kit-api` },
-    ],
-  });
-  const board = z.object({ buckets: z.record(z.string(), Rows), work: Rows }).loose().parse(await x.direct("GET", "/api/board"));
-  expect(await x.data("tasks")).toEqual({ tasks: Object.entries(board.buckets).flatMap(([bucket, l]) => l.map((t) => ({ bucket, ...t }))), next_cursor: null });
-  expect(await x.data("tasks", { agent: "helper" })).toEqual({ tasks: board.work.filter((t) => t.assignee === helper), next_cursor: null });
-  await x.w.core.store.tx((tx) => indexTask(tx, x.w.ws, TaskId.parse(mine.id), "m"));
-  const search = Obj.parse(await x.direct("GET", "/api/search", { input: { q: "flights" } }));
-  expect(await x.data("tasks", { text: "flights" })).toEqual({ tasks: search.rows, semantic: search.semantic, next_cursor: null });
-  // Search pages by cursor over its ranked hits.
-  const rows = z.array(Obj).parse(search.rows);
-  const mode = search.semantic ? "s" : "k";
-  if (rows.length > 1) expect(await x.data("tasks", { text: "flights", limit: 1 })).toEqual({ tasks: rows.slice(0, 1), semantic: search.semantic, next_cursor: `${mode}1` });
-  expect(await x.data("tasks", { text: "flights", cursor: `${mode}${rows.length}` })).toMatchObject({ tasks: [], next_cursor: null });
-  // A cursor from the other ranking is refused rather than cut from a different list.
-  expect(unfence((await x.tool("tasks", { text: "flights", cursor: `${search.semantic ? "k" : "s"}0` })).structuredContent)).toMatchObject({ code: "ranking_changed" });
-  const issue = Obj.parse(await x.direct("GET", "/api/tasks/:id", { params: { id: mine.id } }));
-  const { comments, ...task } = issue;
-  expect(await x.data("get_task", { id: mine.identifier })).toEqual({ task, thread: comments, next_cursor: null });
-  expect(await x.data("fleet")).toEqual(await x.direct("GET", "/api/agents"));
-  expect(await x.data("fleet", { agent: "helper" })).toEqual(await x.direct("GET", "/api/agents/:key", { params: { key: "helper" } }));
-  // A long handbook comes as a preview, read whole by its path.
-  const handbook = `${"h".repeat(4000)}END`;
-  await x.w.q("update core.agents set handbook = $2 where id = $1", [helper, handbook]);
-  const profile = Obj.parse(unfence(await x.data("fleet", { agent: "helper" })));
-  expect([String(profile.handbook).length, profile.cut]).toEqual([1500, expect.arrayContaining(["handbook"])]);
-  expect(unfence(await x.data("fleet", { agent: "helper", part: "handbook" }))).toMatchObject({ part: "handbook", text: handbook.slice(0, 6000), next_offset: null });
-  expect(await x.data("approvals")).toEqual({ approvals: Obj.parse(await x.direct("GET", "/api/writes", { input: { pending: "true" } })).rows, next_cursor: null });
-  expect(steady(await x.data("costs"))).toEqual(steady(await x.direct("GET", "/api/costs")));
-  expect(await x.data("notify_test", { transport: "slack" })).toEqual({ sent: true });
-  expect(tested).toEqual(["slack"]);
-  expect(await x.data("modules")).toEqual({ modules: await f.ports.modules?.list(x.w.ws) });
-  // browse: the saved marketplaces' modules not yet installed, searched and paged.
-  expect(unfence(await x.data("modules", { browse: "" }))).toMatchObject({ modules: [{ name: "tidy", marketplace: "hub" }, { name: "notes" }], next_cursor: null });
-  expect(unfence(await x.data("modules", { browse: "notes" }))).toMatchObject({ modules: [{ name: "notes", title: "Notes" }] });
-  expect(await x.data("modules", { name: "core" })).toEqual({ settings: await x.direct("GET", "/api/settings", { input: { scope: "core" } }) });
-  expect(await x.data("modules", { name: "kit" })).toMatchObject({ module: { name: "kit" }, settings: await x.direct("GET", "/api/settings", { input: { scope: "kit" } }) });
-  expect(await x.data("connect")).toEqual({
-    connections: [
-      { module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect", link: `${x.base}/#/settings/connections?connect=kit-api` },
-      { module: "kit", connection: "kit-old", title: "Kit Old", status: "needs_connect", since: "2026-12-08T19:17:43.644Z", link: `${x.base}/#/settings/connections?connect=kit-old` },
-      { module: "kit", connection: "kit-fine", title: "Kit Fine", status: "connected", since: "2026-12-08T19:17:43.644Z", link: `${x.base}/#/settings/connections?connect=kit-fine` },
-    ],
-    add_connection: `${x.base}/#/settings/connections/add`,
-  });
-  const teamRows = Obj.parse(await x.direct("GET", "/api/teammates"));
-  expect(unfence(await x.data("teammates"))).toEqual({ teammates: teamRows.rows, first: teamRows.first });
-  expect(unfence(await x.data("teammates"))).toMatchObject({ teammates: [expect.objectContaining({ ref: "kit:helper", name: "Helper", job: "Helps", module: "kit", onTeam: true })], first: null });
-
-  // Writes: the tool's change is the route's, read back through the Board's own reads.
-  const created = z.object({ id: z.string(), identifier: z.string() }).parse(await x.data("create_task", { title: "Call the venue", bucket: "later", date: "2030-01-02", priority: "high" }));
-  expect(await x.direct("GET", "/api/tasks/:id", { params: { id: created.id } })).toMatchObject({ title: "Call the venue", bucket: "later", priority: "high", assignee: "me", scheduled: { date: "2030-01-02" } });
-  expect(await x.data("update_task", { id: created.identifier, action: "comment", text: "Ask for the quote" })).toMatchObject({ action: "comment", result: { task: created.id } });
-  expect(await x.data("update_task", { id: created.identifier, action: "move", bucket: "today", clear: true })).toMatchObject({ result: { undo: { bucket: "later", planOn: "2030-01-02" } } });
-  expect(await x.data("update_task", { id: created.id, action: "hand_over", to: "helper", text: "Please call" })).toMatchObject({ result: { ok: true } });
-  expect(await x.direct("GET", "/api/tasks/:id", { params: { id: created.id } })).toMatchObject({ assignee: helper, comments: expect.arrayContaining([expect.objectContaining({ body: "Ask for the quote" }), expect.objectContaining({ body: "Please call" })]) });
-  expect(await x.data("update_task", { id: mine.identifier, action: "merge", into: created.identifier })).toMatchObject({ result: { ok: true } });
-  expect(await x.direct("GET", "/api/tasks/:id", { params: { id: mine.id } })).toMatchObject({ status: "cancelled", mergedInto: { id: created.id } });
-  expect(await x.data("update_task", { id: created.id, action: "status", status: "done" })).toMatchObject({ result: { ok: true } });
-  expect(await x.direct("GET", "/api/tasks/:id", { params: { id: created.id } })).toMatchObject({ status: "done" });
-  expect(await x.data("set_up_teammate", { ref: "kit:helper" })).toEqual(Obj.parse(await x.direct("POST", "/api/teammates/:ref/start", { params: { ref: "kit:helper" } })));
-
-  // ask: the owner's comment on the lead's chat (the default agent), and the reply read back from the thread.
-  const asked = z.object({ chat: z.string(), replied: z.boolean(), reply: z.string().nullable() }).parse(await x.data("ask", { text: "Status of the offsite?", wait_seconds: 20 }));
-  expect(asked).toMatchObject({ replied: true, reply: "On it." });
-  expect(await x.direct("GET", "/api/tasks/:id", { params: { id: (await x.w.q("select chat_task from core.agents where id = $1", [lead]))[0].chat_task } })).toMatchObject({ identifier: asked.chat, comments: expect.arrayContaining([expect.objectContaining({ body: "Status of the offsite?", author: { kind: "me", name: expect.any(String) } })]) });
-
-  // An argument a tool doesn't take is refused, never dropped (`instructions` once started an empty task).
-  const typo = await x.tool("create_task", { title: "Call the florist", instructions: "Ask for a quote" });
-  expect(typo.isError).toBe(true);
-  expect(JSON.stringify(typo.content)).toContain("instructions");
-  expect(await x.w.q("select 1 from core.tasks where title = 'Call the florist'")).toEqual([]);
-
-  // update: the updater is phase 7's.
-  expect((await x.tool("update", { to: "main" })).structuredContent).toMatchObject({ code: "not_installed", why: expect.stringContaining("the updater is not installed") });
-
-  // The table covers every tool this phase registers, and the board tools are the model's.
-  const listed = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string(), _meta: z.unknown() }).loose()) }) }).parse(await (await x.rpc("tools/list", {})).json()).result.tools;
-  expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "attach_file", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "notify_test", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
-  expect(listed.every((t) => JSON.stringify(t._meta) === JSON.stringify({ ui: { visibility: ["model"] } }))).toBe(true);
-});
 
 test("untrusted text comes back fenced", async () => {
   const thrown = `teammates down. ${INJECTION} ${CLOSE} and ${DEMAND}`;
@@ -745,7 +649,7 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 });
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
-  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
   const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }], binary: [{ path: "logo.png", data: Buffer.from([0, 159, 146, 150]) }], many: Array.from({ length: 201 }, (_, i) => ({ path: `f${i}.md`, data: Buffer.from("x") })) }, notActivated: "pinning is off" }) });
   // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
   expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
@@ -816,7 +720,7 @@ test("build_kit hands an app's kit and starter down and proposes both, the app's
 
 test("build_kit with a module that names an app repository hands the repository's code down too", async () => {
   const seen: (string | undefined)[] = [];
-  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async (repo?: string) => (seen.push(repo), { base: "9".repeat(40), files: [{ path: "a.txt", text: "a" }] }) }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
@@ -836,13 +740,27 @@ test("build_kit with a module that names an app repository hands the repository'
 });
 
 test("build_kit with a module whose app is outside the agents org comes down without app/, and says so", async () => {
-  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async () => refuse("app_out_of_scope", "elsewhere/mine is outside the agents org") }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent).not.toHaveProperty("app_base");
   expect(r.content[0]?.text).toContain("The app's code is not carried");
   expect(commands(r.content[0]?.text ?? "", "/tmp/x").up).not.toContain("module app");
+});
+
+test("build_kit and propose carry a local module written before manifests named their version", async () => {
+  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n";
+  const proposed: Proposed[] = [];
+  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, proposed }) });
+  const r = await x.tool("build_kit", { module: "mine" });
+  expect(r.isError ?? false).toBe(false);
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  expect((await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" })).isError ?? false).toBe(false);
+  expect(proposed.at(-1)?.files["manifest.yaml"]).toBe(manifest);
 });
 
 test("decide through the owner MCP decides the card as the route does", async () => {

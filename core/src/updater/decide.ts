@@ -84,11 +84,19 @@ const Run = z.object({
    * state an older updater wrote: then `origin` decides (only a kernel start could be the night's). */
   nightly: z.boolean().optional(),
   dumpDue: z.boolean(),
+  /** Core migrations are due (preflight): the only case where the schema proves a migration ran. `dumpDue` also covers a module's
+   * migration. Absent from a state an older updater wrote, where `dumpDue` meant exactly this. */
+  coreDue: z.boolean().optional(),
   dumped: z.boolean(),
   /** The updater replaced its own binary for this run (a second mismatch is a failure, never a loop). */
   replaced: z.boolean(),
   why: z.string().nullable(),
   at: z.string(),
+  /** When each phase of this attempt started (ISO), first entry only: a resumed phase keeps its start. `good` is the first
+   * `/ready` after reopen, so `good - stopped` is the time the board was dark. Absent from a state an older updater wrote. */
+  phases: z.record(z.string(), z.string()).optional(),
+  /** The hop the route check after `good` failed on (the exposure is left as configured); null once it verified. */
+  routeHop: z.string().nullable().optional(),
 });
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
@@ -98,7 +106,8 @@ export const UpdaterState = z.discriminatedUnion("phase", [
 ]);
 export type UpdaterState = z.infer<typeof UpdaterState>;
 
-export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean } | { ok: false; why: string };
+/** `as`: the failure belongs to an earlier check, run late (the pull's dump-space check is preflight's): never a pull failure. */
+export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean; routeHop?: string | null } | { ok: false; why: string; as?: "preflight" };
 
 /** Done: nothing is left to run for this state. */
 export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.settled : Failure.safeParse(s.phase).success);
@@ -133,16 +142,19 @@ const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", sto
 /** The state after the current phase's step returned `r`. */
 export function next(s: UpdaterState, r: StepResult): UpdaterState {
   // A failed finish (its alert could not be recorded) stays unsettled for the next start to finish.
-  if (s.phase === "good") return r.ok ? { ...s, settled: true } : s;
+  if (s.phase === "good") return r.ok ? { ...s, settled: true, ...(r.routeHop !== undefined ? { routeHop: r.routeHop } : {}) } : s;
   if (s.phase === "failed" || s.phase === "failed_forward" || s.phase === "failed_hard") return s;
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
     const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
-    const why = s.why ? `${s.why}; then ${s.phase} failed: ${r.why}` : `${s.phase}: ${r.why}`;
-    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: s.phase };
+    const at = r.as ?? s.phase;
+    const why = s.why ? `${s.why}; then ${at} failed: ${r.why}` : `${at}: ${r.why}`;
+    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: at };
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
-  if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true };
+  if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true, coreDue: r.dumpDue === true };
+  // Module migrations are known only once the target image is here: they make the dump due too.
+  if (s.phase === "pulled") return { ...s, phase: "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
   if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
   if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
   const to = FORWARD[s.phase];
@@ -151,17 +163,35 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   return { ...s, phase: to };
 }
 
+/** Each recorded phase's seconds (to the next recorded start, the last to `end`), plus `total` and, once it reopened, `dark`:
+ * stopped to the first `/ready`. Read by `/status` and the CLI; the durable replacement of legacy's `apply timing:` lines. */
+export function phaseSeconds(s: UpdaterState, end: string): Record<string, number> {
+  const at = Object.entries(s.phases ?? {}).map(([p, t]) => [p, Date.parse(t)] as const).sort((a, b) => a[1] - b[1]);
+  const out: Record<string, number> = {};
+  const stop = Date.parse(end);
+  at.forEach(([p, t], i) => {
+    out[p] = Math.max(0, Math.round(((at[i + 1]?.[1] ?? stop) - t) / 1000));
+  });
+  const first = at[0]?.[1];
+  if (first !== undefined) out.total = Math.max(0, Math.round((stop - first) / 1000));
+  const stopped = s.phases?.stopped, good = s.phases?.good;
+  if (stopped && good) out.dark = Math.max(0, Math.round((Date.parse(good) - Date.parse(stopped)) / 1000));
+  return out;
+}
+
 /** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`,
  * read once the migrator has ended. */
 export function resumeAction(s: UpdaterState, installed: number): Phase {
   switch (s.phase) {
+    // Nothing was migrated yet: the stop and the dump are run again (both are idempotent; the dump replaces only a whole one), so a
+    // database that was not up yet or a killed updater retries forward. A dump that then fails reverts as it always did.
     case "stopped":
     case "dumped":
-      return "reverting";
+      return s.phase;
     // The migration is one transaction: every file applied, or none. With none due the schema proves nothing, so the
     // migrator (a no-op that still checks the applied files) runs again.
     case "migrated":
-      if (!s.dumpDue) return "migrated";
+      if (!coreDue(s)) return "migrated";
       return installed === s.to.schema ? "started" : "reverting";
     // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
     case "good":
@@ -182,7 +212,10 @@ export function chooseRelease(promoted: CoreManifest[], running: { release: stri
   return pick.upgrade === "manual" ? { manual: pick } : pick;
 }
 
-/** A dump is due only when the target packages a migration the database has not applied. */
+/** Core migrations were due for this run, so the installed schema says whether the migrator applied them. */
+export const coreDue = (s: UpdaterState): boolean => s.coreDue ?? s.dumpDue;
+
+/** A dump is due when the target packages a migration the database has not applied (a module's too, found after the pull). */
 export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };

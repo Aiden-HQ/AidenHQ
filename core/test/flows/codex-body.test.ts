@@ -1,14 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { SessionRow } from "../../launcher/protocol.ts";
+import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
-import { comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
+import { comment, createTask, itemOwner, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -60,15 +62,39 @@ async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<P
   return w;
 }
 
-const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), toolSet: z.string().optional(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
+const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), toolSet: z.string().optional(), toolCatalog: z.object({ hash: z.string(), count: z.number() }).optional(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
 // The newest agent box on a task, once its attempt waits on it.
-async function box(l: LoopWorld, task: TaskId, n: number) {
+async function box(l: LoopWorld, task: TaskId, n: number, servedNames?: string[]) {
   await until(`box ${n} waits`, async () => {
     const rows = await l.q("select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]);
     return rows.length >= 1 && (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
   });
-  const r = (await l.q("select id, wait, spec, volume from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
-  return { id: String(r?.id), wait: String(r?.wait), spec: Spec.parse(r?.spec), volume: String(r?.volume) };
+  const r = (await l.q("select id, wait, gen, spec, volume, work_item from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+  const id = String(r?.id);
+  const item = String(r?.work_item);
+  // The box's Codex asks its MCP which tools to register at the thread's first turn: a real box makes that request, so the flow does too.
+  const calls = l.core.agentCalls;
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
+  const caller = calls && owner.ref ? { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null } : undefined;
+  if (calls && caller) {
+    // `servedNames` models a replacement thread whose first turn lists a different catalog than the run meant to resume.
+    const served = servedNames ?? (await calls.tools(caller))?.map((t) => t.name);
+    if (served) await calls.listed(caller, served);
+  }
+  return {
+    id,
+    wait: String(r?.wait),
+    spec: Spec.parse((await l.q("select spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where id = $1", [id]))[0]?.spec),
+    volume: String(r?.volume),
+    // A later tools/list on this box (a replacement thread starts and registers its own catalog).
+    listed: async (names: string[]) => {
+      if (calls && caller) await calls.listed(caller, names);
+    },
+    // A tools/list after the box was relaunched, which the caller's generation rides on.
+    listedAt: async (gen: number, names: string[]) => {
+      if (calls && caller) await calls.listed({ ...caller, gen }, names);
+    },
+  };
 }
 // The box ends as the runner reports it; a run that says nothing of its calls made one.
 async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState: Record<string, unknown> = { calls: 1 }) {
@@ -140,6 +166,127 @@ test("a thread resumes only under the tool set it began with: a grant that chang
   expect((await box(l, task, 4)).spec.fresh).toBe(false);
 }, 30_000);
 
+test("a thread resumes only under the catalog it registered: a run that would serve another starts fresh", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Grade", body: "Grade it." });
+  const first = await box(l, task, 1);
+  expect(first.spec.fresh).toBe(true);
+  expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
+  // The box still speaks for its run once its catalog is recorded: the box listener reads the row's spec with this schema, and
+  // a record it can't parse answers every later call (the model gateway too) 401.
+  const recorded = (await l.q("select spec from core.sandboxes where id = $1", [first.id]))[0]?.spec;
+  expect(recorded).toHaveProperty("toolCatalogGen", 1);
+  expect(SessionRow.safeParse(recorded).error?.issues ?? []).toEqual([]);
+  await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
+  await l.settled(task);
+
+  // The thread's first turn registered a shorter catalog than the run carries (its MCP served one before a tool's grant was read):
+  // every later run's tool set is the same, so only the catalog the harness registered can tell the thread is incomplete.
+  const registered = { hash: "0".repeat(64), count: 1 };
+  await l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $2::jsonb) where id = $1", [first.id, JSON.stringify(registered)]);
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.toolSet).toBe(first.spec.toolSet);
+  expect(second.spec.fresh).toBe(true);
+  expect(second.spec.toolCatalog).not.toEqual(registered);
+  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "g-2" });
+  await l.settled(task, 2);
+
+  // The fresh thread's own catalog is the one the next run resumes under.
+  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
+  expect((await box(l, task, 3)).spec.fresh).toBe(false);
+}, 30_000);
+
+test("a replacement thread in the same box records the catalog it registered, not the one the run meant to resume", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Recover", body: "Match it." });
+  const first = await box(l, task, 1);
+  await ends(l, first, { exit: "done", final: "Started.", harnessSession: "r-1" });
+  await l.settled(task);
+
+  // The next run means to resume r-1, but Codex cannot find it: it starts a replacement thread in the same box and
+  // registers the shorter catalog its tools/list serves. The box still says `fresh: false`.
+  await l.tx((x) => comment(x, task, { body: "And again", by: l.owner }));
+  const second = await box(l, task, 2, ["core__task_get"]);
+  expect(second.spec.fresh).toBe(false);
+  await ends(l, second, { exit: "done", final: "Recovered.", harnessSession: "r-2" });
+  await l.settled(task);
+
+  // The replacement's catalog (r-2's) is the thread's, so a run that would list the full catalog starts fresh; the first
+  // box's full catalog (r-1's) must not approve a resume of the shorter replacement.
+  await l.tx((x) => comment(x, task, { body: "And once more", by: l.owner }));
+  expect((await box(l, task, 3)).spec.fresh).toBe(true);
+}, 30_000);
+
+test("a replacement generation records the catalog its replacement thread registered", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Replace", body: "Match it." });
+  const first = await box(l, task, 1);
+  const full = first.spec.toolCatalog;
+  // The box dies and is relaunched as generation 2 before its thread id is saved; the replacement thread lists a shorter catalog.
+  await l.q("update core.sandboxes set gen = 2 where id = $1", [first.id]);
+  await first.listedAt(2, ["core__task_get"]);
+  const replaced = (await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [first.id]))[0]?.catalog;
+  expect(replaced).not.toEqual(full);
+  // A later listing in that generation keeps the replacement thread's catalog.
+  await first.listedAt(2, []);
+  expect((await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [first.id]))[0]?.catalog).toEqual(replaced);
+  await ends(l, first, { exit: "done", final: "NO_REPLY", harnessSession: "z-1" });
+  await l.settled(task);
+}, 30_000);
+
+test("a resumed box's later listing does not replace the catalog its thread registered", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Keep it", body: "Keep the thread." });
+  const first = await box(l, task, 1);
+  expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
+  await ends(l, first, { exit: "done", final: "Started.", harnessSession: "k-1" });
+  await l.settled(task);
+
+  // The next run resumes k-1; mid-run a connection goes down and a later tools/list serves a shorter catalog. The box keeps
+  // the catalog its thread registered at the first turn.
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.fresh).toBe(false);
+  await second.listed(["core__task_get"]);
+  expect((await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [second.id]))[0]?.catalog).toEqual(first.spec.toolCatalog);
+  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "k-1" });
+  await l.settled(task, 2);
+
+  // The thread still holds the catalog it began with: the next run that serves the full catalog resumes it.
+  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
+  expect((await box(l, task, 3)).spec.fresh).toBe(false);
+}, 30_000);
+
+test("a connection that goes down during a pause makes the continuation start a fresh thread", async () => {
+  const l = await codexWorld({ pauseMs: 500 });
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'web', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'web', 'web', '{}', 'connected')", [l.ws]);
+  const task = await l.task(agent, { title: "Paused with a connection going away" });
+  const first = await box(l, task, 1);
+  expect(first.spec.fresh).toBe(true);
+
+  // The turn pauses; while it waits, the owner disables the connection whose tools the thread registered.
+  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-p" }, { paused: { kind: "quota", message: "the plan's limit is reached" }, worked: true, created: 0 });
+  await l.q("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'web'", [l.ws]);
+  const second = await box(l, task, 2);
+  // The continuation's tools/list would serve without the connection's tools: the thread it meant to resume no longer matches.
+  expect(second.spec.prompt).toContain("paused your last turn");
+  expect(second.spec.fresh).toBe(true);
+  await ends(l, second, { exit: "done", final: "Finished after the pause.", harnessSession: "thread-q" });
+  await l.settled(task);
+}, 30_000);
+
 test("a close a call asked for closes the task at the finish, and a timed-out box says so", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
@@ -158,12 +305,12 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
   expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out" } }]);
-  // Its notice asks for "continue": the owner's next word runs it again (its item is finished, not left failed).
-  expect((await l.pending(agent, t2))?.failed_rev).toBeNull();
+  // Its notice asks for "continue": its item parks, still owed, and the owner's next word runs it again.
+  expect((await l.pending(agent, t2))?.failed_rev).toBe("1");
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
 }, 30_000);
 
-test("a run the progress watchdog stopped is a failed attempt whose retry is armed, and nothing is posted before the last try", async () => {
+test("a run the progress watchdog stopped is the machinery's: its item resumes by itself after a backoff, and nothing is posted", async () => {
   const l = await codexWorld();
   const agent = await l.agent("designer");
   const task = await l.task(agent, { title: "Check in on open work" });
@@ -173,11 +320,51 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0 });
   await l.settled(task);
   expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: `stopped for making no progress: ${stalled}` }]);
-  expect(await l.q("select note from core.wakes where task_id = $1", [task])).toHaveLength(1);
-  // The armed retry is its next run.
-  expect((await l.pending(agent, task))?.failed_rev).toBeNull();
+  // Not parked and not acked: the same item is due again after its backoff, with no wake of its own.
+  const p = await l.pending(agent, task);
+  expect([p?.failed_rev, p?.acked, p?.item !== null, new Date(p?.due_at).getTime() > Date.now()]).toEqual([null, "0", true, true]);
+  expect(await l.q("select note from core.wakes where task_id = $1", [task])).toHaveLength(0);
   expect(await l.comments(task)).toEqual([]);
+  // A note a tool made (`task_block`'s comment) is posted before the retry, not lost with the reply the run never gave.
+  const t2 = await l.task(agent, { title: "Blocked on two" });
+  const b2 = await box(l, t2, 1);
+  await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b2.id]);
+  await ends(l, b2, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, reported: "needs both" });
+  await l.settled(t2);
+  expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
+
+test("a second no-progress stop of an item in a row parks it with one report; a change made in between resumes it again", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const stalled = "the same read repeated 20 times with no edit or run (aidenhq · core__task_list)";
+  const stop = async (task: TaskId, n: number, state: Record<string, unknown> = {}) => {
+    const b = await box(l, task, n);
+    await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b.id]);
+    await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, ...state });
+    await l.settled(task, n);
+    return l.pending(agent, task);
+  };
+  const resumeNow = async (task: TaskId) => {
+    await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+    await l.core.pass();
+  };
+  // The first stop resumes; the second in a row, with nothing changed between, parks with the notice and one report.
+  const task = await l.task(agent, { title: "Check in on open work" });
+  expect((await stop(task, 1))?.failed_rev).toBeNull();
+  await resumeNow(task);
+  const parked = await stop(task, 2);
+  expect(parked?.failed_rev).not.toBeNull();
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("**Stopped:**");
+  expect(await l.q("select 1 from core.effects where effect_key = $1", [`failed:${parked?.item}`])).toHaveLength(1);
+  // A run that changed something before it stalled again made progress: its item resumes.
+  const t2 = await l.task(agent, { title: "Tidy the backlog" });
+  await stop(t2, 1);
+  await resumeNow(t2);
+  const moved = await stop(t2, 2, { wrote: true });
+  expect([moved?.failed_rev, new Date(moved?.due_at).getTime() > Date.now()]).toEqual([null, true]);
+  expect(await l.comments(t2)).toEqual([]);
+}, 40_000);
 
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
   const l = await codexWorld();
@@ -259,8 +446,21 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
+  // A tool's note (a `task_block` comment) is not lost when the run stops before its reply.
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: "needs both" }).notice).toContain("The agent said: needs both");
+  // A long tool note is kept whole: the tool does not post it itself.
+  const longNote = "x".repeat(2_000);
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: longNote }).notice).toContain(longNote);
+  // A quiet stop posts no notice, but still keeps the note the tool already made.
+  expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
+  // Which ends the machinery owns (they resume by themselves, unsaid) and which park: a proven fault parks, never loops.
+  expect(codexOutcome(end("stopped", "", null, "progress"), s)).toMatchObject({ failed: "stopped for making no progress", cause: "interrupted" });
+  expect(codexOutcome(end("lost", "", "unobserved"), s)).toMatchObject({ cause: "interrupted" });
+  expect(codexOutcome(end("lost", "", "no_computer"), s).cause).toBeUndefined();
+  expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).cause).toBeUndefined();
+  expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).failed).toBeDefined();
   // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.
   const blocked = codexOutcome(end("done", "Blocked: the tool drops my arguments."), { ...s, calls: 9, failing: 3 });
   expect(blocked.failed).toBe("its last 3 tool calls failed");
@@ -270,7 +470,7 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "NO_REPLY"), { ...s, calls: 4, failing: 4, close: "done", closeNote: "Closed." })).toEqual({ reply: "Closed.", close: "done" });
 });
 
-test("an Engineer's run brings the repos its task names in scope with the push policy, and goes back when it only wrote a message", async () => {
+test("an Engineer's run brings the repos its task names in scope with the push policy", async () => {
   const l = await codexWorld({
     local: ["demo", "two", "inst"],
     sandbox: {
@@ -292,20 +492,13 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   expect(first.spec.notes).toHaveLength(1);
   expect(first.spec.notes[0]).toStartWith("Before you build: Security fix PRs are off for local/demo (");
 
-  // A run that only wrote its plan goes back on the same thread; its words are not posted.
-  await ends(l, first, { exit: "done", final: "I'll patch it next.", harnessSession: "t", steps: 0 });
-  const second = await box(l, task, 2);
-  expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
-  expect(second.spec.repos).toEqual(first.spec.repos);
-  await ends(l, second, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
+  await ends(l, first, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
   await l.settled(task);
-  const said = (await l.comments(task)).map((c) => c.body);
-  expect(said).toContain("Patched and published.");
-  expect(said).not.toContain("I'll patch it next.");
+  expect((await l.comments(task)).map((c) => c.body)).toContain("Patched and published.");
   // Once the task holds code from outside the repository, its runs bring no named repo and no note.
   await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
   await l.tx((x) => comment(x, task, { body: "carry on", by: l.owner }));
-  const third = await box(l, task, 3);
+  const third = await box(l, task, 2);
   expect([third.spec.repos, third.spec.notes]).toEqual([[], []]);
 
   // An agent that doesn't publish code is given no repos, whatever its task names.
@@ -429,7 +622,7 @@ test("on the Claude plan a task holding code from outside its repositories never
   expect((await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason).toBe("stopped");
 }, 30_000);
 
-test("a launch that open reservations crowd out waits for them and tries again; the install's limit itself refuses the attempt", async () => {
+test("a launch that open reservations crowd out waits for them and tries again", async () => {
   const l = await codexWorld({ pauseMs: 300 });
   const agent = await l.agent("aiden");
   // Today's limit is all held by an open reservation (a burst of launches), none of it spent.
@@ -445,12 +638,21 @@ test("a launch that open reservations crowd out waits for them and tries again; 
   const b = await box(l, task, 1);
   await ends(l, b, { exit: "done", final: "Ran once there was room.", harnessSession: "t" });
   await l.settled(task);
+}, 30_000);
 
-  // Spend that happened is the limit: the attempt is refused as the owned loop's is, and no box starts.
+test("a delegated task refused at the install's spend limit still pages the owner", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const steward = await l.agent("steward");
+  // A delegated child under an open parent: the failure goes to the parent agent, so the owner must hear from the core.
+  const parent = await l.tx((t) => createTask(t, { title: "Fleet work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
   await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1000000, 'sandbox')", [l.ws]);
-  const over = await l.task(agent, { title: "Over the limit" });
-  await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [over])).length > 0);
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [over])).toEqual([]);
+  const child = await l.tx((t) => createTask(t, { title: "Over the limit", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [child])).length > 0);
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(child);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
 }, 30_000);
 
 test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {

@@ -7,6 +7,9 @@ import { keyOf, settle, type Known, type Plan } from "./settle.ts";
 
 type Query = HostApi["db"]["query"];
 const VERDICT_DAYS = 30;
+// A resolved finding (no longer found, not out of scope) is kept this long; each pass removes at most PURGE_BATCH of the older ones.
+const RESOLVED_DAYS = 90;
+const PURGE_BATCH = 5_000;
 // Every column whose change makes a finding news. The three exploitation columns are the same kind of change (a KEV listing), but the score is not.
 const MATERIAL = ["severity", "cvss", "fixed_version", "fix_state", "title", "description", "url", "kev", "kev_added", "purl", "pkg_type", "target_kind"] as const;
 
@@ -103,9 +106,21 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
 async function expireVerdicts(q: Query, now: Date): Promise<void> {
   await q(
-    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, seq=nextval('seq'), changed_at=now()
+    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, at_kev=null, at_kev_added=null, seq=nextval('seq'), changed_at=now()
      where verdict is not null and (severity is distinct from at_severity or fixed_version is distinct from at_fixed_version or fix_state is distinct from at_fix_state or present is distinct from at_present
+       or kev is distinct from at_kev or kev_added is distinct from at_kev_added
        or (verdict = 'not-affected' and verdict_at < $1::timestamptz - make_interval(days => ${VERDICT_DAYS})))`,
+    [now],
+  );
+}
+
+/** Resolved findings past RESOLVED_DAYS are deleted, each noted in `purged` so the mirror deletes it too. */
+async function purgeResolved(q: Query, now: Date): Promise<void> {
+  await q(
+    `with gone as (
+       delete from findings where ctid = any(array(select ctid from findings where not present and out_of_scope_reason is null and resolved_at < $1::timestamptz - make_interval(days => ${RESOLVED_DAYS}) order by resolved_at limit ${PURGE_BATCH}))
+       returning target, package, version, vuln_id)
+     insert into purged (target, package, version, vuln_id) select target, package, version, vuln_id from gone`,
     [now],
   );
 }
@@ -136,6 +151,7 @@ export async function record(q: Query, result: ScanResult, now: Date): Promise<R
   for (const r of plan.retire) written += await retire(q, r, now);
   written += await zerowire(q, result.zerowire);
   await expireVerdicts(q, now);
+  await purgeResolved(q, now);
   const notes = [...(plan.stale ? [plan.stale] : []), ...plan.skipped.map((s) => s.why), ...plan.unverified.map((u) => `${u.target}: ${u.why}`)];
   await q("insert into passes (finished_at, written, failure, notes) values ($1, $2, $3, $4)", [result.finishedAt, written, plan.failure, notes.slice(0, 100)]);
   return { written, failure: plan.failure, plan };

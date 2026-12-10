@@ -17,6 +17,8 @@ export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick:
 
 export type InstallDeps = {
   say(line: string): void;
+  /** Output goes to a person's terminal: the only place the master key is ever written out. */
+  tty: boolean;
   store: StateStore;
   host: Host & { bootstrap(release: CoreManifest): Promise<void> };
   /** The verified manifest for the named release, or the stable channel's newest. */
@@ -24,14 +26,14 @@ export type InstallDeps = {
   setup: {
     packages(): Promise<string>;
     dirs(): void;
-    vault(): Promise<unknown>;
     unit(start: boolean): Promise<void>;
     removeUnit(): Promise<void>;
   };
   /** Registers runsc and writes Docker's caps. */
   daemon(runscPath: string): Promise<void>;
-  /** postgres.env, kernel.env and the vault's model key: each created once, never replaced. */
-  seed(): Promise<void>;
+  /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. Returns
+   * the master key when this call made it, and where it lives. */
+  seed(o: { firstRun: boolean }): Promise<{ key: string; file: string } | null>;
   exposure: {
     read(): Exposure;
     facts(): Promise<HostFacts>;
@@ -50,12 +52,19 @@ export type InstallDeps = {
   logFile?: string;
 };
 
-const STEPS = ["host packages", "directories and vault", "release", "route", "setup link"];
+const STEPS = ["host packages", "directories and keys", "release", "route", "setup link"];
 /** The step install() is in, so a failure names it: a step from STEPS, or the work before the first or outside them. */
 type Track = { enter(n: number): void; at(label: string): void; name(): string };
 /** The work before the first step: the release is fetched and verified, then the host is inspected. */
 const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
+
+/** The master key, said once at install: what it is, where it lives and what is lost without it. */
+function masterKeyLines(made: { key: string; file: string }, shown: boolean): string[] {
+  const why = "It encrypts every secret this install stores (connections, sign-ins, pasted keys). A backup is the database dump plus this key: without the key, a restored database's secrets cannot be read and every connection has to be made again.";
+  if (!shown) return [`Master key: ${made.file}. ${why} Copy it into your password manager: sudo cat ${made.file}`];
+  return ["", "Your master key (shown only now; save it in your password manager):", "", `  ${made.key}`, "", why, `It is kept at ${made.file}.`, ""];
+}
 
 /** Where a failed install keeps the failing step's untruncated output (the design's path; the legacy installer logs there too). */
 export const INSTALL_LOG = "/var/log/aidenhq-install.log";
@@ -92,21 +101,25 @@ function captured(host: InstallDeps["host"], detail: string[]): InstallDeps["hos
     ...host,
     pull: (images) => note(host.pull(images)),
     stop: () => note(host.stop()),
-    dump: () => note(host.dump()),
+    dump: (of) => note(host.dump(of)),
     restoreDump: () => note(host.restoreDump()),
+    quiesce: (o) => note(host.quiesce(o)),
+    resumeApps: () => note(host.resumeApps()),
+    dbReady: (timeoutMs) => note(host.dbReady(timeoutMs)),
+    restoreEnded: () => note(host.restoreEnded()),
+    heldChecks: (release, force) => note(host.heldChecks(release, force)),
     migrate: (image) => note(host.migrate(image)),
     migrationEnded: () => note(host.migrationEnded()),
     installedSchema: () => note(host.installedSchema()),
-    up: (release) => note(host.up(release)),
+    up: (release, o) => note(host.up(release, o)),
     prepared: (timeoutMs) => note(host.prepared(timeoutMs)),
     open: (release) => note(host.open(release)),
     ready: (timeoutMs) => note(host.ready(timeoutMs)),
     verifyRoute: () => note(host.verifyRoute()),
-    exposeLocal: () => note(host.exposeLocal()),
     disk: () => note(host.disk()),
     dbBytes: () => note(host.dbBytes()),
     missingImageBytes: (images) => note(host.missingImageBytes(images)),
-    prune: (keep) => note(host.prune(keep)),
+    prune: (keep, o) => note(host.prune(keep, o)),
     capBuildCache: () => note(host.capBuildCache()),
     selfDigest: () => note(host.selfDigest()),
     selfReplace: (release, sha256) => note(host.selfReplace(release, sha256)),
@@ -173,8 +186,10 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   if (fresh) await d.daemon(await d.setup.packages());
   track.enter(1);
   d.setup.dirs();
-  await d.setup.vault();
-  await d.seed();
+  const made = await d.seed({ firstRun: false });
+  // Shown once, the moment it exists (a later failed step and its rerun never show it again). A one-click install has no person at
+  // its terminal and its output is kept in the cloud's logs: there only where it is.
+  if (made) for (const line of masterKeyLines(made, d.tty && !f.oneClick)) d.say(line);
 
   track.enter(2);
   const detail: string[] = [];
@@ -185,6 +200,9 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   if (before?.phase === "failed_hard") await repair(host, d.store);
   const now = await d.store.read();
   const running = now && settled(now) ? runningOf(now) : null;
+  // No release runs here once any unfinished run is settled (a first install that rolled back to its empty database): the vault
+  // may hold no `auth_secret`, so its file is written again for this attempt to take in.
+  if (!running) await d.seed({ firstRun: true });
   // The same release only re-verifies, once its services answer; a host whose containers are gone (an uninstall kept the record) is
   // brought up again by the same run, forced.
   const same = running?.release === manifest.release;
@@ -219,16 +237,24 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   const current = d.exposure.read();
   // Unset (`auto`) picks the default only for an install that never finished; a rerun keeps the stored mode (a board someone put on
   // local never opens to the internet unasked). Only an explicit mode switches it.
-  const first = before === null || !settled(before);
+  // An install that never had a release running (a first run, or one cut short before its first `good`); an unfinished upgrade of
+  // an existing install is not one.
+  const first = before === null || (before.from === null && before.phase !== "good");
   const mode = f.exposure !== "auto" ? f.exposure : first ? chooseDefault(await d.exposure.facts()) : current.mode;
   let live = current;
   let failed: string | undefined;
+  // A switch that failed and could not put the previous mode back either (switchExposure's own recovery): only then, or on a first
+  // install, does the board fall back to local.
+  let unrestored = false;
   if (mode !== current.mode || f.domain !== undefined) {
     try {
       const next = await d.exposure.resolve(mode, f.domain);
       const r = await d.exposure.switch(current, next);
       if (r.ok) live = next;
-      else failed = r.hop;
+      else {
+        failed = r.hop;
+        unrestored = !r.restored;
+      }
     } catch (e) {
       failed = errText(e);
     }
@@ -246,7 +272,14 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       return 1;
     }
     const retry = `Run the installer again with --exposure ${mode}${f.domain ? ` --domain ${f.domain}` : ""} to retry.`;
-    // The board stays on the route that verified: the restored previous one, else local (switched to and verified, never assumed).
+    // A rerun keeps the configured exposure: a route that fails here (a certificate, DNS or a tunnel) is said with its hop and the
+    // installer exits non-zero, never moving an existing board to local. Only a first install, or a switch whose previous mode could
+    // not be restored, falls back to local (switched to and verified, never assumed).
+    if (!route.ok && !first && !unrestored) {
+      await told(`${mode} did not verify (${failed}): the board keeps its ${live.mode} address. ${retry}`);
+      d.say(`the board keeps its ${live.mode} address; fix the failed hop and run the installer again`);
+      return 1;
+    }
     if (!route.ok) {
       const home: Exposure = { mode: "local", lan: false };
       const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));

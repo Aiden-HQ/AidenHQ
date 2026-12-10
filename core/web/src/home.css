@@ -135,3 +135,8 @@
 .home-draft.home-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .home-batch-reject { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; }
 .home-batch-reject .ui-input, .home-batch-reject input { flex: 1; min-width: 0; }
+
+/* A line under a card's rows: the calendar's age or why its read failed. */
+.home-note { margin: 0; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: var(--text-sm); color: var(--muted); }
+.home-note:first-child { border-top: 0; background: none; padding-block: 18px; font-size: var(--text-md); }
+.home-note-warn { color: var(--warn-text); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); }

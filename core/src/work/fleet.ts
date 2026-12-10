@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
+import type { ModuleGate } from "./subscribe.ts";
+import { unarmedSql } from "./unarmed-sql.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -8,8 +10,6 @@ import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 // on a list that was not cut.
 
 const HOUR = 3_600_000;
-/** An agent's open task nobody is moving: no live run, nothing owed to it, untouched this long. */
-const STUCK_MS = 2 * HOUR;
 /** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
 const QUEUED_MS = HOUR;
 /** A child waiting on its requesting agent's answer this long. */
@@ -36,6 +36,7 @@ const LIMIT = 20;
 const TITLE = 120;
 
 const Task = z.object({ number: z.coerce.number(), title: z.string(), agent: z.string(), since: z.date() });
+const Unarmed = Task.extend({ to: z.string().nullable(), since: z.date().nullable() });
 const Queued = Task.extend({ agent_enabled: z.boolean() });
 const Asked = Task.extend({ requester_task: z.coerce.number().nullable() });
 const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.date() });
@@ -48,7 +49,7 @@ const Missed = Routine.extend({ next_at: z.date() });
 // A routine that is not paused yet files nothing: its agent is disabled, or a connection it needs is not connected (`why`).
 const Held = Routine.extend({ why: z.string() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
-// A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
+// A connected source that keeps failing, or waits on the owner to authorize it
 // (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
 // `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
 // refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
@@ -56,7 +57,7 @@ const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // `overdue_since`: set when the scope's next pass (or its account's rate-limit pause, if later) was due over an hour ago and has
 // not run, failing or not: a scope that silently stopped. `connected` false says its connection is the reason.
 const Source = z.object({
-  source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
+  source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), covered_to: z.date().nullable(),
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
   overdue_since: z.date().nullable(), connected: z.boolean(),
 });
@@ -105,9 +106,14 @@ const Silent = z.object({
 // An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
 const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
 
+// An optional extra (the module works without it, so the owner was never asked to connect it) that worked and stopped while an
+// agent holds a tool of it: the fleet's to repair. `since`: when it last worked. `problem` is the connection's own words (fenced by the tool).
+const Lost = z.object({ connection: z.string(), module: z.string(), status: z.string(), since: z.date(), problem: z.string().nullable(), agents: z.array(z.string()) });
+
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
-  stuck: List<z.infer<typeof Task>>;
+  // Open agent tasks left with nothing to move them (nothing armed, or a failed item parked), each already told once to whoever asked (`to`: agent, owner, module or parked).
+  unarmed: List<z.infer<typeof Unarmed>>;
   queued: List<z.infer<typeof Queued>>;
   asked: List<z.infer<typeof Asked>>;
   owner_stale: List<z.infer<typeof Owner>>;
@@ -122,7 +128,11 @@ type FleetStatus = {
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
   ungranted_connections: List<z.infer<typeof Ungranted>>;
+  lost_connections: List<z.infer<typeof Lost>>;
 } & DetectorLists;
+
+// A finished pass with no error: the ingest log's rows that are passes (a gap marker, a running start or a retirement is not).
+const pass = (a: string) => `${a}.status is null and ${a}.error is null and ${a}.finished is true`;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
   const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
@@ -160,22 +170,27 @@ const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
   coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev,
   ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by`;
 
-export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
+export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0, o: { gate?: ModuleGate } = {}): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
   const title = `left(t.title, ${TITLE}) as title`;
   return {
-    stuck: await list(
+    unarmed: await list(
       tx,
-      Task,
-      `select t.number, ${title}, a.key as agent, t.updated_at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
-       where t.workspace_id = $1 and t.status = 'open' and a.enabled and t.chat_agent is null and t.updated_at < $2
-         and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
-         and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
-         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
-         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
-         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-       order by t.updated_at`,
-      [ws, before(STUCK_MS), now],
+      Unarmed,
+      `select * from (
+         select t.number, ${title}, a.key as agent, e.at as since, e.result->>'to' as to
+         from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
+         join core.agents a on a.workspace_id = t.workspace_id and a.id = u.agent
+         join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' is distinct from 'seeded'
+         union all
+         -- A failed item parked until input or a Retry: reported once under the same key, and left standing.
+         select t.number, ${title}, a.key, e.at, 'parked'
+         from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+         join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id and a.enabled
+         left join core.effects e on e.workspace_id = p.workspace_id and e.effect_key = 'failed:' || p.item
+         where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and p.revision <= p.failed_rev and t.status = 'open' and t.chat_agent is null
+       ) x order by since`,
+      [ws],
     ),
     // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.
     queued: await list(
@@ -263,7 +278,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     failing_sources: await list(
       tx,
       Source,
-      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth,
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.covered_to, s.auth,
          case when a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
               and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source) then greatest(s.next_at, a.paused_until) end as overdue_since,
          -- The module's connection named as the source when it has one (the usual pairing), else every connection of the module:
@@ -275,35 +290,39 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2)))
+         and (s.state = 'needs_authorization' or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.covered_to, a.live_since) end < $2)))
               -- Due over an hour ago and not run, with or without an error: a one-time scope that finished (no next pass) is not.
               or (a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
               and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source)))
        order by s.source, s.account, s.scope`,
       [ws, before(SOURCE_STALL_MS)],
     ),
-    // Passes read from the ingest log: a gap marker is not a pass, a retirement is a cutoff for its scope's history (a re-added scope starts fresh),
-    // and a scope whose newest pass is retired is in no list. Listed while the shortfall is recent.
+    // Passes read from the ingest log: a gap marker and a pass still running are not passes, a retirement is a cutoff for its
+    // scope's history (a re-added scope starts fresh), and a scope whose newest pass is retired is in no list. Listed while the
+    // shortfall is recent.
     incomplete_sources: await list(
       tx,
       Incomplete,
-      `with since as (select source, scope, max(finished_at) as at from src_meta.ingest_run where workspace_id = $1 and status = 'retired' group by source, scope),
-       latest as (select distinct on (i.source, i.scope) i.source, i.scope, i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error
-                  from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
-                  where i.workspace_id = $1 and i.status is null and i.finished_at > coalesce(s.at, '-infinity') order by i.source, i.scope, i.finished_at desc),
-       done as (select i.source, i.scope, max(i.finished_at) as last_finished_at from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
-                where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity') group by i.source, i.scope),
-       counted as (select i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() over (partition by i.source, i.scope order by i.finished_at desc) as n
-                   from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
-                   where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity')),
-       last as (select source, scope, total, fetched from counted where n = 1),
-       recent as (select source, scope, count(*) = 2 and bool_and(total is not null and fetched is not null and fetched < total) as shortfall, max(finished_at) as last_short_at from counted where n <= 2 group by source, scope),
-       newest as (select distinct on (source, scope) source, scope, status from src_meta.ingest_run where workspace_id = $1 and status is distinct from 'gap' order by source, scope, finished_at desc)
-       select l.source, l.scope, coalesce(r.shortfall, false) as short, n.total, n.fetched, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
-       from latest l join newest w on w.source = l.source and w.scope = l.scope and w.status is distinct from 'retired'
-       left join last n on n.source = l.source and n.scope = l.scope left join done d on d.source = l.source and d.scope = l.scope left join recent r on r.source = l.source and r.scope = l.scope
-       where r.shortfall is true and r.last_short_at > $2
-       order by l.source, l.scope`,
+      // Read per scope, only for scopes with a short pass in the window: a listed scope's latest pass is short and inside it.
+      `with cand as (select distinct source, scope from src_meta.ingest_run
+                     where workspace_id = $1 and status is null and error is null and finished is true and fetched < total and finished_at > $2)
+       select c.source, c.scope, r.short, r.total, r.fetched, r.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
+       from cand c
+       cross join lateral (select max(i.finished_at) as at from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status = 'retired') s
+       cross join lateral (select i.status from src_meta.ingest_run i where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope
+                             and i.status is distinct from 'gap' and i.status is distinct from 'running' order by i.finished_at desc limit 1) w
+       cross join lateral (select i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error from src_meta.ingest_run i
+                             where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and i.status is null and i.finished_at > coalesce(s.at, '-infinity')
+                             order by i.finished_at desc limit 1) l
+       -- The scope's last two finished passes: short when both measured less than their total. The first is the latest.
+       cross join lateral (select count(*) = 2 and bool_and(q.total is not null and q.fetched is not null and q.fetched < q.total) as short,
+                                  (array_agg(q.total order by q.finished_at desc))[1] as total, (array_agg(q.fetched order by q.finished_at desc))[1] as fetched,
+                                  max(q.finished_at) as last_finished_at
+                           from (select i.total, i.fetched, i.finished_at from src_meta.ingest_run i
+                                 where i.workspace_id = $1 and i.source = c.source and i.scope = c.scope and ${pass("i")} and i.finished_at > coalesce(s.at, '-infinity')
+                                 order by i.finished_at desc limit 2) q) r
+       where w.status is distinct from 'retired' and r.short and r.last_finished_at > $2
+       order by c.source, c.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
     empty_sources: await emptySources(tx, ws, now),
@@ -311,7 +330,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     // scheduled, or a failed pass's own scheduled retry is ten minutes overdue (so a vendor's rate-limit delay is not a stall);
     // and a gap that closed within two hours, for the hourly Steward to read. Each source's own scheduled poll decides a closed
     // gap, and only a scope that stayed eligible across that gap counts (so a faster source added later, or a deliberate
-    // disconnect and reconnect, does not rewrite history). `passes` counts every finished error-free pass, retired scopes
+    // disconnect and reconnect, does not rewrite history). A pass is every finished error-free pass, retired scopes
     // included: the fleet's timeline is what happened.
     // The kernel's own heartbeat says whether the host slept or restarted through the gap (a mark, or a boot inside it),
     // which makes it a note, not an incident; a kernel that ticked straight through, or one that went silent on an awake
@@ -322,8 +341,6 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       tx,
       Silent,
       `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
-       passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
-                  where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
        -- A scope waits for its account's rate-limit pause too, so a vendor's long wait is not a stall.
        eligible as (select s.source, s.account, s.account || '/' || s.scope as run_scope, s.every_ms, case when s.next_at is not null then greatest(s.next_at, a.paused_until) end as next_at, s.live_run,
                            coalesce(s.live_since, a.live_since) as start_at
@@ -334,7 +351,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                     where s.workspace_id = $1 and s.state in ('starting', 'history', 'live', 'needs_authorization')
                       and s.every_ms > 0 and a.live and a.disconnected_at is null
                       and exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.module = ss.module and c.status = 'connected')),
-       last as (select max(finished_at) as at from passes),
+       last as (select max(i.finished_at) as at from src_meta.ingest_run i where i.workspace_id = $1 and ${pass("i")}),
        first as (select min(e.start_at) as at from eligible e),
        gaps as (
          select coalesce(l.at, f.at) as starts, null::timestamptz as ends from last l, first f
@@ -349,8 +366,11 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                                   -- minutes overdue: a retry the vendor asked to wait for is not a stall.
                                   and coalesce(i.next_at, i.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0)) <= $2 - make_interval(secs => $4))))
          union all
+         -- Only a gap that closed inside the window is listed: the passes in it, and the last one before it, which opens the first.
          select p.starts, p.ends from (select lag(q.finished_at) over (order by q.finished_at) as starts, q.finished_at as ends
-                                       from (select distinct finished_at from passes) q) p
+                                       from (select i.finished_at from src_meta.ingest_run i where i.workspace_id = $1 and ${pass("i")} and i.finished_at > $2 - make_interval(secs => $5)
+                                             union
+                                             select (select max(i.finished_at) from src_meta.ingest_run i where i.workspace_id = $1 and ${pass("i")} and i.finished_at <= $2 - make_interval(secs => $5))) q) p
          where p.starts is not null and p.ends > $2 - make_interval(secs => $5)
            and p.ends - p.starts >= make_interval(secs => $4)
            and exists (select 1 from eligible e
@@ -361,15 +381,15 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                          -- poll (cadence, or a vendor's Retry-After) plus the bound must be at or before the closing pass,
                          -- so a source polling on time is not flagged off the first pass it ever made.
                          and p.ends >= (select coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
-                                        from passes q1
-                                        where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
+                                        from src_meta.ingest_run q1
+                                        where q1.workspace_id = $1 and ${pass("q1")} and q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
                                         order by q1.finished_at desc limit 1) + make_interval(secs => $4)
                          -- A rate limit on its account held every scope of it: the pause the limited pass recorded is the scope's
                          -- deadline too.
                          and not exists (select 1 from src_meta.ingest_run i2 where i2.workspace_id = $1 and i2.source = e.source
                                            and left(i2.scope, length(e.account) + 1) = e.account || '/' and i2.error like 'rate limited%'
                                            and i2.finished_at <= p.ends and i2.next_at + make_interval(secs => $4) > p.ends)
-                         and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
+                         and exists (select 1 from src_meta.ingest_run q2 where q2.workspace_id = $1 and ${pass("q2")} and q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
        stop as (select g.starts, g.ends,
@@ -412,7 +432,22 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by c.name`,
       [ws],
     ),
-    ...(await detectorLists(tx, ws, now)),
+    // A short-lived credential nobody holds a tool of (Slack's 12-hour app setup token) is no row: lapsing is expected for it.
+    lost_connections: await list(
+      tx,
+      Lost,
+      `select c.name as connection, c.module, c.status, c.last_ok_at as since, left(c.problem, 300) as problem,
+         array(select distinct a.key from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+               join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled
+               where g.workspace_id = c.workspace_id and g.connection = c.name order by a.key) as agents
+       from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
+       where c.workspace_id = $1 and c.optional and c.status in ('problem', 'needs_connect') and c.last_ok_at is not null
+         and exists (select 1 from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+                     join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
+       order by c.last_ok_at, c.name`,
+      [ws],
+    ),
+    ...(await detectorLists(tx, ws, now, o)),
   };
 }
 

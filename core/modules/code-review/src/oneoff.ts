@@ -3,25 +3,27 @@
 // else one cheap review). Each run is the `code-review` check, posted to the PR like any review and never gating. The asker's task
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
-import { text, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
-import { combos, label, entryOf, PRESETS, tierOf, type Combo } from "./config.ts";
+import { text, type HostApi, isMap, numberedRef, REPO_EXAMPLE, REPO_NAME, repoName } from "@aidenhq/core-sdk";
+import { combos, label, entryOf, PRESETS, rowAuthorKind, tierOf, tierStamp, type Combo } from "./config.ts";
 import { loadConfig } from "./settings.ts";
-import { startQueued } from "./runs.ts";
+import { askPass } from "./runs.ts";
 
-const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\d{1,9})\/?(?:[?#].*)?$/;
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
 
-/** The PR as GitHub has it now: its head, base branch and state, and for a merged PR the base it merged onto (the merge commit's first parent). */
+/**
+ * The PR as GitHub has it now: its head, base branch and state, and for a merged PR the base it merged onto (the merge commit's
+ * first parent). `pr_facts` is the by-number read over REST, so the repository's App credential serves it where the App refuses
+ * github_issue_read's issue read; `pr_state` is GraphQL and so always the owner's sign-in.
+ */
 async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ head: string; base_ref: string; open: boolean; merged: boolean; merge_parent: string | null }> {
-  const r = await ctx.tools.call("github", "github_issue_read", { repo, number });
+  const r = await ctx.tools.call("github", "pr_facts", { repo, number });
   const v = isMap(r) && r.kind === "ok" ? r.result : undefined;
-  const pr = isMap(v) && isMap(v.pull_request) ? v.pull_request : undefined;
-  if (!isMap(v) || !pr) throw new Error(`that PR can't be read: ${JSON.stringify(r).slice(0, 200)}`);
-  const head = text(pr.head_sha);
+  if (!isMap(v)) throw new Error(`that PR can't be read: ${JSON.stringify(r).slice(0, 200)}`);
+  const head = text(v.head);
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("that PR's head commit can't be read");
-  const parent = text(pr.merge_parent);
-  return { head, base_ref: text(pr.base), open: v.state === "open", merged: pr.merged === true, merge_parent: /^[0-9a-f]{40}$/.test(parent) ? parent : null };
+  const parent = text(v.merge_parent);
+  return { head, base_ref: text(v.base_ref), open: v.state === "OPEN", merged: v.merged === true, merge_parent: /^[0-9a-f]{40}$/.test(parent) ? parent : null };
 }
 
 /** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose (legacy). */
@@ -35,9 +37,9 @@ function agentMayRun(list: Combo[], watched: Combo[]): void {
 
 export async function oneoff(input: unknown, ctx: HostApi) {
   const a = isMap(input) ? input : {};
-  const m = PR_URL.exec(text(a.pr_url).trim());
-  if (!m) throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123)");
-  const repo = (m[1] ?? "").toLowerCase(), number = Number(m[2]);
+  const m = numberedRef(a.pr_url);
+  if (!m || m.kind === "issue") throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123) or owner/repo#123");
+  const repo = m.repo.toLowerCase(), number = m.number;
   if (a.focus !== undefined && (typeof a.focus !== "string" || a.focus.length > 300)) throw new Error("focus is a short text (at most 300 characters)");
   if (a.head !== undefined && (typeof a.head !== "string" || !/^[0-9a-f]{40}$/.test(a.head))) throw new Error("head is a full commit sha");
   const focus = typeof a.focus === "string" ? a.focus.trim() : "";
@@ -64,8 +66,8 @@ export async function oneoff(input: unknown, ctx: HostApi) {
       [repo, number, pr.head, pr.base_ref, pr.open, pr.merged, entry !== undefined],
     );
     // Locked, so two identical asks at once find one run between them.
-    const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
-    const tier = entry && row?.tier_head === pr.head && row.tier_config === entry.hash ? tierOf(entry, text(row.tier)) : undefined;
+    const row = (await tx.query("select author, association, own, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
+    const tier = entry && row?.tier_head === pr.head && row.tier_config === tierStamp(entry, rowAuthorKind(row)) ? tierOf(entry, text(row.tier)) : undefined;
     const list = (asked ?? (tier?.cfg.on_open.length ? tier.cfg.on_open : ADVICE)).map((c) => ({ ...c, mandatory: false }));
     const ids: string[] = [];
     for (const c of list) {
@@ -81,7 +83,7 @@ export async function oneoff(input: unknown, ctx: HostApi) {
     if (!had) await tx.query("insert into asks (id, task, runs) values ($1, $2, $3)", [ask, asker, JSON.stringify(ids)]);
     return { ask, ids, combos: list };
   });
-  await startQueued(ctx);
+  await askPass(ctx, `oneoff:${out.ask}`);
   const rows = (await ctx.db.query("select id, status, why from runs where id = any($1)", [out.ids])).rows;
   // Every run already ended (none could start): this reply says so, and no summary follows.
   const ended = rows.every((r) => r.status === "failed" || r.status === "skipped");
@@ -98,11 +100,15 @@ export async function oneoff(input: unknown, ctx: HostApi) {
  * left out, every repo; `number` one PR, 0 the whole-repo reviews (audits), none the PRs'; `days` how far back (default all) and `limit` how many (30, at most 500).
  */
 export async function runsOf(input: unknown, ctx: HostApi) {
-  const repo = isMap(input) && input.repo !== undefined ? text(input.repo).toLowerCase() : "";
-  const number = isMap(input) && typeof input.number === "number" ? input.number : undefined;
+  // `repo` may be one pull request's address: then it names the PR (a `number` that disagrees is refused).
+  const at = isMap(input) ? numberedRef(input.repo) : undefined;
+  const given = isMap(input) && typeof input.number === "number" ? input.number : undefined;
+  if (at && given !== undefined && given !== at.number) throw new Error(`repo names #${at.number} but number is ${given}: give one`);
+  const repo = at ? at.repo.toLowerCase() : isMap(input) && input.repo !== undefined ? (repoName(input.repo)?.toLowerCase() ?? text(input.repo)) : "";
+  const number = given ?? at?.number;
   const days = isMap(input) && typeof input.days === "number" && input.days > 0 ? Math.min(400, Math.floor(input.days)) : null;
   const limit = isMap(input) && typeof input.limit === "number" && input.limit > 0 ? Math.min(500, Math.floor(input.limit)) : 30;
-  if (repo && !REPO_NAME.test(repo)) throw new Error("repo is owner/name");
+  if (repo && !REPO_NAME.test(repo)) throw new Error(`repo is a GitHub repository, for example ${REPO_EXAMPLE}`);
   const { rows } = await ctx.db.query(
     `select r.id, r.repo, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.focus, r.audit, r.created_at, r.ended_at,
        (r.review->>'cost_usd')::float8 as cost_usd, p.author, p.open as pr_open, p.merged as pr_merged, p.tier, split_part(coalesce(p.intent, ''), E'\n', 1) as title,

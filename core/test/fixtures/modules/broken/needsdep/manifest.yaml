@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: needsdep
 title: Needs a dependency
 description: A module that imports an npm package.

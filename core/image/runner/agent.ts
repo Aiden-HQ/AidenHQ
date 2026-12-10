@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { type AgentSessionSpec, type ProgressFact, SANDBOX_ENDED, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { git, run } from "./proc.ts";
 
@@ -35,8 +35,9 @@ export type AgentRunOpts = {
   deadline: Date;
   abort: AbortSignal;
   progress(line: string): void;
-  // A step the harness took, apart from the runner's own words: what the kernel's progress judge reads.
+  // Work the harness finished, apart from the runner's own words, and output from work still running: what the kernel's judge reads.
   step?(text: string): void;
+  fact?(f: ProgressFact): void;
   log(chunk: string): void;
   bundle(repo: string, to: string, have?: string): Promise<void>;
   // The comments that arrive while the run runs (the kernel's `/input`), steered into the turn.
@@ -99,7 +100,12 @@ export function kernelInbox(url: string, token: string): Inbox {
     async poll(signal) {
       const res = await fetch(`${url}/input?wait=20`, { headers, signal });
       if (!res.ok) {
-        await res.body?.cancel();
+        const said = await res.text().catch(() => "");
+        // This box's session is over: no comment can come; the poll waits out the run's stop instead of asking again.
+        if (res.status === 410 && said.includes(SANDBOX_ENDED)) {
+          await new Promise<void>((ok) => (signal.aborted ? ok() : signal.addEventListener("abort", () => ok(), { once: true })));
+          return [];
+        }
         throw new Error(`the kernel answered ${res.status}`);
       }
       return Comments.parse(await res.json()).comments;
@@ -254,6 +260,11 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
     // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought (legacy kernel/src/boxes.ts).
     const notes: string[] = [...spec.notes];
+    // A volume trimmed when its task closed (launcher kinds.ts TRIM_SCRIPT): the dependencies are gone, the checkouts are not.
+    const trimmed = join(o.ws, TRIM_MARKER);
+    if (existsSync(trimmed)) {
+      notes.push("Dependencies, package caches and build output were removed from this workspace when the task closed; install them again with the repo's package manager before building or testing.");
+    }
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
       const said = await syncRepo(repo, o);
@@ -272,7 +283,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       resumed = from !== null;
       return runHarness(o.harness, spec, {
         workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
-        ...(o.step ? { step: o.step } : {}), ...(inbox ? { inbox } : {}), ...(o.delta ? { delta: o.delta } : {}),
+        ...(o.step ? { step: o.step } : {}), ...(o.fact ? { fact: o.fact } : {}), ...(inbox ? { inbox } : {}), ...(o.delta ? { delta: o.delta } : {}),
         log: (chunk) => {
           o.log(chunk);
           tail = (tail + chunk).slice(-LOG_TAIL);
@@ -280,6 +291,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       });
     };
     harness = await attempt(resume, resume ? withNotes(spec.prompt) : full);
+    rmSync(trimmed, { force: true });
     const stale = (r: HarnessResult) => STALE_SESSION.test(r.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l));
     if (resume && harness.exit === "failed" && !o.abort.aborted && stale(harness)) {
       o.progress("thread not found: the turn runs again on a fresh thread");

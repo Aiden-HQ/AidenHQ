@@ -6,7 +6,7 @@ import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { ownerSet, rate, validateSettings } from "./authority.ts";
-import { Subject, subjectKey, withDecision } from "./decide.ts";
+import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
 
@@ -15,13 +15,15 @@ import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
 export const CORE_CONNECTION = "core";
 
 const ChangeIn = z.object({
-  subject: Subject.describe("what changes: a setting by key, an agent field, a grant, a schedule field, a module or a marketplace"),
+  subject: SubjectIn.describe("what changes: a setting by key, an agent field, a grant, a schedule field, a module or a marketplace"),
   value: z.unknown().describe("the new value; null resets the subject to its default"),
   base: z.number().int().min(0).describe("the subject's revision you read"),
 });
+// The same change once its agent is read to its id: what is rated, bound, reviewed and saved.
+const Change = ChangeIn.extend({ subject: Subject });
 // Stripping, not strict: anything else the agent sends (a `bound` of its own, a made-up flag) is dropped before binding.
 // `quote`: the owner's own words asking for this change, copied exactly: it lets an agent change a subject the owner set.
-const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50), quote: z.string().max(2_000).optional().describe("only to change a subject the owner set (its `set by` shows it): the owner's own words asking for this change, copied exactly from their message this run answers") });
+const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50), quote: z.string().max(2_000).optional().describe("only to change a subject the owner set (its `set by` shows it): the owner's own words asking for this change, copied exactly from their message this run answers, or from the parent chat a self-task was filed from") });
 // One plain line each, so a decision can never add lines or headings to the profile.
 const Line = z.string().trim().max(500).regex(/^[^\n\r]*$/, "one line");
 // The owner's words a decision rests on: whole sentences as long as the routine-run quote, or one whole short message ("Use UTC.").
@@ -35,7 +37,8 @@ const SelfIn = z.object({
 });
 // `ownerAsked`: the core read `quote` in the owner's own words this run answers, when the call was prepared.
 const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown(), ownerAsked: z.boolean().default(false), quote: z.string().optional() });
-const Prepared = ChangesIn.extend({ bound: Bound });
+const Prepared = ChangesIn.extend({ changes: z.array(Change).min(1).max(50), bound: Bound });
+type Changes = { changes: z.infer<typeof Change>[]; quote?: string | undefined };
 
 const changesSchema = inputSchema(ChangesIn);
 
@@ -53,7 +56,7 @@ function staleWords(key: string, sent: number, now: { rev: number; value: unknow
 }
 
 /** The first refusal of a save that lost to a newer revision, with the current revision and value, for the failed write's error. */
-function staleFailure(saved: SaveRefusal, changes: z.infer<typeof ChangesIn>["changes"]): string | undefined {
+function staleFailure(saved: SaveRefusal, changes: Changes["changes"]): string | undefined {
   if (saved.code !== "stale_base" || saved.subject === undefined || saved.rev === undefined) return undefined;
   const c = changes.find((x) => subjectKey(x.subject) === saved.subject);
   return c ? `stale_base: ${staleWords(saved.subject, c.base, { rev: saved.rev, value: saved.value }, c.value)}` : undefined;
@@ -145,40 +148,61 @@ const namesIn = (quote: string, ns: string[]) => ns.some((n) => wording(n).lengt
 
 /**
  * Whether the owner's own words that this attempt's work item received (a comment with owner authority from the owner's account
- * or an attested channel), or their answer to its question, contain `quote`: a standing decision rests on what the owner said
- * in this run's input. Their operator's post counts: it comes in as the owner's own account, labelled in code from how it came in
- * (owner, 2026-12-07). Text carrying an `aidenhq-` marker (a passed-on or relayed comment, or a typed-in label) and a forwarded
- * message are never theirs, and text they quote or fence (a blockquote, a code block, fenced data) is not their prose.
+ * or an attested channel), their answer to its question, or — for a change, `inherited` — the input of the run that filed this
+ * self-task under its own task, contain `quote`: a standing decision rests on what the owner said in that run's input. The
+ * decision tool never inherits: the words it records must be this run's. The answer is the newest matching input's time, so a
+ * change can refuse words older than the owner's latest setting of that subject. Their operator's post counts: it comes in as
+ * the owner's own account, labelled in code from how it came in (owner, 2026-12-07). Text carrying an `aidenhq-` marker (a
+ * passed-on or relayed comment, or a typed-in label) and a forwarded message are never theirs, and text they quote or fence (a
+ * blockquote, a code block, fenced data) is not their prose.
  */
-async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolean> {
+async function ownerSaidAt(tx: Tx, ref: AttemptRef, quote: string, inherited = false): Promise<Date | undefined> {
   const { rows } = await tx.query(
-    `select n.sender, n.body->>'body' as text from core.attempts at
+    `select n.sender, n.body->>'body' as text, n.at as at from core.attempts at
        join core.work_items wi on wi.workspace_id = at.workspace_id and wi.id = at.work_item
        join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
      where at.workspace_id = $1 and at.id = $2 and n.authority = 'owner' and n.body->>'kind' = 'comment'
      union all
+     -- A self-task filed from the chat: change_settings sends a non-plain change there, and the owner's words stay on the
+     -- parent task, in the input of the run that filed it (the filing recorded that run as this task's creator). Only that
+     -- one run's input counts, so an older owner message cannot be replayed; the third parameter keeps the decision tool to this run.
+     select n.sender, n.body->>'body', n.at from core.attempts at
+       join core.tasks t on t.workspace_id = at.workspace_id and t.id = at.task_id
+       join core.tasks c on c.workspace_id = t.workspace_id and c.id = t.parent_id
+       join core.attempts f on f.workspace_id = t.workspace_id and f.id = t.created_by->>'attempt' and f.task_id = c.id
+       join core.work_items fi on fi.workspace_id = f.workspace_id and fi.id = f.work_item
+       left join core.sandboxes fs on fs.workspace_id = fi.workspace_id and fs.work_item = fi.id
+       join core.inputs n on n.workspace_id = fi.workspace_id and n.agent_id = f.agent_id and n.task_id = f.task_id
+         and ((n.revision > fi.from_rev and n.revision <= fi.to_rev) or n.comment_id::text in (select jsonb_array_elements_text(fs.run_state->'read'->'ids')))
+     where at.workspace_id = $1 and at.id = $2 and $3::boolean and n.authority = 'owner' and n.body->>'kind' = 'comment'
+     union all
      -- The comments this run's computer was handed while it ran (ADR 0024): its work item covers them only once the run ends.
-     select n.sender, n.body->>'body' from core.attempts at
+     select n.sender, n.body->>'body', n.at from core.attempts at
        join core.work_items wi on wi.workspace_id = at.workspace_id and wi.id = at.work_item
        join core.sandboxes s on s.workspace_id = wi.workspace_id and s.work_item = wi.id
        join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev
          and n.comment_id::text in (select jsonb_array_elements_text(s.run_state->'read'->'ids'))
      where at.workspace_id = $1 and at.id = $2 and n.authority = 'owner' and n.body->>'kind' = 'comment'
      union all
-     select r.payload->'sender', r.payload->>'body' from core.wait_results r
+     select r.payload->'sender', r.payload->>'body', r.at from core.wait_results r
      where r.workspace_id = $1 and r.payload->>'authority' = 'owner'
        and exists (select 1 from core.attempts b join core.attempts at on at.workspace_id = b.workspace_id and at.work_item = b.work_item
                    where b.workspace_id = $1 and at.id = $2 and starts_with(r.wait, b.spawn_key || ':reply:'))`,
-    [ref.ws, ref.attempt],
+    [ref.ws, ref.attempt, inherited],
   );
   const want = plain(quote);
-  return rows.some((r) => {
+  let latest: Date | undefined;
+  for (const r of rows) {
     const from = Actor.safeParse(r.sender);
     const owner = from.success && (from.data.kind === "user" || (from.data.kind === "connector" && from.data.attestedOwner));
     const text = typeof r.text === "string" ? r.text : "";
-    if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) return false;
-    return items(prose(text)).some((part) => said(plain(part), want));
-  });
+    if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) continue;
+    if (!items(prose(text)).some((part) => said(plain(part), want))) continue;
+    const at = r.at instanceof Date ? r.at : new Date(String(r.at));
+    if (Number.isNaN(at.getTime())) continue;
+    if (!latest || at > latest) latest = at;
+  }
+  return latest;
 }
 
 /** The core tools' rows; the loader writes them like any connection's tools. */
@@ -233,14 +257,31 @@ export async function installCoreTools(tx: Tx): Promise<void> {
   }
 }
 
+/** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
+async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn> | undefined): Promise<Changes | Refusal> {
+  if (!args) return refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
+  const changes: Changes["changes"] = [];
+  for (const c of args.changes) {
+    if (c.subject.kind !== "agent" && c.subject.kind !== "grant") {
+      changes.push({ ...c, subject: c.subject });
+      continue;
+    }
+    const named = c.subject.agent;
+    const ids = z.array(z.object({ id: z.string() })).parse((await tx.query("select id::text from core.agents where workspace_id = $1 and (key = $2 or id::text = lower($2))", [ws, named])).rows);
+    if (ids.length !== 1) return refuse("unknown_agent", `${ids.length ? "more than one agent answers to" : "no agent"} ${named.slice(0, 100)}: name an agent by the key team or fleet_catalog lists`);
+    changes.push({ ...c, subject: Subject.parse({ ...c.subject, agent: ids[0]?.id }) });
+  }
+  return { changes, ...(args.quote !== undefined ? { quote: args.quote } : {}) };
+}
+
 export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   // record_decision: the profile with the one line merged, as a save of owner_profile at the revision read now.
-  async function decision(tx: Tx, ref: AttemptRef, args: unknown): Promise<z.infer<typeof ChangesIn> | Refusal> {
+  async function decision(tx: Tx, ref: AttemptRef, args: unknown): Promise<Changes | Refusal> {
     const ws = ref.ws;
     const d = DecisionIn.safeParse(args);
     if (!d.success) return refuse("bad_args", "pass { decision, replaces? }: decision is one line");
     const words = d.data.decision.trim();
-    if (!(await ownerSaid(tx, ref, words)))
+    if ((await ownerSaidAt(tx, ref, words)) === undefined)
       return refuse("not_owner_words", `\`decision\` must be the owner's own words, copied exactly from their own message this run answers (whole sentences of it, or the whole message); record a decision only when the owner states it`);
     const ctx = ctxOf(ws, ports, now());
     const [row] = await read(tx, ws, [{ kind: "setting", key: "owner_profile" }], ctx);
@@ -252,7 +293,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
 
   // self_change: the caller's own rules as a save of its agent field at the revision read now (instance rules for a module's agent,
   // the whole handbook for one made by hand).
-  async function selfChange(tx: Tx, ref: AttemptRef, args: unknown): Promise<z.infer<typeof ChangesIn> | Refusal> {
+  async function selfChange(tx: Tx, ref: AttemptRef, args: unknown): Promise<Changes | Refusal> {
     const a = SelfIn.safeParse(args);
     if (!a.success) return refuse("bad_args", "pass { changes: [{ kind: \"rules\", text }], why }");
     const change = a.data.changes[0];
@@ -278,14 +319,15 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (!ref) return refuse("not_allowed", "a settings change is an agent's call");
     const ctx = ctxOf(ref.ws, ports, now());
     const out = await store.tx(async (tx): Promise<{ args: unknown } | Refusal> => {
-      const parsed = c.tool === "record_decision" ? await decision(tx, ref, c.args) : c.tool === "self_change" ? await selfChange(tx, ref, c.args) : ChangesIn.safeParse(c.args).data ?? refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
+      const parsed = c.tool === "record_decision" ? await decision(tx, ref, c.args) : c.tool === "self_change" ? await selfChange(tx, ref, c.args) : await withAgentIds(tx, ref.ws, ChangesIn.safeParse(c.args).data);
       if ("kind" in parsed) return parsed;
-      // The quote is read now, in this run's own input: the bound flag is all the execute step needs of it.
-      const ownerAsked = c.tool !== "record_decision" && "quote" in parsed && parsed.quote !== undefined && (await ownerSaid(tx, ref, parsed.quote));
-      const quote = ownerAsked && "quote" in parsed ? parsed.quote : undefined;
-      const r = await rateFor(tx, ref.ws, c.tool, parsed.changes, ref.agent, quote);
+      // The quote is read now, in this run's own input (or the input of the run that filed this self-task): the time it
+      // matched, bound through the rating, is what the execute step re-reads.
+      const quoteAt = c.tool !== "record_decision" && "quote" in parsed && parsed.quote !== undefined ? await ownerSaidAt(tx, ref, parsed.quote, true) : undefined;
+      const quote = quoteAt !== undefined && "quote" in parsed ? parsed.quote : undefined;
+      const r = await rateFor(tx, ref.ws, c.tool, parsed.changes, ref.agent, quote, quoteAt);
       if ("kind" in r) return r;
-      return { args: { changes: parsed.changes, bound: { rating: r.rating, actor: ref.agent, effective: r.effective, ownerAsked, ...(quote ? { quote } : {}) } } };
+      return { args: { changes: parsed.changes, bound: { rating: r.rating, actor: ref.agent, effective: r.effective, ownerAsked: quote !== undefined, ...(quote ? { quote } : {}) } } };
     });
     if ("kind" in out) return out;
     const changes = Prepared.parse(out.args).changes;
@@ -308,7 +350,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   }
 
   // The rating rules per tool: change_settings only for plain changes; record_decision only for the owner profile.
-  async function rateFor(tx: Tx, ws: WorkspaceId, tool: string, changes: z.infer<typeof ChangesIn>["changes"], agent: AgentId, quote: string | undefined) {
+  async function rateFor(tx: Tx, ws: WorkspaceId, tool: string, changes: Changes["changes"], agent: AgentId, quote: string | undefined, quoteAt?: Date) {
     const ctx = ctxOf(ws, ports, now());
     // The profile's writer tool: plain, bound to the exact text and revision it merged into.
     if (tool === "record_decision") return { rating: "plain" as const, effective: changes };
@@ -320,9 +362,9 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const foreign = await foreignResume(tx, ws, agent, r.effective);
     if (foreign) return foreign;
     // An owner-only change reaches the owner's own approval card as it is; the others wait on the owner's words.
-    const theirs = r.rating === "owner_only" ? undefined : await ownerSet(tx, ws, r.effective, quote === undefined ? undefined : (key) => names(tx, ws, key, ctx).then((ns) => namesIn(quote, ns)));
+    const theirs = r.rating === "owner_only" ? undefined : await ownerSet(tx, ws, r.effective, quote === undefined ? undefined : (key, at) => names(tx, ws, key, ctx).then((ns) => namesIn(quote, ns) && (quoteAt === undefined || at.getTime() <= quoteAt.getTime())));
     if (theirs) return theirs;
-    if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
+    if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""} (a chat is not offered it: file the change as your own task with task_create, assignee "me", and make it there, carrying the owner's \`quote\` exactly)`);
     return r;
   }
 

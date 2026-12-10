@@ -1,10 +1,10 @@
 // Route verification (plan p7 Task 4): no URL is printed that was not verified on its real route. Probes run from the host over the real
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
-import type { Exposure } from "./compose.ts";
+import { originOf, redirectPorts, type Exposure } from "./compose.ts";
 import { signinHost } from "./caddy.ts";
 import { errText } from "../kinds/index.ts";
 
-export type Reply = { status: number; body: string } | { error: string };
+export type Reply = { status: number; body: string; location?: string } | { error: string };
 /** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
 export type Probe = {
   /** One GET with full TLS verification and no redirect following. */
@@ -51,6 +51,20 @@ async function gateHop(probe: Probe, mode: string): Promise<string | null> {
 async function boardHop(probe: Probe, origin: string, label: string): Promise<string | null> {
   const r = await probe.get(`${origin}/api/sign-in`);
   return answered(r) && r.status === 200 && r.body.includes('"login"') ? null : `${label}: the board did not answer at ${origin}`;
+}
+
+// Each kept legacy address answers with a redirect to the board's origin (path kept), so an old bookmark or link still lands. Asked
+// once, after the board answered: Caddy serves every site of its file or none, and a miss is a note, never a failed route.
+async function redirectNotes(probe: Probe, e: Exposure, host: string): Promise<string[]> {
+  const origin = originOf(e);
+  const notes: string[] = [];
+  for (const p of redirectPorts(e)) {
+    const at = p === 443 ? `https://${host}` : `https://${host}:${p}`;
+    const r = await probe.get(`${at}/ready`);
+    if (!answered(r)) notes.push(`the old address ${at} did not answer (${r.error})`);
+    else if (r.status !== 308 || r.location !== `${origin}/ready`) notes.push(`the old address ${at} answered ${r.status}${r.location ? ` to ${r.location}` : ""}, not a redirect to ${origin}`);
+  }
+  return notes;
 }
 
 // Polls until /ready answers (a new certificate takes a while) or the wait ends; the last reply says why.
@@ -110,20 +124,21 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(sr)) return fail(ready(sr) ? elsewhere("public", signinHost(e.ip)) : `public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
       const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
       if (cb) return fail(cb);
-      return { ok: true, url: `https://${e.ip}`, notes: [] };
+      return { ok: true, url: `https://${e.ip}`, notes: await redirectNotes(probe, e, e.ip) };
     }
     case "tailscale": {
       const t = await probe.tailnet();
       if (!t || t.name !== e.name) return fail("tailscale: this host is not on a tailnet");
-      const r = await waitReady(probe, `https://${e.name}/ready`, wait, ours);
-      if (!ours(r)) return fail(ready(r) ? elsewhere("tailscale", e.name) : `tailscale: ${e.name} did not answer`);
-      const bh = await boardHop(probe, `https://${e.name}`, "tailscale");
+      const board = originOf(e);
+      const r = await waitReady(probe, `${board}/ready`, wait, ours);
+      if (!ours(r)) return fail(ready(r) ? elsewhere("tailscale", e.name) : `tailscale: ${board} did not answer`);
+      const bh = await boardHop(probe, board, "tailscale");
       if (bh) return fail(bh);
       const gh = o.gate === false ? null : await gateHop(probe, "tailscale");
       if (gh) return fail(gh);
-      const cb = await callbackHop(probe, `https://${e.name}`);
+      const cb = await callbackHop(probe, board);
       if (cb) return fail(cb);
-      return { ok: true, url: `https://${e.name}`, notes: [] };
+      return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name) };
     }
     case "cloudflare": {
       const board = `https://board.${e.domain}`;
@@ -148,7 +163,8 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
     async get(url, headers) {
       try {
         const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
-        return { status: res.status, body: await res.text() };
+        const location = res.headers.get("location");
+        return { status: res.status, body: await res.text(), ...(location ? { location } : {}) };
       } catch (e) {
         return { error: errText(e) };
       }

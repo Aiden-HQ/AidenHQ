@@ -3,12 +3,14 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append, fileDeploySettled, fileHostAlert, recordNotice } from "../events/index.ts";
+import { clip } from "@aidenhq/core-sdk";
+import { append, fileDeploySettled, fileHostReboot, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
 import { compareCore, NIGHT_WINDOW } from "../updater/index.ts";
+import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Billing } from "../runtime/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -42,18 +44,21 @@ export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info
   };
 }
 
-/** An updater alert as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */
-function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
+/** The updater's incidents, raised and resolved as `core:updater` for the fleet (`work/incidents.ts`), with or without a monitoring module. */
+function hostIncidents(run: IncidentPort, ws: WorkspaceId) {
   return {
-    /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
-    async alert(id: string, text: string, core: boolean): Promise<boolean> {
-      await fileHostAlert(store, ws, { id, text, severity: core ? "critical" : "warning", at: now() });
-      return store.tx(async (tx) => {
-        return (await tx.query(`select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' and filter->>'connection' = 'core' and filter->'kind' @> '"host.alert"'::jsonb limit 1`, [ws])).rowCount === 1;
-      });
+    async raise(a: { cause: string; episode: string; text: string; severity?: "critical" }) {
+      // The first sentence names it; the whole text is the body.
+      const title = clip(a.text.split(/(?<=\.)\s/)[0] ?? a.text, 200);
+      await run(ws, (w) => raiseIncident(w, UPDATER, { cause: a.cause, episode: a.episode, title, body: a.text, ...(a.severity ? { severity: a.severity } : {}) }));
+    },
+    async resolve(a: { cause: string; episode: string; evidence: string }): Promise<boolean> {
+      // `blocked` (a delivery the owner settles first): the recovery stays unacknowledged and is offered again on the next poll.
+      return (await run(ws, (w) => resolveIncident(w, UPDATER, { cause: a.cause, episode: a.episode, evidence: clip(a.evidence, 500) }))) !== "blocked";
     },
   };
 }
+const UPDATER = "core:updater";
 
 /** Refusals in `core.update_refusals`, keyed by manifest digest. */
 export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
@@ -80,7 +85,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
   };
 }
 
-type Deps = { store: Store; ws: WorkspaceId; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; now?(): Date };
+type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; now?(): Date };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -109,7 +114,8 @@ function loopDeps(d: Deps) {
     client: d.client,
     review,
     owner: ownerNotice(d.store, d.ws),
-    host: hostAlert(d.store, d.ws, d.now ?? (() => new Date())),
+    incidents: hostIncidents(d.incidents, d.ws),
+    rebooted: (id: string, text: string, at: Date) => fileHostReboot(d.store, d.ws, { id, text, at }),
     deployed: (e: Deployed) => fileDeploySettled(d.store, d.ws, e),
     problems: upgradeProblems({
       store: d.store,

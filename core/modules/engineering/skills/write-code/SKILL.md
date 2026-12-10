@@ -62,14 +62,16 @@ description: "Sets how code is changed in any repository: starting the branch, P
   - `ask` (it goes to the delegator, the owner when none) with a question holding both rejection ids, what the
     notes said, what you would change and what the change must do. Your final reply repeats the ids and question.
   - Publish again once a reply says what the change must do; meet any other reply with the same question.
-- **Code-review findings:** the merge waits on each important one (the wait reason, `code_review_findings`, or
-  `github_pr_threads`, which lists the unresolved threads). Answer each with `code_review_resolve` (`repo`, `number`, `id`, `word`, `reason`): `fixed` with
-  `<what changed, commit>` after publishing the fix, or `disputed` with `<reason, file:line>`. Each answer closes the
-  finding at once. Code review posts the reply.
-  - After the opening review, decide first: if the findings point at a design problem, change the architecture and
-    simplify; otherwise fix.
-  - Push one commit that fixes every finding; it gets one review. Then push one final commit that fixes all still-open
-    findings, and mark each `fixed` or dispute it with `file:line`. Further pushes get no new review.
+- **Code-review findings:** Ship owns a fleet PR once it adopts it (when it opens) and files a "Ship: fix …" task for each
+  finding, red check or conflict; while it has no open one, the task that opened the PR may still repair it, and when Ship
+  holds the PR its comment says what resumes it (`publish` says what it does). A "Ship: fix"
+  task works the kinds its brief names. The merge waits on each important finding (the wait reason, `code_review_findings`,
+  or `github_pr_threads`, which lists the unresolved threads); answer each with `code_review_resolve` (`repo`, `number`, `id`,
+  `word`, `reason`): `fixed` with `<what changed, commit>` after publishing the fix, or `disputed` with `<reason, file:line>`.
+  Each answer closes the finding at once, and code review resolves the finding's thread. A reply in that thread
+  (`fixed: what changed`) is the same answer.
+  - Decide first: if the findings point at a design problem, change the architecture and simplify; otherwise fix.
+  - Push one commit that fixes every finding, then mark each `fixed` or dispute it with `file:line`.
   - Answer a speculative important finding `by design:` with why it can't happen or already fails loudly; simplicity wins
     over added code.
 

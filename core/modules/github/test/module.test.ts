@@ -65,7 +65,7 @@ test("the module loads, declares its source and fetches through the host with th
   expect((await h.db.owner.pool.query("select count(*)::int as n from information_schema.tables where table_schema = 'src_github' and table_type = 'BASE TABLE'")).rows[0]?.n).toBe(18);
   expect((await h.db.owner.pool.query("select count(*)::int as n from information_schema.views where table_schema = 'src_github'")).rows[0]?.n).toBe(17);
   const page = await h.host.workers.invoke("github", "source:github.fetch", { account: "acct", scope: "feed:o/r", from: { token: "" }, mode: "live", state: {} }, 15_000, { bound: { connection: "github", account: "acct" } });
-  expect(page).toMatchObject({ ok: true, value: { page: { done: true, items: [{ events: [{ kind: "github.resync", resource: "o/r" }] }] } } });
+  expect(page).toMatchObject({ ok: true, value: { page: { done: true, items: [{ events: [{ kind: "github.resync", resource: "o/r" }, { kind: "github.pr_state", resource: "o/r", data: { reason: "baseline", prs: [] } }] }] } } });
   // The credential was the connection's, added by the host.
   expect(l.seen.length).toBeGreaterThan(0);
   expect(l.seen.every((x) => x["authorization"] === "Bearer vendor-token")).toBe(true);

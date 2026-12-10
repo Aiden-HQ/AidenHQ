@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
+import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
-import { recordNotice } from "../events/index.ts";
+import { lockHead, recordNotice } from "../events/index.ts";
+import { spendLimitNotice } from "./owner-call.ts";
 import {
   applyPending,
   applyTask,
@@ -20,6 +22,7 @@ import {
   comment,
   createTask,
   filingKey,
+  lockNumbering,
   priorFiling,
   emit,
   enqueue,
@@ -29,10 +32,14 @@ import {
   notice,
   recordEffect,
   RequesterRow,
+  saidOn,
+  claimOnce,
   startsWork,
   tellRequester,
+  requestUnarmed,
   waitOn,
   type NewTask,
+  UNARMED,
   type W,
   type WorkDeps,
 } from "./tasks.ts";
@@ -46,6 +53,9 @@ export type AttemptCtx = {
   // attempt through policy's `billedCall`, and a local write claims `effectKey(name)`.
   fence: number;
   item: string;
+  // The item's execution generation: 0 on its first run, one more each time a run that did not finish is run again. Per-execution
+  // identities (a box, its envelope, the run's own answer) take it; the item's effects do not.
+  gen: number;
   effectKey(name: string): string;
   authority: Authority;
   // Set when an agent box acts for the attempt (ADR 0024): every authority check also needs the box at this generation.
@@ -60,18 +70,22 @@ export type AttemptCtx = {
   comment(name: string, body: string, on?: TaskId): Promise<boolean>;
   // A keyed agent line that wakes no one, outside the journal: it may run while a step is in flight.
   notice(name: string, body: string, on?: TaskId): Promise<void>;
-  // Closes another task (its own closes through the body's `close`, at finish).
-  close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
+  // Closes another task (its own closes through the body's `close`, at finish), with an optional note posted as context in the
+  // same step (it wakes nobody).
+  close(name: string, task: TaskId, status: "done" | "cancelled", note?: string): Promise<void>;
   // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
   // `parent`: the task it is filed under (default this task).
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId }): Promise<TaskId>;
   // Legacy task_create's `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
   fileOnce(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe: { marker: string; related: string[]; closed: boolean } }): Promise<Filed>;
+  // A filing whose owner gate runs in the same journaled step: the gate's refusal is that step's stored result, so a replay
+  // returns it (never a fresh check against state the first attempt changed). `after` records what needs the new task's id,
+  // in that same transaction.
+  fileChecked(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
-  // `kind: "retry"`: the run's own machinery-cut retry (the input says so, not "a reminder you set").
-  wake(name: string, b: { due: Date; note: string; kind?: "retry" }): Promise<boolean>;
+  wake(name: string, b: { due: Date; note: string }): Promise<boolean>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
@@ -90,14 +104,28 @@ export type AttemptCtx = {
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
 };
-// `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
-// at finish, the only point where that cannot refuse its own outcome.
-// `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and is the requester's `child.done`.
-// `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
-// recorded `failed`, while finish still posts what the body returned (the body already said how it stopped and that the
-// owner's "continue" picks it up, or armed its own retry). Its work item is finished: a Retry of the same item would collect
-// the same box (its sandbox is keyed by the item), so new input runs it again instead.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: string }>;
+// `reply` is posted once by finish; it reaches an agent requester with the close (`child.done`, from `close`), or with the failure
+// (`child.failed`). `close` closes the attempt's own task at finish, the only point where that cannot refuse its own outcome.
+// `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
+// `unfinished`: the run did not finish, why, and whose it is to resume (`Unfinished`). Its work item is kept either way.
+// `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
+// fence holds and before its close, so a refused finish records nothing.
+/** The task label a filer sets on work that is one run: the run's end closes it (see the finish step). */
+export const ONE_RUN = "one-run";
+
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void> }>;
+/**
+ * How a run that did not finish ended:
+ * - `interrupted`: the machinery lost it (the launcher lost its box, the box made no progress, the kernel was unreachable). It runs
+ *   again by itself on the same item, after `resumeAt` or a backoff, and nobody is told: its body posts no answer for it.
+ * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
+ *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
+ * - `failed`: anything repeatable or unknown. It parks: newer input or an explicit Retry runs it again, and its requester hears once.
+ */
+export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
+const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
+/** The one report key of a parked item (its unresolved episode): its requester hears once, whatever wakes, input and restarts follow. */
+export const episodeKey = (item: string) => `failed:${item}`;
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -151,19 +179,24 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
 
 /** The plain words for a run's end code; other reasons are already words. */
 const WHY = new Map([
-  ["stale_authority", "the run no longer held the task (it was reassigned or closed, or its agent was turned off)"],
+  ["stale_authority", "the run no longer held the task"],
+  ["agent_off", "its agent is turned off (its work waits until it is back)"],
   ["spend_limit", "the install's spend limit is reached (raise it in Settings to go on)"],
 ]);
 /** A refusal the owner must act on (their own limit); every other refusal is an authority decision the owner is never paged for. */
 const OWNER_REFUSALS = new Set(["spend_limit"]);
 /** What the requester reads when a run fails or is refused: which task, whose run, and why, never a bare code. */
 const failedNotice = (number: number, agent: string, state: "refused" | "failed", why: string): string =>
-  `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
+  why === "spend_limit" ? spendLimitNotice(number, agent) : `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
 
-// A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
-export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor }): Promise<Outcome> {
+// A4 and A6: the attempt ends refused or failed. A failure parks its item (or, `interrupted`, resumes it) and a parked one is
+// reported once (`report`); a refusal tells nobody, except an install limit the owner must raise.
+export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery }): Promise<Outcome> {
   const { state, why, actor } = o;
   await lockTask(w.tx, ref);
+  // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
+  // refusal files nothing but the owner's own limit.
+  if (state === "failed" || OWNER_REFUSALS.has(why)) await lockNumbering(w.tx, w.ws);
   const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
   const ended = await w.tx.query(
     "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3",
@@ -176,47 +209,58 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     [w.ws, ref.task, ref.attempt],
   );
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
-  await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now() });
+  // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
+  const recovery: Recovery = o.recovery ?? (state === "refused" && why === "stale_authority" ? { kind: "resume" } : { kind: "park" });
+  const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
-  // An attempt that lost its task (reassigned or closed) failed nothing: whoever holds it now reports on it. A disabled agent that still holds an open task
-  // is stranded, so an agent that asked for it hears.
-  const lost = why === "stale_authority" && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [w.ws, ref.task, ref.agent])).rowCount;
-  // A refusal is an authority decision, not a failure: it goes to an agent that asked, never to the owner (unless it is the owner's own
-  // limit). A failure reaches the owner.
-  const ownerHears = state === "failed" || OWNER_REFUSALS.has(why);
-  if (before.rows[0]?.live_run === ref.attempt && !lost) {
-    const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
+  if (before.rows[0]?.live_run !== ref.attempt) return outcome;
+  const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
+  // Reported only when it really parked: input already owed runs it again at once, and that run reports if it parks.
+  const parked = after.failedRev !== null;
+  if (state === "failed" && parked) await report(w, ref, item, why, actor);
+  // An install limit is the owner's own to raise: page them, and tell an agent that asked.
+  if (state === "refused" && OWNER_REFUSALS.has(why)) {
     const number = await numberOf(w, ref.task);
-    const body = { kind: "child.failed", child: ref.task, number, why };
-    const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    const text = failedNotice(number, await agentName(w, ref.agent), state, why);
+    const told = await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    if (told.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
-  // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
-  const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
+  // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
+  const reply = state === "failed" && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
   if (reply) {
-    const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
     await comment(w, ref.task, { body: reply, by, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
   }
   return outcome;
 }
 
-const Running = z.object({ agent_id: AgentId, task_id: TaskId, fence: z.number(), authority: Authority });
-/** The owner's Stop of one running attempt: it settles as a failed run, the way the scheduler settles an engine kill
- * (A6, P4), so its item stays retryable; its engine run is cancelled with its pending cards and parked writes. False when
- * it no longer runs. */
-export async function stopRun(w: W, attempt: string, by: Actor): Promise<boolean> {
-  const task = TaskId.safeParse((await w.tx.query("select task_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, attempt])).rows[0]?.task_id);
-  if (!task.success) return false;
-  // Under the task's lock the attempt's state and fence hold still: what is read here is what `end` transitions.
-  await lockTask(w.tx, { ws: w.ws, task: task.data });
-  const { rows } = await w.tx.query("select agent_id, task_id, fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, attempt]);
-  const r = Running.safeParse(rows[0]);
-  if (!r.success) return false;
-  const ref: AttemptRef = { ws: w.ws, agent: r.data.agent_id, task: r.data.task_id, attempt: AttemptId.parse(attempt), fence: r.data.fence, authority: r.data.authority };
-  await end(w, ref, { state: "failed", why: "stopped by the owner", actor: by });
-  await cancelRun(w, attempt);
-  return true;
+// Why a run that still holds its row lost authority: its agent was turned off, else the box it waited on moved on.
+const lostWhy = async (w: W, ref: AttemptRef) => ((await w.tx.query("select enabled from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.enabled === false ? "agent_off" : "stale_authority");
+/** A run that died before its attempt row existed (the scheduler's orphan pass): its item parks, and is reported once, as any parked item. */
+export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run: string; why: string }): Promise<void> {
+  await lockTask(w.tx, { ws: w.ws, task: o.task });
+  await lockNumbering(w.tx, w.ws);
+  const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
+  const item = z.string().nullable().optional().parse(held.rows[0]?.item);
+  const after = await applyPending(w, { agent: o.agent, task: o.task }, { kind: "failed", run: o.run, now: w.now(), recovery: { kind: "park" } });
+  if (item && after.failedRev !== null) await report(w, { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" }, item, o.why, { kind: "system" });
+}
+
+const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, agent])).rows[0]?.name ?? "its agent");
+
+/**
+ * A parked item's one report to whoever asked (tellRequester: the agent that asked, the settler, or the owner as the last resort;
+ * the owner's own task lists it under Needs you, with no page), under the item's episode key, with what the task's runs said.
+ */
+async function report(w: W, ref: AttemptRef, item: string, why: string, actor: Actor, reply?: string): Promise<void> {
+  // One claim per episode, before routing: wherever the requester resolves to now or later, it is told once.
+  if (!(await claimOnce(w, episodeKey(item), item, "episode"))) return;
+  const number = await numberOf(w, ref.task);
+  const earlier = await saidOn(w, ref.task);
+  const body = { kind: "child.failed", child: ref.task, number, why, ...(reply ? { reply } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
+  const text = failedNotice(number, await agentName(w, ref.agent), "failed", why);
+  const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+  await tellRequester(w, ref.task, { key: episodeKey(item), item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: false, answer: true });
 }
 
 export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
@@ -240,6 +284,16 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       // A1, outside the journal at every entry: the upsert never revives a terminal row, then admission on fresh state.
       const entry = await tx(async (w) => {
         await lockTask(w.tx, ref);
+        // The claim fence: a run that is no longer its row's live run (the task closed or moved, or a Stop, between its spawn
+        // and this claim) does nothing and leaves no attempt; a re-entry of a run already admitted finds its row below.
+        const known = (await w.tx.query("select 1 from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rowCount;
+        if (!known) {
+          // The pending row is locked (after the event head, the usual order), so a contract replacement moving `live_run` waits for
+          // this claim and then supersedes the attempt it made.
+          await lockHead(w.tx, w.ws);
+          const live = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, i.agent, i.task]);
+          if (live.rows[0]?.live_run !== ref.attempt) return { done: { kind: "refused", code: "superseded", why: "no longer the task's live run" } satisfies Outcome };
+        }
         // A new row starts at its snapshot's lowest authority; an existing row keeps its own, which only ever goes down.
         // Replies the item already took count too, so a retry or successor never regains authority a reply lowered.
         const sent = await w.tx.query(
@@ -270,11 +324,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const verdict = admit({ assignee: rows[0]?.assignee_agent_id ?? null, agent: i.agent, taskStatus: String(rows[0]?.status), enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
         if (up.rows[0]?.inserted) await emit(w, "attempt.started", { actor, task: i.task, sourceId: `attempt.started:${ref.attempt}` });
-        return { verdict, agentName: z.string().parse(rows[0]?.name) };
+        const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, i.item])).rows[0]?.exec_gen);
+        return { verdict, agentName: z.string().parse(rows[0]?.name), gen };
       });
       if ("done" in entry) return entry.done;
 
       const key = (name: string) => ({ key: effectKey(i.item, name), item: i.item });
+      // The run's own answer is this execution's: a run that resumes the item answers anew.
+      const own = (name: string) => key(entry.gen ? `${name}@${entry.gen}` : name);
       try {
         await ctx.step("admitted", async () => entry.verdict);
         const snap = Snapshot.parse(
@@ -292,7 +349,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const channel = askedOn(snap.inputs);
         if (channel) await ctx.step("working", () => tx((w) => chatWorking(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, channel)));
 
-        const a = contextFor(deps, { replyExpiryMs, i, ref, agentName: entry.agentName, inputs: snap.inputs, ctx });
+        const a = contextFor(deps, { replyExpiryMs, i: { ...i, gen: entry.gen }, ref, agentName: entry.agentName, inputs: snap.inputs, ctx });
 
         const out = await body(a);
         // A5 then P3, in one transaction; zero rows means the outcome is refused and nothing else changes.
@@ -300,18 +357,31 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
-            const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
+            // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
+            // A settlement may file a task (an incident): the numbering lock goes before the head, as every filing takes them.
+            if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
+            // A requested close wins over not finishing only while no input arrived that this run did not read.
+            // Read under the pending row's lock (after the head, the usual order), so input enqueued after it waits for this finish.
+            await lockHead(w.tx, w.ws);
+            const unread = (await w.tx.query("select p.revision > wi.to_rev as unread from core.pending p join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = $4 where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 for no key update of p", [w.ws, i.agent, i.task, i.item])).rows[0]?.unread === true;
+            // The run is still recorded as not finished, but its close stands: the work is the closed task's, not a parked item.
+            const unfinished = out.unfinished && !(out.close && !unread) ? out.unfinished : undefined;
+            // What the child said on its task before this run's answer: the requester hears it with the close or failure.
+            // Read before this run's own reply lands, whether or not it closes (a one-run close is known only after the pending step).
+            const said = await saidOn(w, i.task);
+            const earlier = out.close || unfinished ? said : [];
+            const ended: Outcome = out.unfinished ? { kind: "failed", why: out.unfinished.why } : { kind: "done" };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
                  and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
                  and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
-              [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished ?? null],
+              [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished?.why ?? null],
             );
-            if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
+            if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor });
             if (out.reply) {
-              await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+              await comment(w, i.task, { body: out.reply, by: actor, effect: own("finish:reply") });
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where
               // the last of the owner's words came from, as legacy routed a reply by the words its turn read.
               const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
@@ -320,25 +390,29 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt) : undefined;
               if (!(answeredInConversation.has(a) && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
             }
-            if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
-            const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            // The requesting agent hears the outcome in this same transaction: the answer, or, from a child that did not finish, that it
-            // failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A child ending NO_REPLY tells nobody.
+            if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
             const answer = out.reply || out.note;
-            const requester = answer || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
-            if (requester?.kind === "agent") {
-              if (ended.kind === "failed") {
-                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
-              } else if (answer) {
-                const body = { kind: "child.done", child: i.task, reply: answer };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
-              }
+            if (unfinished) {
+              const after = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: recoveryOf(unfinished) });
+              // Reported only when it really parked (input already owed runs it again at once).
+              if (after.failedRev !== null) await report(w, ref, i.item, unfinished.why, actor, answer);
+              await emit(w, "attempt.failed", { actor, task: i.task, body: { why: unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
+              return ended;
             }
-            // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
-            // now would ack it unread.
-            if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
-            if (ended.kind === "failed") await emit(w, "attempt.failed", { actor, task: i.task, body: { why: ended.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
+            const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+            if (out.settle) await out.settle(w);
+            // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.
+            // The close delivers the child's result to whoever asked (`close`), with this run's answer and what it said before.
+            // A task its filer labelled one run (`ONE_RUN`) ends with a run that ended done and left it open, waiting on no one and with
+            // nothing armed to wake it: what follows that run is its filer's code, not another run of the agent.
+            const oneRun =
+              !out.close && !out.unfinished && next.revision <= next.acked &&
+              Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
+            const closeAs = out.close ?? (oneRun ? "done" : undefined);
+            if (closeAs && next.revision <= next.acked) await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
+            // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
+            await requestUnarmed(w, [i.task]);
+            if (out.unfinished) await emit(w, "attempt.failed", { actor, task: i.task, body: { why: out.unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;
           }),
@@ -348,7 +422,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         if (err instanceof PolicyRefused && err.code === "spend_limit") return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
         // The task's own cap fails the attempt at once (a retry would be refused the same): P4 tells the requester why.
         if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor }));
-        if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
+        // Lost authority mid-run: superseded (closed, moved, stopped) is the new owner's to report; an agent turned off keeps its input owed.
+        if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;
         return tx((w) => end(w, ref, { state: "failed", why: errText(err), actor }));
@@ -364,7 +439,7 @@ type CtxStep = Pick<StepCtx, "runId" | "origKey" | "step" | "heartbeat" | "waitF
 const answeredInConversation = new WeakSet<object>();
 
 // What the body gets: every effect it makes is the attempt's own, keyed under its work item and checked against its fence.
-function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: WorkspaceId; agent: AgentId; task: TaskId; item: string }; ref: AttemptRef; agentName: string; inputs: Input[]; ctx: CtxStep }): AttemptCtx {
+function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: WorkspaceId; agent: AgentId; task: TaskId; item: string; gen: number }; ref: AttemptRef; agentName: string; inputs: Input[]; ctx: CtxStep }): AttemptCtx {
   const { replyExpiryMs, i, ref, agentName, inputs, ctx } = o;
   const actor: Actor = { kind: "agent", agent: i.agent, attempt: ref.attempt };
   const tx = <T>(fn: (w: W) => Promise<T>) => deps.store.tx((t) => fn({ ...deps, tx: t, ws: i.ws }));
@@ -384,6 +459,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     attempt: ref.attempt,
     fence: ref.fence,
     item: i.item,
+    gen: i.gen,
     effectKey: (name) => effectKey(i.item, name),
     authority: ref.authority,
     ...(ref.box ? { box: ref.box } : {}),
@@ -435,13 +511,21 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
         return startsWork(w, target, i.agent);
       }),
-    createTask: (name, b) => file(name, b).then((f) => f.id),
-    fileOnce: (name, b) => file(name, b),
+    createTask: (name, b) =>
+      file(name, b).then((f) => {
+        if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
+        return f.id;
+      }),
+    fileOnce: (name, b) => file(name, b).then((f) => {
+      if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
+      return f;
+    }),
+    fileChecked: (name, b, check, after) => file(name, b, check, after),
     remind: (name, b) =>
       local(`remind:${name}`, (w) =>
         remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
       ),
-    wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`), ...(b.kind ? { kind: b.kind } : {}) })),
+    wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`) })),
     assign: async (name, task, to) =>
       void (await local(`assign:${name}`, async (w) => {
         const k = key(`assign:${name}`);
@@ -476,14 +560,18 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await notice(w, on ?? i.task, { body: text, by: actor, effectKey: effectKey(i.item, `notice:${name}`), item: i.item });
       });
     },
-    close: async (name, task, status) =>
+    close: async (name, task, status, note) =>
       void (await ctx.step(`close:${name}`, () =>
         tx(async (w) => {
           if (task === i.task) throw new Error("an attempt closes its own task through its result's close, at finish");
           // Both tasks are locked in id order, so two attempts closing each other's tasks never deadlock.
           for (const t of [task, i.task].sort()) await lockTask(w.tx, { ws: w.ws, task: t });
           await auth(w.tx, ref);
-          await close(w, task, status, actor, key(`close:${name}`));
+          // The note is context on the task, in the close's own step: it wakes nobody, so the close starts no run.
+          // The closer's note is the answer the task's requester hears with the close, after what was said on it before.
+          const said = note ? { reply: note, earlier: await saidOn(w, task) } : undefined;
+          if (note) await notice(w, task, { body: note, by: actor, effectKey: key(`close:${name}:note`).key, item: i.item });
+          await close(w, task, status, actor, key(`close:${name}`), said);
         }),
       )),
     ask: (name, question, route) => ask(name, question, route),
@@ -523,13 +611,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     },
   };
 
-  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker.
-  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }): Promise<Filed> =>
-    local(`createTask:${name}`, async (w): Promise<Filed> => {
-      if (dedupe) {
-        const prior = await priorFiling(w, dedupe, actor);
-        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
-      }
+  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker. `check` (the owner gate)
+  // runs inside this same step, never before it: a replay returns the step's first answer, and a filing already made skips
+  // the gate, so a connection reconnected since the first attempt cannot turn a filed task into a false refusal.
+  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal> =>
+    local(`createTask:${name}`, async (w): Promise<Filed | Refusal> => {
       // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
       // task asked of its agent from outside stays external: a check-in lends it no more authority.
       let authority = ref.authority;
@@ -538,18 +624,32 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
         if (own.rows[0]?.created_authority === "external") authority = "external";
       }
+      // Take the numbering lock after the parent's share lock (the order every filing has always used) and before the gate's
+      // sign-in lock: `priorFiling` and `createTask` take it too, and two concurrent filings for one outage must never hold the
+      // sign-in lock while waiting for it.
+      await lockNumbering(w.tx, w.ws);
+      if (dedupe) {
+        const prior = await priorFiling(w, dedupe, actor);
+        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
+      }
       const markers = dedupe ? [...new Set([...(b.markers ?? []), filingKey(dedupe.marker)])] : b.markers;
       const effect = key(`createTask:${name}`);
       // A filing whose effect already made the task (a retried step) returns it as it stands: someone may have changed it since.
       const made = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [i.ws, effect.key])).rowCount === 1;
+      // A filing already on the board (this step's effect, or a prior marker) is not gated again: the owner has it.
+      if (!made && check) {
+        const bad = await check(w);
+        if (bad) return bad;
+      }
       const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
+      if (after) await after(w, id);
       // Priority and labels commit with the task.
       if (!made && (priority || labels?.length)) {
         const r = await plan(w, id, { ...(priority ? { priority } : {}), ...(labels?.length ? { labels } : {}) }, actor);
         if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
       }
       return { id };
-    }).then((v) => Filed.parse(v));
+    }).then((v) => ("kind" in v ? v : Filed.parse(v)));
 
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
   const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired"> => {
@@ -610,7 +710,7 @@ export function boxAttempt(deps: AttemptDeps): (ref: AttemptRef, item: string, s
   return async (ref, item, sandbox) => {
     const r = await deps.store.tx(async (tx) => {
       const meta = await tx.query(
-        `select wi.origin_key, g.name, a.waiting->>'name' as waiting from core.work_items wi join core.agents g on g.workspace_id = wi.workspace_id and g.id = wi.agent_id
+        `select wi.origin_key, wi.exec_gen, g.name, a.waiting->>'name' as waiting from core.work_items wi join core.agents g on g.workspace_id = wi.workspace_id and g.id = wi.agent_id
          join core.attempts a on a.workspace_id = wi.workspace_id and a.id = $3 and a.work_item = wi.id and a.state = 'running' and a.fence = $4
          where wi.workspace_id = $1 and wi.id = $2`,
         [ref.ws, item, ref.attempt, ref.fence],
@@ -624,7 +724,7 @@ export function boxAttempt(deps: AttemptDeps): (ref: AttemptRef, item: string, s
       if (!(await boxHolds(tx, ref))) return undefined;
       const { rows } = await tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [ref.ws, item]);
       const inputs = rows.map((x) => Input.parse(x));
-      return { inputs, authority: lowest([ref.authority, ...inputs.map((n) => n.authority)]), origKey, name: z.string().parse(meta.rows[0]?.name) };
+      return { inputs, authority: lowest([ref.authority, ...inputs.map((n) => n.authority)]), origKey, gen: z.number().parse(meta.rows[0]?.exec_gen), name: z.string().parse(meta.rows[0]?.name) };
     });
     if (!r) return undefined;
     // As the attempt handler lowers it: an input that joined the item while the box ran lowers what its calls may do.
@@ -632,7 +732,7 @@ export function boxAttempt(deps: AttemptDeps): (ref: AttemptRef, item: string, s
       throw new Error("a call from a box never waits: its tools detach (ADR 0024)");
     };
     const ctx: CtxStep = { runId: ref.attempt, origKey: r.origKey, step: (_name, fn) => fn(), heartbeat: async () => {}, waitFor: never, sleepUntil: never };
-    return contextFor(deps, { replyExpiryMs, i: { ws: ref.ws, agent: ref.agent, task: ref.task, item }, ref: { ...ref, authority: r.authority }, agentName: r.name, inputs: r.inputs, ctx });
+    return contextFor(deps, { replyExpiryMs, i: { ws: ref.ws, agent: ref.agent, task: ref.task, item, gen: r.gen }, ref: { ...ref, authority: r.authority }, agentName: r.name, inputs: r.inputs, ctx });
   };
 }
 
@@ -694,16 +794,17 @@ const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && 
 // The owner's word this run answers, as a channel's actor: their answer to its `ask` (the stored answer's sender), else the last of
 // the inputs it answers, else where they last wrote on the chat. Undefined when the Board is where they spoke.
 async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input[]): Promise<Actor | undefined> {
-  const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
+  const answered = await w.tx.query("select payload->'sender' as sender, at from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
-  const last = async () => {
-    const { rows } = await w.tx.query(`select author from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
-         and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
-    const a = Actor.safeParse(rows[0]?.author);
-    return a.success && ownerWord(a.data) ? a.data : undefined;
-  };
-  return answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
+  const { rows } = await w.tx.query(`select author, at from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
+       and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
+  const wrote = Actor.safeParse(rows[0]?.author);
+  const last = wrote.success && ownerWord(wrote.data) ? wrote.data : undefined;
+  // A wait's answer leads unless the owner wrote since (a resumed item keeps its key, so an older answer can be on it).
+  const newer = rows[0] && answered.rows[0] && new Date(rows[0].at) > new Date(answered.rows[0].at);
+  if (answer.success && ownerWord(answer.data)) return newer ? last : answer.data;
+  return inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? last;
 }
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;
@@ -747,3 +848,4 @@ export function askNotice(question: string, wait: string): { kind: "decision"; t
   // Its own wait is its sameness: the same words asked again with other choices are a new question, never the queue's repeat.
   return { kind: "decision", text, dedupe_key: wait.slice(0, 200), ...(options.length && whole.length === text.length ? { questions: options } : {}) };
 }
+

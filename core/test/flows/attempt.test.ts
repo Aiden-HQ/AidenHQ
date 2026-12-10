@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
-import { assign, comment, createTask, fleetStatus, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, comment, createTask, fleetStatus, ONE_RUN, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -37,6 +37,33 @@ test("wake → attempt → journaled steps", async () => {
   // Wake to start is measured from the input the run answers.
   const [woke] = await w.q("select a.woke_at = (select max(at) from core.inputs where task_id = $1) as same, a.started_at >= a.woke_at as after from core.attempts a where a.id = $2", [task, run?.id]);
   expect(woke).toEqual({ same: true, after: true });
+});
+
+test("a one-run task ends with its run, unless something is armed to wake it or newer input is owed", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  const file = (title: string, labels: string[]) => w.tx((x) => createTask(x, { title, body: "Judge it.", assignee: { agent: a }, by: w.owner, authority: "owner", labels }));
+  // The run that waits on another agent's task (an open child) keeps its task; a plain run ends it.
+  w.bodies.set(a, async (ctx) => {
+    if (said(ctx).includes("more")) return {};
+    const t = await status(ctx.task);
+    if ((await w.q("select title from core.tasks where id = $1", [ctx.task]))[0].title === "armed" && t === "open") await w.tx((x) => createTask(x, { title: "child", body: "Help.", assignee: { agent: b }, parent: ctx.task, by: w.owner, authority: "owner" }));
+    if ((await w.q("select title from core.tasks where id = $1", [ctx.task]))[0].title === "owed") await say(ctx.task, "more");
+    return {};
+  });
+  w.bodies.set(b, async () => ({}));
+  const once = await file("once", [ONE_RUN]);
+  const armed = await file("armed", [ONE_RUN]);
+  const owed = await file("owed", [ONE_RUN]);
+  const plain = await file("plain", []);
+  await Promise.all([w.settled(once), w.settled(armed), w.settled(plain)]);
+  expect(await status(once)).toBe("done");
+  expect(await status(armed)).toBe("open");
+  expect(await status(plain)).toBe("open");
+  // Input that came in during the run is the next run's: that run, ending with nothing owed, closes it.
+  await w.settled(owed, 2);
+  await until("the owed run's task closes", async () => (await status(owed)) === "done");
 });
 
 test("owner reply resumes the same attempt; nobody else's words do", async () => {
@@ -178,7 +205,7 @@ test("input during a suspension stays owed", async () => {
   expect(seen.at(-1)).toEqual(["meanwhile"]);
 });
 
-test("failed attempt waits for new input or a retry", async () => {
+test("failed attempt parks until new input or a Retry, which runs it at once", async () => {
   w = await world();
   const a = await w.agent("a");
   w.bodies.set(a, async () => {
@@ -191,10 +218,6 @@ test("failed attempt waits for new input or a retry", async () => {
   for (let i = 0; i < 3; i++) await w.core.pass();
   expect((await w.attempts(task)).length).toBe(1);
   await w.tx((x) => retry(x, a, task, w.owner));
-  await w.core.pass();
-  expect((await w.attempts(task)).length).toBe(1);
-  w.clock.offsetMs += 61_000;
-  await w.core.pass();
   await w.settled(task, 2);
   expect((await w.attempts(task))[1]?.spawn_key).toBe(`attempt:${a}:${task}:2`);
 
@@ -310,8 +333,11 @@ test("a refused run is an authority decision: its agent still holds the task, an
   await w.q("update core.agents set enabled = false where id = $1", [a]);
   hold.resolve();
   await w.settled(task);
-  expect((await w.attempts(task))[0]).toMatchObject({ state: "refused", why: "stale_authority" });
+  expect((await w.attempts(task))[0]).toMatchObject({ state: "refused", why: "agent_off" });
   expect((await w.events("notice.owner")).length).toBe(0);
+  // Its input stays owed for when the agent is back.
+  const p = await w.pending(a, task);
+  expect(BigInt(p.revision) > BigInt(p.acked)).toBe(true);
 });
 
 test("reassignment immediately before finish refuses the outcome", async () => {
@@ -633,7 +659,8 @@ test("retention prunes metadata, never domain rows", async () => {
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + 63 * DAY), attests: () => false });
   await s.retention();
   await s.close();
-  const left = await w.q("select work_item from core.effects");
+  // An episode's claim (a report made) outlives its record.
+  const left = await w.q("select work_item from core.effects where kind <> 'episode'");
   expect(left.every((e) => items.find((i) => i.id === e.work_item)?.state === "open")).toBe(true);
   expect(await w.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [task])).toEqual([]);
   expect((await w.q("select title from core.tasks where title = 'child'")).length).toBe(1);

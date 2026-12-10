@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
-import { isObj, toSourceEvent, tsAt, type Obj } from "../src/map.ts";
-import { APP_EVENTS, decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
+import { eventOf, isObj, tsAt, type Obj } from "../src/map.ts";
+import { APP_EVENTS, decl, fetchScope, forgetDms, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
@@ -120,15 +120,27 @@ test("same input, same rows and events as legacy", async () => {
       expect<unknown>(ported.get(k)).toEqual(want);
     }
   }
+  // An event is identified by its channel and ts inside the team (`ns`); an edited message is its own revision. The legacy events map onto
+  // those and nothing else differs but the identity fields and the routing facts the kernel now reads (`object`, `parties`).
   const events = new Map<string, SourceEvent>();
-  for (const i of news(all)) for (const e of i.events ?? []) events.set(e.id, e);
-  const legacyEvents = new Map(arr(LEGACY.events).map((e) => [String(e.id), e]));
-  // The tape's workspace has the bot, so ids are the live feed's (no team prefix).
+  for (const i of news(all)) for (const e of i.events ?? []) events.set(`${e.id}${e.revision ? `/${e.revision}` : ""}`, e);
+  const EDITED: Record<string, string> = { "D1:1701000100.000100": "/1701000120.000000" };
+  const canonical = (id: string) => `${id}${EDITED[id] ?? ""}`;
+  const legacyEvents = new Map(arr(LEGACY.events).map((e) => [canonical(String(e.id)), e]));
   expect([...events.keys()].sort()).toEqual([...legacyEvents.keys()].sort());
-  for (const [id, want] of legacyEvents) expect<unknown>(events.get(id)).toEqual(want);
+  for (const [id, want] of legacyEvents) {
+    const got = events.get(id);
+    const { object: _o, ns, revision: _r, parties: _p, id: _i, url: _u, ...rest } = got ?? {};
+    const { id: _w, url: _wu, ...legacy } = want;
+    // The `catch_up` flag only told an extra workspace's filter which messages to keep: the tag per item says it now.
+    const { data: _d, ...legacyRest } = legacy;
+    expect(ns).toBe("T1");
+    expect<unknown>(rest).toEqual(legacyRest);
+  }
 });
 
 test("live copy and gap copy of one message are one event", async () => {
+  forgetDms();
   const env = homeEnv(tapeEnv());
   const gap = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []).filter((e) => e.id === "D1:1701000300.000100");
   const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
@@ -136,7 +148,8 @@ test("live copy and gap copy of one message are one event", async () => {
   const liveEvents = live.items.flatMap((i) => i.events ?? []);
   expect(liveEvents).toHaveLength(1);
   expect(gap.length).toBeGreaterThan(0);
-  for (const e of gap) expect<unknown>(e).toEqual(liveEvents[0]);
+  // Only the permalink differs (the poll knows the workspace's address); identity and routing facts are the same.
+  for (const e of gap) expect<unknown>({ ...e, url: undefined }).toEqual({ ...liveEvents[0], url: undefined });
 });
 
 test("a live message carries its author's name, its channel's and the text its thread began with, as the warehouse holds them", async () => {
@@ -150,14 +163,14 @@ test("a live message carries its author's name, its channel's and the text its t
   if (!("items" in live)) throw new Error("the live copy was refused");
   const e = live.items.flatMap((i) => i.events ?? [])[0];
   expect(e).toMatchObject({ author: "UOTHER", author_name: "Remi", data: { resource_name: "#platform", thread_root: "x".repeat(500) } });
-  expect(asked.filter((a) => !a.startsWith("bots"))).toEqual(["user_name:T1,UOTHER", "channel_name:T1,C7", "message_text:T1,C7,1701000900.000100"]);
+  expect(asked.filter((a) => !a.startsWith("bots") && !a.startsWith("thread_known"))).toEqual(["user_name:T1,UOTHER", "channel_name:T1,C7", "message_text:T1,C7,1701000900.000100"]);
   // A thread's own first message has no root to read, and a name the directory does not hold yet is left out.
   asked.length = 0;
   const top = { ...reply, event: { ...reply.event, thread_ts: reply.event.ts } };
   const bare = await webhook(pushOf({ read: async (name) => (asked.push(name), []) }), { type: "events_api", payload: top });
   if (!("items" in bare)) throw new Error("refused");
   expect(bare.items.flatMap((i) => i.events ?? [])[0]).not.toHaveProperty("author_name");
-  expect(asked.filter((a) => a !== "bots")).toEqual(["user_name", "channel_name"]);
+  expect(asked.filter((a) => a !== "bots" && a !== "thread_known")).toEqual(["user_name", "channel_name"]);
 });
 
 test("a gap-synced message carries the same names, each warehouse read asked once for the page", async () => {
@@ -185,7 +198,7 @@ function httpEnvelope(name: string): { type: string; payload: unknown } {
   const { raw, type } = e.http;
   if (type === "events_api") return { type, payload: JSON.parse(raw) };
   const form = new URLSearchParams(raw);
-  return { type, payload: type === "slash_commands" ? Object.fromEntries(form) : JSON.parse(form.get("payload") ?? "null") };
+  return { type, payload: JSON.parse(form.get("payload") ?? "null") };
 }
 function socketEnvelope(name: string): { type: string; payload: unknown } {
   const e = ENVELOPES[name];
@@ -193,11 +206,13 @@ function socketEnvelope(name: string): { type: string; payload: unknown } {
   return { type: e.socket.type, payload: e.socket.payload as Json };
 }
 
-function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; held?: { key: string; code: string; user: string; channel: string }[]; home?: string | undefined; account?: string | undefined } = {}): Push {
+function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; held?: { key: string; code: string; user: string; channel: string }[]; home?: string | undefined; account?: string | undefined; signedIn?: string | undefined; ask?: ReturnType<Push["ask"]> } = {}): Push {
   return {
     account: async () => ("account" in o ? o.account : "default"),
     home: async () => ("home" in o ? o.home : "T1"),
+    signedIn: async () => ("signedIn" in o ? o.signedIn : "UOWNER"),
     owner: async () => o.owner ?? { user: "UOWNER", channel: "D0" },
+    ask: () => o.ask ?? (async (_reader, method) => Promise.reject(new SlackError(method, "channel_not_found"))),
     read: o.read ?? (async () => []),
     appOf: async (agent) => (o.owner?.apps ?? []).find((a) => a.agent === agent),
     hold: async (p) => void o.held?.push(p),
@@ -207,22 +222,32 @@ function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, strin
 }
 
 test("a pairing code DM'd to the bot is held for its sender and never logged or forwarded", async () => {
+  forgetDms();
   const held: { key: string; code: string; user: string; channel: string }[] = [];
   const code = "A".repeat(11) + "b-_" + "9".repeat(8);
   const dm = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D7", channel_type: "im", user: "UNEW", text: ` ${code} `, ts: "1701000400.000100" } } };
-  const paired = await webhook(pushOf({ held }), dm);
+  // The DM is with the instance's bot: only the bot can see it.
+  const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "bot" ? { ok: true, channel: { id: "D7", is_im: true, user: "UNEW" } } : Promise.reject(new SlackError(method, "channel_not_found")));
+  const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT" };
+  const paired = await webhook(pushOf({ held, ask, owner }), dm);
   // The held code redeems when this event commits (the kernel has taken the account); the event itself carries no code.
   expect(paired).toMatchObject({ account: "default", scope: "D7", items: [{ events: [{ kind: "slack.pair", id: "pair:D7:1701000400.000100", author: "UNEW", data: { key: "D7:1701000400.000100" } }] }] });
   expect(JSON.stringify(paired)).not.toContain(code);
   expect(held).toEqual([{ key: "D7:1701000400.000100", code, user: "UNEW", channel: "D7" }]);
   // In a channel the same text is an ordinary message, and nothing pairs.
   const inChannel = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "C7", channel_type: "channel", user: "UNEW", text: code, ts: "1701000400.000200" } } };
-  const r = await webhook(pushOf({ held }), inChannel);
+  const r = await webhook(pushOf({ held, ask, owner }), inChannel);
   expect("items" in r && r.items.length).toBe(1);
+  expect(held).toHaveLength(1);
+  // So is an ordinary 22-character message in a DM known to be between two people; one nobody can say who is in is guarded.
+  const people: ReturnType<Push["ask"]> = async (_r, _m, p) => ({ ok: true, channel: { id: p.channel, is_im: true, user: "UDANA" } });
+  const person = await webhook(pushOf({ held, owner, ask: people }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D8", channel_type: "im", user: "UNEW", text: code, ts: "1701000400.000300" } } });
+  expect(person).toMatchObject({ scope: "D8", items: [{ table: "message", row: { text: code } }] });
   expect(held).toHaveLength(1);
 });
 
 test("http and socket envelopes map identically", async () => {
+  forgetDms();
   for (const name of Object.keys(ENVELOPES)) {
     const a = await webhook(pushOf(), socketEnvelope(name));
     const b = await webhook(pushOf(), httpEnvelope(name));
@@ -235,30 +260,25 @@ test("a foreign team is rejected by webhook()", async () => {
   const foreign = { ...envelope("events_api_dm"), team_id: "T9" };
   expect(await webhook(pushOf(), { type: "events_api", payload: foreign })).toEqual({ reject: "foreign_installation" });
   expect(await webhook(pushOf(), { type: "interactive", payload: { ...envelope("button"), team: { id: "T9" } } })).toEqual({ reject: "foreign_installation" });
-  expect(await webhook(pushOf(), { type: "slash_commands", payload: { ...envelope("slash"), team_id: "T9" } })).toEqual({ reject: "foreign_installation" });
   // No payload names a team, or the instance has no bot: nothing is this instance's.
   expect(await webhook(pushOf(), { type: "events_api", payload: { event: {} } })).toEqual({ reject: "foreign_installation" });
   expect(await webhook(pushOf({ home: undefined }), { type: "events_api", payload: envelope("events_api_dm") })).toEqual({ reject: "foreign_installation" });
 });
 
-test("a command and a button become slack.command and slack.action, and the response_url stays out of the log", async () => {
+test("a button becomes slack.action, and the response_url stays out of the log", async () => {
   const saved: [string, string][] = [];
-  const cmd = await webhook(pushOf({ saved }), socketEnvelope("slash"));
   const btn = await webhook(pushOf({ saved }), socketEnvelope("button"));
-  if (!("items" in cmd) || !("items" in btn)) throw new Error("refused");
-  expect(cmd.items[0]?.events).toEqual([{ connection: "slack", resource: "C1", id: "command:123.456.abc", kind: "slack.command", author: "UOWNER", text: "channels", from_owner: true, data: { command: "/aiden", channel: "C1", trigger: "123.456.abc" } }]);
+  if (!("items" in btn)) throw new Error("refused");
   expect(btn.items[0]?.events).toEqual([
     {
-      connection: "slack", resource: "D0", id: "action:789.012.def", kind: "slack.action", author: "UOWNER", from_owner: true,
+      connection: "slack", ns: "T1", resource: "D0", id: "action:789.012.def", kind: "slack.action", author: "UOWNER", from_owner: true,
       data: { action: "answer", value: "yes", channel: "D0", message_ts: "1701000700.000300", trigger: "789.012.def", message: { text: "Ship it?", blocks: [{ type: "section", text: { type: "mrkdwn", text: "Ship it?" } }] } },
     },
   ]);
-  expect(saved).toEqual([["123.456.abc", "https://hooks.slack.com/commands/T1/1/secret"], ["789.012.def", "https://hooks.slack.com/actions/T1/2/secret"]]);
-  expect(JSON.stringify([cmd, btn])).not.toContain("hooks.slack.com");
-  // Anyone but the paired owner is not the owner; with nobody paired, nobody is.
-  const other = await webhook(pushOf({ owner: { user: "USOMEONE" } }), socketEnvelope("slash"));
+  expect(saved).toEqual([["789.012.def", "https://hooks.slack.com/actions/T1/2/secret"]]);
+  expect(JSON.stringify(btn)).not.toContain("hooks.slack.com");
+  // With nobody paired, nobody is the owner.
   const unpaired = await webhook(pushOf({ owner: {} }), socketEnvelope("button"));
-  expect("items" in other && other.items[0]?.events?.[0]?.from_owner).toBe(false);
   expect("items" in unpaired && unpaired.items[0]?.events?.[0]?.from_owner).toBe(false);
 });
 
@@ -267,23 +287,38 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   const del = await webhook(pushOf(), socketEnvelope("events_api_delete"));
   if (!("items" in edit) || !("items" in del)) throw new Error("refused");
   expect(edit.items[0]).toMatchObject({ at: ISO(1701000500000), table: "message", row: { channel_id: "C1", ts: "1701000400.000100", text: "edited text", edited_at: "2023-11-26T12:08:20.000Z" } });
-  expect(edit.items[0]?.events).toBeUndefined();
-  expect(del.items[0]).toMatchObject({ at: ISO(NOW), table: "message", tombstone: true, row: { deleted: true, text: null } });
+  // An edit is a revision of its own: its event carries the edit's time.
+  expect(edit.items[0]?.events?.map((e) => [e.id, e.revision])).toEqual([["C1:1701000400.000100", "1701000500.000000"]]);
+  // A deletion is a tombstone of the row and the message's last revision for whoever made something of it.
+  expect(del.items[0]).toMatchObject({ at: ISO(NOW), table: "message", tombstone: true, row: { deleted: true, text: null }, requiredBy: ["intake"], events: [{ deleted: true, object: "C1:1701000400.000100" }] });
   const code = { ...envelope("events_api_dm"), event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", ts: "1701000800.000100", text: "A".repeat(22) } };
   // The code is held for the pairing, never stored as a message or forwarded as text.
-  const held = await webhook(pushOf(), { type: "events_api", payload: code });
+  forgetDms();
+  const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "bot" ? { ok: true, channel: { id: "D1", is_im: true, user: "UOWNER" } } : Promise.reject(new SlackError(method, "channel_not_found")));
+  const held = await webhook(pushOf({ ask, owner: { user: "UOWNER", channel: "D0", bot: "UBOT" } }), { type: "events_api", payload: code });
   expect(held).toMatchObject({ account: "default", items: [{ events: [{ kind: "slack.pair" }] }] });
   expect(JSON.stringify(held)).not.toContain("A".repeat(22));
   const pin = await webhook(pushOf(), socketEnvelope("events_api_pin"));
-  expect("items" in pin && pin.items[0]?.events?.[0]).toMatchObject({ id: "C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER" });
+  // A pin is an event in the pins scope, whose held pins follow it.
+  expect(pin).toMatchObject({ scope: "reactions:T1", state: { set: { "pin:C1:1701000400.000100": true } }, items: [{ requiredBy: ["intake"], events: [{ ns: "T1", id: "C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER", data: { target: { channel: "C1", ts: "1701000400.000100" } } }] }] });
 });
 
-test("an extra workspace posts only DMs and mentions, namespaced", async () => {
+test("a workspace without the bot gets the rule every workspace gets: what Intake needs is tagged, the rest only with bulk ingest on", async () => {
+  forgetDms();
   const items = (await walk(tapeEnv(), "C1")).items.concat((await walk(tapeEnv(), "D1")).items);
   const events = items.flatMap((i) => i.events ?? []);
-  expect(events.map((e) => e.id).sort()).toEqual(["T1:C1:1701000400.000100", "T1:D1:1701000100.000100", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
-  expect(events.every((e) => e.data?.catch_up === true && e.from_owner === undefined)).toBe(true);
-  expect(events.find((e) => e.id === "T1:D1:1701000200.000100")?.data).toMatchObject({ from_owner: true, team: "T1" });
+  expect(events.map((e) => `${e.id}${e.revision ? `/${e.revision}` : ""}`).sort()).toEqual(["C1:1701000060.000100", "C1:1701000400.000100", "D1:1701000100.000100/1701000120.000000", "D1:1701000200.000100", "D1:1701000300.000100", "D1:1701000350.000100"]);
+  // The same ids and resources as the bot's workspace: nothing is named by team but the event's namespace.
+  expect(events.every((e) => e.ns === "T1" && e.resource === e.id.split(":")[0] && e.to_agent === undefined && e.data?.team === undefined)).toBe(true);
+  // The signed-in user is the owner where no bot is paired with.
+  expect(events.find((e) => e.id === "D1:1701000200.000100")).toMatchObject({ from_owner: true });
+  // A DM is for Intake whoever wrote it; a bot's post in a channel is chatter, kept only with bulk ingest on (`[]`).
+  expect((await walk(tapeEnv(), "D1")).items.filter((i) => i.table === "message").every((i) => i.requiredBy?.join() === "intake")).toBe(true);
+  const chatter = await fetchScope(tapeEnv({ stored: () => [] }), "C1", from("C1"), { type: ["public"] });
+  if (!("page" in chatter)) throw new Error("no page");
+  const bot = chatter.page.items.find((i) => i.row?.bot_id === "B9");
+  expect(bot).toMatchObject({ requiredBy: [] });
+  expect(chatter.page.items.find((i) => i.events?.[0]?.id === "C1:1701000400.000100")).toMatchObject({ requiredBy: ["intake"] });
 });
 
 test("the weekly scope tombstones what Slack no longer returns, and only after reading the whole week", async () => {
@@ -299,13 +334,16 @@ test("the weekly scope tombstones what Slack no longer returns, and only after r
   // 1701000299 is in no read; 1701000333 belongs to a thread this read never named, so it is left alone.
   expect(last.page.items.filter((i) => i.tombstone).map((i) => i.row?.ts)).toEqual(["1701000299.000100"]);
   expect(last.page.state?.del).toContain("live.seen");
+  // A tombstone is the message's last revision for Intake, and tagged as the row it retires.
+  expect(last.page.items.find((i) => i.tombstone)).toMatchObject({ requiredBy: ["intake"], events: [{ ns: "T1", id: "D1:1701000299.000100:deleted", deleted: true }] });
+  // The weekly pass announces nothing else: what a poll missed is the ordinary walk's.
+  expect(first.page.items.concat(last.page.items).filter((i) => !i.tombstone)).toEqual([]);
 });
 
-test("scopes: a DM stays on with bulk off, a channel needs bulk, and every scope is purged with its account", async () => {
+test("scopes: every conversation is Intake's, with the pins and the people; every scope is purged with its account", async () => {
   const list = await scopes(tapeEnv());
-  expect(list.map((s) => s.scope)).toEqual(["T1", "D1", "week:D1", "C1", "week:C1"]);
-  expect(list.filter((s) => s.requiredBy).map((s) => s.scope)).toEqual(["T1", "D1", "week:D1"]);
-  expect(list.every((s) => s.retire === "purge")).toBe(true);
+  expect(list.map((s) => s.scope)).toEqual(["T1", "reactions:T1", "D1", "week:D1", "C1", "week:C1"]);
+  expect(list.every((s) => s.requiredBy?.join() === "intake" && s.retire === "purge")).toBe(true);
 });
 
 test("summon_check: a conversation Slack won't describe is excluded; an unreachable Slack is no answer", async () => {
@@ -345,7 +383,7 @@ async function setup() {
     let state: Record<string, unknown> = {};
     const outcomes: string[] = [];
     for (;;) {
-      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("D1"), { lock: false }));
+      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("D1"), { lock: false, state: true }));
       const c = s?.live;
       if (!c || c.kind !== "time") throw new Error("no live cursor");
       const r = await fetchScope(env, "D1", { since: ISO(Date.parse(c.high) - 2 * 3_600_000), ...(c.page ? { page: c.page } : {}) }, s?.moduleState ?? state);
@@ -425,7 +463,7 @@ test("a group DM stays a group DM: its type comes from the conversation, once, a
   const env = groupEnv("mpim");
   const r = await walk(env, "G9");
   expect(rowsOf(r.items, "message")[0]).toMatchObject({ channel_id: "G9", channel_type: "mpim" });
-  expect(r.items.flatMap((i) => i.events ?? []).map((e) => e.id)).toEqual(["T1:G9:1701000500.000100"]);
+  expect(r.items.flatMap((i) => i.events ?? []).map((e) => e.id)).toEqual(["G9:1701000500.000100"]);
   // The type is kept in the scope's state, so the next walk does not ask Slack again.
   const again = await fetchScope(env, "G9", from("G9"), { type: ["mpim"] });
   if (!("page" in again)) throw new Error("no page");
@@ -444,7 +482,7 @@ test("from.until bounds a resync: history and replies ask Slack for nothing newe
   expect(env.calls.filter((c) => c.startsWith("conversations.history"))[0]).toContain(`"latest":"${latest}"`);
   await fetchScope(env, "D1", { ...from("D1", "D1p2"), until }, r.page.state?.set ?? {});
   expect(env.calls.filter((c) => c.startsWith("conversations.replies")).length).toBeGreaterThan(0);
-  for (const c of env.calls.filter((c) => c.startsWith("conversations."))) expect(c).toContain(`"latest":"${latest}"`);
+  for (const c of env.calls.filter((c) => c.startsWith("conversations.history") || c.startsWith("conversations.replies"))) expect(c).toContain(`"latest":"${latest}"`);
 });
 
 test("a delivery for a team with no signed-in account is refused loudly, and one with an account is bound to it", async () => {
@@ -475,38 +513,141 @@ test("a poll of the bot's workspace attests the paired owner, never the signed-i
   for (const paired of [{}, { user: "UPAIRED" }]) expect((await mine(paired)).every((e) => e.from_owner === false)).toBe(true);
 });
 
-test("a conversation gone for good is an empty page, but a missing permission fails loudly", async () => {
+test("a conversation no reader of ours sees is a lost stretch, never an empty page, and a missing permission fails loudly", async () => {
   const failing = (code: string): Env => ({ ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, code)) });
-  expect(await fetchScope(failing("channel_not_found"), "D1", from("D1"), {})).toEqual({ page: { items: [], done: true } });
+  const lost = await fetchScope(failing("channel_not_found"), "D1", from("D1"), {});
+  expect(lost).toMatchObject({ page: { items: [], done: true, lost: [{ from: from("D1").since, why: expect.stringContaining("can read the conversation") }] } });
   for (const code of ["missing_scope", "access_denied"]) await expect(fetchScope(failing(code), "D1", from("D1"), {})).rejects.toThrow(code);
+  // A page that is not a whole one is an error, not a shorter history.
+  const page = (r: Obj): Env => ({ ...tapeEnv(), api: async () => r });
+  for (const bad of [{ ok: true }, { ok: true, messages: [], has_more: true }, { ok: true, messages: [], is_limited: true }]) await expect(fetchScope(page(bad), "C7", from("C7"), { type: ["public"] })).rejects.toThrow();
 });
 
-test("the weekly pass reads the threads of stored roots history no longer lists", async () => {
-  const env = homeEnv(tapeEnv({ stored: (name) => (name === "roots" ? [{ ts: "1690000000.000100" }] : []) }));
-  const api = env.api;
+test("a conversation only the bot is in is read as the bot, and the reader is kept with the scope", async () => {
   const asked: string[] = [];
-  const first = await fetchScope({ ...env, async api(method, params = {}) {
-    if (method === "conversations.replies" && params.ts === "1690000000.000100") {
-      asked.push(params.ts);
-      return { ok: true, messages: [{ ts: "1690000000.000100" }, { ts: "1701000250.000100", thread_ts: "1690000000.000100", user: "UX", text: "late reply" }], response_metadata: { next_cursor: "" } };
-    }
-    return api(method, params);
-  } }, "week:D1", from("week:D1"), {});
+  const env: Env = {
+    ...homeEnv(tapeEnv()),
+    owner: async () => ({ user: "UOWNER", bot: "UBOT" }),
+    api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")),
+    botApi: async (m, p = {}) => (asked.push(`${m} ${p.channel}`), m === "conversations.history" ? { ok: true, messages: [{ type: "message", user: "UDANA", text: "hello bot", ts: "1701000900.000100" }] } : { ok: true, channel: { id: "D5", is_im: true, user: "UDANA" } }),
+  };
+  forgetDms();
+  const r = await fetchScope(env, "D5", from("D5"), { type: ["im"] });
+  if (!("page" in r)) throw new Error("no page");
+  expect(r.page.state?.set).toMatchObject({ reader: ["bot"] });
+  // A DM to the bot is the bot's, whoever reads it; and what is read is stored like any message.
+  expect(r.page.items[0]).toMatchObject({ table: "message", requiredBy: ["intake"], events: [{ id: "D5:1701000900.000100", to_agent: "*", entry: "slack:bot" }] });
+  expect(asked).toContain("conversations.history D5");
+});
+
+test("a conversation of an agent's own app stays out of the warehouse, whichever credential reads it", async () => {
+  forgetDms();
+  const app = { agent: "ada", app_id: "A2APP", bot_user: "UADABOT" };
+  const env: Env = {
+    ...homeEnv(tapeEnv()),
+    owner: async () => ({ user: "UOWNER", bot: "UBOT", apps: [app] }),
+    api: async (m, p = {}) => (m === "conversations.history" ? { ok: true, messages: [{ type: "message", user: "UOWNER", text: "look at the invoice", ts: "1701000900.000100" }] } : { ok: true, channel: { id: p.channel, is_im: true, user: "UADABOT" } }),
+  };
+  const r = await fetchScope(env, "D5", from("D5"), { type: ["im"] });
+  if (!("page" in r)) throw new Error("no page");
+  expect(r.page.items).toHaveLength(1);
+  expect(r.page.items[0]).not.toHaveProperty("table");
+  expect(r.page.items[0]?.events?.[0]).toMatchObject({ to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
+});
+
+// The first reply to a root the warehouse knows the owner is in, however old the root: found by the stored message, not the history.
+const OLD_ROOT = "1690000000.000100";
+const oldRoot = (o: { cold?: string; replied?: boolean } = {}) => {
+  const asked: string[] = [];
+  const env = homeEnv(tapeEnv({ stored: (name) => (name === "known_threads" ? [{ thread_ts: OLD_ROOT, last_ts: o.cold ?? OLD_ROOT, replied: o.replied ?? false }] : []) }));
+  const api = env.api;
+  return {
+    asked,
+    env: { ...env, async api(method: string, params: Record<string, string> = {}) {
+      if (method === "conversations.replies" && params.ts === OLD_ROOT) {
+        asked.push(`${params.oldest}`);
+        return { ok: true, messages: [{ ts: OLD_ROOT, user: "UOWNER" }, { ts: "1701000250.000100", thread_ts: OLD_ROOT, user: "UX", text: "late reply" }], response_metadata: { next_cursor: "" } };
+      }
+      return api(method, params);
+    } } satisfies Env,
+  };
+};
+
+test("a first reply to an old root the owner is in is found by the warehouse's known thread, as needed, once its read is due", async () => {
+  const { env, asked } = oldRoot();
+  // Nothing was read of the older threads yet: this poll reads them (from a week back), and says when.
+  const first = await fetchScope(env, "D1", from("D1"), { type: ["im"] });
   if (!("page" in first)) throw new Error("no page");
-  expect(asked).toEqual(["1690000000.000100"]);
-  expect(rowsOf(first.page.items, "message").map((m) => m.ts)).toContain("1701000250.000100");
+  expect(asked).toHaveLength(1);
+  const reply = first.page.items.find((i) => i.row?.ts === "1701000250.000100");
+  expect(reply).toMatchObject({ table: "message", requiredBy: ["intake"] });
+  // Later polls the same week leave the older thread alone, and a weekly one reads it again.
+  asked.length = 0;
+  const cold = tsAt(NOW);
+  await fetchScope(env, "D1", from("D1"), { type: ["im"], cold: [String(NOW - 1000)], polled: [cold] });
+  expect(asked).toEqual([]);
+  await fetchScope(env, "D1", from("D1"), { type: ["im"], cold: [String(NOW - 8 * 86_400_000)] });
+  expect(asked).toHaveLength(1);
+});
+
+test("a thread with replies that moved in the last week is read on every poll (one with none yet, weekly), and a recovery walk reads every known thread over its own range", async () => {
+  const { env, asked } = oldRoot({ cold: tsAt(NOW - 3600_000), replied: true });
+  await fetchScope(env, "D1", from("D1"), { type: ["im"], cold: [String(NOW - 1000)] });
+  expect(asked).toHaveLength(1);
+  const old = oldRoot();
+  await fetchScope(old.env, "D1", { ...from("D1"), until: ISO(NOW - 1000) }, { type: ["im"], cold: [String(NOW - 1000)] });
+  expect(old.asked).toEqual([tsAt(Date.parse(from("D1").since))]);
+});
+
+test("a reply in a thread the owner answered in is needed whoever wrote it and whatever it says", async () => {
+  const root = { ts: "1701000300.000100", user: "UX", text: "who can look?", thread_ts: "1701000300.000100", reply_count: 2, latest_reply: "1701000400.000100", reply_users: ["UOWNER", "UY"] };
+  const env: Env = {
+    ...tapeEnv(),
+    async api(method) {
+      if (method === "conversations.history") return { ok: true, messages: [root] };
+      return { ok: true, messages: [root, { ts: "1701000350.000100", user: "UOWNER", text: "me", thread_ts: root.ts }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] };
+    },
+  };
+  const r = await fetchScope(env, "C9", from("C9"), { type: ["public"] });
+  if (!("page" in r)) throw new Error("no page");
+  const tags = new Map(r.page.items.map((i) => [String(i.row?.ts), i.requiredBy?.join()]));
+  expect([...tags]).toEqual([["1701000300.000100", "intake"], ["1701000350.000100", "intake"], ["1701000400.000100", "intake"]]);
+  // The same thread without the owner in it is chatter.
+  const quiet = await fetchScope({ ...env, async api(m, p) { return m === "conversations.history" ? { ok: true, messages: [{ ...root, reply_users: ["UY"] }] } : { ok: true, messages: [{ ...root, reply_users: ["UY"] }, { ts: "1701000400.000100", user: "UY", text: "thanks, done", thread_ts: root.ts }] }; } }, "C9", from("C9"), { type: ["public"] });
+  if (!("page" in quiet)) throw new Error("no page");
+  expect(quiet.page.items.map((i) => i.requiredBy?.join() ?? "")).toEqual(["", ""]);
+});
+
+test("a live reply in a thread the warehouse knows the owner is in is needed; another is chatter", async () => {
+  const reply = { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C7", channel_type: "channel", user: "UOTHER", text: "agreed", ts: "1701000900.000200", thread_ts: "1701000900.000100" } };
+  const live = async (known: boolean) => {
+    const r = await webhook(pushOf({ read: async (name) => (name === "thread_known" && known ? [{ known: 1 }] : []) }), { type: "events_api", payload: reply });
+    if (!("items" in r)) throw new Error("refused");
+    return r.items[0]?.requiredBy;
+  };
+  expect(await live(true)).toEqual(["intake"]);
+  expect(await live(false)).toEqual([]);
 });
 
 const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C1", channel_type: "channel", user: "UOTHER", text: "<@UBOT2> please file this", ts: "1701000900.000100" } } };
 
 test("a message to the instance's bot, or naming another bot, is classified as legacy did", async () => {
   // A person's DM to our bot is addressed to its receiver.
+  forgetDms();
   const dm = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOTHER", text: "hello bot", ts: "1701000800.000100" } } };
-  const to = await webhook(pushOf({ owner: { user: "UOWNER", channel: "D0", bot: "UBOT" } }), dm);
+  // Only the bot can see the DM: it is learned from the conversation, not from who delivered it.
+  const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "bot" ? { ok: true, channel: { id: "D5", is_im: true, user: "UOTHER" } } : Promise.reject(new SlackError(method, "channel_not_found")));
+  const to = await webhook(pushOf({ ask, owner: { user: "UOWNER", channel: "D0", bot: "UBOT" } }), dm);
   expect("items" in to && to.items[0]?.events?.[0]).toMatchObject({ kind: "message", to_agent: "*", entry: "slack:bot" });
   // A mention of another bot of the workspace (from its ingested directory) is flagged for Intake.
   const other = await webhook(pushOf({ read: async (name) => (name === "bots" ? [{ user_id: "UBOT2" }] : []) }), MENTIONS);
   expect("items" in other && other.items[0]?.events?.[0]?.data).toMatchObject({ other_bot: true });
+  // Only the users a message names are looked up (never the workspace's whole directory), and none when it names nobody.
+  const asked: unknown[][] = [];
+  const read: Push["read"] = async (name, params) => (name === "bots" && asked.push(params), []);
+  await webhook(pushOf({ read }), MENTIONS);
+  await webhook(pushOf({ read }), { ...MENTIONS, payload: { ...MENTIONS.payload, event: { ...MENTIONS.payload.event, text: "no mentions here" } } });
+  expect(asked).toEqual([["T1", ["UBOT2"]]]);
   const plain = await webhook(pushOf(), MENTIONS);
   expect("items" in plain && plain.items[0]?.events?.[0]?.data?.other_bot).toBeUndefined();
 });
@@ -590,39 +731,20 @@ test("a live page between a history walk's pause and its resume leaves the walk'
   expect(again.page.next?.page).toBe("D1p2");
 });
 
-test("a walk paused before the live and history keys were split resumes from its unprefixed state; only the history walk clears it", async () => {
-  const env = homeEnv(tapeEnv());
-  const legacy = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] };
-  for (const until of [undefined, ISO(NOW - 1000)]) {
-    const again = await fetchScope(env, "D1", { ...from("D1", "threads"), ...(until ? { until } : {}) }, legacy);
-    if (!("page" in again)) throw new Error("no page");
-    expect(again.page.next?.page).toBe("D1p2");
-    const last = await fetchScope(env, "D1", { ...from("D1", "D1p2"), ...(until ? { until } : {}) }, legacy);
-    if (!("page" in last)) throw new Error("no page");
-    if (until) expect(last.page.state?.del).toContain("after");
-    else expect(last.page.state?.del).not.toContain("after");
-  }
-});
-
-test("a live walk that is mid-way and finishes leaves a paused unprefixed history walk's keys for the walk that resumes them", async () => {
-  const env = homeEnv(tapeEnv());
-  const state = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)], "live.newest": ["1701000200"], "live.readFrom": [tsAt(NOW)] };
-  const last = await fetchScope(env, "D1", from("D1", "D1p2"), state);
-  if (!("page" in last)) throw new Error("no page");
-  expect(last.page.state?.del).toContain("live.after");
-  expect(last.page.state?.del).not.toContain("after");
-  // The same when the live walk itself resumed from the unprefixed keys (a walk paused before the upgrade): the history walk's keys stay.
-  const resumed = await fetchScope(env, "D1", from("D1", "D1p2"), { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] });
-  if (!("page" in resumed)) throw new Error("no page");
-  expect(resumed.page.state?.del).not.toContain("after");
-  expect(resumed.page.state?.del).not.toContain("pending");
-  expect(last.page.state?.del).not.toContain("pending");
-});
-
-test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
-  const list = await scopes(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) }));
-  expect(list.filter((s) => s.scope === "D1")).toHaveLength(1);
-  expect(list.find((s) => s.scope === "D9")).toEqual({ scope: "D9", retire: "purge", historyDays: 0, everyMs: 604_800_000, requiredBy: ["intake"] });
+test("a conversation only the bot is in is a scope: listed as the bot, and kept from what was stored when that listing fails", async () => {
+  const env = (bot: "ok" | "fails"): Env => ({
+    ...homeEnv(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) })),
+    owner: async () => ({ user: "UOWNER", bot: "UBOT" }),
+    botApi: async (m) => (bot === "fails" ? Promise.reject(new SlackError(m, "internal_error")) : { ok: true, channels: [{ id: "D5", is_im: true, user: "UDANA", created: 1701000500 }, { id: "D1", is_im: true }] }),
+  });
+  const ok = await scopes(env("ok"));
+  expect(ok.filter((s) => s.scope === "D1")).toHaveLength(1);
+  expect(ok.find((s) => s.scope === "D5")).toEqual({ scope: "D5", retire: "purge", everyMs: 3_600_000, requiredBy: ["intake"], created: "2023-11-26T12:08:20.000Z" });
+  expect(ok.find((s) => s.scope === "D9")).toBeUndefined();
+  // A listing that failed alone keeps what the warehouse holds of conversations it may have listed (a scope left out is purged).
+  const failed = await scopes(env("fails"));
+  expect(failed.find((s) => s.scope === "D9")).toMatchObject({ scope: "D9", requiredBy: ["intake"] });
+  expect(failed.find((s) => s.scope === "D1")).toBeDefined();
 });
 
 // Slack's Tier 3 (conversations.history and conversations.replies, an internal app): 50 calls a minute per method and workspace.
@@ -655,20 +777,9 @@ test("the steady polls of 4,000 conversations take under a fifth of Slack's conv
 test("a quiet conversation's poll is one conversations.history call", async () => {
   const calls: string[] = [];
   const env: Env = { ...tapeEnv(), api: async (method) => (calls.push(method), { ok: true, messages: [] }) };
-  const r = await fetchScope(env, "D7", { since: ISO(NOW - 3_600_000) }, { type: ["im"] });
+  const r = await fetchScope(env, "C7", { since: ISO(NOW - 3_600_000) }, { type: ["public"] });
   expect("page" in r && r.page.done).toBe(true);
   expect(calls).toEqual(["conversations.history"]);
-});
-
-test("a live poll re-reads the threads active from a day before the previous poll, and records when it began", async () => {
-  const asked: unknown[][] = [];
-  const env: Env = { ...tapeEnv({ stored: (name, params) => (name === "active_threads" && asked.push(params), []) }), api: async () => ({ ok: true, messages: [] }) };
-  const r = await fetchScope(env, "D7", { since: ISO(NOW - 3_600_000) }, { type: ["im"], polled: [tsAt(NOW - 86_400_000)] });
-  expect(asked.map((p) => p[2])).toEqual(["172800 seconds"]);
-  expect("page" in r && r.page.state?.set).toEqual({ polled: [tsAt(NOW)] });
-  asked.length = 0;
-  await fetchScope(env, "D7", { since: ISO(NOW - 3_600_000) }, { type: ["im"] });
-  expect(asked.map((p) => p[2])).toEqual(["86400 seconds"]);
 });
 
 // An agent's own Slack app: its socket's events are that agent's, by the app's entry, and only what its own bot was sent.
@@ -686,7 +797,7 @@ test("a DM to an agent's own app is that agent's, with the app's entry, attested
   expect(r.account).toBe("default");
   expect(r.items).toHaveLength(1);
   expect(r.items[0]).not.toHaveProperty("table");
-  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", kind: "message", to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
+  expect(r.items[0]?.events?.[0]).toMatchObject({ ns: "T1", id: "D5:1701000900.000100", kind: "message", to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
 });
 
 test("another bot's authorization, another workspace, a pairing code or an unproven app delivers nothing", async () => {
@@ -699,21 +810,193 @@ test("another bot's authorization, another workspace, a pairing code or an unpro
   await expect(webhook(pushOf({ owner: { user: "UOWNER", channel: "D0" } }), { type: APP_EVENTS, payload: appFrame(dm) })).rejects.toThrow("no proven app of agent ada");
 });
 
-test("the instance's own stream sees an owner DM with an agent's bot as that agent's, so either stream makes the same event", async () => {
-  const peers = new Map([["D5", "UADABOT"]]);
-  const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT", apps: [ADA], peers };
+test("the instance's own stream sees an owner DM with an agent's bot as that agent's, so either stream makes the same event and neither stores it", async () => {
+  forgetDms();
+  const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT", apps: [ADA] };
+  const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "user" ? { ok: true, channel: { id: "D5", is_im: true, user: "UADABOT" } } : Promise.reject(new SlackError(method, "channel_not_found")));
   const dm = { team_id: "T1", type: "event_callback", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" } };
-  const r = await webhook(pushOf({ owner }), { type: "events_api", payload: dm });
-  if (!("items" in r)) throw new Error("not a delivery");
-  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
+  const viaInstance = await webhook(pushOf({ owner, ask }), { type: "events_api", payload: dm });
+  if (!("items" in viaInstance)) throw new Error("not a delivery");
+  const viaApp = await webhook(pushOf({ owner, ask }), { type: APP_EVENTS, payload: appFrame(dm.event) });
+  if (!("items" in viaApp)) throw new Error("not a delivery");
+  expect(viaInstance.items).toHaveLength(1);
+  expect(viaInstance.items[0]).not.toHaveProperty("table");
+  expect(viaInstance.items[0]?.events?.[0]).toMatchObject({ ns: "T1", id: "D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
+  expect(viaApp.items[0]?.events).toEqual(viaInstance.items[0]?.events);
 });
 
 // The event's resource, thread root and permalink are what the router keys a conversation by and what a chat links back to.
 test("a channel message gives its thread root, a DM's top-level message gives none", () => {
-  const route = { isBot: () => false, bots: {} } as unknown as Parameters<typeof toSourceEvent>[2];
+  const route = { isBot: () => false, bots: {} };
   const base = { type: "message", text: "hello", user: "UOWNER", ts: "1712345678.000100" };
-  const inThread = toSourceEvent({ event: { ...base, channel: "C0TEAM", channel_type: "channel", thread_ts: "1712345600.000100" }, authorizations: [{ is_bot: false }] }, "UOWNER", route);
+  const inThread = eventOf({ team_id: "T1", event: { ...base, channel: "C0TEAM", channel_type: "channel", thread_ts: "1712345600.000100" } }, "UOWNER", route)?.event;
   expect([inThread && "thread" in inThread ? inThread.thread : undefined, inThread?.url]).toEqual(["1712345600.000100", "https://slack.com/archives/C0TEAM/p1712345678000100"]);
-  const dm = toSourceEvent({ event: { ...base, channel: "D0OWNER1", channel_type: "im" }, authorizations: [{ is_bot: false }] }, "UOWNER", route);
+  const dm = eventOf({ team_id: "T1", event: { ...base, channel: "D0OWNER1", channel_type: "im" } }, "UOWNER", route)?.event;
   expect(dm && "thread" in dm).toBe(false);
+});
+
+// --- Pins: the owner's task emoji, as state the daily listing and the live feed both keep ---
+
+const pin = (channel: string, ts: string, users = ["UOWNER"]) => ({ type: "message", channel, message: { ts, reactions: [{ name: "pushpin", users }] } });
+function pinsEnv(items: Obj[]): Env & Tape {
+  return { ...tapeEnv(), api: async (method) => (method === "reactions.list" ? { ok: true, items, response_metadata: { next_cursor: "" } } : Promise.reject(new Error(`no ${method}`))) };
+}
+const held = (state: { set?: Record<string, Json> | undefined; del?: string[] | undefined } | undefined, was: Record<string, unknown> = {}) => {
+  const next = { ...was, ...state?.set };
+  for (const k of state?.del ?? []) delete next[k];
+  return next;
+};
+
+test("pins: each observed transition is one event keyed by itself; the first listing is silent for pins older than the account, and a live pin is not announced again", async () => {
+  const OLD = "1600000000.000100";
+  const NEW = "1701000400.000100";
+  const first = await fetchScope(pinsEnv([pin("C2", OLD), pin("C1", NEW), pin("C3", "1701000500.000100", ["UOTHER"])]), "reactions:T1", from("reactions:T1"), {});
+  if (!("page" in first)) throw new Error("no page");
+  // Another person's pin is none of ours. An old message's pin carries its own old time, so the kernel's news rule keeps it silent.
+  expect(first.page.items.map((i) => [i.events?.[0]?.id, i.at, i.requiredBy])).toEqual([
+    [`C2:${OLD}:reaction_added:seen:${tsAt(NOW)}`, "2020-09-13T12:26:40.000Z", ["intake"]],
+    [`C1:${NEW}:reaction_added:seen:${tsAt(NOW)}`, "2023-11-26T12:06:40.000Z", ["intake"]],
+  ]);
+  expect(first.page.items[1]?.events?.[0]).toMatchObject({ ns: "T1", kind: "reaction_added", author: "UOWNER", data: { target: { channel: "C1", ts: NEW } } });
+  let state = held(first.page.state);
+  expect(Object.keys(state).filter((k) => k.startsWith("pin:")).sort()).toEqual([`pin:C1:${NEW}`, `pin:C2:${OLD}`]);
+  // Nothing changed: nothing is announced.
+  const same = await fetchScope(pinsEnv([pin("C2", OLD), pin("C1", NEW)]), "reactions:T1", from("reactions:T1"), state);
+  if (!("page" in same)) throw new Error("no page");
+  expect(same.page.items).toEqual([]);
+  // A pin added while the socket was down is announced when seen, at the time it was seen; one taken off is a removal.
+  const later = await fetchScope(pinsEnv([pin("C1", NEW), pin("C4", OLD)]), "reactions:T1", from("reactions:T1"), state);
+  if (!("page" in later)) throw new Error("no page");
+  expect(later.page.items.map((i) => [i.events?.[0]?.kind, i.events?.[0]?.data?.target, i.at])).toEqual([
+    ["reaction_added", { channel: "C4", ts: OLD }, ISO(NOW)],
+    ["reaction_removed", { channel: "C2", ts: OLD }, ISO(NOW)],
+  ]);
+  state = held(later.page.state, state);
+  // A pin the live feed took is in the state already: the next listing finds nothing new.
+  const liveAdd = await webhook(pushOf(), socketEnvelope("events_api_pin"));
+  if (!("items" in liveAdd)) throw new Error("refused");
+  state = held(liveAdd.state, state);
+  const afterLive = await fetchScope(pinsEnv([pin("C1", NEW), pin("C4", OLD)]), "reactions:T1", from("reactions:T1"), state);
+  if (!("page" in afterLive)) throw new Error("no page");
+  expect(afterLive.page.items).toEqual([]);
+  // A pin the live feed saw removed is gone from the state, and is not announced a second time.
+  const gone = await webhook(pushOf(), { type: "events_api", payload: { ...envelope("events_api_pin"), event: { ...(envelope("events_api_pin").event as Obj), type: "reaction_removed", event_ts: "1701000700.000100" } } });
+  if (!("items" in gone)) throw new Error("refused");
+  expect(gone).toMatchObject({ scope: "reactions:T1", state: { del: ["pin:C1:1701000400.000100"] }, items: [{ events: [{ kind: "reaction_removed", id: "C1:1701000400.000100:reaction_removed:1701000700.000100" }] }] });
+});
+
+test("a listing that is not whole proves nothing: a failing page changes no state and announces nothing", async () => {
+  const env: Env = { ...tapeEnv(), api: async (method, params = {}) => (method === "reactions.list" && params.cursor === "p2" ? Promise.reject(new SlackError(method, "ratelimited")) : { ok: true, items: [pin("C1", "1701000400.000100")], response_metadata: { next_cursor: "p2" } }) };
+  const one = await fetchScope(env, "reactions:T1", from("reactions:T1"), { "pin:C9:1.000100": true });
+  if (!("page" in one)) throw new Error("no page");
+  expect(one.page).toMatchObject({ done: false, items: [], next: { page: "c:p2" } });
+  expect(one.page.state?.del ?? []).toEqual([]);
+  // A listing paged by number is whole only after its last page.
+  const numbered = await fetchScope({ ...tapeEnv(), api: async () => ({ ok: true, items: [], paging: { page: 1, pages: 3 } }) }, "reactions:T1", from("reactions:T1"), {});
+  expect(numbered).toMatchObject({ page: { done: false, next: { page: "p:2" } } });
+  await expect(fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(one.page.state, { "pin:C9:1.000100": true }))).rejects.toThrow("ratelimited");
+});
+
+test("with nobody to attest as the owner, nothing is announced as theirs", async () => {
+  const env = { ...homeEnv(pinsEnv([pin("C1", "1701000400.000100")])), owner: async () => ({}) };
+  const r = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
+  if (!("page" in r)) throw new Error("no page");
+  expect(r.page.items).toEqual([]);
+  expect(Object.keys(r.page.state?.set ?? {}).filter((k) => k.startsWith("pin:"))).toEqual([]);
+});
+
+// --- Against the real page transaction: one announcement per message, whichever copy commits first ---
+
+const pushPage = (s: Awaited<ReturnType<typeof setup>>, items: Item[]) =>
+  s.w.db.store.tx((tx) => commitPage(tx, s.w.ws, key("D1"), { items, done: true }, { kind: "webhook" }, { decl: s.parsed, attests: true, writes: () => true, now: new Date(NOW) }));
+
+test("a poll copy and a live copy of one message are one event in the log, in either order, with the same routing", () =>
+  committed(async (s) => {
+    forgetDms();
+    const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
+    if (!("items" in live)) throw new Error("refused");
+    // The live copy first, then the poll that covers it.
+    await pushPage(s, live.items);
+    await s.pass(homeEnv(tapeEnv()));
+    const events = await s.q("select source_id, body from events.log where kind = 'message' and source_id like '%1701000300.000100%'");
+    expect(events.map((e) => e.source_id)).toEqual(["T1/D1:1701000300.000100/"]);
+    expect(events[0]?.body).toMatchObject({ ns: "T1", id: "D1:1701000300.000100", account: "default" });
+  }));
+
+test("the poll copy first and then the live one: still one event", () =>
+  committed(async (s) => {
+    forgetDms();
+    await s.pass(homeEnv(tapeEnv()));
+    const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
+    if (!("items" in live)) throw new Error("refused");
+    await pushPage(s, live.items);
+    expect((await s.q("select source_id from events.log where kind = 'message' and source_id like '%1701000300.000100%'")).map((e) => e.source_id)).toEqual(["T1/D1:1701000300.000100/"]);
+  }));
+
+test("with bulk ingest off, what Intake needs is stored and announced and chatter is neither", () =>
+  committed(async (s) => {
+    forgetDms();
+    const chatter = { ok: true, messages: [{ type: "message", user: "U3", ts: "1701000100.000100", text: "lunch anyone?" }, { type: "message", user: "U3", ts: "1701000200.000100", text: "<@UOWNER> can you look?" }] };
+    const env: Env = { ...homeEnv(tapeEnv()), api: async () => chatter };
+    const page = await fetchScope(env, "D1", { since: ISO(LIVE_SINCE.getTime()), until: undefined }, { type: ["public"] });
+    if (!("page" in page)) throw new Error("no page");
+    // The kernel's own rule: an item's tag replaces its table's, and `[]` is only with bulk ingest on.
+    const bulkOff = (_t: string, requiredBy?: readonly string[]) => (requiredBy ?? ["intake"]).includes("intake");
+    await s.w.db.store.tx((tx) => commitPage(tx, s.w.ws, key("D1"), { items: page.page.items, done: true }, { kind: "webhook" }, { decl: s.parsed, attests: true, writes: bulkOff, now: new Date(NOW) }));
+    expect((await s.rows()).map((r) => r.text)).toEqual(["<@UOWNER> can you look?"]);
+    expect((await s.events()).map((e) => e.source_id)).toEqual(["T1/D1:1701000200.000100/"]);
+  }));
+
+test("parties: a DM or group DM names its members, a channel message the users it mentions, as Slack gives them", async () => {
+  forgetDms();
+  const ask: ReturnType<Push["ask"]> = async (_r, method, p) =>
+    method === "conversations.members" ? { ok: true, members: ["UOWNER", "UDANA", "UREMI"] } : { ok: true, channel: { id: p.channel, is_im: true, user: "UDANA" } };
+  const live = async (channel: string, channel_type: string, text: string) => {
+    const r = await webhook(pushOf({ ask }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel, channel_type, user: "UOWNER", text, ts: "1701000900.000100" } } });
+    if (!("items" in r)) throw new Error("refused");
+    return r.items[0]?.events?.[0]?.parties;
+  };
+  expect(await live("D5", "im", "can you send the deck?")).toEqual(["UDANA"]);
+  expect(await live("G5", "mpim", "lunch?")).toEqual(["UDANA", "UREMI"]);
+  expect(await live("C5", "channel", "<@UDANA> and <@UREMI> please review")).toEqual(["UDANA", "UREMI"]);
+  expect(await live("C5", "channel", "no one named")).toBeUndefined();
+  // The poll copy names the same parties.
+  const env: Env = { ...tapeEnv(), api: async (m, p = {}) => (m === "conversations.history" ? { ok: true, messages: [{ type: "message", user: "UOWNER", text: "lunch?", ts: "1701000900.000100" }] } : ask("user", m, p)) };
+  const r = await fetchScope(env, "G5", from("G5"), { type: ["mpim"] });
+  if (!("page" in r)) throw new Error("no page");
+  expect(r.page.items[0]?.events?.[0]?.parties).toEqual(["UDANA", "UREMI"]);
+});
+
+test("a live pin's state is committed with its event, through the push path, and a removal takes it out", () =>
+  committed(async (s) => {
+    await s.q(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms, live_run)
+       select workspace_id, source, account, 'reactions:T1', 'live', 'purge', live_since, live, 0, 86400000, 'r1' from core.source_scopes where scope = 'D1'`,
+    );
+    const commit = async (r: Awaited<ReturnType<typeof webhook>>) => {
+      if (!("items" in r)) throw new Error("refused");
+      const out = await s.w.db.store.tx((tx) =>
+        commitPage(tx, s.w.ws, key(r.scope), { items: r.items, done: true, ...(r.state ? { state: r.state } : {}) }, { kind: "webhook" }, { decl: s.parsed, attests: true, writes: () => true, now: new Date(NOW) }),
+      );
+      if ("kind" in out) throw new Error(`refused: ${out.why}`);
+    };
+    const state = async () => (await s.q("select module_state from core.source_scopes where scope = 'reactions:T1'"))[0]?.module_state;
+    await commit(await webhook(pushOf(), socketEnvelope("events_api_pin")));
+    expect(await state()).toEqual({ "pin:C1:1701000400.000100": true });
+    expect((await s.q("select source_id from events.log where kind = 'reaction_added'")).map((e) => e.source_id)).toEqual(["T1/C1:1701000400.000100:reaction_added:1701000600.000200/"]);
+    const removed = { ...envelope("events_api_pin"), event: { ...(envelope("events_api_pin").event as Obj), type: "reaction_removed", event_ts: "1701000700.000100" } };
+    await commit(await webhook(pushOf(), { type: "events_api", payload: removed }));
+    expect(await state()).toEqual({});
+  }));
+
+test("a pairing-code-shaped message in a DM nobody can say who is in, or in a group DM, is never text", async () => {
+  forgetDms();
+  const code = "A".repeat(22);
+  const live = async (channel: string, channel_type: string) => {
+    const r = await webhook(pushOf(), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel, channel_type, user: "UNEW", text: code, ts: "1701000400.000100" } } });
+    return JSON.stringify(r);
+  };
+  expect(await live("D9", "im")).not.toContain(code);
+  expect(await live("G9", "mpim")).not.toContain(code);
+  expect(await live("C9", "channel")).toContain(code);
 });

@@ -174,8 +174,8 @@ const editor = (k) => {
 };
 const fld = (label, text, more, ed, ...meta) => h("div", { className: "fld" }, h("div", { className: "fl" }, help(label, text, more)), ed, h("div", { className: "meta" }, ...meta.filter((m) => m)));
 const linkBtn = (text, fn) => { const b = h("button", { type: "button", className: "link", textContent: text }); b.addEventListener("click", fn); return b; };
-// Model picker, twin of the board's ModelPicker.tsx: searchable popover (a card or dialog can't clip it), Recommended first then by provider. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, usable, name }) returns the element.
-//   models       ids, or { id, name?, provider?, meta? } (a name and provider are made from the id when absent)
+// Model picker, twin of the board's ModelPicker.tsx: searchable popover (a card or dialog can't clip it), Recommended first, then the latest aliases, then by provider (older versions of a model only when searched). The full catalog is the board's own (host request aidenhq/models, asked when a picker first opens, kept per page); while it loads, or if it can't be read, the page's own `models` are all there is. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, usable, name }) returns the element.
+//   models       ids, or { id, name?, provider?, meta? } (a name and provider are made from the id when absent); listed even when the catalog lacks them
 //   recommended  ids listed first (default: all of models); the rest are grouped by provider
 //   suggested    the id that carries the "Suggested" tag
 //   none         words for "no model" (a first row that picks ""; the trigger says them while the value is blank)
@@ -191,7 +191,15 @@ const mpName = (id) => mpShort(id).split("/").pop().split(":")[0].replace(/-late
   return out;
 }, []).map((w) => MP_WORDS[w.toLowerCase()] ?? w.replace(/^./, (c) => c.toUpperCase())).join(" ");
 const mpProvider = (id) => { const v = mpShort(id).split("/"); return v.length > 1 ? MP_VENDORS[v[0]] ?? v[0].replace(/^./, (c) => c.toUpperCase()) : ""; };
-let mpN = 0;
+let mpN = 0, mpCatalog = null;
+// The board's catalog, asked once per page (a failed or empty read is asked again at the next open). A catalog model's name drops the provider prefix the catalog carries ("OpenAI: GPT"), as ModelPicker.tsx does.
+const mpLoad = () => (mpCatalog ??= send("aidenhq/models", {}).then((r) => {
+  if (!r?.models?.length) throw new Error("empty");
+  return r.models.map((m) => ({ id: m.id, name: String(m.name ?? "").replace(/^[^:]+:\s*/, "") || mpName(m.id), provider: mpProvider(m.id), meta: [m.context ? (m.context >= 1e6 ? `${Number((m.context / 1e6).toFixed(1))}M` : `${Math.round(m.context / 1e3)}k`) : "", `$${mpPrice(m.in)} / $${mpPrice(m.out)}`].filter(Boolean).join(" · "), created: m.created ?? "", cat: true }));
+}).catch(() => { mpCatalog = null; return []; }));
+const mpPrice = (n) => (n === 0 ? "0" : n >= 10 ? String(Math.round(n)) : String(Number(n.toPrecision(2))));
+// A model's family: its id without version numbers and dates, so the newest of a family shows and older versions wait for a search (model-catalog.ts `family`).
+const mpFamily = (id) => { const [name = "", variant = ""] = mpShort(id).split(":"), [vendor = "", ...rest] = name.split("/"); return `${vendor}/${rest.join("/").split("-").filter((t) => !/^(v?\d+(\.\d+)*|\d{8})$/.test(t)).join("-")}${variant && `:${variant}`}`; };
 // A manual popover stays open by itself: the open picker closes on a press elsewhere, a scroll or resize of the page, and when the frame loses focus.
 addEventListener("pointerdown", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
 addEventListener("resize", () => mpOpen?.close(false));
@@ -202,8 +210,10 @@ addEventListener("scroll", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.
 visualViewport?.addEventListener("resize", () => mpOpen?.keep?.());
 const modelPicker = (k) => {
   const uid = `mp${++mpN}`;
-  const rows = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
-  const rec = new Set(k.recommended ?? rows.map((r) => r.id));
+  const own = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
+  const rec = new Set(k.recommended ?? own.map((r) => r.id));
+  // The page's models first, then the catalog's; a model shows once, as the page named it.
+  let rows = own, cat = [];
   const info = (id) => rows.find((r) => r.id === id) ?? { id, name: mpName(id), provider: mpProvider(id) };
   let value = k.value ?? "", query = "", act = 0, items = [];
   const trigger = h("button", { type: "button", className: "mp-trigger" });
@@ -237,12 +247,21 @@ const modelPicker = (k) => {
   const build = () => {
     const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q)));
     const groups = [{ title: "Recommended", rs: hit.filter((r) => rec.has(r.id)) }], by = new Map();
-    for (const r of hit.filter((x) => !rec.has(x.id))) by.set(r.provider || "Other", [...(by.get(r.provider || "Other") ?? []), r]);
-    for (const p of [...by.keys()].sort()) groups.push({ title: p, rs: by.get(p) });
+    // Catalog models by provider, newest first, the "~…-latest" aliases in a group of their own; older versions of a family wait for a search.
+    const byNew = (a, b) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id), left = hit.filter((x) => !rec.has(x.id)), rest = [...left.filter((x) => !x.cat), ...left.filter((x) => x.cat).sort(byNew)], newest = new Map();
+    // The newest of a family is judged over the whole usable catalog, so a recommended newest doesn't make its older sibling look new.
+    for (const r of cat.filter((x) => fits(x.id) && !x.id.startsWith("~")).sort(byNew)) if (!newest.has(mpFamily(r.id))) newest.set(mpFamily(r.id), r.id);
+    for (const r of rest) {
+      if (!q && r.cat && !r.id.startsWith("~") && newest.get(mpFamily(r.id)) !== r.id) continue;
+      const g = r.id.startsWith("~") ? "Latest aliases" : r.provider || "Other";
+      by.set(g, [...(by.get(g) ?? []), r]);
+    }
+    if (by.has("Latest aliases")) groups.push({ title: "Latest aliases", rs: by.get("Latest aliases") });
+    for (const p of [...by.keys()].filter((x) => x !== "Latest aliases").sort()) groups.push({ title: p, rs: by.get(p) });
     items = [];
     if (k.none && !q) items.push({ id: "", label: k.none, none: true });
     for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
-    if (k.custom && typed && fits(typed) && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
+    if (k.custom && typed && fits(typed) && !items.some((r) => r.id === typed || mpShort(r.id) === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
     act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
     const kids = []; let last = null;
     items.forEach((it, i) => {
@@ -290,6 +309,14 @@ const modelPicker = (k) => {
   const open = () => {
     mpOpen?.close(false); mpOpen = { close, keep, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
     panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
+    // The catalog lands into the open list (the typed search kept); a closed picker only takes it for its trigger's name.
+    mpLoad().then((all) => {
+      if (!all.length) return;
+      const ids = new Set(own.map((r) => r.id));
+      cat = all; rows = [...own, ...all.filter((r) => !ids.has(r.id))]; paint();
+      // The list changes under the cursor: the highlighted model stays highlighted.
+      if (isOpen()) { const was = items[act]?.id; build(); const i = items.findIndex((x) => x.id === was); if (i >= 0) { act = i; mark(true); } }
+    });
   };
   const refocus = () => { if (!trigger.isConnected && document.activeElement === document.body) document.querySelector(`.mp-trigger[data-f="${CSS.escape(k.label)}"]`)?.focus(); };
   const pick = (id) => { const same = id === value; value = id; paint(); close(true); if (same) return; k.onChange?.(id); refocus(); setTimeout(refocus, 0); };
@@ -317,3 +344,23 @@ const start = async (name, load) => {
   notify("ui/notifications/initialized", {});
   load(init.hostContext);
 };
+// repoName:begin (the copy of the SDK's repoName, core/sdk/src/repo-ref.ts: one table test runs both)
+const repoName = (input) => {
+  if (typeof input !== "string") return undefined;
+  const s = input.trim();
+  if (!s || /\s/.test(s)) return undefined;
+  const url = s.match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])(.+)$/i);
+  if (!url && /[:@]/.test(s.replace(/#\d+$/, ""))) return undefined;
+  const parts = (url?.[1] ?? s).replace(/[?#].*$/, "").split("/");
+  while (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+  if (parts.some((p) => /^(?:\.|%2e){1,2}$/i.test(p))) return undefined;
+  const [owner, rawName, ...rest] = parts;
+  const name = rawName?.replace(/\.git$/, "");
+  const PART = /^[\w.-]{1,100}$/;
+  const PAGES = ["tree", "blob", "pull", "pulls", "issues", "commit", "commits", "compare", "actions", "releases", "tags", "branches", "wiki", "settings", "blame", "raw", "labels", "milestones", "projects", "security", "pulse", "graphs", "discussions"];
+  if (owner === undefined || name === undefined || !PART.test(owner) || !PART.test(name)) return undefined;
+  if (rest.length > 0 && (!url || !PAGES.includes(rest[0] ?? ""))) return undefined;
+  return `${owner}/${name}`;
+};
+const REPO_EXAMPLE = "acme/api or https://github.com/acme/api";
+// repoName:end

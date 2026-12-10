@@ -27,7 +27,7 @@ export function hubspotVendor() {
   const modOf = (type: string, r: Rec) => Date.parse(String(r.properties[MODIFIED[type] ?? "hs_lastmodifieddate"]));
   const withUrl = (rows: Rec[], type: string) => ({ results: rows, urlTemplate: `https://app.hubspot.com/contacts/1/${type}/{id}?utm=x` });
   // `pageCap`/`tieCap` make a short page that still carries a continuation; `drift` changes a page's reported total;
-  // `hideFirstGte` hides one id from the first time page while its continuation still reports the full set.
+  // `hideFirstGte` hides one id from every read that starts at or before its time (a lagging index) while a continuation past it still reports the full set.
   const flags: { shortfall: boolean; hideFirstRound: number; hideFirstGte?: number; pageCap?: number; tieCap?: number; drift?: (page: number, total: number) => number } = {
     shortfall: false,
     hideFirstRound: 0,
@@ -59,7 +59,7 @@ export function hubspotVendor() {
           const limit = Number(args.limit);
           const cap = t?.operator === "GTE" ? this.pageCap : this.tieCap;
           const page = t?.operator === "GTE" && until !== undefined ? ++gtePages : 0;
-          const visible = t?.operator === "GTE" && page === 1 && this.hideFirstGte !== undefined ? served.filter((r) => r.id !== this.hideFirstGte) : served;
+          const visible = t?.operator === "GTE" && until !== undefined && this.hideFirstGte !== undefined ? served.filter((r) => r.id !== this.hideFirstGte || Number(t.value) > modOf(type, r)) : served;
           const got = visible.slice(0, Math.min(limit, cap ?? limit));
           const next = got.length < visible.length ? got.length : undefined;
           const reported = t?.operator === "GTE" && this.drift ? this.drift(page, total) : total;

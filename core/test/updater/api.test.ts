@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, withKept, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps, type Kept } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -113,22 +113,31 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   expect(locked.started).toEqual([]);
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean } = {}) {
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; rerenderFails?: (e: Exposure) => boolean; kept?: Kept | null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
   const calls: string[] = [];
-  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), door: () => false, vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
+  const ops: ExposureOps = {
+    paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"],
+    rerender: async (e) => {
+      calls.push(`rerender ${e.mode}`);
+      if (o.rerenderFails?.(e)) throw new Error("caddy did not start");
+    },
+    door: () => false, vault: async (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined),
+  };
   const alerts: string[] = [];
   const apply = applyConfig({
     config, exposure, ops,
     verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
     resolve: async (mode, domain) => {
-      if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
-      if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
-      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain };
-      if (mode === "local") return { mode: "local", lan: false };
-      throw new Error(`${mode} needs a domain`);
+      let fresh: Exposure;
+      if (mode === "public") fresh = { mode: "public", ip: "203.0.113.7" };
+      else if (mode === "tailscale") fresh = { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      else if (mode === "cloudflare" && domain) fresh = { mode: "cloudflare", domain };
+      else if (mode === "local") fresh = { mode: "local", lan: false };
+      else throw new Error(`${mode} needs a domain`);
+      return withKept(fresh, o.kept ?? null);
     },
     routes: async (e) => {
       calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
@@ -153,6 +162,34 @@ test("a new exposure is applied, verified and stored; settings are kept", async 
   expect(await a.push({ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" })).toEqual({ revision: "r1", state: "applied" });
   expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
   expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
+});
+
+const KEPT: Kept = { mode: "tailscale", host: "h.ts.net", port: 8443, redirect: [8446] };
+
+test("a front door on a kept address is refused so the board's origin cannot move", async () => {
+  const a = applier({ kept: KEPT });
+  // 8443 is the board's kept port and 8446 its kept redirect: neither may go to the front door.
+  for (const port of [8443, 8446]) {
+    const r = await a.push({ revision: `r${port}`, exposure: "tailscale", app_front: `100.64.0.7:${port}` });
+    expect(r.state).toBe("failed");
+    expect(r.detail).toContain("choose another port");
+  }
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.calls).not.toContain("front 100.64.0.7:8443");
+  // A port the board does not publish is fine, and the board keeps the address it had.
+  expect((await a.push({ revision: "r3", exposure: "tailscale", app_front: "100.64.0.7:8445" })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
+  expect(a.calls).toContain("front 100.64.0.7:8445");
+});
+
+test("a new front door waits until the exposure has released its port", async () => {
+  const a = applier({ kept: KEPT });
+  a.exposure.write({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
+  // The owner switches to local, which releases 8443, so the front door may take it without moving the kept board origin.
+  expect((await a.push({ exposure: "local", app_front: "100.64.0.7:8443" })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.config.read().front).toEqual({ address: "100.64.0.7", port: 8443 });
+  expect(a.calls.indexOf("rerender local")).toBeLessThan(a.calls.indexOf("front 100.64.0.7:8443"));
 });
 
 test("a failed switch shows the old mode and tells the owner once", async () => {
@@ -264,7 +301,7 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   const a = applier({ routesOk: true });
   const cf = { exposure: "cloudflare", domain: "example.test" };
   expect((await a.push({ ...cf, app_hosts: ["roadmap.other.test", "roadmap.other.test"] })).state).toBe("applied");
-  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"] });
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"], apps: ["roadmap.other.test"] });
   // The same list again changes nothing; another list changes the routes alone (no verify, no other container).
   const before = a.calls.length;
   await a.push({ ...cf, revision: "r2", app_hosts: ["roadmap.other.test"] });
@@ -277,21 +314,21 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   expect(a.exposure.read()).toMatchObject({ hosts: ["apps.third.test", "roadmap.other.test"] });
   // The list emptied: the extra routes go.
   expect((await a.push({ ...cf, revision: "r5", app_hosts: [] })).state).toBe("applied");
-  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
   // A connector that started but doesn't serve: the new routes are not kept and the old ones come back.
   const dead = applier({ verifyOk: (e) => !(e.mode === "cloudflare" && (e.hosts ?? []).length > 0) });
   await dead.push(cf);
   const dr = await dead.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
   expect(dr.state).toBe("failed");
   expect(dr.detail).toContain("did not answer with the new routes");
-  expect(dead.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  expect(dead.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
   expect(dead.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
   const down = applier({ routesOk: false });
   await down.push(cf);
   const r = await down.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
   expect(r.state).toBe("failed");
   expect(r.detail).toContain("cloudflared did not restart");
-  expect(down.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  expect(down.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
   // The old routes were put back (the config and the tunnel), not left half changed.
   expect(down.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
   // A name the domain's wildcard covers is no change at all, and a name that can't be routed fails only a tunnel.
@@ -302,7 +339,32 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   expect(quiet.calls.length).toBe(n);
   expect((await quiet.push({ revision: "r3", exposure: "local", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
   expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
-  expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"] });
+  expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"], apps: ["xn--80ak6aa92e.xn--p1ai"] });
+});
+
+test("a module's own tunnel name never takes an app's: the shared name changes the site, and moving it off gives the site back", async () => {
+  const a = applier();
+  const cf = { exposure: "cloudflare" as const, domain: "example.test", foreign_enabled: ["monitoring"] };
+  await a.push({ ...cf, app_hosts: [] });
+  const before = a.calls.length;
+  // The same name an app is shared at inside the domain's wildcard: no tunnel rule changes, but Grafana's site yields and the app keeps it.
+  expect((await a.push({ ...cf, revision: "r2", app_hosts: ["grafana.example.test"] })).state).toBe("applied");
+  expect(a.calls.slice(before)).toEqual(["rerender cloudflare"]);
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: ["grafana.example.test"] });
+  // The app moves to another name: the site comes back.
+  expect((await a.push({ ...cf, revision: "r3", app_hosts: ["team.example.test"] })).state).toBe("applied");
+  expect(a.calls.at(-1)).toBe("rerender cloudflare");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: ["team.example.test"] });
+});
+
+test("a failed site change for a shared module name puts the old site back and stores nothing", async () => {
+  const a = applier({ rerenderFails: (e) => e.mode === "cloudflare" && (e.apps ?? []).includes("grafana.example.test") });
+  const cf = { exposure: "cloudflare" as const, domain: "example.test", foreign_enabled: ["monitoring"] };
+  await a.push({ ...cf, app_hosts: [] });
+  const r = await a.push({ ...cf, revision: "r2", app_hosts: ["grafana.example.test"] });
+  expect(r.state).toBe("failed");
+  expect(r.detail).toContain("caddy did not start");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
 });
 
 test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {
@@ -323,7 +385,7 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   let checks = 0;
   let clock = new Date("2026-12-07T10:00:00Z");
   const stub = { ...client, state: client.state, check: async () => (checks++, checks === 1 ? Promise.reject(new CheckDeferred("spent", clock.getTime() + 20 * 60_000)) : ({ available: null } as never)) } as unknown as FullClient;
-  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, host: { alert: async () => true }, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
   await expect(loop.tick()).rejects.toBeInstanceOf(CheckDeferred);
   clock = new Date(clock.getTime() + 10 * 60_000);
   await loop.tick();
@@ -334,7 +396,7 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   // A deadline past the hour is honoured: no check before it.
   checks = 0;
   const far = { ...stub, check: async () => (checks++, Promise.reject(new CheckDeferred("GitHub rate limit spent", clock.getTime() + 3 * 3_600_000))) } as unknown as FullClient;
-  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, host: { alert: async () => true }, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
   await expect(slow.tick()).rejects.toBeInstanceOf(CheckDeferred);
   clock = new Date(clock.getTime() + 2 * 3_600_000);
   await slow.tick();

@@ -5,6 +5,7 @@ import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { officialOnly } from "../official-load.ts";
+import { until } from "../until.ts";
 
 // The ported connections' own seams: what a tenant address, a query, a site and a stack do to a call (the registry round trip
 // of every port is in real-modules-load.test.ts).
@@ -101,6 +102,7 @@ test("every Jira call goes to the owner's site: an unset site refuses with nothi
   const subject = { kind: "setting" as const, key: "jira_url" };
   const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
   expect(await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value: "https://acme.atlassian.net", base: rev }], "board")).not.toMatchObject({ kind: "refused" });
+  await until("the saved Jira site is applied", async () => (h.core.view.get(h.ws, "jira_url") === "https://acme.atlassian.net" ? true : undefined));
   expect(await read()).toMatchObject({ kind: "ok" });
   expect(vendor.calls.map((c) => c.arguments)).toEqual([{ cloudId: "https://acme.atlassian.net", issueIdOrKey: "ENG-1" }]);
 }, 60_000);

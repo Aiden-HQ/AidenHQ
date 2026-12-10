@@ -5,6 +5,7 @@
 #   checks.sh after-reboot        after `reboot`: the same, and the kernel reopened by itself
 #   checks.sh <stage>             one stage: core | apps | adapters | gvisor | codex (run codex at the reopen, beside the scenario)
 #   checks.sh library <marker>    after an agent made a `library_change` whose skill text carries <marker> (see the stage's own header)
+#   checks.sh restore-before|restore-after   an app box running before a restore is running after it (see the restore stage)
 # Env: REHEARSAL_USER (the legacy service user, default: the owner of /home/*/aidenhq), REHEARSAL_APPS (apps the dry run listed as
 # carried, default "roadmap-keeper velocity"), REHEARSAL_COMPUTER_IMAGE (default: the computer image the release manifest names).
 set -uo pipefail
@@ -15,6 +16,7 @@ NFT="${REHEARSAL_NFT:-/root/nft-rehearsal.sh}"; [ -r "$NFT" ] || NFT="$here/nft-
 bash "$NFT" locked || { echo "FAIL egress is not LOCKED (after a reboot: rehearsal-egress.service did not load)"; exit 1; }
 pass() { echo "PASS $*"; }; bad() { echo "FAIL $*"; fail=1; }; info() { echo "INFO $*"; }
 U="${REHEARSAL_USER:-$(ls -d /home/*/aidenhq 2>/dev/null | head -1 | cut -d/ -f3)}"; [ -n "$U" ] || { echo "FAIL no /home/<user>/aidenhq: set REHEARSAL_USER"; exit 1; }
+RESTORE_BOXES="${REHEARSAL_RESTORE_BOXES:-/srv/rehearsal/restore-app-boxes.ids}"
 # ugit <repo> <args>: git as the repository's owner (root is refused a checkout the service user owns: "dubious ownership").
 ugit() { local d="$1"; shift; runuser -u "$U" -- git -C "$d" "$@" 2>&1; }
 UCTL=(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user)
@@ -67,6 +69,11 @@ core() {
     [ -n "$gt" ] && pass "grafana: the Viewer token in the vault is accepted by Grafana" || bad "grafana: no Viewer token Grafana accepts after 5 minutes (journalctl -u aidenhq-updater | grep -i grafana)"
   else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
+  # Legacy's addresses still answer (kept-addresses.ts): the board at its origin (legacy's when it was on this host), its MCP endpoint
+  # and a sign-in callback there, and each kept old address redirecting to it. Only a tailscale or public legacy is carried; the
+  # checks that the old URL is kept bite only on a VM set up in that layout (the board on 8443, serve rules on 443 and 8446).
+  addresses
+
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
   local d remotes
   for d in "/home/$U/aidenhq-instance" /var/lib/aidenhq/instance; do
@@ -75,6 +82,59 @@ core() {
     remotes="$(awk '{print $2}' <<<"$remotes" | sort -u | tr '\n' ' ')"
     [ -n "${remotes// /}" ] || { bad "$d has no remote"; continue; }
     grep -q github.com <<<"$remotes" && bad "$d pushes to GitHub: $remotes" || pass "$d remote is local: $remotes"
+  done
+
+  # A carried sign-in on the owner's own client remembers the redirect that client lists (legacy's https board), so its reconnect
+  # lands on the board's callback instead of the paste way (#3943). Which client a reconnect uses lives in the vault, so this only
+  # reports: a hand-made sign-in with accounts and no row is worth a look.
+  local miss
+  miss="$(sqlq "select coalesce(string_agg(distinct a.connection, ' '), '') from core.connection_accounts a where a.connection in ('google_workspace', 'hubspot', 'microsoft_365', 'slack') and not exists (select 1 from core.signin_redirects r where r.workspace_id = a.workspace_id and r.connection = a.connection)")" || return
+  info "sign-in redirects: $(sqlq "select connection || '=' || origin from core.signin_redirects order by 1" | tr '\n' ' ')${miss:+; carried with none: $miss}"
+}
+
+addresses() {
+  local lmode emode host origin old oldhost admin key routes cb code p U_DIR=/var/lib/aidenhq/updater
+  lmode="$(cat "/home/$U/aidenhq/config/exposure" 2>/dev/null)"
+  case "$lmode" in
+    tailscale|public) ;;
+    *) info "addresses: legacy's exposure is ${lmode:-unset}; the cutover carries no address for it"; return ;;
+  esac
+  emode="$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)"
+  if [ "$emode" != "$lmode" ]; then
+    # A rehearsal VM off the tailnet can't serve legacy's tailnet board: the carry leaves it on local, as on any such host.
+    if [ "$lmode" = tailscale ] && ! tailscale status --json >/dev/null 2>&1; then info "addresses: this VM is not on a tailnet, so legacy's tailscale board stays on ${emode:-local}"; return; fi
+    bad "addresses: legacy was on $lmode, the core is on ${emode:-unknown}"; return
+  fi
+  pass "addresses: the core is on legacy's $lmode exposure"
+  host="$(jq -r 'if .mode == "tailscale" then .name else .ip end' "$U_DIR/exposure.json")"
+  origin="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aidenhq-kernel-1 | sed -n 's/^AIDENHQ_BOARD_ORIGIN=//p')"
+  old="$(grep -E '^BOARD_LAN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  oldhost="$(sed -E 's#^https://([^:/]+).*#\1#' <<<"$old")"
+  if [ "${old:0:8}" = https:// ] && [ "$oldhost" = "$host" ]; then
+    [ "$origin" = "$old" ] && pass "addresses: the board's origin is legacy's $old" || bad "addresses: the board's origin is ${origin:-unset}, legacy's was $old"
+  else info "addresses: legacy's board URL (${old:-unset}) is not on this host ($host): its port is not kept here"; fi
+  curl -fsS --max-time 15 "$origin/ready" 2>/dev/null | grep -q aidenhq-ready && pass "addresses: the board answers at $origin" || bad "addresses: the board does not answer at $origin"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' "$origin/mcp")"
+  [ "$code" = 401 ] && pass "addresses: the MCP URL answers (401: it asks for sign-in)" || bad "addresses: $origin/mcp answered $code"
+  key="$(sed -n 's/^AIDENHQ_PROBE_KEY=//p' /opt/aidenhq/kernel.env)"
+  if routes="$(curl -fsS --max-time 10 -H "x-aidenhq-probe: $key" http://127.0.0.1:3121/v1/signin/routes)" && cb="$(jq -er '.callbacks | arrays | (.[0] // "")' <<<"$routes")"; then
+    if [ -z "$cb" ]; then info "addresses: no sign-in declares a callback here"
+    else
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$origin$cb?probe=1")"
+      [ "$code" = 400 ] && pass "addresses: an OAuth callback answers at the origin ($cb)" || bad "addresses: the OAuth callback $origin$cb answered $code (400 expected)"
+    fi
+  else bad "addresses: the kernel did not list its sign-in callbacks"; fi
+  # Legacy's admin listener on this host, read from its own .env (not from what the cutover recorded): it must redirect to the board.
+  admin="$(grep -E '^AIDENHQ_ADMIN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  if [ "${admin:0:8}" = https:// ] && [ "$(sed -E 's#^https://([^:/]+).*#\1#' <<<"$admin")" = "$host" ] && [ "$admin" != "$origin" ]; then
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$admin/ready")"
+    [ "$code" = "308 $origin/ready" ] && pass "addresses: legacy's admin address $admin redirects to the board" || bad "addresses: legacy's admin address $admin answered '$code' (308 to $origin expected)"
+  fi
+  if [ ! -f "$U_DIR/kept.json" ]; then info "addresses: nothing kept beyond 443 (no kept.json)"; return; fi
+  for p in $(jq -r '((if (.port // 443) != 443 then [443] else [] end) + .redirect) | unique | .[]' "$U_DIR/kept.json"); do
+    local at="https://$host"; [ "$p" = 443 ] || at="https://$host:$p"
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$at/ready")"
+    [ "$code" = "308 $origin/ready" ] && pass "addresses: the old address $at redirects to the board" || bad "addresses: the old address $at answered '$code' (308 to $origin expected)"
   done
 }
 
@@ -108,6 +168,39 @@ apps() {
   for a in $want; do
     grep -E " app-$a " <<<"$boxes" | grep -qv unhealthy && pass "app $a has a running box" || bad "app $a has no running (or only an unhealthy) box"
   done
+}
+
+# A restore stops every launcher box (`aidenhq.sandbox`), the app boxes among them, while it replaces the database; only the apps
+# start again. Proving that needs the boxes from both sides of the restore, so this is two stages:
+#   checks.sh restore-before            record the app boxes running now (at least one: nothing else proves the restore)
+#   aidenhq-updater restore-dump        (or: aidenhq-updater restore <folder>)
+#   checks.sh restore-after             every recorded box runs again
+# The record holds the boxes' own container ids: a started box keeps its id, a redeployed one does not, so the same id running
+# afterwards also proves the app was not redeployed.
+restore_apps_before() {
+  local boxes
+  boxes="$(docker ps -q --no-trunc --filter label=aidenhq.kind=app)" || { bad "docker ps failed: the app boxes could not be listed"; return; }
+  [ -n "$boxes" ] || { bad "no app box is running: a restore has nothing to prove"; return; }
+  mkdir -p "$(dirname "$RESTORE_BOXES")" && printf '%s\n' $boxes >"$RESTORE_BOXES" || { bad "could not write $RESTORE_BOXES"; return; }
+  pass "recorded $(printf '%s\n' $boxes | wc -l) running app box(es) before the restore ($RESTORE_BOXES)"
+}
+
+restore_apps_after() {
+  local id state n=0 down=""
+  [ -s "$RESTORE_BOXES" ] || { bad "no $RESTORE_BOXES: run 'checks.sh restore-before' before the restore"; return; }
+  while read -r id; do
+    [ -n "$id" ] || continue
+    n=$((n + 1))
+    state="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" || state=missing
+    [ "$state" = running ] || down="$down ${id:0:12}=$state"
+  done <"$RESTORE_BOXES"
+  [ "$n" -gt 0 ] || { bad "$RESTORE_BOXES holds no app box: nothing was recorded"; return; }
+  if [ -z "$down" ]; then
+    pass "all $n app box(es) recorded before the restore run again, in the same containers (no redeploy)"
+    rm -f "$RESTORE_BOXES"
+  else
+    bad "app boxes recorded before the restore are not running after it:$down (stopped, gone, or redeployed to a new container)"
+  fi
 }
 
 # The foreign runtimes' folders under the new adapters. Offline, so only what a session folder can show: the container is up and
@@ -227,7 +320,9 @@ case "$STAGE" in
   after-good|after-reboot) core; apps; adapters; [ "$STAGE" = after-good ] && gvisor; [ "$STAGE" = after-reboot ] && info "uptime: $(uptime -p)" ;;
   core|apps|adapters|gvisor|codex) "$STAGE" ;;
   library) library "${2:-}" ;;
-  *) echo "usage: checks.sh after-good|after-reboot|core|apps|adapters|gvisor|codex|library <marker>" >&2; exit 2 ;;
+  restore-before) restore_apps_before ;;
+  restore-after) restore_apps_after ;;
+  *) echo "usage: checks.sh after-good|after-reboot|core|apps|adapters|gvisor|codex|restore-before|restore-after|library <marker>" >&2; exit 2 ;;
 esac
 [ ! -s "$ERRF" ] || { cat "$ERRF"; fail=1; }
 [ "$fail" = 0 ] && echo "checks: all PASS" || echo "checks: FAIL above"

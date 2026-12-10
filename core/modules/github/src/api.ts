@@ -1,4 +1,4 @@
-import type { AuthNeed, FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
+import { NeedsAuthorization, type AuthNeed, type FetchFrom, type HttpRequest, type HttpResponse, type Json } from "@aidenhq/core-sdk";
 import { dig, isRec, str } from "./json.ts";
 import { Rates, type Tier } from "./rate.ts";
 
@@ -6,9 +6,9 @@ import { Rates, type Tier } from "./rate.ts";
 // injected so a test serves recorded or synthetic answers.
 export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 // `rates`: the worker's shared record of GitHub's budgets (rate.ts `rates`); a test leaves it out for one of its own.
-export type Deps = { http: Http; now(): number; config: Config; warn?: (message: string) => void; rates?: Rates };
+export type Deps = { http: Http; now(): number; config: Config; /** The bot login of the App the install writes as (the host's `app.identity`); undefined when no App is set up. */ appLogin?(): Promise<string | undefined>; warn?: (message: string) => void; rates?: Rates };
 // What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
-export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The fleet's GitHub org (`github_fleet_org`): every repo of it gets a feed, for code review's default reviews. */ fleetOrg?(): Promise<string>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for), each with a key that changes when its settings do: the feed says so (a resync), so the module judges the repo's open PRs again. */ queued?(): Promise<Record<string, string>>; /** The branches auto-deploying apps build from (the kernel's `codehost.deploy_branches`): the feed announces their moves too. */ deployBranches?(): Promise<{ repo: string; branch: string }[]>; /** The source's people still without an email, after a user id (the declared read `no_email`), for the `emails` scope. */ noEmail?(after: string): Promise<{ user_id: string; handle: string }[]> };
+export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The orgs whose every live, non-fork repo gets a feed: the fleet's (`github_fleet_org`, code review's and Ship's default repos) and Ship's fleet `org/*` entries. */ watchedOrgs?(): Promise<string[]>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for). */ queued?(): Promise<Record<string, string>>; /** The branches auto-deploying apps build from (the kernel's `codehost.deploy_branches`): the feed announces their moves too. */ deployBranches?(): Promise<{ repo: string; branch: string }[]>; /** The source's people still without an email, after a user id (the declared read `no_email`), for the `emails` scope. */ noEmail?(after: string): Promise<{ user_id: string; handle: string }[]> };
 
 export class RateLimited extends Error {
   retryAfterMs: number | undefined;
@@ -28,16 +28,6 @@ export class Yield extends Error {
 }
 // A GraphQL or REST cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone).
 export class CursorRejected extends Error {}
-
-// GitHub refused a read for authorization only: the owner must fix it (a sign-in that expired or was revoked, an org's SAML SSO,
-// an OAuth app an org restricts, a GitHub App not installed). A transient refusal (a timeout, a 5xx, a rate limit) is never this.
-export class NeedsAuthorization extends Error {
-  readonly need: AuthNeed;
-  constructor(need: AuthNeed) {
-    super(need.message);
-    this.need = need;
-  }
-}
 
 // A read whose path names a repository (`/repos/owner/name/...`): a 403 on one is a grant to that one repo, not the
 // credential's, so it stays an ordinary failed pass (the App loses access to one repo; the owner grants it back and the next
@@ -140,7 +130,7 @@ type Answer = { status: number; body: unknown; headers: Record<string, string>; 
 // `tier` (rate.ts): a warehouse walk is `bulk` and holds off at half of a limit; the change feed reads to the last request.
 // The host's http call can't wait, so a bulk walk checks before its first request (Yield) and pauses its scope after its
 // page while a budget it read from is at the floor (`pause`).
-export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool") {
+export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool", rest = API) {
   const touched = new Set<string>();
   let sent = false;
   const refused = (status: number, h: Record<string, string>, body: unknown, budget?: string): RateLimited | undefined => {
@@ -194,7 +184,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     if (need) throw new NeedsAuthorization(need);
     return r;
   };
-  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false), path, false);
+  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${rest}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false), path, false);
   return {
     // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
     read,
@@ -207,7 +197,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = authorized(done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }, "/graphql", true), "/graphql", true), "/graphql");
+      const r = authorized(done(await send({ url: `${rest}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }, "/graphql", true), "/graphql", true), "/graphql");
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);

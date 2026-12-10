@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Page } from "@aidenhq/core-sdk";
 import { githubSource } from "../../github/src/source.ts";
 import { config, fakeGithub, pr, scopeDriver } from "../../github/test/fake-github.ts";
-import { shipWorld, type ShipWorld } from "./world.ts";
+import { handled, shipWorld, type ShipWorld } from "./world.ts";
 
 let h: ShipWorld | undefined;
 afterEach(async () => {
@@ -62,8 +62,7 @@ test("Ship reads the GitHub source's own events: fleet PRs by the task record, D
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { dependabot: "failing", quiet_pr_days: 7 } } });
   const feed = async (e: Record<string, unknown>) => {
-    const r = await h!.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [envelope(e)] }, 20_000, {});
-    if (!("ok" in r)) throw new Error(r.why);
+    await handled(h!, "subscriber:ship.on_github", { events: [envelope(e)] });
   };
   const byNumber = (n: number) => opened.find((e) => (e.data as Record<string, unknown>)["number"] === n)!;
   await h.facts({ head: sha("1"), headRef: "branch-31", task: null, checks: { state: "pending", failing: 0 } });
@@ -81,7 +80,7 @@ test("Ship reads the GitHub source's own events: fleet PRs by the task record, D
   ]);
   // Only a person's PR is watched for the quiet-PR duty: never a bot's or a fleet task's.
   expect(await q("select number from mod_ship.watched")).toEqual([{ number: 33 }]);
-  // The task that opened the fleet PR keeps pushing to it once Ship holds it.
+  // The task that opened the fleet PR pushes to it until Ship files a fix for it.
   const facts = await h.host.workers.invoke("ship", "codehost:facts", { repo: REPO, branch: "branch-32", task: "t32" }, 20_000, {});
   if (!("ok" in facts)) throw new Error(facts.why);
   expect(facts.value).toMatchObject({ ship: { number: 32, filedOn: ["t32"] } });

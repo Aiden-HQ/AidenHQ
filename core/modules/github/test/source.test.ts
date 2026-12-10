@@ -52,7 +52,7 @@ async function setup(o: Opts = {}) {
   const idle = (name: string) =>
     until(`scope ${name} is idle`, async () => {
       const s = await scope(name);
-      return s && s.live_run === null && s.state === "live" && s.polled_at !== null && s;
+      return s && s.live_run === null && s.state === "live" && s.covered_to !== null && s;
     });
   const nextPass = async (name: string) => {
     const before = Number((await scope(name)).runs);
@@ -233,6 +233,15 @@ test("velocity: same input, same rows as legacy", () =>
     expect(differs(tape("velocity.legacy.json"), await s.dump(PR_TABLES))).toEqual([]);
   }));
 
+test("a repo declared in mixed case is written in lowercase, rows and coverage alike", () =>
+  run({ coverage: ["O/R"] }, async (s) => {
+    s.gh.set("/repos/o/r", { full_name: "O/R", default_branch: "main" });
+    servePrs(s, () => tape("velocity.input.json").nodes);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    expect(await s.w.q("select distinct repo from src_github.pr_stat union select repo from src_github.coverage_repo")).toEqual([{ repo: "o/r" }]);
+  }));
+
 test("workflow runs and jobs: the same rows as legacy, jobs only for completed default-branch runs of the last 30 days", () =>
   run({ coverage: ["o/r"] }, async (s) => {
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
@@ -266,6 +275,14 @@ test("every repo of the fleet org gets a feed with no entry of its own (code rev
     s.gh.set("/users/fleet", { type: "Organization" });
     s.gh.set("/orgs/fleet/repos?type=all&per_page=100&page=1", [{ full_name: "fleet/listed" }, { full_name: "fleet/Api" }, { full_name: "fleet/old", archived: true }, { full_name: "fleet/forked", fork: true }]);
     expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:fleet/listed", "feed:fleet/api"]);
+  }));
+
+test("a repo named in the warehouse coverage is read even when it is a fork or archived, and never a disabled one", () =>
+  run({ coverage: ["o/forked", "o/old", "o/off"] }, async (s) => {
+    s.gh.set("/repos/o/forked", { full_name: "o/forked", fork: true, default_branch: "main" });
+    s.gh.set("/repos/o/old", { full_name: "o/old", archived: true, default_branch: "main" });
+    s.gh.set("/repos/o/off", { full_name: "o/off", disabled: true, default_branch: "main" });
+    expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["velocity:o/forked", "velocity:o/old"]);
   }));
 
 test("org: a board whose items can't be read marks nothing removed", () =>
@@ -410,15 +427,16 @@ test("a feed scope announces what changed on the repo, once", () =>
     s.gh.head("o/r", "a".repeat(40), 0);
     await s.connect();
     await s.idle("feed:o/r");
-    expect((await s.w.q("select kind from events.log where source = 'github' order by position")).map((r) => r.kind)).toEqual(["github.resync"]);
+    expect((await s.w.q("select kind from events.log where source = 'github' order by position")).map((r) => r.kind)).toEqual(["github.resync", "github.pr_state"]);
     s.gh.set("/repos/o/r/pulls?state=open", [{ number: 1, title: "A change", body: "", draft: false, user: { login: "dev" }, author_association: "MEMBER", created_at: iso(T), html_url: "https://github.com/o/r/pull/1", head: { sha: "b".repeat(40), ref: "x", repo: { full_name: "o/r" } }, base: { sha: "c".repeat(40), ref: "main" }, labels: [] }]);
     s.gh.head("o/r", "b".repeat(40), 1);
     s.gh.head("o/r", "a".repeat(40), 0);
     await s.nextPass("feed:o/r");
     await s.nextPass("feed:o/r");
     const evs = await s.w.q("select kind, source_id, body from events.log where source = 'github' order by position");
-    expect(evs.map((r) => r.kind)).toEqual(["github.resync", "pull_request.opened"]);
-    expect(evs[1]?.body).toMatchObject({ resource: "o/r", id: "o/r#1:opened", connection: "github", account: "acct", author: "dev" });
+    // The pass's edge, then its snapshot (it changed), in one transaction; the next pass, 20 minutes on, only the heartbeat.
+    expect(evs.map((r) => [r.kind, r.body.data?.reason])).toEqual([["github.resync", undefined], ["github.pr_state", "baseline"], ["pull_request.opened", undefined], ["github.pr_state", "change"], ["github.pr_state", "heartbeat"]]);
+    expect(evs[2]?.body).toMatchObject({ resource: "o/r", id: "o/r#1:opened", connection: "github", account: "acct", author: "dev" });
   }));
 
 test("org: a window that fills what search lists moves up and reads the rest; one that cannot move fails loudly", () =>
@@ -579,3 +597,12 @@ test("a refused permission read or a repo that is gone does not fail the scopes 
     // The listing skipped what is gone and kept the rest.
     expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["feed:o/r", "velocity:o/r"]);
   }));
+
+test("a history walk over a feed, an emails read or a branch reports the range it could not read as lost, and ends", async () => {
+  const gh = fakeGithub();
+  const source = githubSource({ http: gh.http, now: () => T, config: config({ orgs: [], coverage: [], repos: [] }) });
+  const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
+  for (const scope of ["feed:acme/repo", "emails:acme", "branch:acme/repo@main"]) {
+    expect(await source.fetch(scope, from, "history", {}), scope).toEqual({ page: { items: [], done: true, lost: [{ from: from.since, to: from.until }] } });
+  }
+});

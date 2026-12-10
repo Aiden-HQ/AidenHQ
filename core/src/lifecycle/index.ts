@@ -3,7 +3,7 @@
 export { drain, DRAIN_MS } from "./drain.ts";
 export { libraryCredential, libraryFetch, migrationsDir, runKernel, runMigrate } from "./kernel.ts";
 export { watchKernel } from "./watchdog.ts";
-export { createLifecycle, mountLifecycle, packagedSchema, probeReady, recordOpen } from "./open.ts";
+export { createLifecycle, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen } from "./open.ts";
 export { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateTarget } from "./review.ts";
 export { CheckDeferred, createUpdateLoop, deployPort, PRODUCT_REPO, updaterClient, type Deployed, type FullClient } from "./updater-client.ts";
 export { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
@@ -11,5 +11,6 @@ export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals 
 export { upgradeProblems } from "./problems.ts";
 export { runProvision } from "./provision.ts";
 export { adapterAt } from "./adapters.ts";
-export { runReset, runSetupLink } from "./links.ts";
+export { envVault, runReset, runSetupLink, withVault } from "./links.ts";
 export { kernelFacts } from "./facts.ts";
+export { upgradeVector, type VectorDb, type VectorRow } from "./vector.ts";

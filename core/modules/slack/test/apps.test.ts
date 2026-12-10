@@ -1,14 +1,16 @@
 // The owner's Slack apps: what a create or an update asks Slack for, with the app's own manifest read for an update.
 import { expect, test } from "bun:test";
 import type { HostApi, PlanResult } from "@aidenhq/core-sdk";
-import { createApp, onto, updateApp } from "../src/slack-apps.ts";
+import { createAgentApp, createApp, onto, retired, updateApp } from "../src/slack-apps.ts";
 
 const body = (r: PlanResult) => ("requests" in r ? r.requests[0]?.body : undefined) as Record<string, string>;
 const path = (r: PlanResult) => ("requests" in r ? r.requests[0]?.path : undefined);
 const exporting = (answer: unknown): HostApi => ({ http: { fetch: async (req: { url: string }) => ((req.url.endsWith("/apps.manifest.export") ? { status: 200, body: JSON.stringify(answer) } : { status: 404, body: "" })) } }) as unknown as HostApi;
 
 test("an agent's app is the advanced bot named for the agent, without the owner-only parts", () => {
-  const m = JSON.parse(body(createApp({ agent: { key: "aria", name: "Aria" } })).manifest ?? "{}");
+  // The instance's tool never makes an agent's app: its answer's credentials are saved as the instance's sign-in.
+  expect(() => createApp({ agent: { key: "aria", name: "Aria" } })).toThrow("create_agent_app");
+  const m = JSON.parse(body(createAgentApp({ agent: { key: "aria", name: "Aria" } })).manifest ?? "{}");
   expect(m.display_information.name).toBe("Aria · AidenHQ");
   expect(m.features.bot_user.display_name).toBe("Aria");
   expect(m.features.slash_commands).toBeUndefined();
@@ -41,6 +43,13 @@ test("an update says why when Slack won't share the app's manifest, and refuses 
   await expect(updateApp({ app_id: "nope", part: "basic" }, exporting({}))).rejects.toThrow("app_id");
 });
 
-test("lists keep the app's entries and add ours; a slash command is matched by name", () => {
-  expect(onto([{ command: "/aiden", url: "old" }, { command: "/mine" }], [{ command: "/aiden", usage_hint: "new" }, { command: "/other" }])).toEqual([{ command: "/aiden", url: "old", usage_hint: "new" }, { command: "/mine" }, { command: "/other" }]);
+test("lists keep the app's entries and add ours", () => {
+  expect(onto([{ a: 1 }, { b: 2 }], [{ b: 2 }, { c: 3 }])).toEqual([{ a: 1 }, { b: 2 }, { c: 3 }]);
+});
+
+test("an update takes our retired /aiden command off an app, keeping unrelated commands and the scope they need", () => {
+  const withBoth = { features: { slash_commands: [{ command: "/aiden", url: "x" }, { command: "/mine" }] }, oauth_config: { scopes: { bot: ["commands", "chat:write"] } } };
+  expect(retired(withBoth)).toEqual({ features: { slash_commands: [{ command: "/mine" }] }, oauth_config: { scopes: { bot: ["commands", "chat:write"] } } });
+  const only = { features: { slash_commands: [{ command: "/aiden" }] }, oauth_config: { scopes: { bot: ["commands", "chat:write"] } } };
+  expect(retired(only)).toEqual({ features: {}, oauth_config: { scopes: { bot: ["chat:write"] } } });
 });

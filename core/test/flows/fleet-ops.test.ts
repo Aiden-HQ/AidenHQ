@@ -40,11 +40,11 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   const steward = await l.agent("steward", true);
   const b = await l.agent("b");
   const c = await l.agent("c");
-  // b's task ran once and was left open with nothing owed: nobody is moving it.
+  // b's task ran once and was left open with nothing armed: nobody is moving it, and the core has said so once.
   l.replyAs(b, { events: answer("Started.") });
   const stuck = await l.task(b, { title: "export the report" });
   await l.settled(stuck);
-  await l.q("update core.tasks set updated_at = now() - interval '3 hours' where id = $1", [stuck]);
+  await until("the unarmed report", async () => ((await l?.q("select 1 from core.effects where kind = 'episode'"))?.length ?? 0) > 0);
   const n = await numberOf(l, stuck);
 
   l.replyAs(steward, { events: calls(call("s1", "core__fleet_status", {})) }, { events: calls(call("s2", "core__task_assign", { task: n, to: "c" })) }, { events: answer("Moved it.") });
@@ -52,8 +52,8 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   const check = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(check);
   const said = texts(l, steward);
-  // The read is fenced data: the stuck task is in it with its agent.
-  expect(said[0]).toMatch(new RegExp(`"stuck":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
+  // The read is fenced data: the unarmed task is in it with its agent.
+  expect(said[0]).toMatch(new RegExp(`"unarmed":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
   expect(said[1]).toBe(`task #${n} reassigned to c`);
   expect((await l.q("select assignee_agent_id from core.tasks where id = $1", [stuck]))[0].assignee_agent_id).toBe(c);
 
@@ -149,14 +149,17 @@ test("a question that is no owner call never reaches the owner: the manager's go
 test("an owner call reaches the owner only while live state backs it", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
+  await l.agent("helper");
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
     `insert into core.connections (workspace_id, name, module, transport, status, lines) values
        ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
        ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
-       ($1, 'github', 'conn', '{}', 'connected', $2)`,
+       ($1, 'calendar', 'conn', '{}', 'needs_connect', null),
+       ($1, 'github', 'conn', '{}', 'connected', $2), ($1, 'extra', 'conn', '{}', 'needs_connect', null)`,
     [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
   );
+  await l.q("update core.connections set optional = true where workspace_id = $1 and name = 'extra'", [l.ws]);
   // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
   // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
   const write = randomUUID();
@@ -173,6 +176,14 @@ test("an owner call reaches the owner only while live state backs it", async () 
     [l.ws, write, `test:${write}`],
   );
   await l.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "deploy.settled:r9", kind: "deploy.settled", actor: { kind: "system" }, body: { release: "r9", at: new Date().toISOString() } }));
+  // The optional extra reports a need and has a failed write of its own: neither is the owner's, whatever the call names.
+  await l.q("update core.connections set lines = $2 where workspace_id = $1 and name = 'extra'", [l.ws, JSON.stringify([{ key: "sso:extra", label: "extra", value: "needs SSO", state: "warn" }])]);
+  const extraWrite = randomUUID();
+  await l.q(
+    `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, updated_at)
+     values ($1, $2, '{"kind":"system","run":"t"}', 'extra', 'post', '{"channel":"C1"}', 'd', $3, 'external', 'failed', now())`,
+    [l.ws, extraWrite, `test:${extraWrite}`],
+  );
   const alert = (id: string, text: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text, ...(owner ? { owner } : {}) });
   l.replyAs(
     steward,
@@ -189,6 +200,26 @@ test("an owner call reaches the owner only while live state backs it", async () 
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
         call("n7", "core__notify", { kind: "info", text: "Add the legacy label to #3668?", actions: ["Add it", "Leave it"] }),
+        // A limit call names the capped task; the day and month limits page the owner from the core.
+        call("n8", "core__ask", { question: "Raise task_usd?", owner: { class: "limit", setting: "task_usd" } }),
+        call("n9", "core__ask", { question: "Raise the day limit?", owner: { class: "limit", setting: "spend_day_usd" } }),
+        // A task on the owner's board is the same word to the owner: the same gate.
+        call("n10", "core__task_create", { title: "Merge PR #7 by hand", assignee: "owner" }),
+        call("n11", "core__task_create", { title: "Reconnect mail", assignee: "owner", owner: { class: "access", connection: "github" } }),
+        // The owner's own schedule asked for this run: its report reaches the board, as a `report` notice does.
+        call("n12", "core__task_create", { title: "Weekly fleet review", assignee: "owner", report: true }),
+        // A task on the owner's board is the outage's page: a later alert about it is already told, and the same filing again
+        // returns its task rather than checking live state anew.
+        call("n13", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
+        alert("n14", "Calendar still needs reconnecting.", { class: "access", connection: "calendar" }),
+        call("n15", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
+        // A report is the owner's; naming an agent does not silently drop the flag.
+        call("n16", "core__task_create", { title: "Weekly agent review", body: "Collect the weekly agent review.", assignee: { agent: "helper" }, report: true }),
+        // An optional extra is never the owner's to connect: its outage is the Steward's own, whether it names a need or a
+        // failed write or nothing at all.
+        alert("n17", "Extra lost its credential: reconnect it.", { class: "access", connection: "extra" }),
+        alert("n18", "Extra's post failed: reconnect it.", { class: "access", connection: "extra", write: extraWrite }),
+        alert("n19", "Extra needs its SSO authorized.", { class: "access", connection: "extra", need: "sso:extra" }),
       ),
     },
     { events: answer("Done.") },
@@ -206,11 +237,52 @@ test("an owner call reaches the owner only while live state backs it", async () 
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
   expect(said[7]).toContain("not at the cap");
   expect(said[8]).toContain("not_owner_only");
+  expect(said[9]).toContain("task_required");
+  expect(said[10]).toContain("not_owner_only");
+  expect(said[11]).toContain("not_owner_only");
+  expect(said[12]).toContain("reports nothing the owner must fix");
+  expect(said[13]).toContain("created task");
+  expect(said[14]).toContain("created task");
+  expect(said[15]).toContain("already_told");
+  expect(said[16]).toContain("deduplicated");
+  expect(said[17]).toContain("not_owner_task");
+  // The board task is the page: recorded in core.notices as delivered, linked to the new task, with no second channel message.
+  expect((await l.q("select n.state, n.channels, n.subject, t.title from core.notices n join core.tasks t on t.workspace_id = n.workspace_id and t.id = n.task_id where n.source like 'core:owner-task:%'"))).toEqual([{ state: "delivered", channels: [], subject: "connection:calendar", title: "Reconnect calendar" }]);
+  expect(said[18]).toContain("optional extra");
+  // Its failed write and its named need reach the gate too, never the owner.
+  expect(said[19]).toContain("optional extra");
+  expect(said[20]).toContain("optional extra");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
+}, 30_000);
+
+test("a security filing sends its finding to the owner's board, while its owner calls still pass the gate", async () => {
+  l = await loopWorld({ filing: async (_from, text) => (text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  const steward = await l.agent("steward", true);
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        // The security policy itself sends this finding to the owner: no owner call is needed.
+        call("f1", "core__task_create", { title: "Report the verified glibc finding in off/repo", body: "Privately, with no branch or PR.", assignee: "owner" }),
+        // The same owner filing with no security match is not an owner call.
+        call("f2", "core__task_create", { title: "Pick a colour for the board", assignee: "owner" }),
+        // A security match never waives a call the run supplies: a security signal is an alert, not a task.
+        call("f3", "core__task_create", { title: "Report the verified glibc finding in off/repo", assignee: "owner", owner: { class: "security", signal: "secret_exposed" } }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward);
+  expect(said[0]).toContain("created task");
+  expect(said[1]).toContain("not_owner_only");
+  expect(said[2]).toContain("alert_only");
+  expect((await l.q("select title from core.tasks where workspace_id = $1 and assignee_user_id is not null and title like 'Report the verified%'", [l.ws]))).toEqual([{ title: "Report the verified glibc finding in off/repo" }]);
 }, 30_000);
 
 // The pages that still reached the owner on 2026-12-09, replayed call for call. None reaches the owner now.
@@ -320,10 +392,13 @@ test("a decision deep in fleet work (a task an engineer filed under the Steward'
   expect(texts(l, iris).at(-1)).toContain("not_owner_only");
 
   // The same decision on the owner's own task reaches them: the owner asked for that work.
-  l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" })) }, { events: answer("Asked.") });
+  l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" }), call("m3", "core__task_create", { title: "Review the calendar change", assignee: "owner" }), call("m4", "core__task_create", { title: "Report", assignee: "owner", report: true })) }, { events: answer("Asked.") });
   const owners = await l.task(iris, { title: "Ship the calendar change" });
   await l.settled(owners);
-  expect(texts(l, iris).at(-1)).toContain("queued for the owner");
+  expect(texts(l, iris).at(-3)).toContain("queued for the owner");
+  expect(texts(l, iris).at(-2)).toContain("created task");
+  // `report` is for a run a schedule started, whatever the task.
+  expect(texts(l, iris).at(-1)).toContain("not_scheduled");
   expect((await l.events("notice.owner")).length).toBe(1);
 }, 30_000);
 
@@ -407,7 +482,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     const t = await w.task(b, { title });
     await until("the run fails", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'failed'", [t]))?.length === 1);
   }
-  // Connected sources: one failing its last 3 passes, one that lost its place, one healthy and one failing but disconnected.
+  // Connected sources: one failing its last 3 passes, one healthy and one failing but disconnected.
   await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_fleet_test')", [w.ws]);
   for (const [account, gone] of [["a1", false], ["a2", true]] as const)
     await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, disconnected_at) values ($1, 'slack', $2, now(), $3)", [w.ws, account, gone ? new Date() : null]);
@@ -418,7 +493,6 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
       [w.ws, account, name, state, fails, fails ? "401 invalid_auth" : null],
     );
   await scope("a1", "messages", "live", 3);
-  await scope("a1", "channels", "needs_resync", 0);
   // A history walk backed off while its live read still succeeds: `fails` is 1 (a live page resets it) but `auth` carries the wait.
   await w.q(
     `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
@@ -437,7 +511,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     [w.ws],
   );
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
-  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/messages live 401 invalid_auth"]);
   expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
   // A scope whose newest pass was a rate limit (not counted in `fails`) that has had no good poll since its account connected an hour ago:
   // a backfill that is not getting through.
@@ -720,7 +794,7 @@ test("fleet_status names a startup gap while a scope's first pass is overdue, an
   await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
   await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
   await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  // A scope started 30 minutes ago that has not taken its first pass yet: no `live_since`/`polled_at` of its own.
+  // A scope started 30 minutes ago that has not taken its first pass yet: no `live_since`/`covered_to` of its own.
   await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(1800)]);
   await worldNow.db.owner.pool.query(
     "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'starting', 'keep', 0, 60000, $2)",
@@ -964,6 +1038,27 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
   expect(nh).toBeLessThan(no);
+}, 60_000);
+
+test("fleet_status lists an optional extra that worked and stopped while an agent holds a tool of it, never one nobody holds or one that never worked", async () => {
+  w = await world();
+  const eng = await w.agent("engineer");
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  const conn = (n: string, status: string, optional: boolean, lastOk: string | null) => w!.q("insert into core.connections (workspace_id, name, module, transport, status, optional, last_ok_at) values ($1, $2, 'slack', '{\"kind\":\"http\"}', $3, $4, $5)", [w!.ws, n, status, optional, lastOk]);
+  await conn("slack_app", "needs_connect", true, "2026-12-09T10:00:00Z");
+  // The short-lived setup token lapsing is expected: no agent holds a tool of it. A required one pages the owner instead, and an extra never connected asks nothing.
+  await conn("slack_config", "needs_connect", true, "2026-12-09T09:00:00Z");
+  await conn("slack_user", "needs_connect", false, "2026-12-09T09:00:00Z");
+  await conn("slack_never", "needs_connect", true, null);
+  // A grant left for a tool the connection no longer serves holds nothing either.
+  await conn("slack_stale", "needs_connect", true, "2026-12-09T08:00:00Z");
+  for (const n of ["slack_app", "slack_user", "slack_never", "slack_stale"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
+  for (const n of ["slack_app", "slack_user", "slack_never"]) await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'destructive')", [w.ws, n]);
+  const lost = async () => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).lost_connections.items;
+  expect(await lost()).toEqual([{ connection: "slack_app", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
+  // It leaves the list once it reads connected again.
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_app'", [w.ws]);
+  expect(await lost()).toEqual([]);
 }, 60_000);
 
 test("fleet_status lists an enabled vendor-MCP connection no agent holds, and connectionGrants answers who can use a connection from the grant table", async () => {

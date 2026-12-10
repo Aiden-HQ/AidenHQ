@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
+import { BOX_BODY_MAX, Hint, KERNEL_ANSWER, LAUNCHER_HEADER, SANDBOX_ENDED, sessionRowError, SessionRow } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
@@ -13,10 +13,10 @@ import { authorize } from "../policy/index.ts";
 import { CheckSpec } from "./check.ts";
 import { SHA, stagedRef, type GitCache } from "./git.ts";
 import { branchName } from "./session.ts";
-import { verifySandboxToken, type SandboxCaller } from "./token.ts";
+import { verifySandboxToken, type CallerRefusal, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
-import { serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
+import { inputWakes, serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -69,6 +69,9 @@ const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const OP = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"];
 const status = (n: number, text: string) => new Response(text, { status: n });
+const ENDED_WHY = { ended: "this box's generation is no longer the running one", record: "this box's session record no longer parses" } as const;
+const ended = (why: keyof typeof ENDED_WHY) => Response.json({ error: { code: 410, type: SANDBOX_ENDED, message: `${ENDED_WHY[why]}: its session is over` } }, { status: 410 });
+
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
 export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
@@ -77,14 +80,17 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const got = req.headers.get(LAUNCHER_HEADER);
     return Boolean(want && got && timingSafeEqual(digest(want), digest(got)));
   };
-  // The caller and, for a session, the record it was launched with, read in the token check's own transaction.
+  // The caller and, for a session, the record it was launched with, read in the token check's own transaction. A session whose
+  // record no longer parses can never be served: its current generation is stopped as a `fault` in the same transaction (fenced by
+  // the id and generation its token proved), and the reconciler is woken to end it, settle it and resume its attempt.
   const bearer = (req: Request) => /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
-  const caller = (req: Request) => {
+  type Refused = { refused: CallerRefusal["refused"] | "record" };
+  const resolve = async (req: Request): Promise<Who | Refused> => {
     const token = bearer(req);
-    if (!token) return Promise.resolve(undefined);
-    return store.tx(async (tx) => {
+    if (!token) return { refused: "token" };
+    const out = await store.tx(async (tx): Promise<Who | Refused> => {
       const c = await verifySandboxToken(tx, token, d.read);
-      if (!c) return undefined;
+      if ("refused" in c) return c;
       if (c.kind === "check") {
         // A check speaks only for a model recipe's calls, on its own envelope.
         const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
@@ -92,21 +98,42 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true, module: spec.success ? spec.data.module : undefined };
       }
       if (c.kind !== "session") return { c, spec: undefined };
-      const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
-      const spec = SessionSpec.safeParse(rows[0]?.spec);
-      // A session whose record does not parse speaks for nothing.
-      return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider), agentId: typeof rows[0]?.agent_id === "string" ? rows[0].agent_id : undefined } : undefined;
+      const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [c.ws, c.sandbox, c.gen]);
+      if (!rows[0]) return { refused: "ended" };
+      const spec = SessionRow.safeParse(rows[0].spec);
+      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined };
+      const why = `its session record no longer parses (${(sessionRowError(rows[0].spec) ?? "").slice(0, 300)})`;
+      await tx.query(
+        `update core.sandboxes set stop_reason = 'fault', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $4::text), updated_at = now()
+         where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running') and stop_reason is null`,
+        [c.ws, c.sandbox, c.gen, why],
+      );
+      console.error(`sandbox: ${c.sandbox} generation ${c.gen} stopped: ${why}`);
+      return { refused: "record" };
     });
+    if ("refused" in out && out.refused === "record") d.wake();
+    return out;
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
+  // A call read again later (after a mint, before an answer leaves): any refusal is a box that may have nothing.
+  const caller = async (req: Request) => {
+    const out = await resolve(req);
+    return "refused" in out ? undefined : out;
+  };
+  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
-    const who = await caller(req);
-    if (!who) return status(401, "unauthorized");
+    const who = await resolve(req);
+    // A token that does not verify names no box; a box the kernel will never serve again is told so, terminally.
+    if ("refused" in who) {
+      if (who.refused === "token") return status(401, "unauthorized");
+      // A work item with no live run now may have one again (a reassignment undone): the reconciler decides, the box waits.
+      if (who.refused === "not_live") return new Response("this box's work item has no live run now; retry shortly", { status: 503, headers: { "retry-after": "5" } });
+      return ended(who.refused);
+    }
     return h(who, req, params);
   };
   // An agent run on a plan calls its box tools' models (self-review) on that plan; a coding session on the Claude plan calls none here.
-  const boxProvider = (s: { spec: SessionSpec; provider?: string | undefined }): BoxProvider | undefined =>
+  const boxProvider = (s: { spec: SessionRow; provider?: string | undefined }): BoxProvider | undefined =>
     s.provider === "openrouter" ? "openrouter" : (s.provider === "chatgpt" || s.provider === "claude") && s.spec.mode === "agent" ? s.provider : undefined;
   const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId } : undefined);
 
@@ -133,7 +160,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
       const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
       const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}) }, { ...d.gateway, store });
+      // How the provider's answer ended a call for good, kept in the box's run state for the run's recovery (an agent run's own).
+      const failed = s.spec.mode === "agent" ? (kind: string, message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('provider', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ kind, message: message.slice(0, 300) })]))) : undefined;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}), ...(failed ? { failed } : {}) }, { ...d.gateway, store });
     }),
   }));
 
@@ -279,11 +308,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   });
 
   // An agent run's inbox: only an agent box asks, as the attempt that holds its work item now.
+  const wakes = inputWakes(store);
   const input = (ack: boolean) =>
     box(async (who, req) => {
       if (who.spec?.mode !== "agent") return status(403, "forbidden");
       if (!d.agentInbox) return status(503, "this kernel answers no agent box");
-      return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, again: async () => (await caller(req))?.c });
+      return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, wakes, again: async () => (await caller(req))?.c });
     });
 
   // Whether this box is the first generation of the first box on its workspace volume: nothing ran there before it.
@@ -340,7 +370,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return d.appRelay(req, app, params["*"] ?? "");
   };
 
-  return [
+  const routes: SandboxRoute[] = [
     ...models,
     ...(["GET", "HEAD"] as const).flatMap((method) => [
       { method, pattern: "/sandbox/app-session/:app", stream: true, handler: appRelay },
@@ -379,4 +409,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       },
     },
   ];
+  return routes.map((r) => ({
+    ...r,
+    async handler(req, params) {
+      const res = await r.handler(req, params);
+      const headers = new Headers(res.headers);
+      headers.set(KERNEL_ANSWER, "1");
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    },
+  }));
 }

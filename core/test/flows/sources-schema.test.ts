@@ -1,6 +1,7 @@
 import { COLUMN_TYPES } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { grantSourceReads } from "../../src/sources/index.ts";
+import { readFileSync } from "node:fs";
+import { grantSourceReads, validateDecl } from "../../src/sources/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 type W = Awaited<ReturnType<typeof sourcesDb>>;
@@ -152,3 +153,75 @@ test("an app login reads only its declared sources' views", () =>
   }));
 
 
+
+test("a declaration applied whole again issues no view DDL; a changed or missing view is replaced", () =>
+  inDb(async (w) => {
+    const rule = async () => (await w.db.owner.pool.query("select x.xmin::text as v from pg_rewrite x join pg_class r on r.oid = x.ev_class where r.relnamespace = 'src_test'::regnamespace and r.relname = 'v' and x.rulename = '_RETURN'")).rows[0]?.v;
+    const decl = (select: string) => testDecl({ views: [{ name: "v", select, comment: "first" }] });
+    await w.apply(decl("SELECT 1 AS x"));
+    const first = await rule();
+    await w.apply(decl("SELECT 1 AS x"));
+    expect(await rule()).toBe(first);
+    // Grants are still reconciled on the skipped load.
+    await w.db.owner.pool.query("revoke select on src_test.v from agents_open");
+    await w.apply(decl("SELECT 1 AS x"));
+    expect((await w.db.owner.pool.query("select has_table_privilege('agents_open', 'src_test.v', 'select') as ok")).rows[0].ok).toBe(true);
+    await w.apply(decl("SELECT 2 AS x"));
+    expect(await rule()).not.toBe(first);
+    await w.db.owner.pool.query("drop view src_test.v");
+    await w.apply(decl("SELECT 2 AS x"));
+    expect(await relations(w, "src_test")).toContain("v");
+  }));
+
+test("an upgrade moves existing github issue keys to lowercase, keeping one row per issue", () =>
+  inDb(async (w) => {
+    const issue = { name: "issue", key: ["repo", "number"], cols: { repo: "text", number: "integer", state: "text" }, tracked: ["state"] };
+    await w.apply({ name: "github", tables: [issue], cursor: "time", historyDays: 0, everyMs: 60_000 }, "github");
+    const q = (sql: string, values: unknown[] = []) => w.db.owner.pool.query(sql, values);
+    await q(
+      `insert into src_github.issue (workspace_id, repo, number, state, ingested_at, seq) values
+         ($1, 'Acme/Api', 1, 'open', now(), nextval('src_meta.seq')),
+         ($1, 'Acme/Api', 2, 'closed', now(), nextval('src_meta.seq')),
+         ($1, 'acme/api', 2, 'open', now() - interval '1 minute', nextval('src_meta.seq')),
+         ($1, 'Acme/Api', 3, 'open', now() - interval '1 minute', nextval('src_meta.seq')),
+         ($1, 'acme/api', 3, 'closed', now(), nextval('src_meta.seq'))`,
+      [w.ws],
+    );
+    const migration = readFileSync(new URL("../../migrations/202612100637_normalize_github_issue_repo.sql", import.meta.url), "utf8");
+    await q(migration);
+    expect((await q("select repo, number, state from src_github.issue where workspace_id = $1 order by number", [w.ws])).rows).toEqual([
+      { repo: "acme/api", number: 1, state: "open" },
+      { repo: "acme/api", number: 2, state: "closed" },
+      { repo: "acme/api", number: 3, state: "closed" },
+    ]);
+  }));
+
+
+test("a source can drop its search list: the tsv column and index go, a null tsv view and a view over it keep working", () =>
+  inDb(async (w) => {
+    const q = (sql: string) => w.db.owner.pool.query(sql);
+    const withView = (search: boolean) => {
+      const table = search ? MESSAGE : { ...MESSAGE, search: undefined };
+      const tsv = search ? "tsv" : "null::tsvector as tsv";
+      return testDecl({ tables: [table, testDecl().tables[1]!], views: [{ name: "messages", select: `SELECT channel_id, ts, text, seq, ${tsv} FROM src_test.message` }] });
+    };
+    await w.apply(withView(true));
+    // A view over the published view, as an app's would be.
+    await q("create view public.over_messages as select channel_id, tsv from src_test.messages");
+    const hasTsv = async () => (await q("select 1 from pg_attribute where attrelid = 'src_test.message'::regclass and attname = 'tsv' and not attisdropped")).rowCount;
+    const hasIndex = async () => (await q("select 1 from pg_class where relnamespace = 'src_test'::regnamespace and relname = 'message_tsv'")).rowCount;
+    expect([await hasTsv(), await hasIndex()]).toEqual([1, 1]);
+    await w.apply(withView(false));
+    expect([await hasTsv(), await hasIndex()]).toEqual([0, 0]);
+    expect((await q("select tsv from src_test.messages")).rows.every((r) => r.tsv === null)).toBe(true);
+    expect((await q("select channel_id, tsv from public.over_messages")).rowCount).toBe(0);
+    // Loading it again changes nothing; going back to a search list on the existing table is still refused.
+    await w.apply(withView(false));
+    await expect(w.apply(withView(true))).rejects.toThrow(/search \(text\) cannot change/);
+    await q("drop view public.over_messages");
+  }));
+
+test("a source keyed by its events' own namespace cannot derive events from rows, which name none", () => {
+  expect(() => validateDecl(testDecl({ namespace: "event" }))).toThrow("announce derives events with no namespace");
+  expect(() => validateDecl(testDecl({ namespace: "event", tables: [{ ...MESSAGE, announce: undefined }] }))).not.toThrow();
+});

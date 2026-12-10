@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // A member hands a PR to Ship with the `ship` label or `/ship` alone on a comment's first line, and takes it back by removing
 // the label (legacy handoff.ts): the adoption ends, its fix tasks are told, and only a fresh hand-off adopts it again.
@@ -14,9 +14,7 @@ const REPO = "acme/api";
 type Out = Record<string, unknown>;
 const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data, ...extra } });
 const feed = async (x: ShipWorld, ...events: unknown[]) => {
-  const r = await x.host.workers.invoke("ship", "subscriber:ship.on_github", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return r.value as Out[];
+  return (await handled(x, "subscriber:ship.on_github", { events })) as Out[];
 };
 const state = async (x: ShipWorld) => (await x.db.owner.pool.query("select state, generation from mod_ship.adoptions")).rows[0];
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
@@ -32,7 +30,7 @@ test("a comment adopts only with /ship alone on its first line", async () => {
   expect(await state(h)).toEqual({ state: "active", generation: 1 });
 });
 
-test("a member removing the ship label hands the PR back: its fix tasks are told, a reopen keeps it back, and a new label adopts it again", async () => {
+test("a member removing the ship label hands the PR back: its fix tasks end, a reopen keeps it back, and a new label adopts it again", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "red", failing: 1 } });
@@ -40,10 +38,10 @@ test("a member removing the ship label hands the PR back: its fix tasks are told
   // A fix task filed under this generation.
   await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:x', 'acme/api', 9, 'h1', 1, 't1')");
   // Someone without write access removing it changes nothing.
-  expect(await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship", actor: "rando" }))).not.toContainEqual(expect.objectContaining({ kind: "comment" }));
+  expect(await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship", actor: "rando" }))).not.toContainEqual(expect.objectContaining({ kind: "close_marked" }));
   expect((await state(h))?.state).toBe("active");
   const back = await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship", actor: "maya" }));
-  expect(back).toEqual([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("handed back by @maya") })]);
+  expect(back).toEqual([expect.objectContaining({ kind: "close_marked", markers: ["ship:fix:x"], body: expect.stringContaining("handed back by @maya") })]);
   expect((await state(h))?.state).toBe("closed");
   // Nothing rounds it now, and a close and reopen leaves it with the member.
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [9] }))).toEqual([]);

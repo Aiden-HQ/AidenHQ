@@ -3,6 +3,7 @@
 // answer: the PR's row with the tier legacy read at its head, its runs (the opening review, the push rounds spent) and every
 // finding with its outcome (a closed one stays closed when a later review reports it again). A closed PR is history.
 import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { authorKind } from "../recipe/tiers.ts";
 
 export const CODE_REVIEW_DB = "data/modules/code-review/reviews/code-review.sqlite";
 
@@ -31,7 +32,8 @@ type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" 
  * run still to do at the PR's head is queued again under a new id (the core posts only a review it recorded from a verified receipt,
  * as its migration 0003 does for its own), so the findings of a review legacy never posted never gate through its replacement. A
  * finished push review whose post legacy had not made at an older head stands as refused there: it holds nothing, the head's own
- * review replaces it, and a push round it spent stays spent. Any other review still to run or post at an older head is not carried.
+ * review replaces it, and like any review that never posted it spends no push round. Any other review still to run or post at an older
+ * head is not carried.
  */
 function runOf(r: Record<string, unknown>, head: string): Run | { skip: string } {
   const id = str(r.id);
@@ -64,19 +66,24 @@ export default legacyImport("code-review", async (run) => {
   await run.db.tx(async (q) => {
     for (const p of prs) {
       const repo = str(p.repo).toLowerCase(), number = Number(p.number), head = str(p.head);
-      // The inputs legacy classified the head with: the tier stands at that head under the same rules' hash (the core hashes the
-      // repo class and rules alike), else the core reads it again on the PR's next event.
+      // The inputs legacy classified the head with: the tier stands at that head under the same rules' hash and author kind,
+      // else it is left stale for the tick to re-read.
       const cls = json(p.cls);
-      const tier = TIERS.has(str(p.tier)) && str(cls.head) === head ? str(p.tier) : null;
+      const kind = authorKind(str(p.author), str(cls.association), false, Number(p.fork) === 1);
+      // Only a tier the legacy classifier read under this same kind can stand for the row the core will read.
+      const tier = TIERS.has(str(p.tier)) && str(cls.head) === head && str(cls.author) === kind ? str(p.tier) : null;
+      const config = opt(cls.config);
       await q.query(
         `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, tier, tier_rule, tier_why, tier_head, tier_config, base_sha, intent, updated_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, false, true, false, $9, $10, $11, $12, $13, $14, $15, coalesce($16::timestamptz, now())) on conflict (repo, number) do nothing`,
-        [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, tier ? head : null, tier ? opt(cls.config) : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
+        [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, head, tier ? config && `${config}:${kind}` : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
       );
+      // Every imported open PR is reconciled once by the work pass (its tier read, what it owes queued).
+      await q.query("insert into due (repo, number) values ($1, $2) on conflict do nothing", [repo, number]);
       t.carried("prs");
       const carried = new Set<string>();
-      // Legacy spent a push round only on an automatic push batch whose runs all finished, one with a review stored. Its other push
-      // runs are carried as `carried` (standing reviews that spent no round), so the core's round count stays legacy's.
+      // Legacy spent a push round only on an automatic push batch whose runs all finished. Its other push runs are carried as
+      // `carried` (standing reviews that spent no round); a batch's review that never posted spends none in the core either.
       const spent = new Set(src.rows(
         `select r.id from runs r join reviews v on v.run = r.id where r.repo = ? and r.number = ? and r.kind = 'auto' and r.moment = 'push' and r.status in ('done', 'failed')
          and not exists (select 1 from runs q where q.repo = r.repo and q.number = r.number and q.batch = r.batch and q.status not in ('done', 'failed'))`,
@@ -134,6 +141,8 @@ export default legacyImport("code-review", async (run) => {
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (repo, number, id) do nothing`,
           [repo, number, id, str(f.run), ["important", "nit", "pre_existing"].includes(str(f.severity)) ? str(f.severity) : "nit", str(f.path), Number(f.line) || 0, str(f.title).slice(0, 300), opt(f.why), opt(f.evidence), outcome, reason?.slice(0, 1500) ?? null, outcome && said ? agent(str(said.by)).slice(0, 100) : null, outcome ? iso(f.outcome_at) : null],
         );
+        // The gate reads a finding's posted evidence from its run's report (state.ts openImportant).
+        await q.query("insert into run_findings (run, id, severity, path, line, title, why, evidence) select run, id, severity, path, line, title, why, evidence from findings where repo = $1 and number = $2 and id = $3 on conflict do nothing", [repo, number, id]);
         t.carried("findings");
       }
     }
@@ -145,7 +154,7 @@ export default legacyImport("code-review", async (run) => {
     { table: "reviews, dispositions", why: "each review's report and each answer's log on an open PR: the core keeps the findings with their outcome and the answer they closed with" },
     { table: "statuses", why: "the aidenhq/review status legacy last wrote per commit: GitHub keeps it, and the core writes a head's status again from its own verdict on the PR's next event" },
     { table: "prs.patch_head, prs.mode, prs.focus, prs.handled, prs.noted, prs.ack", why: "the legacy engine's own bookkeeping (tier comment, acknowledgements, rebase fingerprint): a push that only merges the base right after the cutover is reviewed as a push" },
-    { table: "seen, cursors, due, comments, cutoffs", why: "comment and feed bookkeeping: the core reads `aiden review` from the event log, and a PR open at a repo's first look is reviewed by the resync that names it" },
+    { table: "seen, cursors, due, comments, cutoffs", why: "comment and feed bookkeeping: the core reads `aiden review` from the event log, and a PR open at a repo's first look is reviewed from the feed's first snapshot of it (`github.pr_state`)" },
     { table: "replies", why: "legacy's queued GitHub replies to answered findings: the core posts each answer's reply as its own signed post" },
     { table: "judges", why: "unused" },
   ];

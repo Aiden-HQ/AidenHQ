@@ -21,7 +21,11 @@ async function intakeWorld(o: { settler?: boolean } = {}) {
   w = await world();
   const intake = await w.agent("intake");
   const b = await w.agent("b");
+  // b's first run (the dispatched task) does nothing; a test's own body replaces it between settled runs.
+  w.bodies.set(b, async () => ({}));
   const settler = o.settler ? await w.agent("settler", true) : undefined;
+  // The standing task's first run does nothing; the real body replaces it between settled runs.
+  w.bodies.set(intake, async () => ({}));
   const standing = await w.task(intake, { title: "Intake inbox" });
   await w.settled(standing);
   await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, '{slack}')", [w.ws, intake, standing]);

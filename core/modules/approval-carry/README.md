@@ -18,8 +18,9 @@ repository whose admins opt in. It is off by default and independent of Ship.
   change since `A`, the code at both versions) through read-only tools in a credential-free box. It rates `trivial`,
   `same_intent` or `different` and leans toward carrying unless a reviewer would plausibly want to see the change. It judges by
   what the code does, not what the text says. The model is a per-repo setting.
-- **A judge error, a timeout or a refused receipt is never a pass.** The check fails as an outage, says so, and is rated again on
-  the next resync.
+- **A judge error, a timeout or a refused receipt is never a pass.** The check fails as an outage, says so, and is rated again
+  by the module's retry clock: the feed's `github.pr_state` snapshot (at least every 15 minutes) marks it due, after 5 minutes
+  doubling to 6 hours, with no attempt cap. The same snapshot catches a push, retarget or review whose event was missed.
 - **Bound to the merge.** A verdict is bound to the PR, head, target, base, settings and the reviews it read.
   `approval_carry_verify` recomputes that binding right before a merge or an enqueue.
 - **Dismissal.** `approval_carry_dismiss` (enforce only, and only while the check fails for approvals it could not carry)

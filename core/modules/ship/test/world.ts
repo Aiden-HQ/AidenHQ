@@ -14,8 +14,8 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
   github:
     transport: { kind: worker }
     tools:
-      read: [pr_state, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
-      write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread]
+      read: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
+      write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread, pr_request_review]
       destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair]
       # The real gated writes are checked by their own rule (an http tool's recheck); this worker stand-in only records the ask.
       review: { pr_merge: none, pr_close: none, github_issue_comment: none, pr_update_branch: none, pr_rerun: none, branch_delete: none, pr_apply_repair: none }
@@ -32,6 +32,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
       pr_note: { none: "posts a status note" }
       pr_assign: { none: "assigns a person" }
       pr_resolve_thread: { none: "resolves a review thread" }
+      pr_request_review: { none: "asks people to review" }
   github_approve:
     transport: { kind: worker }
     tools:
@@ -52,14 +53,29 @@ worker: { entry: src/main.ts }`,
   pr_state: async (a, ctx) => {
     await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify(a)]);
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
+    if (f.readFails) {
+      await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
+      throw new Error("the read failed: a transient outage");
+    }
     const names = f.failingNames ?? Array.from({ length: f.checks.failing }, (_, i) => "ci" + i);
     const base = f.checks.state === "red" ? names.map((name) => ({ name, status: "failure" })) : [{ name: "ci", status: f.checks.state === "pending" ? "in_progress" : "success" }];
     // The approval check, as the code host lists it: the required context, or its neutral observe twin.
     const holds = f.holds === "observe" ? [{ name: "aidenhq/approval-holds (observe)", status: "neutral" }] : f.holds ? [{ name: "aidenhq/approval-holds", status: f.holds === "pass" ? "success" : f.holds === "fail" ? "failure" : "in_progress" }] : [];
-    const checks = [...base, ...holds];
-    const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval;
-    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true } : { do: "wait" } };
+    // checksPages plays pr_state's paging: each page is answered from the name cursor the previous one ended at.
+    const pages = f.checksPages;
+    const start = pages === undefined ? 0 : a.checks_from === undefined ? 0 : pages.findIndex((pg) => pg.some((c) => c.name === String(a.checks_from).replace(/^run:/, ""))) + 1;
+    const checks = pages === undefined ? [...base, ...holds] : (pages[start] ?? []);
+    const cut = f.checksCut === true || f.checksCutAt === start;
+    const stuck = f.checksStuck === true && a.checks_from !== undefined ? a.checks_from : undefined;
+    const next_checks_from = !cut && pages !== undefined && start + 1 < pages.length ? \`run:\${checks.at(-1)?.name}\` : undefined;
+    const head = f.checksPagesMove && a.checks_from !== undefined ? "h2" : f.head;
+    const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval && !f.settling;
+    return { state: f.state.toUpperCase(), head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : f.settling ? "BLOCKED" : null, ...(f.base ? { base_ref: f.base } : {}), review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, ...((stuck ?? next_checks_from) ? { next_checks_from: stuck ?? next_checks_from } : {}), ...(cut ? { checks_cut: true } : {}), open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: f.mergeFail ? { do: "fail", why: f.mergeFail } : ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true } : f.settling ? { do: "wait", why: "GitHub has not said it can merge it yet (it reads BLOCKED)", settling: true } : { do: "wait" } };
   },
+  // The PR's net change: \`changes\` in the facts (none by default), with what the base changed since \`since_base\`.
+  pr_changes: async (a, ctx) => { const c = (await ctx.db.query("select f from facts")).rows[0].f.changes ?? { base: "b".repeat(40), files: [] }; return { base: c.base, files: c.files, cut: false, ...(a.since_base ? { base_changed: c.base_changed ?? [] } : {}) }; },
+  // Whether the head moved only by a base merge: \`mergesOnly\` in the facts (no by default: someone's own push).
+  pr_head_moved: async (a, ctx) => { await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify({ moved: a })]); return { merges_only: (await ctx.db.query("select f from facts")).rows[0].f.mergesOnly === true }; },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
   workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "running" ? "in_progress" : "completed", conclusion: r === "done" ? "success" : r === "failed" ? "failure" : null } : null }; },
@@ -69,7 +85,7 @@ worker: { entry: src/main.ts }`,
   pr_resolve_thread: async (a, ctx) => { await ctx.db.query("insert into resolves (args) values ($1)", [JSON.stringify(a)]); return {}; },
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
-  branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),
+  branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}), pr_request_review: () => ({}),
 }, github_approve: { pr_approve: () => ({}) } } };`,
   },
   // The one-off review Ship asks of a fork's PR; the test plays the call's outcome.
@@ -83,8 +99,9 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[];
-  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
+  task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
+  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
+  changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
@@ -118,7 +135,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   cpSync(here, join(dir, "ship"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries({ ...stubs(), ...(o.carry ? { "approval-carry": CARRY_STUB } : {}) })) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
@@ -153,11 +170,11 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared);
   return Object.assign(h, {
     async carry(c: Carry) {
-      await h.db.owner.pool.query(`update "mod_approval-carry".answers set f = $1`, [JSON.stringify(c)]);
+      await h.db.owner.pool.query(`update "mod_approval_carry".answers set f = $1`, [JSON.stringify(c)]);
     },
     carried: async () => ({
-      verifies: (await h.db.owner.pool.query(`select args from "mod_approval-carry".verifies`)).rows.map((r): Record<string, unknown> => r.args),
-      dismissals: (await h.db.owner.pool.query(`select args from "mod_approval-carry".dismissals`)).rows.map((r): Record<string, unknown> => r.args),
+      verifies: (await h.db.owner.pool.query(`select args from "mod_approval_carry".verifies`)).rows.map((r): Record<string, unknown> => r.args),
+      dismissals: (await h.db.owner.pool.query(`select args from "mod_approval_carry".dismissals`)).rows.map((r): Record<string, unknown> => r.args),
     }),
     resolved: async () => (await h.db.owner.pool.query("select args from mod_github.resolves")).rows.map((r): Record<string, unknown> => r.args),
     facts: setFacts,
@@ -180,4 +197,17 @@ export async function resetShipWorld(h: ShipWorld): Promise<void> {
   h.checks.view = { state: "running", result: null, receipt: null };
   h.checks.kept = { none: true };
   await h.facts({});
+}
+
+let duePosition = 700_000;
+const isEmit = (e: unknown) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit";
+/** A subscriber call as the kernel makes it, then the work pass it asks for with its `ship.due` (the live subscription would run it next): the effects of both, the pass's after the call's. */
+export async function handled(h: ShipWorld, name: string, input: unknown, deadlineMs = 20_000): Promise<unknown[]> {
+  const r = await h.host.workers.invoke("ship", name, input, deadlineMs, {});
+  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
+  const first = Array.isArray(r.value) ? r.value : [];
+  if (!first.some(isEmit)) return first;
+  const pass = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(duePosition++), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 20_000, {});
+  if (!("ok" in pass)) throw new Error(`ship.due: ${pass.why}`);
+  return [...first.filter((e) => !isEmit(e)), ...(Array.isArray(pass.value) ? pass.value.filter((e) => !isEmit(e)) : [])];
 }

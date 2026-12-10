@@ -1,7 +1,7 @@
 import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
@@ -38,6 +38,8 @@ type Deps = {
   timeoutOf(connection: string): number;
   // Foreign-runtime adapters' client (Task 8); absent, an adapter write fails before anything is sent.
   adapter?: Executor;
+  // Saves a vendor-issued value as the module's secret (a send's `save`).
+  saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
 };
 
 const ModuleOrigin = z.object({ kind: z.literal("module"), module: z.string(), agent: z.string(), app: z.string().optional() }).loose();
@@ -470,7 +472,7 @@ export function createExecutor(d: Deps): Executor {
         if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
         // A token short of a permission is told once per target (the next such write is refused when filed), in words that name what is missing.
         if (app && i === 0 && LACKED.test(`${res.status} ${text}`)) {
-          d.mints?.[app.identity]?.refused?.(app.target, app.permissions);
+          d.mints?.[app.identity]?.refused?.(app.target, app.permissions, app.operation);
           return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
         }
         if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
@@ -505,17 +507,33 @@ export function createExecutor(d: Deps): Executor {
     // A read-back's answer is proof for the verdict, not the write's result: the result is the last request that wrote.
     const wrote = requests.findLastIndex((q) => q.expect === undefined);
     const last = answers[wrote] ?? null;
+    // A field the tool saves becomes the module's secret on the owner's own press; a failed save is reported, never fails the delivered write.
+    const mod = d.registry.ownerOf(r.connection);
+    const unsaved: { secret: string; why: string }[] = [];
+    if (r.origin?.kind === "owner" && mod) {
+      for (const [at, secret] of Object.entries(c.sends[r.tool]?.save ?? {})) {
+        const value = pointerGet(last, at);
+        if (typeof value !== "string" || !value) continue;
+        try {
+          const saved = await d.saveSecret?.(mod.name, secret, value);
+          if (saved && "kind" in saved) unsaved.push({ secret, why: saved.why });
+        } catch (err) {
+          unsaved.push({ secret, why: errText(err) });
+        }
+      }
+    }
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
     // A plan's `report` joins the vendor's answer (an empty one, as Gmail's batchModify gives, is just the report).
     const report = rendered.data.report;
     const said = report ? { ...(isMap(answer) ? answer : answer === null || answer === "" ? {} : { answer }), ...report } : answer;
-    return { outcome: "delivered", result: redactValue(capped(said, r), secrets) };
+    const result = redactValue(capped(said, r), secrets);
+    return { outcome: "delivered", result: unsaved.length ? { ...(isMap(result) ? result : { answer: result }), unsaved } : result };
   }
 
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark
   // (a merge commit's trailer, say). Only its `delivered` or `failed` counts; no handler, an error or anything else is
   // unknown, and a changed row proves nothing.
-  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown"]) })]);
+  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown", "unsupported"]) })]);
   async function proven(effectKey: string, m: LoadedModule): ReturnType<NonNullable<Executor["status"]>> {
     const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
     const r = rows[0] ? await load(String(rows[0].id)) : undefined;
@@ -523,6 +541,7 @@ export function createExecutor(d: Deps): Executor {
     const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, d.timeoutOf(r.connection), {
       bound: { connection: r.connection, account: r.account ?? "default" },
     });
+    if (!("ok" in out) && out.error === "no_handler") return "unsupported";
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
     if (!a?.success) return "unknown";
     if (a.data.state !== "delivered") return a.data.state;
@@ -595,9 +614,9 @@ export function createExecutor(d: Deps): Executor {
       }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
-      if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);
-      // A vendor MCP server cannot prove what it received.
-      return "unknown";
+      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m);
+      // A vendor MCP server cannot prove what it received, and no other transport can say more than the code above did.
+      return "unsupported";
     },
   };
 }

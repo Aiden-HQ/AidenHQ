@@ -6,9 +6,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { fileVault, type AppMints } from "../modhost/index.ts";
+import type { AppMints, Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
+import { secretValues } from "../sources/index.ts";
 
 type Env = Record<string, string | undefined>;
 // The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
@@ -31,8 +32,13 @@ export type SandboxOpts = {
   // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
   facts?: PublishFacts;
   price: GatewayDeps["price"];
+  // A provider's account id and what the install learned about its models: the gateway's availability memory is scoped to both.
+  account?: GatewayDeps["account"];
+  memory?: GatewayDeps["memory"];
   resolve?: GatewayDeps["resolve"];
   openrouterKey(): string | undefined;
+  // The values the install's vault holds, masked out of a run log before a model reads it (run_log); absent, token shapes only.
+  secrets?(): Iterable<string>;
   // The ChatGPT plan's provider, which an agent run on that plan calls through the box gateway.
   chatgpt?: GatewayDeps["chatgpt"];
   // The Claude plan's provider, which an agent run's box tools (self-review) call on that plan.
@@ -55,7 +61,7 @@ export type SandboxOpts = {
 
 // The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
 // `api`: where GitHub lives (a test points it at its fake).
-export const installApps = (vault: ReturnType<typeof fileVault>, o: { api?: string } = {}): AppMints => ({
+export const installApps = (vault: Vault, o: { api?: string } = {}): AppMints => ({
   install: githubCodeHost((name) => vault.get(name), o).app,
   checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
 });
@@ -101,7 +107,7 @@ const roleModel = (models: Models) => (id: string): string => {
   }
 };
 
-export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** The Claude plan's provider. */ claude?: GatewayDeps["claude"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
+export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** The Claude plan's provider. */ claude?: GatewayDeps["claude"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
@@ -135,9 +141,12 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     // The publish rules' facts (a pushed branch is judged against them): the owner's settings, read live; an install that names
     // none has no instance or product repo to protect, and no platform role.
     publish: { instanceRepo: o.instanceRepo, productRepo: o.productRepo, platform: () => false, securityPrs: () => undefined },
+    account: (provider) => o.models.account(provider),
+    memory: o.models.memory,
     // A review combo may name a role (`role:checker`): the box asks the gateway for it, and its allowlist holds the id it resolves to.
     resolve: roleModel(o.models),
     openrouterKey: () => o.vault.get("openrouter_key"),
+    secrets: () => o.vault.list().flatMap((name) => secretValues(o.vault.get(name) ?? "")),
     ...(o.chatgpt ? { chatgpt: o.chatgpt } : {}),
     ...(o.claude ? { claude: o.claude } : {}),
     ...(o.classify ? { classify: o.classify } : {}),

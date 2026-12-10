@@ -14,6 +14,8 @@ import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
+import { AttemptId } from "../../src/kinds/index.ts";
+import { block, createTask } from "../../src/work/index.ts";
 
 // Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
@@ -57,6 +59,8 @@ function channelModule(root: string, name: string, base: string, silent = false)
   writeFileSync(
     join(dir, "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: ${name}
 title: Channel ${name}
 description: A notice channel written by a test.
@@ -221,6 +225,40 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
 });
 
+// A wait on the owner: their task that agent work is blocked on. It pages once, when it first blocks, and the daily digest says what
+// is still owed; an agent's own reply wait is not the owner's.
+test("an owner task that first blocks agent work pages once, and the digest says what is still waiting on the owner", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  const agent = await x.agent("planner");
+  const by = { kind: "agent" as const, agent, attempt: AttemptId.parse(crypto.randomUUID()) };
+  const parent = await x.task(agent, { title: "Plan the launch" });
+  await x.settled(parent);
+  // Filed under the agent's open task: it pushes nothing (the digest counts it).
+  const ask = await x.tx((t) => createTask(t, { title: "Approve the budget", assignee: { user: x.ownerId }, parent, by, authority: "owner" }));
+  const pages = async () => (await x.events("notice.owner")).filter((e) => String(e.body.text).startsWith("Waiting on you"));
+  expect(await pages()).toHaveLength(0);
+  // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
+  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  expect(await pages()).toHaveLength(1);
+  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  expect(await pages()).toHaveLength(1);
+  // An agent's own reply wait is not the owner's.
+  const other = await x.agent("other");
+  await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent, task: parent } } }));
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  await pass(x);
+  const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
+  expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
+  // The world is shared: what this test left waiting goes with it.
+  await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
+  await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
+});
+
 test("the digest says each line once, and leaves out what an alert already told the owner", async () => {
   const { x } = await world();
   await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
@@ -383,10 +421,11 @@ test("the digest lists a notice once, and not at all when the owner was already 
   expect(rows.filter((r) => r.state === "duplicate").length).toBe(3);
 });
 
-test("slack create-app is an owner write", async () => {
+test("slack create-app is an owner write, and the new app's credentials are saved for the sign-in, never recorded", async () => {
   // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.
   const { x, v } = await world();
-  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
+  const SIGNING = "0123456789abcdef0123456789abcdef";
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP123", credentials: { client_id: "1.2", client_secret: "app-secret-value", verification_token: "verify-value", signing_secret: SIGNING } } });
   const http = x.core.http;
   if (!http) throw new Error("no http listener");
   const id = x.core.identity;
@@ -423,5 +462,20 @@ test("slack create-app is an owner write", async () => {
   expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
-  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP123" } }]);
+  // The client id and signing secret are the sign-in's and the webhook's now: nothing to copy by hand. The app's id is remembered,
+  // so the sign-in installs its bot and the setup links open the app.
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["1.2", SIGNING]);
+  await until("the app id remembered", async () => x.core.view.get(x.ws, "slack_app_id") === "A0APP123");
+  // An agent's own app (the Slack page) never touches the instance's sign-in.
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0AGENT", credentials: { client_id: "9.9", client_secret: "other", verification_token: "v", signing_secret: "f".repeat(32) } } });
+  const page = await fetch(`${http.url}/api/pages/slack/tools/create_agent_app`, { method: "POST", headers: { cookie: signedIn.cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ arguments: { agent: { key: "aria", name: "Aria" } }, request: "page-press-0001" }) });
+  expect(page.status).toBe(200);
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret"), x.core.view.get(x.ws, "slack_app_id")]).toEqual(["1.2", SIGNING, "A0APP123"]);
+  // A credential Slack answered but that can't be saved never fails the delivered write: the press reports it for the owner to paste.
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP124", credentials: { client_id: "2.3", client_secret: "app-secret-value", verification_token: "verify-value", signing_secret: "not-a-signing-secret" } } });
+  const late = await press(signedIn.cookie, "press-0002");
+  expect(late.status).toBe(200);
+  expect(await late.json()).toMatchObject({ result: { app_id: "A0APP124", unsaved: [{ secret: "slack_signing_secret" }] } });
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["2.3", SIGNING]);
 });

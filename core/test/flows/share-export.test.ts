@@ -21,7 +21,7 @@ function sh(cwd: string, ...argv: string[]): string {
   return r.stdout.toString().trim();
 }
 
-test("share.export answers a pinned local module whose files are the pinned ones", async () => {
+async function pinnedShare(manifest: string) {
   const w = await world();
   cleanups.push(() => w.close());
   // The instance repository: a bare remote (as the code host serves it) and a work tree that commits into it.
@@ -31,7 +31,7 @@ test("share.export answers a pinned local module whose files are the pinned ones
   const work = temp("ahq-work-");
   sh(work, "git", "init", "-q", "-b", "main");
   const files: Record<string, string> = {
-    "modules/kit/manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A test module.\nagents:\n  kit-bot: { name: Kit Bot }\n",
+    "modules/kit/manifest.yaml": manifest,
     "modules/kit/agents/kit-bot/AGENTS.md": "Handbook.",
     "modules/kit/skills/hello/SKILL.md": "# hello\n",
     "agents/kit-bot.md": "Instance rules for Kit Bot.",
@@ -51,7 +51,12 @@ test("share.export answers a pinned local module whose files are the pinned ones
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'kit', 'local', $2, 'loaded', $3)", [w.ws, pinned.digest, { repo: "local/inst", path: "modules/kit", sha, digest: pinned.digest }]);
 
   const host = localCodeHost(remotes);
-  const fns = shareFns({ store: w.core.store, ws: w.ws, vault: { list: () => [], get: () => undefined, put: () => undefined, remove: () => undefined }, repos: gitCache(temp("ahq-git-"), host) });
+  const fns = shareFns({ store: w.core.store, ws: w.ws, vault: { list: () => [], get: () => undefined, put: async () => undefined, remove: async () => undefined }, repos: gitCache(temp("ahq-git-"), host) });
+  return { w, fns, sha };
+}
+
+test("share.export answers a pinned local module whose files are the pinned ones", async () => {
+  const { w, fns, sha } = await pinnedShare("protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A test module.\nagents:\n  kit-bot: { name: Kit Bot }\n");
   const out = (await fns.get("share.export")?.run(undefined as never, { module: "kit" })) as { files: { path: string }[]; sha: string; findings?: unknown };
   expect(out.findings).toBeUndefined();
   expect(out.sha).toBe(sha);
@@ -59,4 +64,10 @@ test("share.export answers a pinned local module whose files are the pinned ones
   // A pin reviewed with other files (here, other instance rules) is refused.
   await w.q("update core.modules set source = jsonb_set(source, '{digest}', to_jsonb($2::text)) where workspace_id = $1 and name = 'kit'", [w.ws, `sha256:${"0".repeat(64)}`]);
   await expect(fns.get("share.export")?.run(undefined as never, { module: "kit" })).rejects.toThrow("not the ones its pin was reviewed with");
+}, 60_000);
+
+test("share.export refuses a manifest written before manifests named their version", async () => {
+  const { fns } = await pinnedShare("protocol: 2\nname: kit\ntitle: Kit\ndescription: A test module written before version and core.\nagents:\n  kit-bot: { name: Kit Bot }\n");
+  const out = (await fns.get("share.export")?.run(undefined as never, { module: "kit" })) as { findings?: { file: string; rule: string; detail: string }[] };
+  expect(out.findings).toEqual([{ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" }]);
 }, 60_000);

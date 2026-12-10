@@ -71,6 +71,10 @@ export type Listed = z.infer<typeof Listed>;
 const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
+// What a read that gave no answer says, in the vendor's or the kernel's words.
+const said = (r: ToolResult): string | undefined => (r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : undefined);
+
+
 const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
 
 /** The text an MCP tool result carries: its text parts, and anything else as JSON. */
@@ -232,8 +236,11 @@ export function createToolHost(d: Deps): ToolHost {
     // An adapter holds one session: the write is tied now to the account it is signed in as, so a relink while the write waits for
     // review cannot send it from another (the adapter refuses a write whose account is not its own). A session that cannot be named sends nothing.
     if (account === undefined && o.c.transport.kind === "adapter" && d.adapterAccount) {
-      account = await d.adapterAccount(c.connection).catch(() => undefined);
-      if (account === undefined) return refuse("not_connected", `${c.connection} is signed out or its adapter is down: a write could not be tied to the account it is approved for`);
+      // A probe that fails is the adapter being down, not a sign-out: a source's read retries it rather than waiting on the owner.
+      const probed = await d.adapterAccount(c.connection).then((a) => ({ a }), (err: unknown) => ({ down: errText(err) }));
+      if ("down" in probed) return refuse("unavailable", `${c.connection}'s adapter is down: ${probed.down.slice(0, 300)}`);
+      account = probed.a;
+      if (account === undefined) return refuse("not_connected", `${c.connection} is signed out: a write could not be tied to the account it is approved for`);
       // A call the kernel bound to an account (the one a summons came in on) goes only as that account.
       if (c.account !== undefined && c.account !== account) return refuse("account_changed", `${c.connection} is signed in as another account than the one this conversation came in on`);
     }
@@ -294,8 +301,8 @@ export function createToolHost(d: Deps): ToolHost {
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
     // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
-    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "unknown"}`).join("; ") };
-    const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "the answer is unknown" }));
+    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${said(r) ?? "unknown"}`).join("; ") };
+    const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: said(r) ?? "the answer is unknown" }));
     // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
     // to read it alone, never cut off with the accounts after it.
     const share = Math.floor(TOOL_RESULT_MAX / rows.length) - 200;
@@ -336,7 +343,7 @@ export function createToolHost(d: Deps): ToolHost {
           const auth = o.c.transport.auth;
           const headers = auth === "none" ? {} : await headersOrOutage(bound.connection, bound.account);
           if (typeof headers === "string") return refuse("unavailable", headers);
-          if (!headers) return refuse("not_connected", `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`);
+          if (!headers) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
           out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
           break;
         }
@@ -352,9 +359,9 @@ export function createToolHost(d: Deps): ToolHost {
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
+        else if (r.kind === "http") out = r.status === 401 ? { kind: "failed", error: `${c.connection} answered 401: ${r.body.slice(0, 500)}`, unauthorized: true } : { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
-        else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
+        else out = r.kind === "not_sent" && r.unauthorized ? { kind: "failed", error: `${c.connection}: ${r.why}`, unauthorized: true } : { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
       }
       case "adapter": {
@@ -369,7 +376,7 @@ export function createToolHost(d: Deps): ToolHost {
         return never;
       }
     }
-    if (out.kind === "failed") return { kind: "failed", error: capText(out.error, c) };
+    if (out.kind === "failed") return { ...out, error: capText(out.error, c) };
     if (out.kind !== "ok") return out;
     let result = out.result;
     if (o.m.bundle) {
@@ -411,14 +418,17 @@ export function createToolHost(d: Deps): ToolHost {
       const report = plan.data.report ? { report: plan.data.report } : {};
       // Who sends it is decided now and hashed with it: the App where it covers the target with every permission the
       // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
+      // A permission GitHub refused for this App recently falls back to the owner on a connection with a sign-in; an
+      // App-only connection has none, so it refuses.
       const need = o.c.app ? planNeed(o.c, requests) : undefined;
       const mint = need ? d.mints?.[need.identity] : undefined;
       // An App-only connection has no sign-in to file as: a write its App can't send is refused.
       const only = o.c.app?.only === true;
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
-      // GitHub already refused this App this permission on this target: nothing is sent again until the owner has had time to grant it.
-      if (mint.lacks?.(need.target, need.permissions)) return refuse("app_lacks", lacks(need));
+      // GitHub already refused this App this permission on this target: the owner sends it instead, or an App-only
+      // connection refuses, until the owner has had time to grant it.
+      if (mint.lacks?.(need.target, need.permissions, need.operation)) return only ? refuse("app_lacks", lacks(need)) : { rendered: { requests, ...report } };
       let minted: { app: string } | undefined;
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });

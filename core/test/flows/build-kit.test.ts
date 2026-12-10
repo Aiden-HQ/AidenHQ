@@ -40,14 +40,14 @@ function chief(): string {
     mkdirSync(join(dir, "agents", key), { recursive: true });
     writeFileSync(join(dir, "agents", key, "AGENTS.md"), `${key}, a stand-in.\n`);
   }
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
   // The shared skill the teammate kits list,.
   mkdirSync(join(root, "tasks/skills/delegate-work"), { recursive: true });
   writeFileSync(join(root, "tasks/skills/delegate-work/SKILL.md"), "---\nname: delegate-work\ndescription: Stand-in.\n---\nDelegate.\n");
-  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
+  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
   // The apps platform the app kit requires.
   mkdirSync(join(root, "apps-platform"), { recursive: true });
-  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
+  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
   return root;
 }
 

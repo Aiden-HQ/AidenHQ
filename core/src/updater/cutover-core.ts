@@ -2,8 +2,8 @@
 // until the commit point. Before `reopening` it changes nothing legacy owns: no legacy unit, vault path, container or Docker setting.
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
 // `up`, `stop` or `down`, never `--remove-orphans`), no network key is one legacy's file uses (compose matches networks by key:
-// `moduleNetwork`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
-// and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
+// `moduleNetwork`), and Docker's daemon.json is left alone (its runsc runtime is legacy's computers'). The secrets it carries are
+// written as files into the new core's files folder, which the vault takes in at its next open (`modhost/vault.ts`).
 import { chownSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
@@ -19,7 +19,7 @@ import { GRAFANA_PASSWORD } from "./grafana-token.ts";
 import { carryServices, servicePlans } from "./services-carry.ts";
 
 /** The cutover's working paths (the argv contract with the importer). `dir` is root's (the held kernel mounts it read-only at the
- * same path, so nothing the kernel runs can redirect root's writes there); the vault view is mounted at its own path too. */
+ * same path, so nothing the kernel runs can redirect root's writes there); the secrets' files folder is mounted at its own path too. */
 export type CutoverPaths = {
   /** Working directory: root's; its staged files are handed to the kernel's uid to read. */
   dir: string;
@@ -33,7 +33,7 @@ export type CutoverPaths = {
   /** `<schema>.sql` per legacy `app_*` schema. */
   ddl: string;
   connections: string;
-  /** Legacy's vault files, copied into the new (encrypted) vault view for the tail stage, which removes them. */
+  /** Legacy's vault files, copied into the files folder for the tail stage (never taken in as they are), removed after it. */
   vault: string;
   /** Legacy's vault in transit, on tmpfs, as legacy's owner archived it. */
   archive: string;
@@ -105,11 +105,11 @@ export interface CoreSide {
   /** After the commit point: each local module left off, its folder, its agents' memory and its apps' volume and secret names (never a
    * value) kept in `<data>/legacy-archive/local-modules/<name>/`. Returns the folder. */
   archiveLocal(m: { module: string; agents: string[]; apps: string[]; line: string }, facts: AppHostFacts): Promise<string>;
-  /** Legacy's vault, as its owner archived it (`archive`), unpacked into the new vault's view for the tail stage; the archive goes. */
+  /** Legacy's vault, as its owner archived it (`archive`), unpacked into the files folder for the tail stage; the archive goes. */
   legacyVault(archive: string): Promise<void>;
   /** The staged copies removed (and a vault archive an interrupted attempt left). */
   unstage(): Promise<void>;
-  /** After open: legacy's tailscale or public exposure carried into the new updater's, switched to and verified. */
+  /** After open: legacy's tailscale, public or cloudflare exposure carried into the new updater's, switched to and verified. */
   exposure(): Promise<void>;
   /** Paperclip's dump restored into the scratch schema `cutover_pc` (replaced whole, so a repeat converges). */
   restorePaperclip(file: string): Promise<void>;
@@ -148,16 +148,16 @@ const LEGACY_NETWORK = "legacy_warehouse";
 const appVolume = (app: string) => `aidenhq-app-${app}-data`;
 const CUTOVER_VOLUME = "aidenhq.cutover";
 // The tools a legacy host already has: the cutover installs no package (the host's own pins stay as legacy set them).
-const NEEDED = ["docker", "gocryptfs", "systemd-creds", "runsc", "mountpoint"];
+const NEEDED = ["docker", "runsc", "mountpoint"];
 
 export type CoreSideDeps = {
   paths: Paths;
   exec: Exec;
   /** The release Host (its compose prefix is this install's base file) and the render it writes before anything starts. */
-  host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; networkUp(): Promise<{ ci: boolean }> };
-  setup: { dirs(): void; vault(v: { docker?: boolean }): Promise<unknown>; dockerCaps(): Promise<void>; dockerNeedsVault(): Promise<void>; dropLegacyVaultRequirement(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
-  /** postgres.env, kernel.env and the vault's generated secrets, except `skip`. */
-  seed(skip: readonly string[]): void;
+  host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; networkUp(): Promise<{ ci: boolean }> };
+  setup: { dirs(): void; dockerCaps(): Promise<void>; dropLegacyVaultRequirement(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
+  /** postgres.env, kernel.env, the master key and the secrets made before the database, except `skip`. */
+  seed(skip: readonly string[]): void | Promise<void>;
   legacy: Pick<LegacyHost, "mounts" | "warehouseAccess">;
   /** The updater's own state: `adopt` records the release as running there. */
   store: Pick<StateStore, "write">;
@@ -249,8 +249,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     rmSync(P.archive, { force: true });
   };
 
-  // In place, never a rename: a container that mounted the file keeps reading the same inode. A nested name's folders are made. The
-  // file is the kernel uid's, as the vault's own are (a module service reads its own through the vault's group).
+  // A secret for the new vault, as a file in its folder: the vault takes it in at its next open (the held kernel's, or provision's)
+  // where it has no row of that name, and the next render removes it once the vault holds it and no container mounts it. In place,
+  // never a rename: a container that mounted the file keeps reading the same inode. The file is the kernel uid's.
   async function vaultWrite(name: string, text: string) {
     mkdirSync(dirname(vaultFile(name)), { recursive: true, mode: 0o700 });
     const fd = openSync(vaultFile(name), "w", 0o600);
@@ -311,15 +312,15 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       mkdirSync(paths.data, { recursive: true });
       writeWhole(mark, `${attempt}\n`, 0o600);
       d.setup.dirs();
-      await d.setup.vault({ docker: false });
       // `auth_secret` is legacy's, written by the cutover after this step and before the kernel's first start.
-      d.seed(["auth_secret"]);
+      await d.seed(["auth_secret"]);
       await d.host.installProfiles();
       // Legacy's runners' image too, before anything of legacy is retired: a release whose runners can't be pulled here stops now.
       await d.host.pull([release.images.postgres, release.images.aidenhq, ...(runners ? [release.images["ci-runner"]] : [])].filter((i): i is string => Boolean(i)));
       // And their firewall rule: without it the new core would start no runner after legacy's are gone.
       if (runners && !(await d.host.networkUp()).ci) throw new Error("the CI runners' firewall rule did not load on this host: legacy's runners would have no replacement");
-      await d.host.render(release);
+      // The compose file first (Postgres starts from it), the vault's secrets and files once the database is migrated.
+      await d.host.render(release, { provision: false });
       await ok([...compose, "up", "-d", "postgres"], "starting the new core's postgres");
       for (let i = 0; (await run([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"])).code !== 0; i++) {
         if (i >= 60) throw new Error("the new core's postgres did not accept connections within 2 minutes");
@@ -328,6 +329,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       const image = release.images.aidenhq;
       if (!image) throw new Error(`${release.release} pins no kernel image`);
       await d.host.migrate(image);
+      await d.host.render(release);
     },
 
     // Held: it opens only at `open`. A cutover-only override joins it to legacy's warehouse network (when legacy has a warehouse)
@@ -480,12 +482,14 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       return to;
     },
 
-    // Legacy's owner archived its vault (`archive`); unpacked into the new vault's view, the archive removed either way.
+    // Legacy's owner archived its vault (`archive`); unpacked into the files folder, the archive removed either way.
     async legacyVault(archive) {
       try {
         rmSync(P.vault, { recursive: true, force: true });
         mkdirSync(P.vault, { recursive: true, mode: 0o700 });
         await ok(["tar", "-xf", archive, "-C", P.vault, "--no-same-owner"], "unpacking legacy's vault into the new vault");
+        // The tail reads it in the held kernel, as the kernel's uid: unpacked by root, it is handed over.
+        await owner(P.vault, UID, UID);
       } finally {
         rmSync(archive, { force: true });
       }
@@ -533,7 +537,6 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       await d.setup.dockerCaps();
       const runsc = (await ok(["sh", "-c", "command -v runsc"], "finding runsc")).out.trim();
       await d.host.applyDaemonConfig(runsc);
-      await d.setup.dockerNeedsVault();
       await d.setup.dropLegacyVaultRequirement();
       rmSync(override, { force: true });
       await d.host.up(release);

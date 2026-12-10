@@ -58,14 +58,15 @@ export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
+export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, secretPath, type DbVault } from "./vault.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
-export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, notReadOnly, refuseModule, seedKernelModule } from "./registry.ts";
+export { callbackOrigin, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { hasSettingRef, KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -75,7 +76,7 @@ export { mountSignin, probeAuthorized, signins, type Signin, type SigninCheck } 
 export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-export { markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
@@ -137,6 +138,8 @@ export type ModuleHost = {
   // One row of a view in a module's own schema (the Board's teammate card reads an app's state this way), as the module's own role:
   // `state` and `detail` where its `agent` is the key; undefined when it has no row, or the view is not readable.
   agentStatus(module: string, view: string, agent: string): Promise<{ state: string; detail: string } | undefined>;
+  // One read statement in a loaded module's own schema as its runtime role (the detector's worklist count); a module not loaded has no rows.
+  ownRows(module: string, sql: string, params: unknown[]): Promise<Record<string, unknown>[]>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -204,55 +207,6 @@ export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
 }
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
-
-// A vault directory of files, one per secret, written in place: containers bind-mount each file, so a rename would
-// leave them holding the old one.
-export function fileVault(dir: string): Vault {
-  const named = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) && !name.split("/").includes("..");
-  const path = (name: string) => {
-    if (!named(name)) throw new Error(`bad secret name ${name}`);
-    return join(dir, name);
-  };
-  return {
-    get(name) {
-      const p = path(name);
-      // An empty file is a placeholder (a container mounts it before the owner pastes the secret): it reads as unset.
-      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
-      return text === "" ? undefined : text;
-    },
-    put(name, value) {
-      const p = path(name);
-      mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-      const fd = openSync(p, "w", 0o600);
-      try {
-        writeSync(fd, value);
-      } finally {
-        closeSync(fd);
-      }
-    },
-    remove(name) {
-      rmSync(path(name), { force: true });
-    },
-    list() {
-      // Links are followed as `get` follows them, so every readable value is listed; a folder already open on the
-      // current path (a link loop) is not entered twice.
-      const out: string[] = [];
-      const walk = (rel: string, open: Set<string>) => {
-        const here = realpathSync(join(dir, rel));
-        if (open.has(here)) return;
-        const path = new Set(open).add(here);
-        for (const e of readdirSync(join(dir, rel))) {
-          const name = rel ? `${rel}/${e}` : e;
-          const st = statSync(join(dir, name), { throwIfNoEntry: false });
-          if (st?.isDirectory()) walk(name, path);
-          else if (st?.isFile() && named(name)) out.push(name);
-        }
-      };
-      if (existsSync(dir)) walk("", new Set());
-      return out.sort();
-    },
-  };
-}
 
 // The SDK and the worker's main file, built once per start: every module bundle resolves the SDK to this file.
 async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
@@ -405,7 +359,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         if ("refused" in r && !("refused" in published)) {
           const before = registry.modules.get(m.name);
           if (before) await publishModule(store, o.ws, before, opts);
-          else await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+          else {
+            await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+            // Contributions adopted by this first revision never reach a module that did not start.
+            await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+          }
         }
       } finally {
         if (!r || !("ok" in r)) await code.abort();
@@ -413,6 +371,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (!("ok" in r)) return r;
       code.commit();
       registry.modules.set(m.name, m);
+      // A provider turned on, or one dropping its last connection, settles what other admitted modules declared against it.
+      await settleDeclarations(store, o.ws, registry.modules, decl.seed);
       skills = skillIndex();
       unfinished.add(m.name);
       await finish(m.name);
@@ -521,11 +481,32 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           console.error(`modhost: module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
         }
       }
+      // A module refused over a name another module held is published once more after the rest of the pass: the holder
+      // may drop that name in a revision later in this same pass, and only then is the claim free.
+      const refusedInPass: { m: LoadedModule; why: string }[] = [];
       for (const m of publishOrder(starting)) {
         try {
           const res = await publish(m);
-          if ("refused" in res) await refused(m.name, m.tier, res.refused, m.digest);
-          else {
+          if ("refused" in res) {
+            await refused(m.name, m.tier, res.refused, m.digest);
+            refusedInPass.push({ m, why: res.refused });
+          } else {
+            registry.refused.delete(m.name);
+            changed.push(m.name);
+          }
+        } catch (err) {
+          retry.add(m.name);
+          console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
+        }
+      }
+      for (const { m, why } of refusedInPass) {
+        try {
+          const res = await publish(m);
+          if ("refused" in res) {
+            // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
+            if (retry.size) retry.add(m.name);
+            if (res.refused !== why) await refused(m.name, m.tier, res.refused, m.digest);
+          } else {
             registry.refused.delete(m.name);
             changed.push(m.name);
           }
@@ -624,8 +605,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
   // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
   // that is connected again once its accounts fit once more.
+  // A secret map's entries are its accounts and need no sign-in: a row left `needs_connect` (carried, or made by an earlier load) while
+  // the map holds an entry is connected, as nothing else would ever read it.
+  const mapped = (name: string) => {
+    const t = registry.ownerOf(name)?.manifest.connections?.[name]?.transport;
+    return (t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth;
+  };
   const reconcileBindings = async () => {
-    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status = 'connected' or (status = 'needs_connect' and unbound)) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
+    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status in ('connected', 'needs_connect')) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
     for (const r of rows) {
       const name = String(r.name);
       if (!(await creds.accounts(name)).length) continue;
@@ -636,7 +623,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
         if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.ownerOf(name)?.manifest.connections?.[name]?.title ?? registry.ownerOf(name)?.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
-        else if (row?.status === "needs_connect" && row.unbound === true && fits) await reportStatus(tx, o.ws, name, { status: "connected" });
+        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected" });
       });
     }
   };
@@ -738,7 +725,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -762,6 +749,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    setting: (module, key) => declaredSetting.get(module, key),
+    saveSecret: (module, name, value) => ownSecret(module, name, value),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
@@ -780,9 +769,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
     const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
-    if (value) o.vault.put(`secrets/${module}/${name}`, value);
+    if (value) await o.vault.put(`secrets/${module}/${name}`, value);
     // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
-    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) o.vault.put(`secrets/${module}/${name}`, "");
+    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) await o.vault.put(`secrets/${module}/${name}`, "");
     // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
     for (const [connection] of signs) {
       if (value) await creds.put(connection, "default", { access_token: value });
@@ -793,6 +782,18 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return { ok: true };
   };
   const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;
+  // The owner's own value now (pasted, or issued by the vendor to the owner's own press): an organisation's later return to own apps keeps it.
+  const ownSecret = async (module: string, name: string, value: string): Promise<{ ok: true } | Refusal> => {
+    const m = registry.modules.get(module);
+    if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+    const short = shortCredential(module, name, value);
+    if (short) return short;
+    // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved; an empty one clears it.
+    const pattern = m.manifest.secrets?.[name]?.shape?.pattern;
+    if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
+    await o.vault.remove(asideOf(module, name));
+    return writeSecret(module, name, value);
+  };
 
   return {
     registry,
@@ -808,6 +809,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const r = await db.query(module, `select state, detail from "${view}" where agent = $1 limit 1`, [agent], Date.now() + 5_000).catch(() => undefined);
       const row = z.object({ state: z.string(), detail: z.string() }).safeParse(r?.rows[0]);
       return row.success ? row.data : undefined;
+    },
+    async ownRows(module, sql, params) {
+      return registry.modules.has(module) ? (await db.query(module, sql, params, Date.now() + 5_000)).rows : [];
     },
     workers,
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
@@ -843,15 +847,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     secretMaps: secretMaps(o.vault),
     signin,
     added,
-    async saveSecret(module, name, value) {
-      const m = registry.modules.get(module);
-      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
-      const short = shortCredential(module, name, value);
-      if (short) return short;
-      // The owner's own value now: an organisation's later return to own apps keeps it.
-      o.vault.remove(asideOf(module, name));
-      return writeSecret(module, name, value);
-    },
+    saveSecret: ownSecret,
     secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     catalogue: () => (shipped ??= catalogue(o.dirs.official)),
@@ -867,21 +863,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
       try {
         for (const c of set) {
-          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
+          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) await o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
           await writeSecret(c.module, c.secret, c.value);
         }
         for (const c of unset) {
           const aside = o.vault.get(asideOf(c.module, c.secret));
           if (aside === undefined) continue;
           await writeSecret(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
-          o.vault.remove(asideOf(c.module, c.secret));
+          await o.vault.remove(asideOf(c.module, c.secret));
         }
         return { ok: true };
       } catch (e) {
         for (const t of touched.reverse()) {
           await writeSecret(t.module, t.secret, t.value ?? "");
-          if (t.aside === undefined) o.vault.remove(asideOf(t.module, t.secret));
-          else o.vault.put(asideOf(t.module, t.secret), t.aside);
+          if (t.aside === undefined) await o.vault.remove(asideOf(t.module, t.secret));
+          else await o.vault.put(asideOf(t.module, t.secret), t.aside);
         }
         return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${errText(e)}` };
       }

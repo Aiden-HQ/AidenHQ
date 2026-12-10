@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { OpenRouterModels, openRouterModel } from "../prices.ts";
 import { typedErrorStatus } from "../stream.ts";
@@ -18,7 +19,8 @@ export const OPENROUTER_WEB_SEARCH_TOKENS = OPENROUTER_WEB_SEARCH.parameters.max
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
-  advisor: { model: "~openai/gpt-sol-latest", effort: "high" },
+  advisor: { model: "amazon/ergo-1.0", effort: "medium" },
+  vision: { model: "~openai/gpt-sol-latest", effort: "medium" },
   chat: { model: "~z-ai/glm-flash-latest", effort: "high" },
 };
 
@@ -45,6 +47,8 @@ export function marksCache(body: unknown): boolean {
 const ONE_REQUEST = /requires more credits|fewer max_tokens|can only afford/i;
 // The key's own words for being spent (OpenRouter answers a key limit 402 or 403 depending on the limit).
 const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of credits/i;
+// A 404 that says the model has no usable route (zero data retention, or an empty allow-list), not a missing path.
+const NO_ROUTE = /no endpoints? found|no allowed providers|data policy|zero data retention/i;
 const ErrorFields = z.looseObject({
   message: z.unknown().optional(),
   reset_at: z.unknown().optional(),
@@ -75,44 +79,23 @@ function classifyOpenRouter(status: number, text: string): Classified {
   const at = Number.isFinite(code) && code >= 400 ? code : typedErrorStatus(e.type) ?? typedErrorStatus(e.error_type) ?? status;
   const said = typeof e.message === "string" ? e.message.trim().slice(0, 300) : "";
   const message = said || `OpenRouter answered ${at}`;
-  if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
+  // The key's room frees as its own calls end; credit does not come back by waiting.
+  if (e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
+  // Credit that cannot buy this request's output bound: waiting does not change the request, and a smaller one could run.
+  if (ONE_REQUEST.test(said)) return { kind: "request", message };
   if (at === 402 || KEY_SPENT.test(said)) {
     return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
   }
   if (at === 401) return { kind: "auth", message };
   // A rate limit by status, or by its code in a stream's failure event (`rate_limit_exceeded`, which rides a 200).
-  if (at === 429 || e.code === "rate_limit_exceeded") return { kind: "transient", message, limited: true };
+  if (at === 429 || e.code === "rate_limit_exceeded") return { kind: "transient", message };
+  // The model has no route this account may use now (no zero-data-retention endpoint, none allowed): asking again changes nothing.
+  if (at === 404 && NO_ROUTE.test(said)) return { kind: "model_unavailable", message };
   if (at < 400 || at === 408 || at >= 500) return { kind: "transient", message };
-  return { kind: "refused", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
+  return { kind: "request", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
 }
 
 const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().optional() }).optional() });
-const ProviderList = z.looseObject({ data: z.array(z.looseObject({ name: z.string(), slug: z.string().min(1).max(200) })) });
-const ServedBy = z.looseObject({ data: z.looseObject({ provider_name: z.string().min(1).max(200) }) });
-
-/**
- * The upstream that served a generation, as the slug OpenRouter's `provider.ignore` takes (its Responses answers carry none;
- * its generation record gives a display name, which its provider list maps to the slug).
- * Its record appears a few seconds after the answer ends, so a missing one is asked again until `deadlineMs` passes or
- * `signal` aborts; undefined when it never says.
- */
-export async function servedBy(o: { upstream: string; key: string; generation: string; deadlineMs?: number; waitMs?: number; signal?: AbortSignal }): Promise<string | undefined> {
-  const signal = AbortSignal.any([AbortSignal.timeout(o.deadlineMs ?? 15_000), ...(o.signal ? [o.signal] : [])]);
-  for (let first = true; !signal.aborted; first = false) {
-    if (!first) await Bun.sleep(o.waitMs ?? 1000);
-    if (signal.aborted) break;
-    const res = await fetch(`${o.upstream}/generation?id=${encodeURIComponent(o.generation)}`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
-    if (!res || res.status === 404) continue;
-    if (!res.ok) return undefined;
-    const g = ServedBy.safeParse(await res.json().catch(() => undefined));
-    if (!g.success) return undefined;
-    const list = await fetch(`${o.upstream}/providers`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
-    const known = list?.ok ? ProviderList.safeParse(await list.json().catch(() => undefined)) : undefined;
-    return known?.success ? known.data.data.find((p) => p.name === g.data.data.provider_name)?.slug : undefined;
-  }
-  return undefined;
-}
-
 export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
   const upstream = o.upstream ?? OPENROUTER;
   const key = () => o.secret.secret(OPENROUTER_KEY) ?? "";
@@ -135,6 +118,11 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
     terms: "Zero data retention on every call.",
     key: { secret: OPENROUTER_KEY },
     boundsOutput: true,
+    // The account a list and what was learned about its models belong to: a digest of the key, never the key.
+    catalogKey: () => {
+      const k = key();
+      return k ? createHash("sha256").update(k).digest("hex").slice(0, 12) : "";
+    },
     picks: () => OPENROUTER_PICKS,
     async prices(): Promise<CatalogModel[]> {
       const res = await fetch(`${upstream}/models`, { signal: AbortSignal.timeout(20_000) });

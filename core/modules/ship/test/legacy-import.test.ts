@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { SHIP_STATE } from "../src/legacy-import.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // One world for the file, reset before each journey.
 const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
@@ -39,11 +39,11 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
   expect(first).toMatchObject({ ok: true, value: { counts: { records: { carried: 4, skipped: { "not in the legacy shape (no repo or number)": 1, "handed back: Ship adopts the PR again only on a fresh hand-off": 1 } } } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
   expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records.hold", "records"]));
-  expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, held_why, held_kind, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
-    { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, held_why: null, held_kind: null, merge_asked: SHA("a"), fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
-    { repo: "acme/api", number: 2, state: "held", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", held_why: "3 rounds (rounds)", held_kind: "stall", merge_asked: null, fork: false, task: null, wakes: 1, rounds: 3 },
-    { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", held_why: null, held_kind: null, merge_asked: null, fork: false, task: null, wakes: 0, rounds: 0 },
-    { repo: "acme/api", number: 5, state: "closed", via: "label", head: SHA("e"), generation: 1, handed_by: "ann", held_why: null, held_kind: null, merge_asked: null, fork: true, task: null, wakes: 0, rounds: 1 },
+  expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, next_at is not null as due, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
+    { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, due: true, merge_asked: SHA("a"), fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
+    { repo: "acme/api", number: 2, state: "active", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", due: true, merge_asked: null, fork: false, task: null, wakes: 1, rounds: 3 },
+    { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", due: true, merge_asked: null, fork: false, task: null, wakes: 0, rounds: 0 },
+    { repo: "acme/api", number: 5, state: "closed", via: "label", head: SHA("e"), generation: 1, handed_by: "ann", due: false, merge_asked: null, fork: true, task: null, wakes: 0, rounds: 1 },
   ]);
   // #1: a ci fix and a review fix at its head (carrying the task asked), and one more ci round (the counter says two); #2's
   // "repair" was a branch update, never a conflict fix; #4 was handed back and has no row.
@@ -59,13 +59,25 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toHaveLength(4);
 });
 
-test("an imported fix is not asked again at its head", async () => {
+test("an imported fix does not hold a red head: Ship asks its re-run and files no second fix", async () => {
   h = await fresh();
   await legacyInvoke(h, "ship", legacy(), [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
-  // The imported #1 is at generation 2 with its ci fix asked at head a: a red round at the same head files nothing.
+  // The imported #1 is at generation 2 with its ci fix asked at head a: an import cannot park the PR, so the red at that
+  // head is re-run once, and no second fix row is filed at it.
   await h.setting("ship_fleet", ["acme/api"]);
   await h.facts({ state: "open", head: SHA("a"), checks: { state: "red", failing: 1 } });
-  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [{ position: "9001", source: "github", kind: "pull_request.synchronize", actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind: "pull_request.synchronize", author: "ann", data: { number: 1, head: SHA("a") } } }] }, 20_000, {});
-  expect(r).toMatchObject({ ok: true, value: [] });
+  const out = await handled(h, "subscriber:ship.on_github", { events: [{ position: "9001", source: "github", kind: "pull_request.synchronize", actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind: "pull_request.synchronize", author: "ann", data: { number: 1, head: SHA("a") } } }] });
+  expect(out).toContainEqual(expect.objectContaining({ kind: "call", tool: "pr_rerun", args: { repo: "acme/api", number: 1, head: SHA("a") } }));
   expect(await rows(h, "select 1 from mod_ship.fixes")).toHaveLength(3);
+});
+
+// Live 12-10: ~20 imported rows sat in a stored "held" state long after their PRs closed. An import now arrives as an active row due
+// at once, so Ship's first work pass reads each from GitHub and closes those that are closed: no hand edits, no stored hold.
+test("an imported held record is due at once, and the first work pass closes it when GitHub says its PR is closed", async () => {
+  h = await fresh();
+  await legacyInvoke(h, "ship", legacy(), [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
+  await h.setting("ship", { defaults: "cautious", repos: { "acme/api": "cautious" } });
+  await h.facts({ state: "closed", head: SHA("b") });
+  await handled(h, "subscriber:ship.on_ship", { events: [{ position: "9100", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] });
+  expect(await rows(h, "select number, state from mod_ship.adoptions where number = 2")).toEqual([{ number: 2, state: "closed" }]);
 });

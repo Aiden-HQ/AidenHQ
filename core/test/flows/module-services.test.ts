@@ -59,7 +59,7 @@ afterEach(async () => {
 });
 
 const pinned = "registry.example/echo@sha256:" + "a".repeat(64);
-const manifest = (service: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ protocol: 2, name: "m", title: "M", description: "A module.", services: { s: service }, ...extra });
+const manifest = (service: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", services: { s: service }, ...extra });
 const errors = (raw: unknown) => {
   const r = parseManifest(raw, "local");
   return r.ok ? [] : r.errors;

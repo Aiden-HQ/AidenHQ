@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -15,7 +15,7 @@ const B = "b".repeat(40);
 const REPO = "acme/app";
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 
 const AGENT = randomUUID();
 async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "owner" = "agent") {
@@ -25,15 +25,17 @@ async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "ow
 }
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
-let pos = 100;
+// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+let pos = 12_000_000;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effect = { kind: string; markers: string[] };
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<Effect[]> {
-  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return [...(r.value as Effect[]).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
+  const tasks = ((await deliverPr(x, events)) as Effect[]).filter((e) => e.kind === "create_task");
+  // The live subscription's pass may hold the PR while the test's own pass runs: wait until nothing is due now or waits to start.
+  await until("the PR's pass to settle", async () => { await workPass(x); return (await rows(x, `select 1 from ${T}.due where ready_at <= now() union all select 1 from ${T}.runs where status = 'queued'`)).length === 0 || undefined; }, 20_000);
+  return [...tasks, ...(await newRuns(x))];
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };
@@ -111,7 +113,7 @@ test("a review's findings gate only once it is posted", async () => {
   h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), [imp("f1")]);
-  expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "running" }], open_important: 0 });
+  expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "posting" }], open_important: 0 });
   await posted(h, runOf(t));
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "findings" }], open_important: 1 });
 });

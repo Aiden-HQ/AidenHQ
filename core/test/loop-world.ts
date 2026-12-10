@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
@@ -67,8 +67,6 @@ export async function loopWorld(
     logs?: string[];
     skills?: SkillIndex;
     setupGuide?: SetupGuidePort;
-    // What the loaded modules say about a task's waits (the runtime asks each module's `hook:waits`).
-    waits?: TaskWaits;
     // The push policy asked when a task is filed.
     filing?: FilingGate;
     deploy?: DeployPort;
@@ -82,6 +80,11 @@ export async function loopWorld(
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
     sandbox?: WorldOpts["sandbox"];
+    // Files the stub launcher serves, keyed `<sandbox>/<name>`; `launcherReads` hears each ranged GET's query.
+    launcherFiles?: Map<string, Uint8Array>;
+    launcherReads?: string[];
+    // Values the install's vault holds, masked out of a run log as the live core does.
+    secrets?: () => Iterable<string>;
     sources?: WorldOpts["sources"];
     attests?: (connection: string) => boolean;
   } = {},
@@ -124,6 +127,15 @@ export async function loopWorld(
       const u = new URL(req.url);
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
+      const file = /^\/runs\/([^/]+)\/files\/(.+)$/.exec(u.pathname);
+      if (file && o.launcherFiles) {
+        o.launcherReads?.push(u.search);
+        const body = o.launcherFiles.get(`${decodeURIComponent(file[1] ?? "")}/${decodeURIComponent(file[2] ?? "")}`);
+        if (!body) return new Response("{}", { status: 404 });
+        const from = Math.max(0, Number(u.searchParams.get("from") ?? 0)), max = Number(u.searchParams.get("max") ?? body.length);
+        const start = Math.min(from, body.length), end = Math.min(body.length, start + max);
+        return new Response(new Uint8Array(body.subarray(start, end)), { headers: { "x-file-size": String(body.length), "content-type": "application/octet-stream" } });
+      }
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
   });
@@ -137,9 +149,10 @@ export async function loopWorld(
     image: () => "aidenhq-computer:test",
     backstopMs: 60_000,
     ...o.sandbox,
+    ...(o.secrets ? { secrets: o.secrets } : {}),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
@@ -163,11 +176,15 @@ export async function loopWorld(
     const text = items.filter((i) => i["type"] === "message").flatMap((i) => z.array(z.looseObject({ text: z.string().optional() })).catch([]).parse(i["content"]).map((c) => c.text ?? "")).join("");
     return calls.length ? { calls } : { calls, text };
   };
-  const runBox = async (b: { id: string; agent: string; item: string; wait: string; untrusted: boolean }) => {
+  const runBox = async (b: { id: string; agent: string; item: string; wait: string; untrusted: boolean; gen: number }) => {
     const owner = await w.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(w.ws), b.item));
     const ac = w.core.agentCalls;
     if (!owner.ref || !ac) return;
-    const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: 1, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: b.gen, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    // A box's harness lists the MCP tools when it starts or resumes its thread: a real box makes that request, so the
+    // scripted one does too, and the kernel records the catalog the thread registered.
+    const served = await ac.tools(caller);
+    if (served) await ac.listed(caller, served.map((t) => t.name));
     let final = "ok";
     for (;;) {
       // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.
@@ -177,6 +194,8 @@ export async function loopWorld(
       const t = turnOf(r);
       for (const c of t.calls) {
         const out = await ac.call(caller, c.name, c.args);
+        // As the box's MCP does once the answer clears its release check.
+        if (!out.isError) await ac.released(caller, c.name, c.args);
         made.push({ agent: AgentId.parse(b.agent), box: b.id, name: c.name, args: c.args, text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}) });
       }
       if (t.text !== undefined) {
@@ -197,14 +216,14 @@ export async function loopWorld(
     : (async () => {
         while (!stopped) {
           const rows = await w.q(
-            `select s.id, s.agent_id, s.work_item, s.wait, s.untrusted from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait
+            `select s.id, s.agent_id, s.work_item, s.wait, s.untrusted, s.gen from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait
              where s.spec->>'mode' = 'agent' and s.state in ('launching', 'running') order by s.created_at`,
           ).catch(() => []);
           for (const r of rows) {
             const id = String(r["id"]);
             if (done.has(id)) continue;
             done.add(id);
-            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
             running.add(box);
             await box.finally(() => running.delete(box));
           }
@@ -223,7 +242,7 @@ export async function loopWorld(
       w.clock.offsetMs = 0;
     },
     specs: async (agent?: AgentId) =>
-      (await w.q("select id, agent_id, task_id, spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
+      (await w.q("select id, agent_id, task_id, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
         ...BoxSpecRow.parse(r["spec"]),
         id: String(r["id"]),
         agent: AgentId.parse(r["agent_id"]),

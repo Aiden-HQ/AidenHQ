@@ -30,7 +30,7 @@ async function instance(extra: Extra): Promise<ReturnType<typeof buildKit>> {
   const git = (...a: string[]) =>
     execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env }).trim();
   git("init", "-q", "-b", "main");
-  writeFileSync(join(work, "modules/mine/manifest.yaml"), "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n");
+  writeFileSync(join(work, "modules/mine/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n");
   writeFileSync(join(work, "modules/mine/notes.md"), "n\n");
   if (!extra(work, git)) {
     git("add", "-A");
@@ -74,7 +74,7 @@ test("build_kit(module) refuses a module holding a symlink instead of dropping i
 test("build_kit(module) refuses a module holding a submodule instead of dropping it from the folder", async () => {
   // `git mktree` reads a list; a gitlink is mode 160000 with the submodule's commit as its object.
   const k = await instance((work, git) => {
-    writeFileSync(join(work, ".blob"), "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n");
+    writeFileSync(join(work, ".blob"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n");
     const manifest = git("hash-object", "-w", ".blob");
     const mine = mktree(work, `100644 blob ${manifest}\tmanifest.yaml\n160000 commit ${"a".repeat(40)}\tvendored\n`);
     const modules = mktree(work, `040000 tree ${mine}\tmine\n`);

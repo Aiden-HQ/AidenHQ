@@ -8,10 +8,10 @@ import type { Store } from "../src/store/index.ts";
 // account rows and status) over a registry of the given manifests, the module host's own secret writer, and a probe that
 // answers from a table.
 
-type TestVault = { get(k: string): string | undefined; put(k: string, v: string): void; remove(k: string): void; list(): string[]; all: Map<string, string> };
+type TestVault = { get(k: string): string | undefined; put(k: string, v: string): Promise<void>; remove(k: string): Promise<void>; list(): string[]; all: Map<string, string> };
 export function fullVault(): TestVault {
   const all = new Map<string, string>();
-  return { all, get: (k) => all.get(k), put: (k, v) => void all.set(k, v), remove: (k) => void all.delete(k), list: () => [...all.keys()] };
+  return { all, get: (k) => all.get(k), put: async (k, v) => void all.set(k, v), remove: async (k) => void all.delete(k), list: () => [...all.keys()] };
 }
 
 export function manifestOf(yaml: string): Manifest {
@@ -20,7 +20,7 @@ export function manifestOf(yaml: string): Manifest {
   return p.manifest;
 }
 
-export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; held?: () => boolean; net?: NetPolicy; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[]; get(connection: string): Promise<unknown> }> {
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; held?: () => boolean; net?: NetPolicy; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[]; get(connection: string): Promise<unknown>; unbound(connection: string): Promise<boolean> }> {
   const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
   // The registry's view: an MCP address's `${settings.x}` replaced by the setting's value, as the kernel's loader does.
   const sub = (m: Manifest): Manifest => ({
@@ -50,8 +50,10 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
     official: () => new Map(d.manifests.map((m) => [m.name, m])),
     decl: (c) => ownerOf(c)?.manifest.connections?.[c],
     binding: (c) => creds.binding(c),
+    folded: (c) => creds.folded(c),
     destination: (c) => creds.destination(c),
     put: (c, a, t) => creds.put(c, a, t),
+    unbound: (c) => creds.unbound(c),
     // The module host's writer: the file, and the sign-in of a connection that signs with it.
     async saveSecret(module, name, value) {
       const m = modules.get(module);

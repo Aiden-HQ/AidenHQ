@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { noInstanceDetails, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, numberedRef, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
@@ -33,8 +33,8 @@ export function normaliseFingerprint(raw: string): string {
 
 const COMMENTS_ON = z
   .string()
-  .regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+$/)
-  .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, or owner/name#600 naming the product repo. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
+  .max(500)
+  .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, owner/name#600 naming the product repo, or the issue's full address. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
 const EVIDENCE = z
   .object({
     module: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("the module the defect is in (kernel for the kernel)"),
@@ -96,6 +96,21 @@ export function carriesFingerprint(text: unknown, fingerprint: string): boolean 
   return at >= 1 && paragraphs[at] === fingerprint && ORIGIN.test((paragraphs[at - 1]?.split("\n").at(-1) ?? "").trim());
 }
 
+/** Whether an issue body is a report `github_product_issue` filed from `instance` (`instance=<id>`): its Origin line names that
+ *  instance and its fingerprint is the tool's own marker. Another install's report, or a pasted copy of one, never matches. */
+export function filedReport(text: unknown, instance: string): boolean {
+  const paragraphs = String(text ?? "").trim().split(/\n[ \t]*\n/).map((p) => p.trim());
+  const at = paragraphs.length - 2;
+  const origin = (paragraphs[at - 1]?.split("\n").at(-1) ?? "").trim();
+  return at >= 1 && origin.startsWith(`Origin: ${instance} `) && carriesFingerprint(text, paragraphs[at] ?? "");
+}
+
+/** This install's `instance=<id>` as its reports' Origin line names it, or undefined before it has filed one since it was kept. */
+export async function instanceOrigin(ctx: HostApi): Promise<string | undefined> {
+  const instance = (await ctx.db.query("select instance from origin")).rows[0]?.instance;
+  return typeof instance === "string" ? instance : undefined;
+}
+
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
 
 /** Issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is verified). */
@@ -125,10 +140,12 @@ async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprin
 }
 
 function commentsOnTarget(owner: string, repo: string, raw: string): number {
-  const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
-  if (!m) throw new Refused("comments_on is #<number> or <owner>/<repo>#<number>");
-  if (m[1] && m[1].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Refused(`comments_on names ${m[1]}, not the product repo ${owner}/${repo}: a report is filed only there`);
-  return Number(m[2]);
+  const bare = raw.trim().match(/^#(\d+)$/);
+  if (bare) return Number(bare[1]);
+  const m = numberedRef(raw);
+  if (!m) throw new Refused("comments_on is #<number>, <owner>/<repo>#<number> or the issue's full address");
+  if (m.repo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Refused(`comments_on names ${m.repo}, not the product repo ${owner}/${repo}: a report is filed only there`);
+  return m.number;
 }
 
 /** Opaque, stable ids for the instance and agent: HMACs of the workspace and agent ids under the module's own random salt
@@ -140,7 +157,9 @@ async function originOf(ctx: HostApi): Promise<string> {
   const salt = String((await ctx.db.query("select salt from origin")).rows[0]?.salt ?? "");
   if (!salt) throw new Error("the origin salt could not be read: nothing is filed");
   const id = (s: string) => createHmac("sha256", salt).update(s).digest("hex").slice(0, 12);
-  return `instance=${id(`aidenhq-instance:${r.ws}`)} agent=${id(`aidenhq-agent:${r.agent}`)}`;
+  const instance = `instance=${id(`aidenhq-instance:${r.ws}`)}`;
+  await ctx.db.query("update origin set instance = $1 where instance is distinct from $1", [instance]);
+  return `${instance} agent=${id(`aidenhq-agent:${r.agent}`)}`;
 }
 
 // Room for the link and a line about it inside one owner notice (core notices hold 4,000 characters).
@@ -173,7 +192,7 @@ const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
 
 export const productWrites: Record<string, Write> = {
   github_product_issue: write(
-    "Report a product bug on the product repo (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for what was filed: a new issue's `html_url`, a comment's `id` and `html_url`. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
+    "Report a product defect on the product repo, the one way to report one (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. A defect is AidenHQ itself misbehaving, with evidence: a tool that keeps failing (fingerprint `<connection>-<tool>-<code>`), a step only this server's host can run (host Docker, `sudo`, a root unit: where it is and why a sandbox cannot run it), a wake that was missed, or two failed attempts at one repair whose cause is AidenHQ. Where GitHub is not connected, `github_issue_link` makes the prefilled link instead. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for what was filed: a new issue's `html_url`, a comment's `id` and `html_url`. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
       const { repo, terms } = await product(ctx, a.upstream === true);

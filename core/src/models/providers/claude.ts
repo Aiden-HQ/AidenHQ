@@ -20,6 +20,7 @@ export const CLAUDE_PICKS: Picks = {
   default: { model: "sonnet", effort: "medium" },
   checker: { model: "sonnet", effort: "medium" },
   advisor: { model: "opus", effort: "high" },
+  vision: { model: "opus", effort: "medium" },
 };
 const TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -33,12 +34,12 @@ const NOT_STARTED = /^the launcher (refused the claude run|couldn't be reached)|
 const WARM_MAX_MS = 30 * 60_000;
 
 /** Claude Code's own error text for a failed call (never model output) → its kind, by documented prefixes. */
-export function kindOf(text: string): ModelErrorKind {
+export function kindOf(text: string): Classified["kind"] {
   const t = text.trim();
   if (/^You've hit your (session|weekly|Opus|Sonnet) limit|^You've hit your limit|^You're out of extra usage/.test(t)) return "quota";
   if (/^Request rejected \(429\)|^Server is temporarily limiting requests/.test(t)) return "transient";
   if (/Not logged in|Invalid API key|\/login\b|OAuth token (has )?(expired|revoked)|invalid_grant|authentication_error/i.test(text)) return "auth";
-  if (/\bmodel\b.{0,60}\b(not (available|found|supported)|isn't available|invalid)|invalid model/i.test(text)) return "refused";
+  if (/\bmodel\b.{0,60}\b(not (available|found|supported)|isn't available|invalid)|invalid model/i.test(text)) return "model_unavailable";
   return "transient";
 }
 
@@ -211,9 +212,9 @@ export function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
   const b = Body.safeParse(body);
   const model = b.success ? b.data.model : String(body["model"]);
   const m = MODELS.find((x) => x.id === model);
-  if (!b.success || !m) throw new ClaudeError("refused", `Claude on a plan runs ${MODELS.map((x) => x.id).join(", ")}, not ${model}`);
+  if (!b.success || !m) throw new ClaudeError("request", `Claude on a plan runs ${MODELS.map((x) => x.id).join(", ")}, not ${model}`);
   // The Claude box answers through the CLI with no hosted search: a search asked of it is refused, never answered from memory.
-  if ((b.data.tools ?? []).some((t) => z.looseObject({ type: z.literal("web_search") }).safeParse(t).success)) throw new ClaudeError("refused", "Claude on a plan has no web search here: choose OpenRouter or ChatGPT as the model provider for web.search");
+  if ((b.data.tools ?? []).some((t) => z.looseObject({ type: z.literal("web_search") }).safeParse(t).success)) throw new ClaudeError("request", "Claude on a plan has no web search here: choose OpenRouter or ChatGPT as the model provider for web.search");
   const tools = (b.data.tools ?? []).flatMap((t) => {
     const d = ToolDef.safeParse(t);
     return d.success && d.data.type === "function" ? [{ name: d.data.name, description: d.data.description ?? "", parameters: d.data.parameters }] : [];
@@ -245,7 +246,7 @@ const usageOf = (d: Done) => ({
 const sse = (e: Record<string, unknown>) => `event: ${String(e["type"])}\ndata: ${JSON.stringify(e)}\n\n`;
 const failed = (e: ClaudeError) =>
   new Response(JSON.stringify({ error: { code: e.kind, message: e.message, ...(e.resetAt ? { reset_at: e.resetAt } : {}) } }), {
-    status: e.kind === "quota" ? 429 : e.kind === "auth" ? 403 : e.kind === "refused" ? 400 : 503,
+    status: e.kind === "quota" ? 429 : e.kind === "auth" ? 403 : e.kind === "request" ? 400 : 503,
     headers: { "content-type": "application/json" },
   });
 const ErrJson = z.looseObject({ error: z.looseObject({ code: z.string().optional(), message: z.string().optional(), reset_at: z.string().optional() }).optional() });
@@ -314,7 +315,7 @@ export function createClaude(o: ClaudePorts): Provider {
       try {
         parsed = askOf(body);
       } catch (e) {
-        return failed(e instanceof ClaudeError ? e : new ClaudeError("refused", String(e)));
+        return failed(e instanceof ClaudeError ? e : new ClaudeError("request", String(e)));
       }
       const id = `resp_${randomUUID()}`;
       const model = parsed.shape.model;
@@ -414,7 +415,7 @@ export function createClaude(o: ClaudePorts): Provider {
       const e = (j.success ? j.data.error : undefined) ?? (top.success ? top.data : {});
       const said = e.message ?? text;
       const known = ModelErrorKind.safeParse(e.code);
-      const kind = known.success ? known.data : kindOf(said);
+      const kind = known.success && known.data !== "ambiguous" ? known.data : kindOf(said);
       return { kind, message: said.slice(0, 500), ...(e.reset_at ? { resetAt: e.reset_at } : {}) };
     },
     // A run that finishes after this never fills the slot again until a new shape is learnt.

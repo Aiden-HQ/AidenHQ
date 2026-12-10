@@ -209,6 +209,8 @@ test("a module's setup flow and a pasted secret go through the mounted Board to 
   writeFileSync(
     join(root, "kit", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: kit
 title: Kit
 description: A setup flow written by a test.
@@ -232,9 +234,10 @@ setup_flows:
         secret: kit_client_id
         title: Register the app
         text: "1. {#client} Register this redirect: \`{redirect_url}\`, with the scopes {scopes}. When allowed, {callback_note}"
+      - { id: forget, kind: action, op: "setup:app.forget", forget: [kit_client_id] }
 `,
   );
-  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }) } } });\n`);
+  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }), forget: () => ({ forgot: true }) } } });\n`);
   const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root }, livenessMs: 10_000 });
   cleanups.push(() => h.close());
   const http = h.core.http;
@@ -254,6 +257,7 @@ setup_flows:
         steps: [
           { id: "way", kind: "choose", values: ["own", "org"] },
           { id: "kit_client_id", kind: "paste", title: "Register the app", text: expect.stringMatching(/^1\. \{#client\} Register this redirect: `http:\/\/localhost:3121\/kit\/callback`, with the scopes `kit\.read`\n   `kit\.write`\. When allowed, the tab comes back to this board and connects by itself/), secret: "kit_client_id" },
+          { id: "forget", kind: "action" },
         ],
       },
     ],
@@ -305,6 +309,10 @@ setup_flows:
   expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
   await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
   expect(own()).toBe("mine-later");
+  // An action's `forget` clears a secret the identity it replaced made stale, so its paste step asks again.
+  const forgot = await post("/api/connections/setup/kit", { flow: "app", step: "forget", input: {} });
+  expect(await forgot.json()).toEqual({ result: { forgot: true } });
+  expect(own()).toBeUndefined();
 }, 60_000);
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
@@ -360,6 +368,8 @@ test("Get started reads reach from a loaded owner channel and the model step fro
   writeFileSync(
     join(root, "chan", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: chan
 title: Owner channel
 description: Tells the owner things.
@@ -428,6 +438,8 @@ test("the Agents sidebar lists an enabled module's pages, and a module turned of
   writeFileSync(
     join(root, "paged", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: paged
 title: Paged
 description: A module with one page.

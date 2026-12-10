@@ -1,13 +1,13 @@
 // The host metrics the monitoring module's rules and dashboards join on (legacy's ops/host-metrics.sh, a user timer every 30 s), as
 // node-exporter textfiles: `units.prom` (systemd units), `containers.prom` (every container on the host, its running state, restart
-// count and health, and the cgroup id cAdvisor names it by) and `reclaim.prom` (the Docker reclaim's last run and its counts). Only
-// the updater holds the host's Docker and systemd, so it writes them into the monitoring module's textfile volume (the one
-// node-exporter mounts read-only) on its own 30 s loop, taking no lock.
+// count and health, and the cgroup id cAdvisor names it by), `docker.prom` (Docker's disk breakdown and the build-cache prune) and
+// `reclaim.prom` (the Docker reclaim's last run and its counts) and `http.prom` (the kernel's route timings). Only the updater holds the host's Docker and systemd, so it writes
+// them into the monitoring module's textfile volume (the one node-exporter mounts read-only) on its own 30 s loop, taking no lock.
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";
-import type { Result } from "./host.ts";
+import type { BuildCachePrune, Result, SecretsCutoverState } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 import { moduleVolume } from "./module-services.ts";
 import { renderReclaim, type ReclaimState } from "./reclaim.ts";
@@ -20,6 +20,8 @@ type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
 // Label values come from systemd and Docker names: keep [A-Za-z0-9_.@:/ -] only, so none can break out of its quotes.
 const clean = (s: string) => s.replace(/[^A-Za-z0-9_.@:/ -]/g, "_");
+/** A Prometheus label value: backslash, quote and newline are the only characters the text format needs escaped. */
+const labelValue = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
 
 /** The unit lines of `systemctl list-units --all --plain --no-legend`: the name and its active state. */
 function unitRows(out: string): { unit: string; active: string }[] {
@@ -47,6 +49,16 @@ export function renderUnits(listed: string, enabled: string): string {
   const declared = new Set(enabled.split("\n").map((l) => l.trim().split(/\s+/)[0] ?? "").filter((u) => u && !u.includes("@.")).map(clean));
   for (const unit of [...declared].sort()) lines.push(`aidenhq_unit_declared{scope="system",unit="${unit}"} 1`);
   return `${lines.join("\n")}\n`;
+}
+
+/** `secrets.prom`: the old vault's last cutover state and its one-line reason, so a live check needs no host shell. */
+function renderSecretsCutover(state: SecretsCutoverState | null): string {
+  const detail = (state?.detail ?? "no cutover recorded").slice(0, 300);
+  return [
+    "# HELP aidenhq_secrets_cutover 1 for the last state the secrets cutover recorded.",
+    "# TYPE aidenhq_secrets_cutover gauge",
+    `aidenhq_secrets_cutover{state="${labelValue(state?.state ?? "none")}",detail="${labelValue(detail)}"} 1`,
+  ].join("\n") + "\n";
 }
 
 const Inspect = z.array(
@@ -92,17 +104,159 @@ export function renderContainers(inspected: unknown): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** `docker system df` runs off the 30 s write, on its own cadence: a host with a large image set takes longer than a scrape, and
+ *  walking Docker every 30 s would stall every other textfile behind it. A failure is held off for the same few minutes. The
+ *  refresh, the 30 s poll and the 60 s cap stay inside the freshness window below, so a slow successful read leaves no gap. */
+const DOCKER_DF_REFRESH_MS = 3 * 60_000;
+/** Rows older than this are unknown: `collect_ok` is 0 and no size is written, so a stale size never sits behind a 1. */
+const DOCKER_DF_FRESH_MS = 5 * 60_000;
+/** Generous enough for a large image and build-cache set, and still far below the background cadence it no longer blocks. */
+export const DOCKER_DF_TIMEOUT_MS = 60_000;
+const DOCKER_GAUGES = [
+  ["images", "Docker images"],
+  ["containers", "Docker containers' writable layers"],
+  ["build_cache", "the Docker build cache"],
+  ["volumes", "local Docker volumes"],
+] as const;
+const DOCKER_TYPE: Record<string, string> = { Images: "images", Containers: "containers", "Build Cache": "build_cache", "Local Volumes": "volumes" };
+const BYTE_UNITS: Record<string, number> = { "": 1, B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, PB: 1e15 };
+
+const DfRow = z.object({ Type: z.string(), Size: z.string(), Reclaimable: z.string().optional() }).loose();
+type DfRow = z.infer<typeof DfRow>;
+
+/** The last successful `docker system df` rows and when they were read (ms), and the last attempt's outcome: the 30 s write reads
+ *  this, the background reader fills it, so a slow read never blocks a round. */
+export type DockerDfState = Partial<{ at: number; rows: DfRow[]; attemptAt: number; exitCode: number; timedOut: boolean; reason: string }>;
+
+/** Docker's size text (`23.7GB (94%)`) in bytes, or null when it cannot be read; an unknown unit is never guessed. */
+function sizeBytes(text: string): number | null {
+  const parts = /^([0-9]+(?:\.[0-9]+)?)([a-zA-Z]*)/.exec(text.trim());
+  if (!parts) return null;
+  const unit = parts[2] ?? "";
+  if (!Object.hasOwn(BYTE_UNITS, unit)) return null;
+  const scale = BYTE_UNITS[unit];
+  return scale === undefined ? null : Math.round(Number(parts[1]) * scale);
+}
+
+/** The size and reclaimable series the `docker system df` rows carry, in legacy's names; an unknown type or unreadable size is skipped. */
+function dockerGauges(rows: DfRow[]): string[] {
+  const lines: string[] = [];
+  for (const row of rows) {
+    const gauge = Object.hasOwn(DOCKER_TYPE, row.Type) ? DOCKER_TYPE[row.Type] : undefined;
+    if (gauge === undefined) continue;
+    const size = sizeBytes(row.Size);
+    if (size === null) continue;
+    lines.push(`aidenhq_docker_${gauge}_size_bytes ${size}`);
+    const reclaimable = row.Reclaimable === undefined ? null : sizeBytes(row.Reclaimable);
+    if (reclaimable !== null) lines.push(`aidenhq_docker_${gauge}_reclaimable_bytes ${reclaimable}`);
+  }
+  return lines;
+}
+
+/** `docker.prom`: the Docker disk breakdown (`collect_ok` says whether it is known), the last read's outcome and the build-cache
+ *  prune's last run and success. A killed spawn's stderr is empty, so the exit code and timeout flag are the visible cause. */
+function renderDocker(sizes: string[], ok: boolean, prune: BuildCachePrune | null, state: DockerDfState): string {
+  const lines = [
+    "# HELP aidenhq_docker_collect_ok 1 when the sizes come from a docker system df read inside the cache window (5 min); 0 when the read failed or timed out, in which case no size is reported at all (unknown, not zero).",
+    "# TYPE aidenhq_docker_collect_ok gauge",
+    `aidenhq_docker_collect_ok ${ok ? 1 : 0}`,
+  ];
+  if (state.attemptAt !== undefined) {
+    lines.push("# HELP aidenhq_docker_collect_exit_code Exit code of the last docker system df read (137 when it timed out and was killed).");
+    lines.push("# TYPE aidenhq_docker_collect_exit_code gauge");
+    lines.push(`aidenhq_docker_collect_exit_code ${state.exitCode ?? -1}`);
+    lines.push("# HELP aidenhq_docker_collect_timeout 1 when the last docker system df read hit its timeout and was killed.");
+    lines.push("# TYPE aidenhq_docker_collect_timeout gauge");
+    lines.push(`aidenhq_docker_collect_timeout ${state.timedOut ? 1 : 0}`);
+    lines.push("# HELP aidenhq_docker_collect_last_attempt_timestamp_seconds Unix time of the last docker system df read attempt.");
+    lines.push("# TYPE aidenhq_docker_collect_last_attempt_timestamp_seconds gauge");
+    lines.push(`aidenhq_docker_collect_last_attempt_timestamp_seconds ${Math.floor(state.attemptAt / 1000)}`);
+  }
+  if (state.at !== undefined) {
+    lines.push("# HELP aidenhq_docker_collect_last_success_timestamp_seconds Unix time the docker system df rows were read.");
+    lines.push("# TYPE aidenhq_docker_collect_last_success_timestamp_seconds gauge");
+    lines.push(`aidenhq_docker_collect_last_success_timestamp_seconds ${Math.floor(state.at / 1000)}`);
+  }
+  if (ok) {
+    for (const [gauge, what] of DOCKER_GAUGES) {
+      lines.push(`# HELP aidenhq_docker_${gauge}_size_bytes Disk used by ${what} (docker system df).`);
+      lines.push(`# TYPE aidenhq_docker_${gauge}_size_bytes gauge`);
+      lines.push(`# HELP aidenhq_docker_${gauge}_reclaimable_bytes Disk Docker reports reclaimable for ${what} (docker system df).`);
+      lines.push(`# TYPE aidenhq_docker_${gauge}_reclaimable_bytes gauge`);
+    }
+    lines.push(...sizes);
+  }
+  if (prune) {
+    lines.push("# HELP aidenhq_docker_build_cache_prune_last_run_timestamp_seconds Unix time of the last build-cache prune attempt (the updater's only prune).");
+    lines.push("# TYPE aidenhq_docker_build_cache_prune_last_run_timestamp_seconds gauge");
+    lines.push(`aidenhq_docker_build_cache_prune_last_run_timestamp_seconds ${prune.last_run}`);
+    if (prune.last_success !== null) {
+      lines.push("# HELP aidenhq_docker_build_cache_prune_last_success_timestamp_seconds Unix time the build-cache prune last succeeded.");
+      lines.push("# TYPE aidenhq_docker_build_cache_prune_last_success_timestamp_seconds gauge");
+      lines.push(`aidenhq_docker_build_cache_prune_last_success_timestamp_seconds ${prune.last_success}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** One `docker system df` read when the last attempt (a success or a failure) is old enough; the state records the outcome, and a
+ *  failure keeps the last good rows (freshness, not the last attempt, decides whether they are served). A timeout is recorded even
+ *  though the killed spawn says nothing. */
+export async function refreshDockerDf(d: { run: Run; state: DockerDfState; now?(): number }, ms = DOCKER_DF_REFRESH_MS): Promise<boolean> {
+  const started = d.now?.() ?? Date.now();
+  const last = Math.max(d.state.at ?? -Infinity, d.state.attemptAt ?? -Infinity);
+  const age = started - last;
+  if (!(age >= ms || age < 0)) return false;
+  const r = await d.run(["docker", "system", "df", "--format", "{{json .}}"], { timeoutMs: DOCKER_DF_TIMEOUT_MS }).catch((e: unknown): Result => {
+    const text = errText(e);
+    return { code: -1, out: "", err: text };
+  });
+  const at = d.now?.() ?? Date.now();
+  d.state.attemptAt = at;
+  d.state.exitCode = r.code;
+  // The kill leaves stderr empty, so the elapsed time is the only signal a stub may give; exec's own flag is authoritative.
+  d.state.timedOut = r.timedOut === true || (r.code !== 0 && at - started >= DOCKER_DF_TIMEOUT_MS);
+  if (r.code !== 0) {
+    d.state.reason = d.state.timedOut ? `timed out after ${DOCKER_DF_TIMEOUT_MS / 1000} s and was killed (exit ${r.code})` : ((r.err || r.out).trim().slice(0, 200) || `exit ${r.code}`);
+    return true;
+  }
+  delete d.state.reason;
+  const rows = r.out.split("\n").filter((line) => line.trim()).flatMap((line) => {
+    try {
+      const parsed = DfRow.safeParse(JSON.parse(line));
+      return parsed.success ? [parsed.data] : [];
+    } catch {
+      return [];
+    }
+  });
+  if (!rows.length) return true;
+  d.state.at = at;
+  d.state.rows = rows;
+  return true;
+}
+
 export type HostMetricsDeps = {
   run: Run;
   /** The folder the textfile volume is at on the host, or null when there is none (the module is off). */
   dir(): Promise<string | null>;
   /** Writes `<dir>/<name>` whole: node-exporter never reads half a file. */
   write(dir: string, name: string, text: string): void;
+  /** The last `docker system df` rows and attempt, filled by the background reader and read here (wire keeps one across loops). */
+  cache: DockerDfState;
+  /** The clock the freshness window and the reader's cadence read (tests inject one). */
+  now?(): number;
+  /** The build-cache prune's recorded outcome, if `capBuildCache` has run. */
+  prune?(): BuildCachePrune | null;
   /** The Docker reclaim's last run (`reclaim.json`), null before it ran or when it has none. */
   reclaim?(): Promise<ReclaimState | null>;
+  /** The kernel's route timings as Prometheus text (`GET /v1/http-timings`), null when it did not answer. */
+  timings?(): Promise<string | null>;
+  /** The last secrets cutover outcome (`secrets-cutover.json`), null before one was recorded. */
+  cutover?(): SecretsCutoverState | null;
 };
 
-/** One round: both files. A source that fails leaves its file as it was (it goes stale, which `HostMetricsStale` tells), never an empty one. */
+/** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
+ *  tells); `docker.prom` is always rewritten, with `collect_ok 0` when Docker could not be read. */
 export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   const dir = await d.dir();
   if (!dir) return [];
@@ -128,12 +282,32 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
       wrote.push("containers.prom");
     }
   }
+  // Never a read here: the background reader owns `docker system df`, so a slow Docker delays no other textfile.
+  const now = d.now?.() ?? Date.now();
+  const rows = d.cache.rows;
+  const age = d.cache.at === undefined ? Infinity : now - d.cache.at;
+  const fresh = rows !== undefined && age >= 0 && age <= DOCKER_DF_FRESH_MS;
+  const sizes = fresh && rows ? dockerGauges(rows) : [];
+  if (fresh && !sizes.length) problems.push("docker system df: no recognizable size rows");
+  d.write(dir, "docker.prom", renderDocker(sizes, sizes.length > 0, d.prune?.() ?? null, d.cache));
+  wrote.push("docker.prom");
   // A reclaim that has not run yet still gets a file: `ok 0` and nothing else, so HostMetricsStale's mtime is fresh (unknown is
   // not a stale writer) and no count is invented.
   if (d.reclaim) {
     const state = await d.reclaim().catch(() => null);
     d.write(dir, "reclaim.prom", renderReclaim(state));
     wrote.push("reclaim.prom");
+  }
+  // The board's route timings. A kernel that does not answer leaves a file with no series: the file stays fresh and the gap reads as no
+  // data (the updater's own health loop tells the owner a kernel is down), never as fast answers.
+  if (d.timings) {
+    const text = await d.timings().catch(() => null);
+    d.write(dir, "http.prom", text ?? "# the kernel did not answer\n");
+    wrote.push("http.prom");
+  }
+  if (d.cutover) {
+    d.write(dir, "secrets.prom", renderSecretsCutover(d.cutover()));
+    wrote.push("secrets.prom");
   }
   if (problems.length) throw new Error(`host metrics: ${problems.join("; ")}`);
   return wrote;
@@ -177,4 +351,39 @@ export function startHostMetrics(round: () => Promise<unknown>, ms = HOST_METRIC
   void tick();
   const timer = setInterval(() => void tick(), ms);
   return { stop: () => clearInterval(timer) };
+}
+
+/** Reads `docker system df` on its own cadence, off the 30 s write: one read at a time, and the next only once the last attempt
+ *  (a success or a failure) is `ms` old, so a slow host pays one read every few minutes rather than every round. */
+export function startDockerDf(d: { run: Run; state: DockerDfState; now?(): number; enabled?(): Promise<boolean> }, ms = DOCKER_DF_REFRESH_MS): { stop(): void; tick(): Promise<void> } {
+  let busy = false;
+  let skippedAt = -Infinity;
+  let lastReason = "";
+  const tick = async () => {
+    if (busy) return;
+    const now = d.now?.() ?? Date.now();
+    if (now - skippedAt < ms) return;
+    const last = Math.max(d.state.at ?? -Infinity, d.state.attemptAt ?? -Infinity);
+    if (!(now - last >= ms || now < last)) return;
+    busy = true;
+    try {
+      // Monitoring off means no textfile consumer: skip the walk, and hold the check off like a read, so it is not done each round.
+      if (d.enabled && !(await d.enabled())) {
+        skippedAt = now;
+        return;
+      }
+      await refreshDockerDf(d, ms);
+      const reason = d.state.reason ?? "";
+      if (reason !== lastReason) {
+        if (reason) console.error("updater: reading docker system df failed:", reason);
+        lastReason = reason;
+      }
+    } finally {
+      busy = false;
+    }
+  };
+  const run = () => void tick().catch((e: unknown) => console.error("updater: reading docker system df failed:", errText(e)));
+  run();
+  const timer = setInterval(run, Math.min(ms, HOST_METRICS_MS));
+  return { stop: () => clearInterval(timer), tick };
 }

@@ -527,6 +527,20 @@ test("narrowing applies at once for an agent", async () => {
   expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
 });
 
+test("an agent names another agent in a change by its key, as team lists it; an unknown key is refused by name", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const intake = await x.agent("intake");
+  await x.tool("chat", "send");
+  const byKey = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent: "intake", connection: "chat" }, value: ["send"], base: 0 }] });
+  await x.settled(byKey.task);
+  expect(byKey.results[0]).toMatchObject({ kind: "ok" });
+  expect((await x.q("select agent_id, tool from core.grants where connection = 'chat'")).map((r) => [r.agent_id, r.tool])).toEqual([[intake, "send"]]);
+  const unknown = await call(x, agent, "change_settings", { changes: [{ subject: { kind: "agent", agent: "nobody", field: "max_parallel" }, value: 2, base: 0 }] });
+  await x.settled(unknown.task);
+  expect(unknown.results[0]).toMatchObject({ kind: "refused", code: "unknown_agent" });
+});
+
 test("a module's own check gates its keys", async () => {
   const { x } = await open();
   const agent = await agentWith(x);
@@ -701,6 +715,50 @@ test("an agent never changes a subject the owner set, unless the owner's own wor
   const mine = await call(x, agent, "change_settings", { changes: [set("summon", "on", 5)] });
   await x.settled(mine.task);
   expect(mine.results[0]).toMatchObject({ kind: "ok" });
+});
+
+test("a self-task filed from the owner's chat verifies the owner's quote on its parent", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const intake = await x.agent("intake");
+  await x.tool("chat", "send");
+  // The owner set intake's chat grant themselves; restoring it adds a tool, so it goes through the reviewer's tool.
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "grant", agent: intake, connection: "chat" }, value: [], base: 0 }], "mcp");
+  const said = "Give intake send on chat, please.";
+  let change = { changes: [{ subject: { kind: "grant" as const, agent: intake, connection: "chat" }, value: ["send"], base: 1 }], quote: said };
+  // The owner's chat: change_settings names change_authority, and the run files the self-task as it was told.
+  // The first turn runs a body that does nothing, installed before the task so the real body replaces it between settled runs.
+  x.bodies.set(agent, async () => ({}));
+  const chat = await x.task(agent);
+  await x.settled(chat);
+  const results: ToolResult[] = [];
+  let self: TaskId | undefined;
+  x.bodies.set(agent, async (ctx) => {
+    if (ctx.task === chat) {
+      const r = await ctx.tool("change", { connection: "core", tool: "change_settings", args: change });
+      results.push(r);
+      if (!(r.kind === "refused" && r.code === "owner_set")) self = await ctx.createTask("self", { title: "Restore intake's grant", body: "Carry the owner's quote.", assignee: { agent } });
+    } else results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args: change }));
+    return {};
+  });
+  await x.tx((t) => comment(t, chat, { body: said, by: { kind: "user", user: x.ownerId } }));
+  await x.settled(chat, 2);
+  expect(results[0]).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  await x.settled(self!, 1);
+  // The self-task holds no owner comment of its own, but the words in the run that filed it verify.
+  expect(results[1]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect((await x.q("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'chat'", [x.ws, intake])).map((r) => r.tool)).toEqual(["send"]);
+  // The owner changes the subject again: the old words are not authority for a later run of the same task.
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "grant", agent: intake, connection: "chat" }, value: [], base: 2 }], "mcp");
+  change = { ...change, changes: [{ ...change.changes[0]!, base: 3 }] };
+  await x.tx((t) => comment(t, self!, { body: "Please retry.", by: { kind: "user", user: x.ownerId } }));
+  await x.settled(self!, 2);
+  expect(results[2]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // A later turn in the same chat cannot reuse the words: only the run that received them holds them.
+  await x.tx((t) => comment(t, chat, { body: "Never mind.", by: { kind: "user", user: x.ownerId } }));
+  await x.settled(chat, 3);
+  expect(results[3]).toMatchObject({ kind: "refused", code: "owner_set" });
 });
 
 test("the owner's quote lifts the guard only for the subject it names, and self_change is guarded too", async () => {

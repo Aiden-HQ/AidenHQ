@@ -4,15 +4,16 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
-import { Paths } from "./compose.ts";
+import { Paths, masterKeyFile } from "./compose.ts";
 import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
-import { exec } from "./host.ts";
+import { exec, masterKeyNote } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
+import { carryExposure } from "./kept-addresses.ts";
 import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
 import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore, withLock } from "./state.ts";
@@ -447,7 +448,10 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       exec,
       host: w.host,
       setup: hostSetup({ run: exec, paths: Paths, log: say }),
-      seed: (skip) => seedFiles(Paths, undefined, { skip }),
+      // The master key is made here, for an owner who is not at a terminal: told where it is (never its value).
+      seed: async (skip) => {
+        if (seedFiles(Paths, undefined, { skip })) await w.store.alert("master-key", masterKeyNote(masterKeyFile(Paths)));
+      },
       legacy,
       store: w.store,
       stateDir: STATE_DIR,
@@ -467,16 +471,20 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         }
         await replaceBinary({ source, release: release.release, sha256: want, bin: BIN, stateDir: STATE_DIR });
       },
+      // Legacy's tailscale or public board, with the addresses it had (kept-addresses.ts): its serve rules go only where Caddy takes over.
       exposure: async () => {
-        const mode = await legacy.exposureMode();
-        // Legacy served its tailnet board through `tailscale serve` (443 to the old board): retired before the switch, so the board is
-        // only ever reached through the new route, or not at all.
-        // The guard comes first: a resume after the switch must not reset the new core's routes.
-        if ((mode !== "tailscale" && mode !== "public") || w.expo.read().mode !== "local") return;
-        if (mode === "tailscale") await legacy.retireServe();
-        const next = await install.exposure.resolve(mode, undefined);
-        const r = await install.exposure.switch(w.expo.read(), next);
-        if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
+        const notes = await carryExposure({
+          mode: await legacy.exposureMode(),
+          current: w.expo.read(),
+          addresses: () => legacy.addresses(),
+          domain: () => legacy.exposureDomain(),
+          resolve: (mode, domain) => install.exposure.resolve(mode, domain),
+          kept: w.kept,
+          front: w.cfg.read().front,
+          retire: (pick) => legacy.retireServe(pick),
+          switch: (previous, next) => install.exposure.switch(previous, next),
+        });
+        if (notes.length) await w.store.alert("cutover:addresses", `Your board kept its address, but ${notes.join("; ")}.`);
       },
     });
     const store = cutoverStore(STATE_DIR);

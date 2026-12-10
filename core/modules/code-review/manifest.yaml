@@ -5,6 +5,8 @@
 # those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
 # in recipe/.
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
@@ -92,6 +94,7 @@ pages:
     icon: reviews
     order: 5
     connection: code_review
+    static: true
     view: ui://code-review/page
     tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
     settings: [code_review]
@@ -103,35 +106,46 @@ worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no
 # task is ever filed for: no model reads what it fetches, and what it posts is rendered in code from the stored findings. A one-off
-# review reads its PR's head and base with github_issue_read (code takes those fields alone).
+# review reads its PR's head and base with pr_facts, a by-number REST read the App can serve; a merged PR's merge parent comes with it.
 calls:
   as: review-status
-  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
+  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup, pr_review_runs, github_pr_thread_resolve]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
-# The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
+# The module's own events: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts);
+# and a tool asked for the work pass (queued one-offs and audits start there, src/runs.ts askPass).
 events:
   kinds:
     - code_review.head_changed
+    - code-review.due
 subscribes:
+  # A head's verdict may have changed, and a tool asked for the work pass (src/runs.ts askPass): both are the module's tools'
+  # own events, so they come from its `code_review` connection; the handler wakes the pass.
   code_review:
     handler: on_head_changed
     filter:
       kind:
         - code_review.head_changed
-  # The kernel's word on a review post this module filed (a call effect's `ref` is the run): the run is settled posted or
-  # refused, and its head's status follows (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
+        - code-review.due
+  # The kernel's word on a call this module filed (a review post's ref is `run@send`): recorded, and the run's PR marked due
+  # (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
   code-review:
     handler: on_post_outcome
     filter:
       kind:
         - call.outcome
-  # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
+        # The work pass (src/subscriber.ts `work`), the module's one worker: due PRs reconciled against the coverage decision
+        # (src/coverage.ts), comments, check boxes to stop, ended checks settled, owed posts sent or confirmed, queued reviews
+        # started; asked for by the module's own `code-review.due` or its tick (`ticks:` below).
+        - code-review.due
+        - code-review.tick
+  # A check the module started has ended (recorded for the work pass to settle), and a setting changed (src/runs.ts onCheckFinished).
   core:
     handler: on_check_finished
     filter:
       kind:
         - check.finished
+        - settings.changed
   github:
     handler: on_pull_request
     filter:
@@ -143,12 +157,23 @@ subscribes:
         - pull_request.edited
         - pull_request.closed
         - pull_request.reopened
-        # `aiden review` (or `recheck`) runs the head's mandatory reviews again; `aiden why` asks the PR reviewer about a review.
+        # `aiden review` (or `recheck`) from a writer or the App bot runs the head's mandatory reviews again; `aiden why` asks
+        # the PR reviewer about a review.
         - issue_comment.created
         - pull_request_review_comment.created
-        # A repo's resync (the feed's first read, as after a cutover) names nothing to classify: its delivery starts the reviews
-        # already queued, such as one the cutover carried, without waiting for a pull request event.
-        - github.resync
+  # The feed's snapshot of a repo's open PRs (at least every 15 minutes): a PR whose row it shows drifted (a missed push, close,
+  # reopen, draft flip, retarget, author change, a PR never seen, or this module's status lost at its head) is marked due, and
+  # the work pass reads it live before reconciling (src/subscriber.ts `onState`). State only, so a retention gap loses nothing:
+  # it moves past one itself, and the next snapshot shows what drifted. The commands stay on `github` above, which keeps every event.
+  "*":
+    handler: on_state
+    on_behind: resync
+    filter:
+      kind: [github.pr_state]
+      resource: "*"
+ticks:
+  heal:
+    schedule: "* * * * *"
 # The review is a step of the pull request's journey (the github module's `journeys:`): the kernel records its check's start and end.
 checks:
   code-review:
@@ -157,9 +182,9 @@ checks:
     timeout_min: 180
     title: the code review
     # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
-    # PR's still-open findings (previous*) for a recheck, and for a deepsec run its earlier records (`deepsec_data`, an uploaded input of base64
+    # PR's earlier findings (the `previous` input: JSON { findings }, answered ones marked) for a recheck, and for a deepsec run its earlier records (`deepsec_data`, an uploaded input of base64
     # text of the gzip; the records the run changed come back as its kept file). `result` is the Review JSON.
-    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, deepsec_data: input, area: json, area_map: json, unseen: json }
+    spec: { base: merge_base, run: text, incremental_from: merge_base, since: text, since_base: text, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: input, intent: text, threads: text, deepsec_data: input, area: json, area_map: json, unseen: json }
     model: true
     result: true
     keep: true
@@ -214,6 +239,8 @@ agents:
         # The Check a repo form's read of a repo's head commit and file paths (src/tools.ts codeReviewRepoOptions).
         - repo_head
         - github_issue_read
+        # A one-off review reads its PR by number: an app repository's App refuses github_issue_read, while pr_facts reads it over REST.
+        - pr_facts
         - github_commit_status
         - github_pr_review
         - github_pr_line_comment
@@ -221,6 +248,10 @@ agents:
         # deepsec's setup PR and the open one it waits on (src/setup.ts).
         - setup_pending
         - pr_setup
+        # The review markers on a PR: whether a post whose outcome was lost landed (src/runs.ts postOwed), and the thread an answered finding started.
+        - pr_review_runs
+        # An answered or dismissed finding's thread, resolved (src/runs.ts resolveThreads).
+        - github_pr_thread_resolve
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.

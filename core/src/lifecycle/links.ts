@@ -4,10 +4,26 @@ import { issueSetupLink } from "../board/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { loadConfig } from "../config/index.ts";
-import { fileVault } from "../modhost/index.ts";
+import { MASTER_KEY_FILE, openVault, readMasterKey, type DbVault } from "../modhost/index.ts";
 import { openStore } from "../store/index.ts";
 
 type Env = Record<string, string | undefined>;
+
+/** The install's vault, opened on this store for `ws` with the master key and the container files the environment names. */
+export const envVault = (env: Env, store: ReturnType<typeof openStore>, ws: WorkspaceId, o: { listen?: boolean } = {}): Promise<DbVault> =>
+  openVault({ store, ws, key: readMasterKey(env.AIDENHQ_MASTER_KEY_FILE ?? MASTER_KEY_FILE), dir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets", ...o });
+
+/** A one-shot's vault: every write it made is committed before it returns. */
+export async function withVault<T>(env: Env, fn: (vault: DbVault, ws: WorkspaceId) => Promise<T> | T): Promise<T> {
+  return withWorkspace(env, async ({ store, ws }) => {
+    const vault = await envVault(env, store, ws);
+    try {
+      return await fn(vault, ws);
+    } finally {
+      await vault.close();
+    }
+  });
+}
 
 async function withWorkspace<T>(env: Env, fn: (a: { store: ReturnType<typeof openStore>; ws: WorkspaceId }) => Promise<T>): Promise<T> {
   const store = openStore(loadConfig(env), { role: "owner" });
@@ -35,8 +51,9 @@ export async function runSetupLink(env: Env, o: { hash?: string; email?: string;
  * email, lets the owner enrol again. */
 export async function runReset(env: Env, email: string): Promise<string> {
   return withWorkspace(env, async ({ store, ws }) => {
-    const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
+    const vault = await envVault(env, store, ws);
     const secret = (n: string) => vault.get(n) ?? "";
+    await vault.close();
     const id = createIdentity(store, secret);
     const user = (await store.pool.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'owner'", [ws, email.toLowerCase()])).rows[0]?.id;
     if (!user || !(await id.resetAuthenticator(email))) throw new Error(`there is no owner account for ${email}: reset works on the workspace's owner only`);

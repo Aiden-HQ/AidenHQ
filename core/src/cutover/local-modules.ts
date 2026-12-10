@@ -1,7 +1,7 @@
 import { cpSync, existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
+import { parseManifest, withLegacyLocalHeader, type Manifest } from "@aidenhq/core-sdk";
 import YAML from "yaml";
 import { z } from "zod";
 import { createAgent, createTask } from "../work/index.ts";
@@ -337,7 +337,7 @@ async function fileTask(ctx: StepCtx, left: { m: LocalModule; why: string }[], b
 export function localManifests(scratch: string, ported: LocalModule[]): Manifest[] {
   return ported.flatMap((m) => {
     if (m.state === "needs_agent") return [];
-    const p = parseManifest(readYaml(join(scratch, "modules", m.module, "manifest.yaml")), "local");
+    const p = parseManifest(withLegacyLocalHeader(readYaml(join(scratch, "modules", m.module, "manifest.yaml"))), "local");
     return p.ok ? [p.manifest] : [];
   });
 }

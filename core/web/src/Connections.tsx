@@ -27,7 +27,7 @@ export function actionOf(t: ConnectionTile, primary?: boolean) {
   const a = t.view.action;
   if (!a) return undefined;
   if (a.kind === "setup" || a.kind === "link") return <a className={`btn sm${primary ? " primary" : ""}`} href={a.href ?? `#/connections/setup/${t.module}`}>{a.label}</a>;
-  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
+  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, module: t.module, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
 }
 
 /** A tile's facts: who uses it, what needs fixing in its sign-in lines, and a problem's detail. */
@@ -77,6 +77,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   useEffect(() => {
     if (wanted) setOpen(wanted);
   }, [wanted]);
+  // A setup page opened from here (Connect with no app of its own yet) sits over this door: its detail dialog must not stay in front of it.
+  useEffect(() => {
+    const go = () => location.hash.startsWith("#/connections/setup/") && setOpen(null);
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, []);
   const [org, setOrg] = useState(false);
   // A sign-in that failed at the vendor's tab comes back as `?error=<why>` (with `connect=<id>` when the kernel knew which): said once, until dismissed.
   const [failed, setFailed] = useState(() => {
@@ -95,6 +101,18 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   const d = q.data;
   const all = d ? [...d.tiles, ...d.added] : [];
   const g = groupTiles(all);
+  // A connection not connected yet, one line each: its name opens it, its reason, its one action.
+  const compact = (tiles: ConnectionTile[]) => (
+    <ul className="conn-compact">
+      {tiles.map((t) => (
+        <li key={t.name}>
+          <button type="button" className="conn-name" onClick={() => setOpen(t.name)}>{t.title}</button>
+          <span className="conn-why">{t.setup?.skipped ? "Skipped for now: set it up whenever you like." : (t.view.why ?? "")}</span>
+          {actionOf(t)}
+        </li>
+      ))}
+    </ul>
+  );
   const added = new Set(d?.added.map((t) => t.name));
   // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
   const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
@@ -154,16 +172,13 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
           <Suggestions onSignIn={onSignIn} />
           {g.notConnected.length > 0 && (
             <Section title="Not connected yet" count={g.notConnected.length}>
-              <ul className="conn-compact">
-                {g.notConnected.map((t) => (
-                  <li key={t.name}>
-                    <button type="button" className="conn-name" onClick={() => setOpen(t.name)}>{t.title}</button>
-                    <span className="conn-why">{t.setup?.skipped ? "Skipped for now: set it up whenever you like." : (t.view.why ?? "")}</span>
-                    {actionOf(t)}
-                  </li>
-                ))}
-              </ul>
+              {compact(g.notConnected)}
             </Section>
+          )}
+          {g.extras.length > 0 && (
+            <Disclosure summary={`Optional extras (${g.extras.length})`}>
+              {compact(g.extras)}
+            </Disclosure>
           )}
           <SourcesSection onSignIn={onSignIn} />
           {all.length === 0 && <EmptyState><strong>No connections yet.</strong> Modules that talk to an outside system list it here.</EmptyState>}

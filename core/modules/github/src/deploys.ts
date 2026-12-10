@@ -1,6 +1,6 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { Refused, type GitHub } from "./client.ts";
-import { configOf } from "./source-op.ts";
+import { feedWatches } from "./source-op.ts";
 import type { Ctx } from "./tool.ts";
 
 // `github_wait` with `until: "deployed"`: the task waits for the live deploy to carry a commit, or a pull request's merge. The
@@ -49,9 +49,10 @@ export async function armDeployed(t: Target, { gh, ctx }: Ctx, task: string): Pr
   };
   const before = await check();
   if (before) return { armed: false, now: before };
-  const watched = (await configOf(ctx).repos()).some((x) => x.toLowerCase() === t.key);
-  // Not on the default branch yet (or, for a pull request, not merged): the feed says when, if it watches the repo.
+  // Not on the default branch yet (or, for a pull request, not merged): only then does the feed's answer matter, so a commit
+  // already landed arms ready without the feed lookup.
   const landed = sha ? (await contains(gh, t.full, sha, (await gh.get<{ default_branch: string }>(`/repos/${t.full}`)).default_branch)) : false;
+  const watched = landed ? false : await feedWatches(gh, ctx, t.full);
   const ready = landed || !watched;
   const fresh = (await ctx.db.query("insert into task_deploy_waits (task, repo, ref, ready) values ($1, $2, $3, $4) on conflict (task, repo, ref) do nothing returning task", [task, t.key, ref, ready])).rowCount > 0;
   // A deploy that settled between the read and the row would find no wait: look again now that it is armed.

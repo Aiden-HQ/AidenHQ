@@ -2,12 +2,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MarketplaceHeads, ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, RepoTrees, Sandbox, SettingsView } from "../src/modhost/index.ts";
-import { fileVault } from "../src/modhost/index.ts";
+
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { loadConfig } from "../src/config/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { world, type WorldOpts } from "./fixture.ts";
 import { until } from "./until.ts";
+import { fileVault } from "./file-vault.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
 export const linux = process.platform === "linux";

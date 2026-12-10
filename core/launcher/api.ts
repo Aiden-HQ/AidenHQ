@@ -1,15 +1,16 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
+import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
+import { APP_ADDRESSES, claimAddresses, NoRoom, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
+import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
 import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
@@ -27,6 +28,10 @@ class Problem extends Error {
 }
 
 const JSON_MAX = 1024 * 1024;
+// A ranged file read is bounded here too: a caller asking for a transcript page gets bytes, never the file.
+const FILE_RANGE_MAX = 256 * 1024;
+// A bulk export file: the kernel's own bound (32 MB) is the most one request may carry.
+const WORKSPACE_MAX = 32 * 1024 * 1024;
 // The labels an app image may carry of ours: the ones its build set.
 const IMAGE_LABELS = new Set<string>(Object.values(LABELS));
 const PROGRESS_PAGE = 1000;
@@ -261,6 +266,38 @@ export function controlServer(cfg: Config, runtime: string) {
   // the kernel asks again. `complete` marks an enumeration Docker answered in full.
   // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
   const staging = new Map<string, { cancelled: boolean }>();
+  // Volumes a trim runs on (the shared cache's cap too), with the promise that settles when it ends and a way to end it early.
+  const trimming = new Map<string, { end: Promise<void>; stop: () => void }>();
+  // A trim container a restart left running still holds its volume: the mark lived in the process that started it.
+  const trimRunning = async (volume: string) => (await docker(["ps", "-q", "--filter", `name=aidenhq-trim-${volume}`])).stdout.trim() !== "";
+  // How long a launch waits for a cap it ended to go away before it answers busy.
+  const CACHE_WAIT_MS = 5_000;
+  // Session launches in flight that mount the shared cache: a cap waits for them, so it never deletes under one.
+  let cacheLaunches = 0;
+  let cacheIdle: (() => void)[] = [];
+  // A cap yields to a launch: it is stopped, then the launch waits for its container to go, and joins the launches a later cap waits for.
+  const holdCacheLaunch = async (): Promise<() => void> => {
+    for (;;) {
+      const held = trimming.get(PKG_CACHE_VOLUME);
+      if (held === undefined) {
+        if (await trimRunning(PKG_CACHE_VOLUME)) throw new Problem(503, "busy", "the shared package cache is being capped");
+        break;
+      }
+      held.stop();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = await Promise.race([held.end.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), CACHE_WAIT_MS)))]);
+      clearTimeout(timer);
+      if (!done) throw new Problem(503, "busy", "the shared package cache is being trimmed");
+    }
+    cacheLaunches++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--cacheLaunches === 0) for (const wake of cacheIdle.splice(0)) wake();
+    };
+  };
+  const cacheLaunchesDone = () => (cacheLaunches ? new Promise<void>((r) => cacheIdle.push(r)) : Promise.resolve());
   const startStaging = (id: string, job: (token: { cancelled: boolean }) => Promise<void>, what: string) => {
     const token = { cancelled: false };
     staging.set(id, token);
@@ -410,14 +447,21 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
-    await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
-    if (job.cancelled) return;
-    const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
-    if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
-    if (job.cancelled) return;
-    const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
-    rmSync(join(next, "base.tar"), { force: true });
-    if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Error("an image sweep is running, so the base image was not pulled: it will be staged again");
+    try {
+      await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
+      hold.touch();
+      if (job.cancelled) return;
+      const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
+      if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+      if (job.cancelled) return;
+      const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
+      rmSync(join(next, "base.tar"), { force: true });
+      if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    } finally {
+      hold.done();
+    }
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
@@ -428,11 +472,17 @@ export function controlServer(cfg: Config, runtime: string) {
     return serial(id, async () => {
       // Another launcher's claude box on this Docker is no caller's either.
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(400, "refused", "the claude box is the launcher's own");
-      return launch(id, run);
+      // A marker a launch took goes whatever ends it, so a failed launch never keeps the image sweep waiting.
+      const release = new Set<() => void>();
+      try {
+        return await launch(id, run, release);
+      } finally {
+        for (const done of release) done();
+      }
     });
   }
 
-  async function launch(id: string, { gen, spec }: PutRun) {
+  async function launch(id: string, { gen, spec }: PutRun, release = new Set<() => void>()) {
     const have = await boxes(id);
     if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
     const same = have.find((b) => b.gen === gen && b.service === null);
@@ -449,7 +499,14 @@ export function controlServer(cfg: Config, runtime: string) {
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
+    // A volume being trimmed is not mounted: the kernel asks again.
+    if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
+    let prepared: { done(): void } | undefined;
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
+      const hold = await beginPreparing(cfg.state);
+      if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the run again");
+      release.add(hold.done);
+      prepared = hold;
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
         if ((await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
@@ -470,17 +527,43 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (spec.kind === "app") checkServices(spec);
     // A running app keeps serving until its replacement's images, network, volumes and secrets are ready.
-    const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
+    const app = spec.kind === "app" ? await prepareApp(id, gen, spec, release) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
-    // A generation that will not stop never runs beside the next (an app's would share its volumes). A stopped app (every
-    // container of it) is kept until its replacement starts, and started again if it does not; anything else goes now.
-    const kept = have.filter((b) => b.kind === "app" && b.state !== "created" && b.gen < gen);
-    // The replaced generation's addresses, taken by the new one only when nothing else is free: its main's last of all.
+    // A generation that will not stop never runs beside the next (an app's would share its volumes). The serving generation
+    // (the newest with a container running) is stopped, not removed: it stays restorable (`restore`) until the next start,
+    // with its addresses held for it. Anything else goes now.
+    const appGens = have.filter((b) => b.kind === "app" && b.state !== "created" && b.gen < gen);
+    const servingGen = Math.max(-1, ...appGens.filter((b) => b.state === "running").map((b) => b.gen));
+    const kept = appGens.filter((b) => b.gen === servingGen);
+    // The replaced generation's addresses, taken by the new one only when it cannot be kept: its main's last of all.
     const old = spec.kind === "app" ? await addressesOf(kept.filter((b) => b.state === "running"), appNetwork(id)) : new Map<string, string>();
-    // What a failed replacement starts again: only what ran before it.
+    const fixed = spec.kind === "app" ? await addressesOf(kept, appNetwork(id), true) : new Map<string, string>();
+    // What a failed replacement starts again: only what ran before it, each with its own restart policy.
     const back = kept.filter((b) => b.state === "running");
-    for (const b of kept) await stopBox(b.name);
-    for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
+    const policies = spec.kind === "app" ? await restartPolicies(back) : new Map<string, string>();
+    if (spec.kind === "app") writeRetained(id, kept.length ? { gen: servingGen, back: back.map((b) => ({ name: b.name, restart: policies.get(b.name) ?? "no" })) } : null);
+    // The kept generation's addresses are held for its restore, claimed before anything stops. Only an app whose two generations do
+    // not fit its network by themselves gives them up (the kept one goes once the new one started: nothing to restore, as on a first
+    // deploy); one that fits but finds page checks holding addresses now is busy, and tried again.
+    const count = 1 + (spec.kind === "app" ? (spec.services?.length ?? 0) : 0);
+    let keeps = kept.length > 0;
+    const held = spec.kind === "app" ? await claimAddresses(appNetwork(id), count, { reserved: [...fixed.values(), ...old.values()] }).catch((e: unknown) => {
+      if (!(e instanceof NoRoom)) throw e;
+      if (kept.length + count <= APP_ADDRESSES) throw new Problem(503, "busy", `${e.message}: try again once the page checks on it end`);
+      keeps = false;
+      return undefined;
+    }) : undefined;
+    if (!keeps) writeRetained(id, null);
+    try {
+      // Stopped, a kept container stays stopped through a Docker restart (a sidecar's `always` would bring it back beside the new one).
+      if (keeps && back.length) await docker(["update", "--restart", "no", ...back.map((b) => b.name)]);
+      for (const b of kept) await stopBox(b.name);
+      for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
+    } catch (e) {
+      held?.release();
+      // Some of the replaced generation may have stopped already: what ran runs again, with its own restart policies.
+      return restore(id, back, policies, e);
+    }
     const out = freshOut(id, gen, spec.kind);
     if (spec.kind === "job") {
       // The input may carry a short-lived credential: a file only the job and the launcher read, gone with the run.
@@ -516,11 +599,13 @@ export function controlServer(cfg: Config, runtime: string) {
     const last = [...old.entries()].filter(([n]) => n !== prev?.name).map(([, ip]) => ip);
     const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
     const claim = spec.kind === "app"
-      ? await claimAddresses(appNetwork(id), 1 + (spec.services?.length ?? 0), { last, reserved: prevMain ? [prevMain] : [] }).catch((e: unknown) => restore(back, noAddress(e)))
+      ? (held ?? (await claimAddresses(appNetwork(id), count, { last, reserved: prevMain ? [prevMain] : [] }).catch((e: unknown) => restore(id, back, policies, noAddress(e)))))
       : onAppNet ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await boxes(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
           throw noAddress(e);
         })
       : undefined;
+    // A session mounting the shared cache joins the launches a cap waits for; a cap already running is waited out first.
+    const cacheHeld = spec.kind === "session" && !spec.ownCache ? await holdCacheLaunch() : undefined;
     const made: string[] = [];
     try {
       const base = { ...ctx(), ...(envFile ? { envFile } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) };
@@ -552,31 +637,82 @@ export function controlServer(cfg: Config, runtime: string) {
       } else await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
     } catch (e) {
       for (const n of made) await removeBox(n);
-      await restore(back, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
+      await restore(id, back, policies, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
     } finally {
       claim?.release();
+      cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
+      // The generation's containers exist now, so the sweep may take its images once it no longer needs them.
+      prepared?.done();
+      if (app && "done" in app) app.done();
     }
-    for (const b of kept) await rmBox(b.name);
+    if (!keeps) for (const b of kept) await rmBox(b.name);
     const now = latest(await boxes(id));
     if (!now) throw new Problem(500, "docker_run_failed", "the container is gone");
-    if (spec.kind === "app") for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
+    // The new generation's secrets, and the kept one's (its restore mounts them again).
+    const mine = new Set([`g${gen}`, ...(keeps ? [`g${servingGen}`] : [])]);
+    if (spec.kind === "app") for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (/^g\d+$/.test(g) && !mine.has(g)) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
     return view(now);
   }
 
-  // A replacement that did not start: what the replaced generation ran starts again (its other services first, as they
-  // started), and the failure stands, saying what did not come back.
-  async function restore(running: Box[], e: unknown): Promise<never> {
+  // The generation a start replaced, kept stopped for its restore: which of its containers ran, with their restart policies.
+  const Retained = z.object({ gen: z.number().int().positive(), back: z.array(z.object({ name: z.string(), restart: z.string() })) });
+  const retainedFile = (id: string) => join(runDir(cfg.state, id), "app", "retained.json");
+  function writeRetained(id: string, r: z.infer<typeof Retained> | null) {
+    if (!r) return rmSync(retainedFile(id), { force: true });
+    mkdirSync(dirname(retainedFile(id)), { recursive: true });
+    writeFileSync(retainedFile(id), JSON.stringify(r));
+  }
+  async function restartPolicies(list: Box[]): Promise<Map<string, string>> {
+    if (!list.length) return new Map();
+    // With its retry limit (`on-failure:3`), which a bare name would lose.
+    const r = await docker(["inspect", "-f", "{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...list.map((b) => b.name)]);
+    return new Map(
+      r.stdout.split("\n").filter(Boolean).map((l) => {
+        const [name = "", policy = "", max = "0"] = l.split(" ");
+        return [name.replace(/^\//, ""), policy === "on-failure" && Number(max) > 0 ? `on-failure:${max}` : policy || "no"];
+      }),
+    );
+  }
+  // Starts what the replaced generation ran again (its other services first, as they started), with their restart policies;
+  // answers what did not come back.
+  async function startAgain(running: Box[], policies: Map<string, string>): Promise<string[]> {
     const lost: string[] = [];
+    if (!running.length) return lost;
     // In the order they first started (their label; one with none, an older single container, last).
     const labels = await docker(["inspect", "-f", `{{.Name}} {{index .Config.Labels "${EXTRA.order}"}}`, ...running.map((b) => b.name)]);
     const at = new Map(labels.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]?.replace(/^\//, "") ?? "", Number(l.split(" ")[1] || 1e9)]));
     for (const b of [...running].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))) {
+      const policy = policies.get(b.name);
+      if (policy && policy !== "no") await docker(["update", "--restart", policy, b.name]);
       const r = await docker(["start", b.name], { timeoutMs: 30_000 });
       if (r.exitCode !== 0) lost.push(`${b.name}: ${r.stderr.trim().slice(0, 200)}`);
     }
+    return lost;
+  }
+  // A replacement that did not start: the replaced generation runs again, and the failure stands, saying what did not come back.
+  async function restore(id: string, running: Box[], policies: Map<string, string>, e: unknown): Promise<never> {
+    const lost = await startAgain(running, policies);
+    writeRetained(id, null);
     if (lost.length && e instanceof Problem) throw new Problem(e.status, e.code, `${e.message}; the running generation did not start again: ${lost.join("; ")}`);
     throw e;
+  }
+  // The caller's verdict on generation `from` failed: it goes, and the kept generation `gen` runs again at its own addresses.
+  // Repeating it once done answers the same status.
+  async function restoreApp(id: string, gen: number, from: number) {
+    const kept = Retained.safeParse(readConfinedJson(dirname(retainedFile(id)), "retained.json", 64 * 1024));
+    if (!kept.success || kept.data.gen !== gen) throw new Problem(409, "nothing_kept", `app run ${id} keeps no generation ${gen} to restore`);
+    const now = latest(await boxes(id));
+    if (now && now.gen !== from && now.gen !== gen) throw new Problem(409, "stale_gen", `app run ${id} runs generation ${now.gen}, not ${from}`);
+    for (const b of (await boxes(id)).filter((x) => x.gen > gen)) await rmBox(b.name);
+    const all = await boxes(id);
+    const back = kept.data.back.flatMap((k) => all.filter((b) => b.name === k.name));
+    if (back.length !== kept.data.back.length) throw new Problem(409, "nothing_kept", `app run ${id}'s generation ${gen} is no longer kept whole`);
+    const lost = await startAgain(back, new Map(kept.data.back.map((k) => [k.name, k.restart])));
+    if (lost.length) throw new Problem(500, "restore_failed", `generation ${gen} did not start again: ${lost.join("; ")}`);
+    const out = latest(await boxes(id));
+    if (!out) throw new Problem(500, "restore_failed", "the container is gone");
+    return appStatus(out);
   }
 
   // A service a later one waits on: healthy (its healthcheck) or finished well, within a bound, else the start fails.
@@ -655,29 +791,38 @@ export function controlServer(cfg: Config, runtime: string) {
     return view(made);
   }
 
-  async function prepareApp(id: string, gen: number, spec: AppSpec) {
+  async function prepareApp(id: string, gen: number, spec: AppSpec, release: Set<() => void>) {
     // Every service's image: pulled when missing (a sidecar's pinned by digest, as the kernel resolved it). A container
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
-    const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
-    for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
-      await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
-      const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
-      const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
-      const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
-      if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
-      blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
-      // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
-      const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
-      volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the app again");
+    release.add(hold.done);
+    try {
+      const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
+      for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
+        await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
+        hold.touch();
+        const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
+        const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
+        const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
+        if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
+        blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
+        // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
+        const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
+        volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+      }
+      const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+      if (spec.stateful) await ensureVolume(id, appVolume(id));
+      for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
+        for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
+      writeSecrets(id, gen, spec.secrets);
+      return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes, done: hold.done };
+    } catch (e) {
+      hold.done();
+      throw e;
     }
-    const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
-    if (spec.stateful) await ensureVolume(id, appVolume(id));
-    for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
-      for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
-    writeSecrets(id, gen, spec.secrets);
-    return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes };
   }
 
   // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for
@@ -836,6 +981,75 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
+  // A running session generation's image and its own workspace volume, for an export file's write or removal: only a volume
+  // the run itself mounts at /workspace, never one the caller names.
+  async function workspaceVolume(id: string, gen: number) {
+    const box = latest(await boxes(id));
+    if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
+    const seen = await docker(["inspect", "-f", "{{.Config.Image}}\t{{json .Mounts}}", box.name]);
+    const [image = "", mounts = "[]"] = seen.stdout.trim().split("\t");
+    const mount = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() })).parse(JSON.parse(mounts || "[]")).find((m) => m.Type === "volume" && m.Destination === "/workspace");
+    if (seen.exitCode !== 0 || !/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || !mount?.Name || !/^ws-[0-9a-f]{12}$/.test(mount.Name)) {
+      throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
+    }
+    return { image, mount };
+  }
+
+  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
+  // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
+  async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const buf = await body(req, WORKSPACE_MAX);
+    const dir = runDir(cfg.state, id);
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `workspace-${randomBytes(6).toString("hex")}`);
+    try {
+      writeFileSync(tmp, buf, { mode: 0o600 });
+      const fd = openSync(tmp, "r");
+      try {
+        // The canonical path must be the export path itself: a symlinked parent or pre-made leaf would redirect the bytes.
+        const script = [
+          "set -eu",
+          "umask 077",
+          "mkdir -p /workspace/.aidenhq/exports",
+          'tmp="/workspace/.aidenhq/exports/.$1.part"',
+          'rm -f "$tmp"',
+          'cat > "$tmp"',
+          'target="/workspace/.aidenhq/exports/$1"',
+          '[ ! -e "$target" ] && [ ! -L "$target" ] || { echo "a file already holds this export name" >&2; exit 3; }',
+          'mv -f "$tmp" "$target"',
+          'resolved=$(readlink -f "$target")',
+          '[ "$resolved" = "$target" ] || { rm -f "$target"; echo "the export path is not inside the workspace" >&2; exit 3; }',
+        ].join("\n");
+        const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+        const r = await docker(["run", "--rm", "-i", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
+        if (r.timedOut) await docker(["rm", "-f", helper]);
+        if (r.exitCode === 3) throw new Problem(409, "workspace_refused", (r.stderr || r.stdout).trim().slice(0, 300));
+        if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    return { file: `/workspace/.aidenhq/exports/${name}`, bytes: buf.length };
+  }
+
+  // A refused export (a grant revoked during its write) removes the file again through the same workspace-only helper, so
+  // the caller keeps none of the rows. A file already gone counts as removed.
+  async function deleteWorkspace(id: string, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+    const r = await docker(["run", "--rm", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", 'rm -f -- "/workspace/.aidenhq/exports/$1"', "sh", name], { timeoutMs: 60_000 });
+    if (r.timedOut) await docker(["rm", "-f", helper]);
+    if (r.exitCode !== 0) throw new Problem(500, "workspace_remove_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+    return { ok: true };
+  }
+
   // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
   // or ready is joined, its upload left unread.
   async function putAppBuild(app: string, id: string, req: http.IncomingMessage, o: AppBuildOptions) {
@@ -872,8 +1086,8 @@ export function controlServer(cfg: Config, runtime: string) {
     return builds.start(app, id, o);
   }
 
-  const logs = async (name: string, tail = 400) => {
-    const r = await docker(["logs", "--tail", String(tail), name], { max: 64 * 1024 });
+  const logs = async (name: string, tail = 400, since?: number) => {
+    const r = await docker(["logs", "--tail", String(tail), ...(since ? ["--since", `${since}s`] : []), name], { max: 64 * 1024 });
     // Postgres keeps no NUL in text or JSON.
     return Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-64 * 1024).join("");
   };
@@ -907,10 +1121,10 @@ export function controlServer(cfg: Config, runtime: string) {
   };
   const term = termProxy(target);
 
-  function progress(b: Box, after: number) {
+  function progress(folder: string, after: number) {
     let fd: number;
     try {
-      fd = openConfined(dir(b), "progress.jsonl");
+      fd = openConfined(folder, "progress.jsonl");
     } catch (e) {
       if (e instanceof Missing) return { lines: [], next: after };
       throw e;
@@ -968,6 +1182,61 @@ export function controlServer(cfg: Config, runtime: string) {
       if (r.exitCode === 0 || /no such volume/i.test(r.stderr)) return json(res, 200, { removed: name });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
     }
+    // A closed task's volume loses what a reinstall brings back (dependencies, package caches, ignored build output of each repo
+    // clone); the checkouts and their changes stay. A box on the given image does it, with no network, as the box's user.
+    const tv = /^\/volumes\/(ws-[0-9a-f]{12})\/trim$/.exec(p), cap = p === "/pkg-cache/cap";
+    if (m === "POST" && (tv || cap)) {
+      const image = url.searchParams.get("image") ?? "";
+      if (!/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || (await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
+      const volume = tv?.[1] ?? PKG_CACHE_VOLUME, max = Number(url.searchParams.get("max"));
+      if (cap && !(max > 0)) throw new Problem(400, "bad_max", "a byte count");
+      if (trimming.has(volume)) throw new Problem(409, "in_use", "already being trimmed");
+      // Docker makes a named volume on first mount: one already gone is nothing to trim or cap.
+      if ((await docker(["volume", "inspect", volume])).exitCode !== 0) return json(res, 200, { trimmed: volume });
+      // Held here, in the launcher that outlives a kernel restart, so a run on the volume waits for the end of the trim (see PUT).
+      const name = `aidenhq-trim-${volume}`;
+      let release!: () => void;
+      let stopped = false;
+      trimming.set(volume, {
+        end: new Promise<void>((r) => (release = r)),
+        // A session launch that mounts the cache takes it over: its install matters more than an optional cap.
+        stop: () => {
+          stopped = true;
+          if (cap) void docker(["rm", "-f", name]);
+        },
+      });
+      try {
+        // A cap runs only once the launches in flight have their container, and never beside one that already mounts it.
+        if (cap) {
+          await cacheLaunchesDone();
+          if (stopped) return json(res, 200, { trimmed: volume });
+          if ((await docker(["ps", "-q", "--filter", `volume=${volume}`])).stdout.trim()) return json(res, 200, { trimmed: volume });
+        }
+        const script = tv ? TRIM_SCRIPT : capScript(max);
+        const args = ["--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${volume}:${tv ? "/workspace" : PKG_CACHE}`, "--entrypoint", "sh", image, "-c", script];
+        // A cap's container is made before it starts, so a launch that arrives in between stops it too.
+        const r = cap
+          ? await (async () => {
+              const made = await docker(["create", ...args]);
+              if (made.exitCode !== 0) return made;
+              if (stopped) {
+                await docker(["rm", "-f", name]);
+                return { ...made, exitCode: 0 };
+              }
+              const started = await docker(["start", "-a", name], { timeoutMs: 10 * 60_000 });
+              await docker(["rm", "-f", name]);
+              return started;
+            })()
+          : await docker(["run", "--rm", ...args], { timeoutMs: 10 * 60_000 });
+        // A trim cut off at its limit leaves its container deleting: stopped before the volume is let go.
+        if (r.timedOut || cap) await docker(["rm", "-f", name]);
+        if (!stopped && r.exitCode !== 0) throw new Problem(500, "trim_failed", r.stderr.trim().slice(0, 300));
+      } finally {
+        trimming.delete(volume);
+        release();
+      }
+      return json(res, 200, { trimmed: volume });
+    }
     const ab = /^\/app-builds\/([^/]+)$/.exec(p);
     if (ab) {
       const id = BuildId.parse(ab[1]), app = ImageApp.parse(url.searchParams.get("app") ?? "");
@@ -1004,12 +1273,14 @@ export function controlServer(cfg: Config, runtime: string) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
       return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|workspace|result|progress|app|logs|exec|request|restore|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
+    if (m === "POST" && sub === "workspace") return json(res, 200, await putWorkspace(id, req, url));
+    if (m === "DELETE" && sub === "workspace") return json(res, 200, await deleteWorkspace(id, url));
     if (m === "DELETE" && !sub) {
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
@@ -1025,6 +1296,10 @@ export function controlServer(cfg: Config, runtime: string) {
           return stop(id, gen, mode);
         }),
       );
+    }
+    if (m === "POST" && sub === "restore") {
+      const a = z.strictObject({ gen: z.number().int().positive(), from: z.number().int().positive() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
+      return json(res, 200, await serial(id, () => restoreApp(id, a.gen, a.from)));
     }
     if (m === "POST" && sub === "exec") {
       const a = AppExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
@@ -1062,35 +1337,65 @@ export function controlServer(cfg: Config, runtime: string) {
       const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
       return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
     }
-    if (sub === "logs" || sub === "app" || sub === "progress") {
+    // A generation's progress file, read from its own folder (kept after its container is gone); no `gen`, the latest box's.
+    if (sub === "progress") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      const out = gen === undefined ? (b ? dir(b) : undefined) : outDir(cfg.state, id, gen);
+      if (!out || !existsSync(out)) throw new Problem(404, "not_found");
+      return json(res, 200, progress(out, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
+    if (sub === "logs" || sub === "app") {
       if (!b) throw new Problem(404, "not_found");
       if (sub === "logs") {
         const tail = z.coerce.number().int().min(1).max(1000).catch(400).parse(url.searchParams.get("tail") ?? "400");
+        const since = z.coerce.number().int().min(1).max(86_400).optional().catch(undefined).parse(url.searchParams.get("since") ?? undefined);
         const service = url.searchParams.get("service");
-        if (b.kind !== "app") return json(res, 200, { log: await logs(b.name, tail) });
+        if (b.kind !== "app") return json(res, 200, { log: await logs(b.name, tail, since) });
         // An app's main service, one of its others by name, or (none named) each in turn, as `docker compose logs` gave them.
         const all = (await boxes(id)).filter((x) => x.gen === b.gen && x.service !== null);
         const names = (await docker(["inspect", "-f", `{{index .Config.Labels "${EXTRA.services}"}}`, b.name])).stdout.trim().split(",").filter(Boolean);
         const main = names[0];
         if (service !== null && service !== main && !all.some((x) => x.service === service)) throw new Problem(400, "no_service", `app run ${id} has no service ${service.slice(0, 63)}`);
-        if (service !== null && service !== main) return json(res, 200, { log: await logs(serviceContainer(id, b.gen, service), tail) });
-        if (service !== null || !all.length) return json(res, 200, { log: await logs(b.name, tail) });
-        const parts = [`== ${main ?? "main"} ==\n${await logs(b.name, tail)}`];
-        for (const x of all) parts.push(`== ${x.service} ==\n${await logs(x.name, tail)}`);
+        if (service !== null && service !== main) return json(res, 200, { log: await logs(serviceContainer(id, b.gen, service), tail, since) });
+        if (service !== null || !all.length) return json(res, 200, { log: await logs(b.name, tail, since) });
+        const parts = [`== ${main ?? "main"} ==\n${await logs(b.name, tail, since)}`];
+        for (const x of all) parts.push(`== ${x.service} ==\n${await logs(x.name, tail, since)}`);
         return json(res, 200, { log: parts.join("\n") });
       }
-      if (sub === "app") {
-        if (b.kind !== "app") throw new Problem(404, "not_found");
-        return json(res, 200, await appStatus(b));
-      }
-      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+      if (b.kind !== "app") throw new Problem(404, "not_found");
+      return json(res, 200, await appStatus(b));
     }
     const rel = sub.slice(6);
+    const asked = url.searchParams.get("max");
+    let range: { max: number; from: number } | undefined;
+    if (asked !== null) {
+      const max = z.coerce.number().int().min(1).max(FILE_RANGE_MAX).catch(0).parse(asked);
+      if (!max) throw new Problem(400, "bad_range", `a read is 1 to ${FILE_RANGE_MAX} bytes`);
+      range = { max, from: z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("from") ?? "0") };
+    }
     let fd: number;
     try {
       fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
+    }
+    if (range) {
+      const { max, from } = range;
+      let size: number;
+      try {
+        size = fstatSync(fd).size;
+      } catch (e) {
+        closeSync(fd);
+        throw e;
+      }
+      const start = Math.min(from, size), end = Math.min(size, start + max) - 1;
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(Math.max(0, end - start + 1)), "x-file-size": String(size) });
+      if (end < start) {
+        closeSync(fd);
+        return res.end();
+      }
+      void pipeline(createReadStream("", { fd, start, end }), res).catch(() => res.destroy());
+      return;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
     // Torn down with the response: a client that stops reading never leaves the file open.
@@ -1111,13 +1416,19 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of some) await stopBox(b.name);
     if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await rmBox(b.name);
-    // Staged images and a build's base are large and read only by the run: they go with its containers. A job still
-    // staging them stops publishing and removes its own temp folder; with none in flight a leftover one is removed here.
-    const job = staging.get(id);
-    if (job) job.cancelled = true;
-    for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
-      rmSync(d, { recursive: true, force: true });
-      if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+    // A kept generation removed is no longer restorable.
+    const kept = Retained.safeParse(readConfinedJson(dirname(retainedFile(id)), "retained.json", 64 * 1024));
+    if (kept.success && kept.data.gen <= gen) writeRetained(id, null);
+    // Staged images and a build's base are large and read only by the run: they go with its containers, unless a newer generation
+    // of the run still runs (an app's release of the generations its routed one replaced). A job still staging them stops publishing
+    // and removes its own temp folder; with none in flight a leftover one is removed here.
+    if (!(await boxes(id)).some((b) => b.gen > gen)) {
+      const job = staging.get(id);
+      if (job) job.cancelled = true;
+      for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
+        rmSync(d, { recursive: true, force: true });
+        if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+      }
     }
     // Acknowledged only once they are gone: the kernel records the removal and stops asking.
     const left = (await boxes(id)).filter((b) => b.gen <= gen);

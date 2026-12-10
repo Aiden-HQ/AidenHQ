@@ -85,7 +85,7 @@ test("legacy's apps are read from the registry its platform served, its gate's a
     stored: { notes: { "a@x.test": "member", "b@x.test": "editor" }, "roles-only": { "c@x.test": "member" } },
     remote: {},
   });
-  const m = manifestOf("protocol: 2\nname: notes\ntitle: Notes\ndescription: test\napps:\n  - { name: notes, owner: app-maintainer, description: Notes, stateful: true, secrets: [API_KEY] }\n");
+  const m = manifestOf("protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: notes\ntitle: Notes\ndescription: test\napps:\n  - { name: notes, owner: app-maintainer, description: Notes, stateful: true, secrets: [API_KEY] }\n");
   expect(manifestApps([m]).get("notes")).toEqual({ module: "notes", stateful: true, database: false, secrets: ["API_KEY"] });
 });
 

@@ -2,7 +2,7 @@ import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { applySchema, connectAccount, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
 import { errText } from "../kinds/index.ts";
 
 // The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
@@ -81,7 +81,9 @@ export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: Worksp
         // Checked before any schema exists, so a module gets one only for a source its manifest declares.
         if (!z.object({ name: z.literal(name) }).safeParse(r.decl).success) throw new Error(`the declaration does not name source ${name}`);
         const decl = await applySchema(schema, ws, m.name, r.decl);
-        out.push(loadedSource(m.name, entry, decl, r.listen));
+        const loaded = loadedSource(m.name, entry, decl, r.listen);
+        await recordConnection(schema.store, ws, decl.name, loaded.connection);
+        out.push(loaded);
       } catch (err) {
         console.error(`sources: module ${m.name} source ${name} not loaded`, errText(err));
         failed?.add(`${m.name}/${name}`);
@@ -122,6 +124,8 @@ function callerSource(call: LiveCall, source: (name: string) => LoadedSource | u
 
 // `sources.push` (the ack: it answers only after the commit), `sources.read` and `sources.approve`. The source and
 // account come from the kernel's record of the call, never from the worker's arguments.
+const Gap = z.strictObject({ scopes: z.array(z.string().min(1)).max(1000).optional(), from: z.iso.datetime({ offset: true }).optional() });
+
 export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: WorkspaceId; holder: string; reader: ReturnType<typeof sourceReader> }): void {
   const declared = (m: LoadedModule) => Object.keys(m.manifest.sources ?? {}).length > 0;
   host.registerHostFn(
@@ -155,6 +159,23 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
       const names = Object.keys(call.module.manifest.sources ?? {});
       const { rows } = await d.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = any($2) and disconnected_at is null", [d.ws, names]);
       return { accounts: rows.map((r) => String(r.account)) };
+    },
+    declared,
+  );
+  // A connector's gap signal (C1): what its own feed could not prove (a reconnected socket, a failover, a relist that came up
+  // short) is owed from the scope's coverage, or from `from` when that is earlier, and read back by the recovery walk. Bound to
+  // the call's own account; a scope not declared yet is skipped. Idempotent: a repeat owes the same range again at most.
+  host.registerHostFn(
+    "sources.gap",
+    Gap,
+    async (call, args) => {
+      const { src } = callerSource(call, d.source);
+      const a = Gap.parse(args);
+      const account = call.bound?.account;
+      if (!account) throw new HostRefused("sources.gap owes only for the account its call is bound to");
+      const r = await owe(d, d.ws, src.decl.name, account, a.scopes, a.from ? { from: new Date(a.from) } : {});
+      if (r) throw new HostRefused(r.why);
+      return { owed: true };
     },
     declared,
   );

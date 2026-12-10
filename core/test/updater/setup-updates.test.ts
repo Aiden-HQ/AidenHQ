@@ -1,5 +1,5 @@
 // A fresh core host updates itself as a legacy host does: unattended-upgrades for security, a daily timer for linux*
-// from the -updates pocket and the prune of superseded kernels, and never a reboot of its own. Files land in temp roots; the
+// from the -updates pocket and the prune of superseded kernels, and never a reboot of its own (the updater's idle reboot is reboot.ts). Files land in temp roots; the
 // carried script runs against stub apt tools, so no root and no package change is needed.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -8,19 +8,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostSetup, type Exec, type Paths } from "../../src/updater/index.ts";
 
-function world(o: { own?: (path: string) => void } = {}) {
+function world() {
   const tmp = mkdtempSync(join(tmpdir(), "setup-updates-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
-  const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
+  const roots = { etc: join(tmp, "etc") };
   const calls: string[] = [];
-  // The vault's commands are stubs: a TPM answer, a recovery key of the expected length, and a mounted view.
   const run: Exec = async (argv) => {
     calls.push(argv.join(" "));
-    if (argv[0] === "gocryptfs-xray") return { code: 0, out: `${"a".repeat(64)}\n`, err: "" };
-    if (argv[0] === "systemd-creds" && argv[1] === "encrypt") writeFileSync(argv.at(-1) ?? "", "");
     return { code: 0, out: "", err: "" };
   };
-  return { paths, roots, calls, setup: hostSetup({ run, paths, roots, log: () => undefined, ...(o.own ? { own: o.own } : {}) }) };
+  return { paths, roots, calls, setup: hostSetup({ run, paths, roots, log: () => undefined }) };
 }
 
 test("setup turns on unattended upgrades with no automatic reboot and the daily kernel timer", async () => {

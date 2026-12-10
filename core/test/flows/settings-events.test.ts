@@ -21,7 +21,7 @@ function modules(): string {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     mkdirSync(join(dir, name, "migrations"), { recursive: true });
     const manifest = `settings:\n  ${name}_level:\n    title: ${name} level\n    type: number\n    writers: [owner]\n    default: 1\nsubscribes:\n  core:\n    handler: on_core\n    filter:\n      kind: [settings.changed]`;
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${manifest}\n`);
     writeFileSync(join(dir, name, "migrations", "0001_heard.sql"), "create table heard (n bigserial primary key, kind text not null, body jsonb not null);\n");
     writeFileSync(join(dir, name, "src", "main.ts"), heard);
   }

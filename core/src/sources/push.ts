@@ -69,7 +69,7 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
       const last = i + CHUNK >= a.items.length;
       const items = a.items.slice(i, i + CHUNK);
       const out = await deps.store.tx(async (tx) =>
-        commitPage(tx, ws, full, { items, done: true, ...(last && a.position !== undefined ? { position: a.position } : {}) }, guard, {
+        commitPage(tx, ws, full, { items, done: true, ...(last && a.position !== undefined ? { position: a.position } : {}), ...(last && a.state ? { state: a.state } : {}) }, guard, {
           decl: src.decl,
           attests: deps.attests(src.connection),
           writes: await writesOf(deps, tx, ws, src),
@@ -208,6 +208,9 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
   const lose = async (k: string, h: Held) => {
     if (held.get(k) !== h) return;
     held.delete(k);
+    // A listener that ends cannot report its own health again (host calls need a live call), so the module's degraded row is
+    // cleared here, before the call is cancelled. A listener still running says it again on its next pass.
+    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => console.error(`sources: could not clear the health of ${h.src.module}`, errText(err).slice(0, 500)));
     h.ctrl.abort();
     await release(h);
   };

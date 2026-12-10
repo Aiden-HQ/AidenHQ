@@ -26,7 +26,7 @@ test("open requests and the running commits carry as live rows, once", async () 
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-import-"));
   cpSync(join(fixtures, "apps-run", "official"), official, { recursive: true });
   cpSync(join(import.meta.dir, ".."), join(official, "apps-platform"), { recursive: true });
-  const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "" };
+  const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "", restore: async () => Promise.reject(new Error("nothing kept")), release: async () => undefined, request: async () => ({ status: 401, headers: {}, body: "" }) };
   h = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, parts: { apps: appsPart }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
   const mini = buildLegacyMini({ stores: [ACCOUNTS_DB, APPS_DB] });
   close = () => mini.close();
@@ -41,7 +41,7 @@ test("open requests and the running commits carry as live rows, once", async () 
   mini.insert(APPS_DB, "running", { app: "dash", sha: "a".repeat(40), at: Date.parse(at) });
   mini.insert(APPS_DB, "running", { app: "pad", sha: "b".repeat(40), at: Date.parse(at) });
   mini.insert(APPS_DB, "running", { app: "gone", sha: "c".repeat(40), at: Date.parse(at) });
-  const mod = async (sql: string) => (await h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'))).rows;
+  const mod = async (sql: string) => (await h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'))).rows;
 
   const first = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {});
   expect(first).toMatchObject({ ok: true, value: { counts: { app_requests: { carried: 2 } } } });

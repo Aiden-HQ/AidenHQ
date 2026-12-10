@@ -16,8 +16,8 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 // The writes of the tests before this one stay in the world: `earlier` is how many to skip.
 let earlier = 0;
-const world = (o: { app?: (api: string) => AppMint; checker?: (api: string) => AppMint; review?: () => Promise<void> } = {}) =>
-  pool("apps", { dynamicMints: true }).then(async (w) => {
+const world = (o: { app?: (api: string) => AppMint; checker?: (api: string) => AppMint; review?: () => Promise<void>; credentials?: Record<string, Record<string, string>> } = {}, key = "apps") =>
+  pool(key, { dynamicMints: true, ...(o.credentials ? { credentials: o.credentials } : {}) }).then(async (w) => {
     await w.h.q("update core.tools set review = 'none' where tool = 'github_issue_comment'");
     earlier = Number((await w.h.q("select count(*)::int as n from core.writes"))[0]?.n);
     if (o.app) w.useApp(o.app);
@@ -45,6 +45,7 @@ function answers(w: GithubWorld, o: { installed: Record<string, Record<string, s
     const p = path(r);
     const inst = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(p)?.[1];
     if (inst) return o.installed[inst] ? { status: 200, body: { id: 7, permissions: o.installed[inst] } } : { status: 404, body: { message: "Not Found" } };
+    if (p === "/app") return { status: 200, body: { id: 12345, slug: "aidenhq" } };
     if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
     if (r.method !== "GET") return o.write?.(r) ?? { status: 201, body: { id: 1 } };
     if (p.endsWith("/comments")) return { status: 200, body: [] };
@@ -80,6 +81,46 @@ test("a write on a repo the App covers is filed and sent as the App, a read too;
   w.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/issues/9" ? { status: 200, body: { number: 9, html_url: "u", state: "open", labels: [], user: { login: "aidenhq[bot]" }, performed_via_github_app: { id: 12345 }, body: `<!-- plan -->\nold\n\n${SIGNATURE}` } } : answer(r, n));
   expect(await w.call("github_issue_update", { url: "acme/api#9", body: "<!-- plan -->\nnew" })).toMatchObject({ kind: "ok" });
   expect(mutations(w).at(-1)?.headers.authorization).toBe(APP);
+}, 60_000);
+
+test("a note the App wrote is still this connection's when GitHub refuses the App read and the read falls back to the sign-in", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
+  g = await world({ app: app({ installed }) });
+  const note = { id: 41, body: "<!-- aidenhq-preview-dash -->\nold", issue_url: "https://api.github.com/repos/acme/api/issues/7", user: { login: "aidenhq[bot]" }, performed_via_github_app: { id: 12345 } };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
+    if (p === "/app") return { status: 200, body: { id: 12345, slug: "aidenhq" } };
+    if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+    // GitHub refuses the App's read of a PR's comments (the token is short of pull_requests); the sign-in's read succeeds
+    // and names no App.
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 200, body: [note] };
+    if (p === "/repos/acme/api/issues/comments/41") return { status: 200, body: {} };
+    return { status: 201, body: { id: 99 } };
+  };
+  expect(await g.call("pr_note_put", { repo: "acme/api", number: 7, marker: "aidenhq-preview-dash", body: "**Preview** of `abc`" })).toMatchObject({ kind: "ok" });
+  const write = mutations(g).at(-1);
+  expect([write?.method, path(write!), write?.headers.authorization]).toEqual(["PATCH", "/repos/acme/api/issues/comments/41", APP]);
+  expect(g.vendor.seen.some((r) => r.method === "GET" && path(r) === "/repos/acme/api/issues/7/comments" && r.headers.authorization === OWNER)).toBe(true);
+}, 60_000);
+
+test("an issues-only App labels an ordinary issue; a pull request's label still asks pull_requests", async () => {
+  const installed = { "acme/api": { issues: "write" } };
+  g = await world({ app: app({ installed }) });
+  answers(g, { installed });
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  const before = mutations(g).length;
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money", evidence: "The fix adds a paid vendor plan." })).toMatchObject({ kind: "ok" });
+  const issueLabel = mutations(g).slice(before).at(-1);
+  expect([path(issueLabel!), issueLabel?.headers.authorization]).toEqual(["/repos/acme/api/issues/7/labels", APP]);
+  // The installation token asks for issues alone: the ordinary issue's route is narrowed.
+  expect(g.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()))).toContainEqual({ repositories: ["api"], permissions: { issues: "write" } });
+  // A pull request is what the route names both permissions for: an issues-only App is not enough, so the owner's sign-in sends it.
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/issues/7", title: "t", state: "open", labels: [], pull_request: {} } } : answer(r, n));
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "ok" });
+  const prLabel = mutations(g).at(-1);
+  expect([path(prLabel!), prLabel?.headers.authorization]).toEqual(["/repos/acme/api/issues/7/labels", OWNER]);
 }, 60_000);
 
 test("GitHub refusing the App fails the write, and nothing goes as the owner", async () => {
@@ -123,13 +164,57 @@ test("a write filed as one App is never sent as a replacement App", async () => 
   expect(mutations(w)).toEqual([]);
 }, 60_000);
 
-test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is refused when filed, sending nothing", async () => {
+test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is filed as the owner", async () => {
   const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
   g = await world({ app: app({ installed }) });
+  answers(g, { installed, write: (r) => (r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 201, body: { id: 1 } }) });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  // The refusal is remembered: the next write is filed as the owner rather than asking the App again.
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).map((r) => r.headers.authorization)).toEqual([APP, OWNER]);
+  expect(await g.h.q(`select state, account from core.writes order by created_at offset ${earlier}`)).toEqual([
+    { state: "failed", account: "app:12345" },
+    { state: "delivered", account: "default" },
+  ]);
+}, 60_000);
+
+test("a cached permission refusal falls back for the operation that was refused, not every write with the same permission", async () => {
+  const installed = { "acme/api": { issues: "write", metadata: "read" } };
+  g = await world({ app: app({ installed }) });
+  answers(g, { installed, write: (r) => (path(r).endsWith("/assignees") && r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 201, body: { id: 1 } }) });
+  // A pull request's assignee write declares issues alone, yet GitHub refuses an App short of pull requests: the refusal is kept for that write.
+  expect(await g.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write on acme/api") });
+  // An issue create declares the same permission but is a different operation: it still goes as the App, which can open it.
+  expect(await g.call("github_issue_create", { repo: "acme/api", title: "an issue", body: "text" })).toMatchObject({ kind: "ok" });
+  // The refused operation itself is filed as the owner next time.
+  expect(await g.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).map((r) => [path(r), r.headers.authorization])).toEqual([
+    ["/repos/acme/api/issues/7/assignees", APP],
+    ["/repos/acme/api/issues", APP],
+    ["/repos/acme/api/issues/7/assignees", OWNER],
+  ]);
+}, 60_000);
+
+test("an App-only connection's cached permission refusal still refuses the write when filed, sending nothing", async () => {
+  const installed = { "acme/api": { checks: "write", metadata: "read" } };
+  g = await world({ checker: checkerApp({ installed }) });
+  checkerAnswers(g, installed);
+  const healthy = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (r.method !== "GET" && path(r) === "/repos/acme/api/check-runs" ? { status: 403, body: { message: "Resource not accessible by integration" } } : healthy(r, n));
+  const run = { repo: "acme/api", sha: SHA, name: "aidenhq/approval-holds", conclusion: "success", title: "ok", summary: "fine" };
+  expect(await asChecker(g, "checker_check_run", run)).toMatchObject({ kind: "failed", error: expect.stringContaining("403") });
+  const sent = mutations(g).length;
+  expect(await asChecker(g, "checker_check_run", { ...run, conclusion: null })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("on acme/api") });
+  expect(mutations(g).length).toBe(sent);
+}, 60_000);
+
+test("a cached permission refusal with no owner credential names the connection's missing sign-in, not app_lacks", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
+  g = await world({ app: app({ installed }), credentials: {} }, "no-owner");
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
   const sent = mutations(g).length;
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("has no credential for account default: connect it in Settings → Connections") });
   expect(mutations(g).length).toBe(sent);
 }, 60_000);
 

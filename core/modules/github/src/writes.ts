@@ -1,5 +1,5 @@
-import { z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
+import { RepoInput, z } from "@aidenhq/core-sdk";
+import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
@@ -98,10 +98,11 @@ async function threadRoot(gh: GitHub, r: Ref, comment: number): Promise<{ root: 
 
 const RUN_URL = /^(?:https?:\/\/(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/actions\/runs\/([1-9][0-9]{0,15})(?:[/?#].*)?$/;
 type Run = { id: number; name: string; html_url: string; status: string; conclusion: string | null; workflow_id: number; created_at: string };
-const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out", "startup_failure"].includes(r.conclusion ?? "");
+// A run whose jobs never started (startup_failure) has nothing to re-run: GitHub answers 403 "This workflow run cannot be retried".
+const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out"].includes(r.conclusion ?? "");
 
 const issueInput = z.object({
-  repo: z.string().max(200).optional().describe("owner/repo; optional when `project` is given"),
+  repo: RepoInput.optional().describe("owner/repo, or its GitHub address; optional when `project` is given"),
   title: z.string().min(1).max(256),
   body: z.string().min(1).max(60_000),
   labels: z.array(z.string().min(1).max(100)).max(10).optional(),
@@ -200,18 +201,19 @@ export const writes: Record<string, Write> = {
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
       const marker = a.body === undefined ? undefined : /^<!-- [^\n]+ -->$/.exec((a.body.split("\n")[0] ?? "").trim())?.[0];
-      // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker.
-      // The App reads where it writes: an issue it opened names it (`performed_via_github_app`) when the read went as it.
-      const byApp = read.app !== undefined && String(issue.performed_via_github_app?.id ?? "") === read.app;
-      const mine = a.body === undefined || byApp || (issue.user?.login !== undefined && issue.user.login.toLowerCase() === (await gh.get<{ login: string }>("/user")).login.toLowerCase());
+      // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker. Its App
+      // (`performed_via_github_app`) or its sign-in, whichever identity this read went as.
+      const mine = a.body === undefined || (await writtenBy(gh, issue));
       if (a.body !== undefined && !(mine && marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
       const stateChange = a.state && a.state !== issue.state ? { state: a.state, ...(a.state === "closed" ? { state_reason: a.reason ?? "completed" } : {}) } : {};
+      // A pull request's label write needs `pull_requests` too; an ordinary issue's needs only `issues`.
+      const labelPermissions = issue.pull_request ? ["issues", "pull_requests"] : ["issues"];
       const requests = [];
       if (a.body !== undefined || Object.keys(stateChange).length) requests.push(request("PATCH", base, { ...(a.body !== undefined ? { body: a.body } : {}), ...stateChange }));
-      if (a.add_labels?.length) requests.push(request("POST", `${base}/labels`, { labels: a.add_labels }));
-      for (const l of remove) requests.push(request("DELETE", `${base}/labels/${encodeURIComponent(l)}`));
+      if (a.add_labels?.length) requests.push(request("POST", `${base}/labels`, { labels: a.add_labels }, labelPermissions));
+      for (const l of remove) requests.push(request("DELETE", `${base}/labels/${encodeURIComponent(l)}`, undefined, labelPermissions));
       if (a.add_assignees?.length) requests.push(request("POST", `${base}/assignees`, { assignees: a.add_assignees }));
       if (a.remove_assignees?.length) requests.push(request("DELETE", `${base}/assignees`, { assignees: a.remove_assignees }));
       if (!requests.length) throw new Refused(`nothing to change on #${r.number}`);
@@ -252,11 +254,11 @@ export const writes: Record<string, Write> = {
     },
   ),
   github_pr_line_comment: write(
-    "Post one line comment, signed by you, on a line a pull request changes (`path`, `line`; `end_line` makes a range), pinned to the commit you reviewed (`commit_id`). It stands on its own: a line GitHub can't place on the diff refuses this comment alone. Owner data is taken out before it is sent.",
+    "Post one line comment, signed by you, on a line a pull request changes (`path`, `line`; `end_line` makes a range), pinned to the commit you reviewed (`commit_id`); with no `line`, a comment on the whole file (a changed file's line the diff doesn't show). It stands on its own: a line GitHub can't place on the diff refuses this comment alone. Owner data is taken out before it is sent.",
     z.object({
       ...ref,
       path: z.string().min(1).max(500),
-      line: z.number().int().min(1),
+      line: z.number().int().min(1).optional(),
       end_line: z.number().int().min(1).optional(),
       body: z.string().min(1).max(8000),
       commit_id: z.string().regex(/^[0-9a-f]{40}$/).describe("The head commit the comment is on (head_sha from github_issue_read)"),
@@ -264,6 +266,10 @@ export const writes: Record<string, Write> = {
     async (a) => {
       const r = parseRef(a);
       outside(a.body, "line comment");
+      if (a.line === undefined) {
+        if (a.end_line !== undefined) throw new Refused("end_line needs line: a file comment has no range");
+        return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, subject_type: "file", body: a.body })] };
+      }
       const range = a.end_line && a.end_line > a.line;
       return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, line: range ? a.end_line : a.line, side: "RIGHT", ...(range ? { start_line: a.line, start_side: "RIGHT" } : {}), body: a.body })] };
     },

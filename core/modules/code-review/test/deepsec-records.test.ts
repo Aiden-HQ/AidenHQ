@@ -8,6 +8,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { layCarried, leave } from "../recipe/deepsec.ts";
 import { INPUT_MAX, mergeRecords, mergeText } from "../src/deepsec-store.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
+import { until } from "../../../test/until.ts";
 import { finishCheck, keptFiles, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // deepsec's records between runs (legacy deepsec-store.ts and the engine's `deepsecData`/`absorbDeepsec`): handed in as a check input
@@ -20,7 +21,7 @@ let h: ReviewWorld;
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const gz = (j: unknown) => gzipSync(JSON.stringify(j));
 const text = (j: unknown) => gz(j).toString("base64");
 const held = (b: Buffer) => JSON.parse(gunzipSync(b).toString("utf8"));
@@ -83,7 +84,10 @@ test("the records go in and out of the box as base64 text: a file the commit lac
 const deepsecAudit = async (x: HostWorld, commit: string) => {
   const r = await x.host.workers.invoke("code-review", "tool:code_review.code_review_audit", { repo: REPO, commit, options: ["sec.deepsec"], paths: ["go.mod"] }, 20_000, { bound: { connection: "code_review", account: "default" }, ref: { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } as never });
   if (!("ok" in r)) throw new Error(r.why);
-  return (r.value as { runs: { run: string }[] }).runs[0]!.run;
+  const run = (r.value as { runs: { run: string }[] }).runs[0]!.run;
+  // The tool only queues: the live subscription's pass starts the run as its check.
+  await until(`audit ${run} to start`, async () => (await x.db.owner.pool.query(`select 1 from ${T}.runs where id = $1 and check_id is not null`, [run])).rowCount === 1 || undefined, 20_000);
+  return run;
 };
 const checkOf = async (x: HostWorld, run: string) => String((await x.db.owner.pool.query(`select check_id from ${T}.runs where id = $1`, [run])).rows[0]?.check_id);
 const specOf = async (x: HostWorld, run: string) => ((await x.core.store.pool.query("select spec from core.sandboxes where id = $1", [await checkOf(x, run)])).rows[0]?.spec as { spec: Record<string, string> }).spec;

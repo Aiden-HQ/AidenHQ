@@ -38,7 +38,7 @@ test("a ship fix round reviews the push (on_push) over the commits on top of the
   const prHead = sh(repo, "rev-parse", "HEAD");
   sh(repo, "checkout", "-qb", "ship-pr-7"); sh(repo, "update-ref", "refs/ship/base/pr-7", prHead);
   writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
-  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-sol-latest", effort: "low" }]);
+  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" }]);
   try {
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
@@ -50,7 +50,30 @@ test("a ship fix round reviews the push (on_push) over the commits on top of the
     });
     assert.equal(out.status, 0, out.stdout);
     assert.ok(out.stdout.includes(`base ${prHead.slice(0, 12)} (the PR's head)`), out.stdout);
-    assert.match(out.stdout, /: clean \(~openai\/gpt-sol-latest, low\)/);
+    assert.match(out.stdout, /: clean \(~openai\/gpt-terra-latest, low\)/);
+  } finally { model.close(); }
+});
+
+test("a ship fix round published from the PR's head branch is still reviewed over the commits on top of the PR's head", { timeout: 240_000 }, async (t) => {
+  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
+  sh(repo, "update-ref", "refs/remotes/origin/main", base);
+  const prHead = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "checkout", "-qb", "ship-pr-8"); sh(repo, "update-ref", "refs/ship/base/pr-8", prHead);
+  // The ship skill: the fix goes on the PR's own head branch, the one `aidenhq publish` pushes.
+  sh(repo, "checkout", "-qB", "agent/1/fix", "ship-pr-8"); sh(repo, "config", "ship.pr-8.branch", "agent/1/fix");
+  writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
+  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-sol-latest", effort: "low" }]);
+  try {
+    const dir = codexDir();
+    if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
+    const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
+      const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", "agent/1/fix"], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
+      c.on("close", (status) => ok({ status, stdout }));
+    });
+    assert.equal(out.status, 0, out.stdout);
+    assert.ok(out.stdout.includes(`base ${prHead.slice(0, 12)} (the PR's head)`), out.stdout);
   } finally { model.close(); }
 });
 
@@ -164,6 +187,27 @@ test("a branch gets two self-reviews: after them a run records the head without 
     assert.match(r.out, /not reviewed: this branch had its 2 reviews/);
     assert.deepEqual(JSON.parse(readFileSync(memo, "utf8")), { base, head, open: -1, runs: 2 }, "the head is recorded for aidenhq publish, as not reviewed");
   }
+});
+
+test("a ship round that merged the base in gets one self-review: the next run records the head without a model", async () => {
+  // The PR's head (v1 over base) on ship-pr-1, recorded by `aidenhq ship checkout`; the base branch moves on; the fix merges it in.
+  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
+  const pr = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "checkout", "-q", "-b", "next", base); writeFileSync(join(repo, "b.txt"), "b\n"); sh(repo, "add", "."); sh(repo, "commit", "-qm", "main moved");
+  const tip = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "update-ref", "refs/remotes/origin/main", tip);
+  sh(repo, "checkout", "-q", "-b", "ship-pr-1", pr); sh(repo, "update-ref", "refs/ship/base/pr-1", pr);
+  sh(repo, "merge", "-q", "--no-edit", tip);
+  const head = sh(repo, "rev-parse", "HEAD");
+  const memo = join(repo, ".git", `self-review-${createHash("sha256").update("ship-pr-1").digest("hex")}.json`);
+  writeFileSync(memo, JSON.stringify({ base: tip, head: pr, open: 1, runs: 1, ship: pr })); // one review done at this merge base
+  const r = await new Promise<{ status: number | null; out: string }>((ok) => {
+    const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", "ship-pr-1"], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_SANDBOX_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d)); c.on("close", (status) => ok({ status, out }));
+  });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /not reviewed: this branch had its 1 review;/);
+  assert.equal(JSON.parse(readFileSync(memo, "utf8")).head, head);
 });
 
 test("self-review is incomplete, not clean, when redaction changes an important finding's path", { timeout: 240_000 }, async (t) => {

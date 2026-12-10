@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: tracker
 title: Tracker
 description: A local module with a shared app that has an API, reads, actions and a source, a second app of another owner, and the agents around them.
@@ -7,12 +9,12 @@ agents:
     name: Tracker bot
     description: Owns the tracker app.
     connections:
-      apps: [app_query, app_api, app_request_reply, app_requests, app_roles, app_role_set, app_build_update, warehouse_query, source_new, source_ack]
+      apps: [app_query, app_api, app_request_reply, app_requests, app_roles, app_role_set, app_build_update, warehouse_query, source_new, source_export, source_ack]
   reader-bot:
     name: Reader bot
     description: Reads any app, owns none.
     connections:
-      apps: [app_query, app_api, source_new, source_ack, warehouse_query, app_request_reply, app_requests, app_roles]
+      apps: [app_query, app_api, source_new, source_export, source_ack, warehouse_query, app_request_reply, app_requests, app_roles]
   scoped-bot:
     name: Scoped bot
     description: A caller held to one exact route.

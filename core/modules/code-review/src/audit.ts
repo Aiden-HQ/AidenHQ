@@ -3,19 +3,18 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { DEFAULT_MODEL, ENGINES, MODEL, RUN_EFFORTS, type RunEngine } from "./config.ts";
-import { startQueued } from "./runs.ts";
+import { askPass } from "./runs.ts";
 import { runId } from "./state.ts";
-import { SLUG } from "./findings.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
-import { isMap, text } from "@aidenhq/core-sdk";
+import { isMap, repoName, REPO_EXAMPLE, text } from "@aidenhq/core-sdk";
 
 type AuditCombo = { engine: RunEngine; model: string; effort: string; mandatory: false };
 const COMBO: AuditCombo = { engine: "codex", model: DEFAULT_MODEL, effort: "medium", mandatory: false };
 
 export async function audit(input: unknown, ctx: HostApi) {
-  const repo = isMap(input) && typeof input.repo === "string" ? input.repo.toLowerCase() : "";
+  const repo = (isMap(input) ? repoName(input.repo) : undefined)?.toLowerCase() ?? "";
   const commit = isMap(input) && typeof input.commit === "string" ? input.commit : "";
-  if (!SLUG.test(repo) || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("give repo (owner/name) and commit (the full 40-character sha)");
+  if (!repo || !/^[0-9a-f]{40}$/.test(commit)) throw new Error(`give repo (${REPO_EXAMPLE}) and commit (the full 40-character sha)`);
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
   // An explicit `options` list is taken as asked: an empty or malformed one is refused, never read as "all the lenses".
   if (isMap(input) && input.options !== undefined && (!Array.isArray(input.options) || !input.options.length || !input.options.every((x) => typeof x === "string"))) throw new Error("options is a list of option ids (code_review_catalog lists them); leave it out for the lenses");
@@ -83,7 +82,7 @@ export async function audit(input: unknown, ctx: HostApi) {
     }
     return { repo, commit, runs };
   });
-  await startQueued(ctx);
+  await askPass(ctx, `audit:${commit}`);
   return out;
 }
 

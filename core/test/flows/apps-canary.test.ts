@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
+import { keptPort } from "../fakes/app-port.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
@@ -25,7 +26,7 @@ const EMAIL = "canary@aidenhq.test";
 
 function fakePort(): AppPort {
   const now = new Map<string, AppStatus>();
-  return {
+  return keptPort({
     async start(name, gen, spec) {
       const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.8:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
@@ -38,7 +39,7 @@ function fakePort(): AppPort {
     async logs() {
       return "";
     },
-  };
+  }, now);
 }
 
 type Browser = (job: JobRun, input: Record<string, unknown>) => Promise<{ output: unknown; log?: string }>;
@@ -163,7 +164,7 @@ test("a canary signs in for its own task, submits through the page, proves the s
   expect(all).toContain("test session minted");
   for (const s of [seen.code, seen.state, seen.token]) expect(all).not.toContain(String(s));
   // The feedback reached the real intake as the test user, a member of that one app.
-  expect((await w.db.owner.pool.query(`select kind, email, role from "mod_apps-platform".requests where app = 'site'`)).rows).toEqual([{ kind: "feedback", email: EMAIL, role: "member" }]);
+  expect((await w.db.owner.pool.query(`select kind, email, role from "mod_apps_platform".requests where app = 'site'`)).rows).toEqual([{ kind: "feedback", email: EMAIL, role: "member" }]);
 }, 60_000);
 
 test("a canary is refused without the setting, outside its apps, on an unshared app, or off the agent's own open task; no browser starts", async () => {
@@ -276,7 +277,7 @@ test("the test user only signals feedback: one unread item per app, counted, an 
     return { output: { error: "done" } };
   });
   expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ ok: true, value: { error: "done" } });
-  const rows = (await w.db.owner.pool.query(`select kind, email, role, text, context from "mod_apps-platform".requests where app = 'site'`)).rows;
+  const rows = (await w.db.owner.pool.query(`select kind, email, role, text, context from "mod_apps_platform".requests where app = 'site'`)).rows;
   expect(rows).toEqual([{ kind: "feedback", email: EMAIL, role: "member", text: "25", context: null }]);
   expect(await w.events("app.feedback")).toHaveLength(25);
   // Once its agent lists it, the item is read: the next signal opens a new one, and the visitor never sees anyone's count.
@@ -285,13 +286,13 @@ test("the test user only signals feedback: one unread item per app, counted, an 
   await w.q("update core.app_access set default_role = 'member' where app = 'site'");
   const next = await w.gate("/v1/gate/app-request/new", { host: HOST, email: "v@example.test", kind: "feedback" });
   expect(next.status).toBe(200);
-  const after = (await w.db.owner.pool.query(`select text, context from "mod_apps-platform".requests where app = 'site' order by at`)).rows;
+  const after = (await w.db.owner.pool.query(`select text, context from "mod_apps_platform".requests where app = 'site' order by at`)).rows;
   expect(after).toEqual([{ text: "25", context: "read" }, { text: "1", context: null }]);
   expect(await w.gate("/v1/gate/app-request/mine", { host: HOST, email: "v@example.test" })).toMatchObject({ status: 200, body: { requests: [] } });
   // A feedback row an earlier intake stored with words of its own is left as it is: the signal opens a count item beside it.
-  await w.db.owner.pool.query(`update "mod_apps-platform".requests set text = 'Please add CSV export' where app = 'site' and context is null`);
+  await w.db.owner.pool.query(`update "mod_apps_platform".requests set text = 'Please add CSV export' where app = 'site' and context is null`);
   expect((await w.gate("/v1/gate/app-request/new", { host: HOST, email: "v@example.test", kind: "feedback" })).status).toBe(200);
-  expect((await w.db.owner.pool.query(`select text from "mod_apps-platform".requests where app = 'site' and context is null order by at`)).rows).toEqual([{ text: "Please add CSV export" }, { text: "1" }]);
+  expect((await w.db.owner.pool.query(`select text from "mod_apps_platform".requests where app = 'site' and context is null order by at`)).rows).toEqual([{ text: "Please add CSV export" }, { text: "1" }]);
 }, 60_000);
 
 test("ok is a save the page proved: notify fired, the intake answered 2xx and the page showed the reference its answer carried", async () => {

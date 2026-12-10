@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: tasks
 title: Tasks
 description: How agents hand work on, look before they create, and triage the owner's tasks, and how they write into chats.

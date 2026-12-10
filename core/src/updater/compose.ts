@@ -1,9 +1,11 @@
 // The rendered compose file (plan p7 Task 3): the one topology a release runs. It holds only image digests, exposure ports and the
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
+import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
@@ -15,15 +17,24 @@ export const Paths: Paths = {
   run: "/run/aidenhq",
 };
 
+/** The master key every secret in the database is sealed with: made once by the installer, read only by the kernel's image. */
+export const masterKeyFile = (p: Pick<Paths, "data">): string => `${p.data}/master.key`;
+/** What a backup records of its master key: a hash of the key, enough to tell it from another install's and nothing to decrypt with. */
+export const keyFingerprint = (keyText: string): string => createHash("sha256").update(Buffer.from(keyText.trim(), "base64")).digest("hex");
+
 /** How the install is reached. `ip` of a tailscale mode is this host's tailnet address, where 443 is published. */
 export type Exposure =
   | { mode: "local"; lan: false }
   /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
   | { mode: "local"; lan: true; ip: string }
-  | { mode: "public"; ip: string }
-  | { mode: "tailscale"; name: string; ip: string }
-  /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's). */
-  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined };
+  /** `redirect`: ports of a legacy install's own addresses (its admin listener's 8446) that answer with a redirect to the board. */
+  | { mode: "public"; ip: string; redirect?: number[] | undefined }
+  /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
+   * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it. */
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined }
+  /** `hosts`: the app hostnames the tunnel routes with a rule of their own (outside the domain's wildcard). `apps`: every app
+   * hostname the owner shares, in-zone or not, so a module's own name can never take an app's. */
+  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; apps?: string[] | undefined };
 
 /** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
 export type Front = { address: string; port: number };
@@ -36,6 +47,8 @@ export const INTERNAL_NETWORK = `${PROJECT}_internal`;
 export const UID = 10001;
 const BOARD_PORT = 3121;
 const APPS_PORT = 3130;
+/** Caddy's own listener for the apps' doors reached from a LAN or tailnet (published on the host's address there as 3130). */
+const APPS_OUTSIDE_PORT = 3132;
 /** The module door's port on the board's own host name, in public and tailscale (cloudflare's door is its own name; local's is the gate's port). */
 export const DOOR_PORT = 8447;
 /** `${settings.door_url}` in a module service's environment: filled here from the exposure (the manifest's own name for it; the updater imports no SDK). */
@@ -63,22 +76,67 @@ export function originOf(e: Exposure): string {
     case "public":
       return `https://${e.ip}`;
     case "tailscale":
-      return `https://${e.name}`;
+      return e.port && e.port !== 443 ? `https://${e.name}:${e.port}` : `https://${e.name}`;
     case "cloudflare":
       return `https://board.${e.domain}`;
   }
 }
 
-/** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
-function appOriginOf(e: Exposure): string | undefined {
+/** The ports that answer with a redirect to the board: 443 when the board kept another port, and a legacy install's other addresses. */
+export function redirectPorts(e: Exposure): number[] {
+  if (e.mode === "tailscale") return [...new Set([...(e.port && e.port !== 443 ? [443] : []), ...(e.redirect ?? [])])];
+  if (e.mode === "public") return e.redirect ?? [];
+  return [];
+}
+
+/** The https ports Caddy publishes besides 443 and the door: the board's kept port and the redirecting ones. */
+export function keptPorts(e: Exposure): number[] {
+  const board = e.mode === "tailscale" && e.port && e.port !== 443 ? [e.port] : [];
+  return [...board, ...redirectPorts(e).filter((p) => p !== 443)];
+}
+
+/** `e` without the kept addresses the front door (`app_front`) binds; the board's own port falls back to 443. */
+export function withoutFront(e: Exposure, front: Front | null | undefined): { exposure: Exposure; dropped: number[] } {
+  if (!front || (e.mode !== "tailscale" && e.mode !== "public")) return { exposure: e, dropped: [] };
+  const taken = keptPorts(e).includes(front.port) && (e.mode === "public" || front.address === e.ip);
+  if (!taken) return { exposure: e, dropped: [] };
+  if (e.mode === "public") {
+    const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
+    return { exposure: { mode: "public", ip: e.ip, ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+  }
+  const port = e.port === front.port ? undefined : e.port;
+  const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
+  return { exposure: { mode: "tailscale", name: e.name, ip: e.ip, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+}
+
+/** On a LAN or a tailnet each app's door is a name of its own that resolves to the host's address there (the gate tells apps apart by
+ * name), served over plain http on the apps' port: no certificate can be had for a private address. */
+const privateAppOrigin = (ip: string) => `http://{app}.${ip.replaceAll(".", "-")}.sslip.io:${APPS_PORT}`;
+
+/** The origin template the kernel names app doors by (`{app}` is the app's name): one host per app in every mode. */
+function appOriginOf(e: Exposure): string {
   switch (e.mode) {
     case "local":
-      return `http://{app}.localhost:3130`;
+      return e.lan ? privateAppOrigin(e.ip) : `http://{app}.localhost:${APPS_PORT}`;
     case "public":
       return `https://{app}.${e.ip.replaceAll(".", "-")}.sslip.io`;
     case "cloudflare":
       return `https://{app}.${e.domain}`;
     case "tailscale":
+      return privateAppOrigin(e.ip);
+  }
+}
+
+/** A trusted web service's own address in this exposure, or none where it has no site (local: its own loopback port). */
+function trustedOrigin(t: TrustedWeb, e: Exposure): string | undefined {
+  switch (e.mode) {
+    case "public":
+      return `https://${e.ip}:${t.port}`;
+    case "tailscale":
+      return `https://${e.name}:${t.port}`;
+    case "cloudflare":
+      return `https://${t.label}.${e.domain}`;
+    case "local":
       return undefined;
   }
 }
@@ -102,19 +160,45 @@ type Service = Record<string, unknown>;
 // `docker logs` still reads the current container.
 const log = { driver: "journald" };
 
+const GIB = 2 ** 30;
+const MAX_CONNECTIONS = 100;
+const PARALLEL_WORKERS = 8;
+// A query's plan nodes that each hold up to work_mem at once (a sort under a hash join under a group).
+const NODES = 3;
+
 /**
- * Postgres's memory settings from the host's RAM, pgtune's "mixed" profile (github.com/le0pard/pgtune), buffers and work memory
- * never below Postgres's defaults; pg_stat_statements is preloaded. Without the RAM (a test render) only the preload is set.
+ * Postgres's settings from the host's RAM and the size of the filesystem holding its data. Memory is pgtune's "mixed" profile
+ * (github.com/le0pard/pgtune), buffers never below Postgres's defaults, and work_mem is the RAM left after shared buffers split
+ * across every connection and parallel worker and 3 plan nodes each, halved. pg_stat_statements is preloaded; JIT is off (it pays
+ * only for long analytic queries, and compiled most of this database's time away); full-page images compress with lz4;
+ * track_io_timing makes I/O waits visible in pg_stat_statements. Checkpoints spread over 15 minutes, with WAL allowed to grow to
+ * min(8 GiB, 5% of the disk, 10% of what the upgrade reserve leaves), or the defaults when that is under 2 GiB. Every value is
+ * derived from totals, never free space, so a render is the same until the host changes and never recreates Postgres by itself.
+ * Without the RAM (a test render) only the preload is set.
  */
-function postgresArgs(memoryBytes?: number): string[] {
+function postgresArgs(memoryBytes?: number, dataBytes?: number): string[] {
   const args = ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"];
   if (!memoryBytes) return args;
   const mb = Math.floor(memoryBytes / 2 ** 20);
   const shared = Math.max(128, Math.floor(mb / 4));
-  // (RAM - shared_buffers) / ((max_connections + parallel workers) * 3), halved for a mixed workload.
-  const work = Math.max(4, Math.floor((mb - shared) / ((100 + 8) * 3) / 2));
-  const settings = { shared_buffers: shared, effective_cache_size: Math.floor((mb * 3) / 4), maintenance_work_mem: Math.min(2048, Math.max(64, Math.floor(mb / 16))), work_mem: work };
-  return [...args, ...Object.entries(settings).flatMap(([k, v]) => ["-c", `${k}=${v}MB`])];
+  const work = Math.max(4, Math.floor((mb - shared) / ((MAX_CONNECTIONS + PARALLEL_WORKERS) * NODES) / 2));
+  const settings: Record<string, string> = {
+    shared_buffers: `${shared}MB`,
+    effective_cache_size: `${Math.floor((mb * 3) / 4)}MB`,
+    maintenance_work_mem: `${Math.min(2048, Math.max(64, Math.floor(mb / 16)))}MB`,
+    work_mem: `${work}MB`,
+    jit: "off",
+    wal_compression: "lz4",
+    track_io_timing: "on",
+  };
+  if (dataBytes) {
+    const wal = Math.min(8 * GIB, dataBytes * 0.05, (dataBytes - reserveBytes(dataBytes)) * 0.1);
+    if (wal >= 2 * GIB) {
+      settings.max_wal_size = `${Math.floor(wal / 2 ** 20)}MB`;
+      settings.checkpoint_timeout = "15min";
+    }
+  }
+  return [...args, ...Object.entries(settings).flatMap(([k, v]) => ["-c", `${k}=${v}`])];
 }
 
 // A foreign-runtime module's compose fragment (voice, a TDLib session): the only module code the updater runs. It joins only the
@@ -216,27 +300,36 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
   };
 }
 
-function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyfile?: string): Service {
+function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyfile?: string, web: TrustedWeb[] = []): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
-  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
-  if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []));
-  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []));
+  // A LAN or tailnet client reaches the apps' doors on the apps' port at the host's address there, a site of its own inside Caddy
+  // (the loopback 3130 keeps the updater's probe header; this one never does).
+  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`, `${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
+  if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
+  if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${p}:${p}`), ...web.map((t) => `${t.port}:${t.port}`));
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   // The Caddyfile's digest is a label: Caddy reads its file once, so a changed file must change the service for compose to recreate it.
-  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], ...(caddyfile ? { labels: { "aidenhq.caddyfile": caddyfile } } : {}), logging: log };
+  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal", ...web.map((t) => moduleNetwork(t.module))], ...(caddyfile ? { labels: { "aidenhq.caddyfile": caddyfile } } : {}), logging: log };
 }
 
-/** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean; /** The host's RAM: Postgres's memory settings follow it. */ memoryBytes?: number }, paths: Paths = Paths): string {
+/** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): string {
+  if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board publishes: choose another port`);
+  // Only a release that defines the module's network can be reached over it.
+  const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
-      command: postgresArgs(o.memoryBytes),
+      command: postgresArgs(o.memoryBytes, o.dataBytes),
       // Parallel queries share memory through /dev/shm; Docker's 64 MB default fails them once work_mem grows.
       shm_size: "1g",
       restart: "unless-stopped",
+      // A fast shutdown writes a checkpoint first: with large shared buffers it can outlast Docker's 10 s default, and a SIGKILL then
+      // costs a crash recovery on every recreate (seen at 28 s on a 62 GB host).
+      stop_grace_period: "120s",
       env_file: [`${paths.opt}/postgres.env`],
       volumes: [`${paths.data}/postgres:/var/lib/postgresql`],
       healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
@@ -253,9 +346,9 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
-      // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
-      volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_MASTER_KEY_FILE: masterKeyFile(paths), AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, AIDENHQ_APP_ORIGIN: appOriginOf(e), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
+      // The container files, the master key and the updater's socket directory are the kernel process's alone: the worker's sandbox binds none.
+      volumes: [`${paths.secrets}:${paths.secrets}`, `${masterKeyFile(paths)}:${masterKeyFile(paths)}:ro`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
       // What bubblewrap needs to build a worker's namespaces and a fresh /proc under Docker: a profile that allows `userns`, `mount`
       // and `pivot_root`, a seccomp profile that allows the namespace and mount calls, and an unmasked /proc. No added capability.
@@ -263,7 +356,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       networks: ["internal"],
       logging: log,
     },
-    caddy: caddy(m, e, paths, o.moduleDoor ?? false, o.caddyfile),
+    caddy: caddy(m, e, paths, o.moduleDoor ?? false, o.caddyfile, web),
   };
   // The apps gate is its own official container: no privilege, no Docker socket, no volume; its two secrets are single read-only
   // files from the vault (made by `aidenhq provision` before `up`). A release that ships no gate image has no apps.
@@ -342,7 +435,10 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
-      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e) }, paths, log);
+      // A trusted service's links name the address it is reached at, whatever the owner typed (it follows the exposure).
+      const site = TRUSTED_WEB.find((t) => t.module === name);
+      const own = site ? trustedOrigin(site, e) : undefined;
+      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e), ...(site && own ? { [site.rootUrlSetting]: own } : {}) }, paths, log);
       for (const [k, svc] of Object.entries(r.services)) {
         if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
         services[k] = svc;

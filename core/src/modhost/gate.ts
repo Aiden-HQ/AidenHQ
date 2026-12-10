@@ -29,12 +29,12 @@ const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const STATE = /^[0-9a-f]{32}$/;
 
 const ensureKey = (vault: Vault, name: string) => {
-  if (!vault.get(name)) vault.put(name, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+  if (!vault.get(name)) void vault.put(name, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
 };
 /** The gate secret, created on first use; never rewritten, because the gate bind-mounts the file. */
 export function gateSecret(vault: Vault): string {
   let s = vault.get(GATE_SECRET);
-  if (!s) vault.put(GATE_SECRET, (s = randomBytes(32).toString("base64url")));
+  if (!s) void vault.put(GATE_SECRET, (s = randomBytes(32).toString("base64url")));
   return s;
 }
 

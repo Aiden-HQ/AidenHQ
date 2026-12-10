@@ -2,23 +2,28 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
-import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { launcherPreparing, pruneUnusedImages, releaseDigests } from "./images.ts";
+import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
-import { seedSecrets } from "./seed.ts";
+import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
+import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import type { Host } from "./run.ts";
 
-export type Result = { code: number; out: string; err: string };
+/** `timedOut` is set only when this process's own timeout killed it: a killed spawn's stderr is empty, so the flag is the only
+ *  way a caller can tell a timeout from another failure. */
+export type Result = { code: number; out: string; err: string; timedOut?: true };
 /** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
 /** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
@@ -86,11 +91,190 @@ export const exec: Exec = async (argv, o = {}) => {
     // A missing executable (no ufw, no tailscale) answers like the shell does: 127.
     return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) };
   }
-  const timer = o.timeoutMs ? setTimeout(() => started.kill(), o.timeoutMs) : undefined;
+  let timedOut = false;
+  const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; started.kill(); }, o.timeoutMs) : undefined;
   const [out, err, code] = await Promise.all([started.out, started.err, started.exited]);
   clearTimeout(timer);
-  return { code, out, err };
+  return { code, out, err, ...(timedOut ? { timedOut: true as const } : {}) };
 };
+
+/** Told once where a master key was made with nobody at a terminal to show it to (an update, a cutover): where it is, never its value. */
+export const masterKeyNote = (file: string) =>
+  `Your secrets are stored encrypted in the database under a master key in ${file}. Save it in your password manager now (\`sudo cat ${file}\`). A backup is the database dump plus this key: without the key, a restored database's connections, sign-ins and pasted keys cannot be read, and every connection has to be made again.`;
+
+/** The pre-upgrade dump's roles, kept beside it. */
+export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.roles.sql");
+/** The old encrypted vault's units: the core's own name, and the name earlier cores and legacy gave the same view. */
+const VAULT_UNITS = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
+const VAULT_UNIT = VAULT_UNITS[0];
+/** A path as the kernel sees it: the symlink target when it exists, else the absolute path it names. */
+const inodePath = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+/** One systemd command line, split by its quoting and backslash rules (not a shell: no expansion). Throws on an unclosed quote. */
+const splitExec = (text: string): string[] => {
+  const argv: string[] = [];
+  let token = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (const ch of text) {
+    if (escaped) {
+      token += ch;
+      escaped = false;
+    } else if (ch === "\\" && quote !== "'") {
+      escaped = true;
+    } else if (quote) {
+      if (ch === quote) quote = null;
+      else token += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (token) {
+        argv.push(token);
+        token = "";
+      }
+    } else {
+      token += ch;
+    }
+  }
+  if (quote) throw new Error(`its ExecStart= has an unclosed ${quote} quote`);
+  if (escaped) token += "\\";
+  if (token) argv.push(token);
+  return argv;
+};
+/** The last `ExecStart=` in a unit, its continuations joined, and the same text kept for a diagnostic. */
+const unitExec = (file: string): { argv: string[]; raw: string } => {
+  const lines = readFileSync(file, "utf8").split("\n");
+  const at = lines.map((line) => line.trimStart().startsWith("ExecStart=")).lastIndexOf(true);
+  if (at < 0) throw new Error("it has no ExecStart=");
+  const parts: string[] = [];
+  for (let i = at; i < lines.length; i++) {
+    const line = lines[i]!.trimEnd();
+    const text = i === at ? line.trimStart().slice("ExecStart=".length) : line;
+    parts.push(text);
+    if (!line.endsWith("\\")) break;
+    if (i + 1 === lines.length) throw new Error(`its ExecStart= is not complete: ${parts.join(" ").trim()}`);
+  }
+  const raw = parts.map((text, i) => (i < parts.length - 1 ? text.replace(/\\\s*$/, "") : text)).join(" ").trim();
+  return { argv: splitExec(raw), raw };
+};
+const assignments = (text: string): [string, string][] => splitExec(text).flatMap((word) => {
+  const at = word.indexOf("=");
+  return at > 0 ? [[word.slice(0, at), word.slice(at + 1)]] : [];
+});
+/** The environment systemd gives a unit, for the `${VAR}` words `systemctl show` leaves unexpanded. */
+const unitEnvironment = async (name: string, file: string, run: Exec): Promise<Map<string, string>> => {
+  const env = new Map<string, string>();
+  const unitFiles: string[] = [];
+  try {
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      const text = line.trim();
+      if (text.startsWith("Environment=")) for (const [key, value] of assignments(text.slice("Environment=".length))) env.set(key, value);
+      else if (text.startsWith("EnvironmentFile=")) unitFiles.push(...text.slice("EnvironmentFile=".length).split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
+    }
+  } catch {
+    // An unreadable unit is reported by the ExecStart read that finds no words either.
+  }
+  // The effective property, drop-ins included, is authoritative over the base unit's words.
+  const shown = await run(["systemctl", "show", "-p", "Environment", "--value", name]);
+  if (shown.code === 0) for (const [key, value] of assignments(shown.out)) env.set(key, value);
+  // systemd applies EnvironmentFile= after Environment=, so the files win; the effective list (drop-ins included) is ordered,
+  // and a later file overrides an earlier one.
+  const shownFiles = await run(["systemctl", "show", "-p", "EnvironmentFiles", "--value", name]);
+  // `--value` prints each path, sometimes followed by systemd's `(ignore_errors=...)` flag: only the paths are files.
+  const files = shownFiles.code === 0
+    ? shownFiles.out.split(/\s+/).filter(Boolean).map((word) => word.replace(/^-/, "").replace(/\(ignore_errors=[^)]*\)$/, "")).filter((word) => word.startsWith("/"))
+    : unitFiles;
+  for (const path of files) {
+    try {
+      for (const line of readFileSync(path, "utf8").split("\n")) {
+        const text = line.trim();
+        const at = text.indexOf("=");
+        if (!text || text.startsWith("#") || at < 1) continue;
+        env.set(text.slice(0, at).trim(), text.slice(at + 1).trim().replace(/^(["'])(.*)\1$/, "$2"));
+      }
+    } catch {
+      // An optional environment file that is absent gives systemd an empty value.
+    }
+  }
+  return env;
+};
+/** systemd's `${VAR}` is one word with the exact value; a word that is only `$VAR` splits its value at whitespace. */
+const expandEnv = (argv: string[], env: Map<string, string>): string[] => {
+  const out: string[] = [];
+  for (const word of argv) {
+    const braced = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(word);
+    if (braced) {
+      out.push(env.get(braced[1] ?? "") ?? "");
+      continue;
+    }
+    const bare = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(word);
+    if (bare) {
+      out.push(...(env.get(bare[1] ?? "") ?? "").split(/\s+/).filter(Boolean));
+      continue;
+    }
+    out.push(word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key: string) => env.get(key) ?? "").replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, key: string) => env.get(key) ?? ""));
+  }
+  return out;
+};
+/** What a vault unit's `ExecStart` says about the view it serves: its words, whether one is the view, and the ciphertext
+ *  directory before it. Paths are compared as the kernel sees them, so a trailing slash, quotes or either side of a symlink
+ *  still name the same path. A unit whose view words do not resolve is still the holder when `source` (the cipher findmnt says
+ *  is mounted at the view) is one of them, whatever spelling the unit wrote for the view. */
+type UnitWords = { argv: string[]; raw: string; namesView: boolean; namesSource: boolean; cipher: string | null };
+/** The command systemd would run, which has already expanded `%h`, `%S` and `${VAR}` the unit file's text leaves as words. A unit
+ *  systemd cannot describe falls back to its file. */
+const effectiveExec = async (name: string, file: string, run: Exec): Promise<{ argv: string[]; raw: string }> => {
+  const shown = await run(["systemctl", "show", "-p", "ExecStart", "--value", name]);
+  if (shown.code === 0) {
+    const text = shown.out.trim();
+    // `--value` prints one `{ path=... ; argv[]=... ; ignore_errors=... }` per ExecStart, oldest first: the last one is the file's.
+    const argvText = [...text.matchAll(/argv\[\]=([\s\S]*?)(?=\s*;\s*(?:ignore_errors|start_time|stop_time|pid|code|status)=)/g)].at(-1)?.[1]?.trim();
+    if (argvText) {
+      const words = splitExec(argvText);
+      const argv = words.some((word) => word.includes("$")) ? expandEnv(words, await unitEnvironment(name, file, run)) : words;
+      if (argv.length) return { argv, raw: argvText };
+    } else if (text && !text.startsWith("{")) {
+      const words = splitExec(text);
+      const argv = words.some((word) => word.includes("$")) ? expandEnv(words, await unitEnvironment(name, file, run)) : words;
+      if (argv.length) return { argv, raw: text };
+    }
+  }
+  const fromFile = unitExec(file);
+  return fromFile.argv.some((word) => word.includes("$")) ? { ...fromFile, argv: expandEnv(fromFile.argv, await unitEnvironment(name, file, run)) } : fromFile;
+};
+const unitWords = async (unit: { name: string; file: string }, view: string, source: string | null, run: Exec): Promise<UnitWords> => {
+  const { argv, raw } = await effectiveExec(unit.name, unit.file, run);
+  const words = argv.map(inodePath);
+  const viewAt = words.lastIndexOf(inodePath(view));
+  const namesSource = source !== null && words.includes(source);
+  // gocryptfs takes `[options] <cipher> <view>`: the word before the view is the cipher, or (when its view cannot be
+  // resolved) the one before its own last operand; a unit mounted from `source` serves that cipher whichever view it wrote.
+  const operands = argv.filter((token) => !token.startsWith("-"));
+  const before = viewAt >= 0 ? argv[viewAt - 1] : operands.length > 1 ? operands[operands.length - 2] : undefined;
+  const cipher = namesSource ? source : before && !before.startsWith("-") ? inodePath(before) : null;
+  return { argv, raw, namesView: viewAt >= 0, namesSource, cipher };
+};
+/** `findmnt`'s JSON: the fields used to identify the filesystem holding the view. */
+const Findmnt = z.object({ filesystems: z.array(z.object({ target: z.string(), fstype: z.string(), source: z.string() })) });
+/** How long the old vault's unmount may take before the cutover rolls back, and how often it is checked. */
+const UNMOUNT_WAIT_MS = 30_000;
+const UNMOUNT_POLL_MS = 200;
+
+/** `pg_dumpall --roles-only` made safe to apply on another server: the superuser's own lines left out (the new server has its own,
+ * with its own password), and each role created only where it does not exist yet (its attributes and password are set either way). */
+export function restorableRoles(sql: string, superuser = "postgres"): string {
+  const own = new RegExp(`^(CREATE|ALTER) ROLE "?${superuser}"?( |;)`);
+  return sql
+    .split("\n")
+    .filter((l) => !own.test(l))
+    .map((l) => (/^CREATE ROLE .+;$/.test(l) ? `DO $$ BEGIN ${l} EXCEPTION WHEN duplicate_object THEN NULL; END $$;` : l))
+    .join("\n");
+}
 
 export type DockerHostOpts = {
   paths?: Paths;
@@ -105,6 +289,11 @@ export type DockerHostOpts = {
   state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; moduleDoor?: boolean; front?: Front }>;
   /** A module service that was not placed, with the fix (a third-party one on a host without runsc): told to the owner. */
   disabled?(module: string, service: string, reason: string): Promise<void>;
+  /** Something the owner must act on (a master key made on an existing install, to be saved): told once by its id. */
+  told?(id: string, text: string): Promise<void>;
+  /** /etc and root's home (tests point them at temp dirs). */
+  etc?: string;
+  home?: string;
   /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
   apparmorDir?: string | null;
   /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
@@ -113,8 +302,10 @@ export type DockerHostOpts = {
   daemonFile?: string;
   /** The wait after a failed pull attempt (default 1 s then 2 s, each with up to 50% jitter); tests replace the sleep. */
   pullBackoff?: (attempt: number) => Promise<void>;
+  /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
+  sleep?: (ms: number) => Promise<void>;
   now?(): number;
-} & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
+} & Pick<Host, "verifyRoute" | "selfReplace">;
 
 const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
@@ -123,9 +314,6 @@ const ident = (s: string) => {
 const POLL_MS = 2_000;
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
-// The label core/image/Dockerfile puts on the computer image (and the launcher's other locally built images).
-const KEEP_LABEL = "aidenhq.keep";
-
 function fsyncPath(path: string) {
   const fd = openSync(path, "r");
   try {
@@ -149,19 +337,67 @@ export function writeWhole(path: string, text: string, mode = 0o644) {
   fsyncPath(dirname(path));
 }
 
+const BuildCachePruneState = z.object({ last_run: z.number(), last_success: z.number().nullable() });
+export type BuildCachePrune = z.infer<typeof BuildCachePruneState>;
+
+/** Where `capBuildCache` records its outcome, which `docker.prom` reads (`aidenhq_docker_build_cache_prune_*`). */
+export const buildCachePruneFile = (paths: Pick<Paths, "data">) => join(paths.data, "updater", "build-cache-prune.json");
+
+export function readBuildCachePrune(path: string): BuildCachePrune | null {
+  try {
+    return BuildCachePruneState.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return null;
+  }
+}
+
+/** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
+ *  check needs no host shell. */
+const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
+export type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
+/** Where `tidySecrets` records its outcome. */
+export const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
+export function readSecretsCutover(path: string): SecretsCutoverState | null {
+  try {
+    return SecretsCutoverState.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return null;
+  }
+}
+
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
-const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
+  let published: TrustedWeb[] = [];
+  const now = o.now ?? (() => Date.now());
+  const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
-  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
-  const capBuildCache = async () => {
+  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb). `tight` is the disk
+  // alert's condition: every unused build-cache record goes, with no age filter.
+  const capBuildCache = async (tight = false) => {
+    const startedAt = Math.floor(now() / 1000);
+    const file = buildCachePruneFile(paths);
+    const record = (lastSuccess: number | null) => {
+      try {
+        writeWhole(file, `${JSON.stringify({ last_run: startedAt, last_success: lastSuccess })}\n`);
+      } catch (e) {
+        console.error("updater: recording the build-cache prune failed:", errText(e));
+      }
+    };
+    // The attempt is recorded before the prune starts: a restart mid-prune must not hide that it ran.
+    record(readBuildCachePrune(file)?.last_success ?? null);
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
+    if (tight) {
+      const all = await prune();
+      if (all.code !== 0) throw new Error(`pruning the build cache failed (${all.code}): ${all.err.trim().slice(0, 300)}`);
+      record(Math.floor(now() / 1000));
+      return;
+    }
     const aged = await prune("--filter", "until=168h");
     const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
     const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
@@ -170,6 +406,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
     for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
       if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
+    record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;
@@ -181,7 +418,16 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
-  const now = o.now ?? (() => Date.now());
+  const rolesFile = rolesOf(paths);
+  // The size of the filesystem Postgres's data lives on (Postgres's WAL limits follow it); unknown reads as the defaults.
+  const dataFsBytes = (): number | undefined => {
+    try {
+      const s = statfsSync(paths.data);
+      return s.blocks * s.bsize;
+    } catch {
+      return undefined;
+    }
+  };
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
@@ -240,15 +486,19 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     return { ci: false };
   }
 
-  // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
-  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean) {
-    seedSecrets(paths, ["auth_secret"]);
+  // Make the master key on an install that has none, provision the secrets and the container-mounted files, learn the workspace an
+  // adapter needs, write the compose file and the manifest it is for. `provision: false` before the database is migrated (a clean host).
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean, provision = true) {
+    if (seedMasterKey(paths)) await o.told?.("master-key", masterKeyNote(masterKeyFile(paths)));
     const plan = provisionPlan(release, enabled);
-    if (plan.gate || plan.adapters.length || plan.generated.length || plan.empty.length || plan.shared.length) {
+    if (provision) {
       const kernelImage = release.images.aidenhq;
       if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
       const files = [...(plan.generated.length ? ["--generate", plan.generated.join(",")] : []), ...(plan.empty.length ? ["--empty", plan.empty.join(",")] : []), ...(plan.shared.length ? ["--shared", plan.shared.join(",")] : []), ...(plan.identity ? ["--identity-keys"] : [])];
-      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...plan.adapters], "provisioning the vault files");
+      const key = masterKeyFile(paths);
+      // Only once the old encrypted vault is gone from the folder is anything there a copy (`--prune`).
+      const prune = (await run(["mountpoint", "-q", paths.secrets])).code !== 0 ? ["--prune"] : [];
+      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "--network", network, "--env-file", join(paths.opt, "kernel.env"), "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-e", `AIDENHQ_MASTER_KEY_FILE=${key}`, "-v", `${paths.secrets}:${paths.secrets}`, "-v", `${key}:${key}:ro`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...prune, ...plan.adapters], "provisioning the vault files");
     }
     for (const v of volumeOwners(release, enabled)) await ownVolume(release, v);
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
@@ -271,10 +521,36 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     }
     // The module door exists as the kernel last said (a settings push in flight is already the state's).
     const door = (await o.state()).moduleDoor ?? false;
-    const caddy = renderCaddy(exposure, door);
+    // The modules' own web services Caddy fronts. On a tailnet each port is Caddy's alone: a `tailscale serve` rule left on it is removed,
+    // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
+    const web: TrustedWeb[] = [];
+    for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
+      // The first render after an upgrade runs before the kernel's host list (no `apps` yet): publish no module site rather
+      // than guess, so a name an app already holds is never taken while that list is unknown.
+      if (exposure.mode === "cloudflare" && exposure.apps === undefined) continue;
+      // In cloudflare an app already shared at the module's tunnel name keeps it: the site would take a live app's address.
+      if (exposure.mode === "cloudflare" && appOwns(t, exposure.domain, exposure.apps)) {
+        await o.disabled?.(t.module, "web", `its address ${t.label}.${exposure.domain} is an app's; move the app to another hostname and apply again`);
+        continue;
+      }
+      // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
+      // (A public Caddy publishes the port on every address, the tailnet's included.)
+      if (front?.port === t.port && (exposure.mode === "public" || (exposure.mode === "tailscale" && front.address === exposure.ip))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is the app front door's (app_front); change one of them`);
+        continue;
+      }
+      if (exposure.mode === "tailscale" && !(await freeTailscalePort(run, t.port))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is held by another tailscale serve rule; remove it (tailscale serve --https=${t.port} off) and apply again`);
+        continue;
+      }
+      web.push(t);
+    }
+    published = web;
+    const caddy = renderCaddy(exposure, door, web);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const dataBytes = dataFsBytes();
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
@@ -282,6 +558,92 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
     for (const d of placed.disabled) await o.disabled?.(d.module, d.service, d.reason);
+  }
+
+  // Every service of the release but Postgres, stopped (the kernel drains in its grace period).
+  async function stopCompose() {
+    const all = (await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService);
+    await ok([...compose, "stop", ...all], "stopping the services");
+  }
+
+  // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
+  // database is back (sessions, jobs and runners stay stopped).
+  // `apps`: only the app boxes among the launcher's (an update's quiesce: checks, builds and sessions reach the database only through
+  // the kernel, which is stopped, so they keep running and their results stand).
+  async function stopServices(o: { apps?: boolean } = {}): Promise<string[]> {
+    await stopCompose();
+    // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
+    // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
+    // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
+    // `no` can depend on an earlier one and exit for good when it is started first.
+    const apps = await ok(["docker", "ps", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}} {{.Label "aidenhq.order"}}'], "listing the running app boxes");
+    const running = apps.out
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const [id = "", order = ""] = l.split(/\s+/);
+        return { id, order: Number(order || Number.POSITIVE_INFINITY) };
+      })
+      .sort((a, b) => a.order - b.order)
+      .map((a) => a.id)
+      .filter(Boolean);
+    const ids = o.apps ? running : (await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers")).out.split("\n").map((l) => l.trim()).filter(Boolean);
+    // Saved before the stop: a `docker stop` that fails part way has already stopped some of them, and without a record the
+    // retry would not know to start those.
+    await rememberApps(running);
+    if (ids.length) await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
+    return running;
+  }
+
+  // The app boxes `stopServices` stopped (already in their start order), started again after the restore as the same containers:
+  // `docker stop` is an explicit stop that `restart: unless-stopped` never undoes, and a redeploy is not needed to get an app
+  // back. Each one that does not start is returned with docker's reason, so the restore reports it instead of leaving it down.
+  async function startApps(ids: string[]): Promise<string[]> {
+    const failed: string[] = [];
+    for (const id of ids) {
+      const r = await run(["docker", "start", id]);
+      if (r.code !== 0) failed.push(`${id}${r.err.trim() ? ` (${r.err.trim().slice(0, 300)})` : ` (exit ${r.code})`}`);
+    }
+    return failed;
+  }
+
+  // The app boxes a restore has stopped and not started yet, one id a line. They are down, so `docker ps` no longer names
+  // them: without this record a failed or crashed restore would never know which apps to bring back.
+  const pendingFile = join(paths.data, "restore-apps.pending");
+  function pendingApps(): string[] {
+    return existsSync(pendingFile) ? readFileSync(pendingFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  }
+  // Add the boxes this attempt stops to any an earlier attempt left pending, before anything stops. One Docker no longer has as
+  // an app box (a redeploy or removal since) is dropped, so a stale record never fails a later restore.
+  async function rememberApps(ids: string[]): Promise<string[]> {
+    const all = [...new Set([...pendingApps(), ...ids])];
+    const r = all.length ? await run(["docker", "ps", "-aq", "--no-trunc", "--filter", "label=aidenhq.kind=app"]) : null;
+    const live = r && r.code === 0 ? new Set(r.out.split("\n").map((l) => l.trim()).filter(Boolean)) : null;
+    const keep = live ? all.filter((id) => live.has(id)) : all;
+    if (keep.length) writeWhole(pendingFile, `${keep.join("\n")}\n`);
+    else rmSync(pendingFile, { force: true });
+    return keep;
+  }
+  async function forgetApps(): Promise<void> {
+    rmSync(pendingFile, { force: true });
+  }
+
+  // The app boxes to start once a restore ends. When the database was restored they start now, saved and new together, and
+  // the record goes once every one of them did. When it was not, a half-applied restore may be in the database: its writers
+  // stay stopped, and the record carries them to the retry. Returns the ids that did not start.
+  async function restoreApps(ids: string[], dbRestored: boolean): Promise<string[]> {
+    const all = await rememberApps(ids);
+    if (!dbRestored) return [];
+    const failed = await startApps(all);
+    if (!failed.length) await forgetApps();
+    return failed;
+  }
+
+  // Whether the database has the vault's table (made by the release that keeps secrets there).
+  async function vaultTable(): Promise<boolean> {
+    const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select to_regclass('core.secrets') is not null"`, "reading whether the vault table exists");
+    return r.out.trim() === "t";
   }
 
   // Whether docker has the gVisor runtime registered (the installer's daemon.json does it when runsc is installed).
@@ -373,22 +735,24 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   // Each probe gets what is left of the deadline (at least a second) as its own bound: a hung `docker compose exec` is killed
   // rather than holding the wait past it.
-  const poll = async (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>) => {
+  const poll = async (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>, intervalMs = POLL_MS) => {
     const end = now() + timeoutMs;
     for (;;) {
       if (await probe(Math.max(end - now(), 1_000))) return;
       if (now() > end) throw new Error(`${what} did not happen within ${Math.round(timeoutMs / 1000)} s`);
-      await Bun.sleep(POLL_MS);
+      await sleep(intervalMs);
     }
   };
 
   return {
+    published: () => published,
     installProfiles: loadProfiles,
     networkUp,
-    // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).
-    async render(release: CoreManifest) {
+    // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts);
+    // `provision: false` before its database is migrated.
+    async render(release: CoreManifest, x: { provision?: boolean } = {}) {
       const s = await o.state();
-      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? [], undefined, x.provision !== false);
     },
 
     // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
@@ -412,7 +776,6 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       return true;
     },
     verifyRoute: o.verifyRoute,
-    exposeLocal: o.exposeLocal,
     selfReplace: o.selfReplace,
 
     async selfDigest() {
@@ -443,38 +806,564 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       }
     },
 
+    // Every database writer down before a dump a rollback may restore: the services but Postgres, and the app boxes (they hold their
+    // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). `all`: every launcher box too, as
+    // the manual restore does, before the database is dropped and restored under them. Already stopped is fine: a replay does it again.
+    async quiesce(o = {}) {
+      await stopServices({ apps: !o.all });
+    },
+
+    // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.
+    async resumeApps() {
+      const ids = pendingApps();
+      return ids.length ? restoreApps(ids, true) : [];
+    },
+
+    async dbReady(timeoutMs) {
+      return poll("postgres to accept connections", timeoutMs, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0).then(
+        () => true,
+        () => false,
+      );
+    },
+
+    // A restore an earlier (killed) attempt started may still run inside the Postgres container: its `dropdb` or `pg_restore` ends
+    // before another starts.
+    async restoreEnded() {
+      await poll("an earlier restore to end", 30 * 60_000, async (left) => (await run([...compose, "exec", "-T", pgService, "sh", "-c", "grep -sqxE 'pg_restore|dropdb' /proc/[0-9]*/comm; [ $? -ne 0 ]"], { timeoutMs: left })).code === 0);
+    },
+
+    // What can run while the new kernel is held (some module services start only once it opens, so they are not asked here): the
+    // launcher and every reserved service this release rendered are running, and the board's loopback site (Caddy, 127.0.0.1:3121, in
+    // every mode) answers with this release's held identity, so the route reaches the candidate before anything opens. A force run's
+    // kernel opened from its existing row: its ready identity counts.
+    async heldChecks(release, force) {
+      const rendered = new Set(await services());
+      const ps = await ok([...compose, "ps", "--all", "--format", "json"], "listing the release's containers");
+      const want = [...RESERVED].filter((n) => n !== "kernel" && rendered.has(n));
+      const down = composeServices(ps.out, want).filter((x) => want.includes(x.name) && !x.running).map((x) => x.name);
+      if (down.length) throw new Error(`${down.join(", ")} ${down.length === 1 ? "is" : "are"} not running while ${release} is held`);
+      const held = `aidenhq-held prepared ${release}`;
+      const ready = `aidenhq-ready ${release}`;
+      let last = "no answer";
+      await poll(`the board's loopback route to reach ${release}`, 60_000, async () => {
+        const r = await fetch("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(5_000) }).then(
+          async (x) => ({ status: x.status, body: (await x.text()).trim() }),
+          (e: unknown) => ({ status: 0, body: errText(e) }),
+        );
+        last = `${r.status} ${r.body.slice(0, 120)}`;
+        return r.body === held || (force && r.status === 200 && (r.body === ready || r.body.startsWith(`${ready} `)));
+      }).catch(() => {
+        throw new Error(`the board's loopback route did not reach the held ${release} (last answer: ${last})`);
+      });
+    },
+
     async stop() {
       const have = new Set(await services());
       const names = ["kernel", "launcher"].filter((s) => have.has(s));
       if (names.length) await ok([...compose, "stop", ...names], "stopping the kernel and launcher");
     },
 
-    // The one dump: a `.partial` that must pass `pg_restore --list` before it replaces the good one. A failure deletes the
+    // The one dump (zstd level 1: several times faster than the default compression and smaller): a `.partial` that must decode fully with `pg_restore` before it replaces the good one. A failure deletes the
     // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
     async dump() {
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
       rmSync(partial, { force: true });
       try {
-        await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
-        fsyncPath(partial);
-        if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
-        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
-        // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
-        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
+        // The cluster's roles beside the dump (a database dump carries none, and its grants name the module and source logins). The
+        // roles the database depends on (its owners and grantees: `pg_shdepend`) are read on both sides of `pg_dump`: one created or
+        // dropped while it ran would leave a roles file the dump's grants do not match, and `restore-dump` applies the roles before it
+        // drops the database. A set that moved re-dumps rather than record a pair that cannot be restored together. A role no object
+        // of this database names (another database's login, owner or grant on a shared cluster, even in the cluster-wide `dbid 0` rows) does not matter to the pair, so it does not count.
+        const dependsOn = async () =>
+          (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc 'select string_agg(distinct r.rolname, chr(10) order by r.rolname) from pg_shdepend d join pg_roles r on r.oid = d.refobjid where d.refclassid = 1260 and ((d.dbid = (select oid from pg_database where datname = current_database())) or (d.dbid = 0 and d.classid = 1262 and d.objid = (select oid from pg_database where datname = current_database())))'`, "reading the roles the database names")).out;
+        let roles = "";
+        for (let attempt = 1; ; attempt++) {
+          const before = await dependsOn();
+          await inPg(`pg_dump -Fc -Z zstd:1 -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+          fsyncPath(partial);
+          if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
+          // One full decode: it reads the table of contents and every block of data, so a cut-short archive fails here.
+          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump with pg_restore", { stdinFile: partial });
+          const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
+          if (before === (await dependsOn())) { roles = after; break; }
+          rmSync(partial, { force: true });
+          if (attempt >= 3) throw new Error("the roles the database names changed while it was dumped: it is dumped again once they settle");
+        }
+        // As SQL a new server applies over its own: the superuser left out, each role made only where it is missing.
+        writeWhole(`${rolesFile}.partial`, restorableRoles(roles), 0o600);
+        renameSync(`${rolesFile}.partial`, rolesFile);
         renameSync(partial, dumpFile);
         fsyncPath(paths.dumps);
       } catch (e) {
         rmSync(partial, { force: true });
+        rmSync(`${rolesFile}.partial`, { force: true });
         throw e;
       }
     },
 
-    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
-    async restoreDump() {
-      if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
+    stopServices,
+    startApps,
+    pendingApps,
+    rememberApps,
+    forgetApps,
+    restoreApps,
+
+    // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
+    async restoreRoles() {
+      if (!existsSync(rolesFile)) throw new Error(`there is no roles file at ${rolesFile}: a dump made before roles were kept cannot be restored on a new server`);
+      await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
+    },
+
+    async moduleMigrationsChanged(from, to) {
+      const of = async (m: CoreManifest) => {
+        const r = await run(["docker", "run", "--rm", "--network", "none", m.images.aidenhq ?? "", "schema", "--modules"], { timeoutMs: 120_000 });
+        return r.code === 0 ? r.out.trim() : null;
+      };
+      const [a, b] = [await of(from), await of(to)];
+      return a === null || b === null || a !== b;
+    },
+
+    async tidySecrets(backup) {
+      const record = (state: SecretsCutoverState["state"], detail: string) => {
+        try {
+          writeWhole(secretsCutoverFile(paths), `${JSON.stringify({ state, detail: detail.replace(/\s+/g, " ").trim().slice(0, 500), at: Math.floor(now() / 1000) })}\n`);
+        } catch (e) {
+          console.error("updater: recording the secrets cutover failed:", errText(e));
+        }
+      };
+      record("running", "checking for the old encrypted vault");
+      const tidySecretsNow = async (): Promise<string | null> => {
+      const etc = o.etc ?? "/etc";
+      const home = o.home ?? "/root";
+      const view = inodePath(paths.secrets);
+      const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
+      // `-T` also finds the filesystem containing a path: only an exact mountpoint is the view's holder, never a parent mount.
+      const mountedAt = async (): Promise<{ fstype: string; source: string } | null> => {
+        const r = await run(["findmnt", "-J", "-o", "TARGET,FSTYPE,SOURCE", "-T", paths.secrets]);
+        if (r.code !== 0 || !r.out.trim()) return null;
+        let json: unknown;
+        try {
+          json = JSON.parse(r.out);
+        } catch {
+          return null;
+        }
+        const parsed = Findmnt.safeParse(json);
+        const fs = parsed.success ? parsed.data.filesystems[0] : undefined;
+        return fs && inodePath(fs.target) === view ? { fstype: fs.fstype, source: fs.source } : null;
+      };
+      // The cipher mounted at the view, when findmnt can tell: that is the live vault, whatever the unit wrote for the view.
+      const anyUnit = VAULT_UNITS.some((name) => existsSync(join(etc, "systemd", "system", name)));
+      const mountedBefore = anyUnit ? await mounted() : false;
+      const exact = mountedBefore ? await mountedAt() : null;
+      const source = exact ? inodePath(exact.source) : null;
+      // A legacy installer's unit of the same name mounts its own folder: only a unit that serves this view (or the cipher mounted
+      // at it) holds it, and its ciphertext is wherever that ExecStart mounts from (an earlier core could use another folder).
+      const written: (UnitWords & { name: string; file: string })[] = [];
+      for (const name of VAULT_UNITS) {
+        const file = join(etc, "systemd", "system", name);
+        if (!existsSync(file)) continue;
+        try {
+          written.push({ name, file, ...(await unitWords({ name, file }, paths.secrets, source, run)) });
+        } catch (e) {
+          throw new Error(`${name} (${file}) cannot be read: ${errText(e)}`);
+        }
+      }
+      // The core's own unit is ours: when neither its words nor the mount resolve it, reading it went wrong and it says so.
+      const core = written.find((u) => u.name === VAULT_UNIT);
+      let units = written.filter((u) => u.namesView || u.namesSource);
+      // A unit whose file is gone cannot serve the view: reset its failed state only when systemd still retains the failure,
+      // whatever its LoadState. A `not-found` name that never existed is not reset. A unit file of its own may serve another view and keeps its state.
+      const resetMissing = async (): Promise<string[]> => {
+        const names: string[] = [];
+        for (const name of VAULT_UNITS) {
+          if (existsSync(join(etc, "systemd", "system", name))) continue;
+          const load = await run(["systemctl", "show", "-p", "LoadState", "--value", name]);
+          const active = await run(["systemctl", "show", "-p", "ActiveState", "--value", name]);
+          const loadState = load.out.trim();
+          const activeState = active.out.trim();
+          if (load.code === 0 && active.code === 0 && (loadState === "loaded" || loadState === "not-found") && activeState === "failed") names.push(name);
+        }
+        return names;
+      };
+      const resetFailed = async (names: readonly string[]) => {
+        for (const name of names) await run(["systemctl", "reset-failed", name]);
+      };
+      const holder = async (mount: { fstype: string; source: string } | null): Promise<string> => {
+        const f = await run(["fuser", "-m", paths.secrets]);
+        const pids = `${f.out} ${f.err}`.split(/\s+/).filter((word) => /^\d+$/.test(word));
+        const handles = f.code === 127 ? "fuser is not installed" : pids.length ? `open handles: ${pids.join(", ")}` : "no process holds it";
+        if (!mount) return `findmnt could not tell what holds it; ${handles}`;
+        const names = units.filter((u) => u.cipher === inodePath(mount.source)).map((u) => u.name);
+        return `mounted from ${mount.source} (${mount.fstype})${names.length ? ` by ${names.join(", ")}` : ""}; ${handles}`;
+      };
+      // Every path out of here reports what it found: null means there is no old vault left, never that one was left unseen.
+      const diagnose = async (): Promise<string> => {
+        const files = VAULT_UNITS.map((name) => {
+          const u = written.find((w) => w.name === name);
+          return u ? `${u.file} (present: ExecStart=${u.raw})` : `${join(etc, "systemd", "system", name)} (absent)`;
+        });
+        const dirs = [join(paths.data, "vault.enc"), join(home, ".local/share/aidenhq/vault.enc")].map((d) =>
+          `${d} (${existsSync(join(d, "gocryptfs.conf")) ? "holds gocryptfs.conf" : "no vault"})`,
+        );
+        const live = await mounted();
+        const at = live ? await mountedAt() : null;
+        const state = live ? `mounted${at ? ` from ${at.source} (${at.fstype})` : " from an unknown source"}` : "not mounted";
+        return [...files, ...dirs, `the view ${paths.secrets} is ${state}`, `core.secrets ${(await vaultTable()) ? "exists" : "does not exist"}`].join("; ");
+      };
+      if (core && !units.includes(core)) {
+        throw new Error(`${VAULT_UNIT} (${core.file}) names neither the view ${paths.secrets} nor the cipher mounted there, so its ExecStart cannot be trusted: ${await diagnose()}`);
+      }
+      if (!units.length) {
+        // A unit for another view keeps its own vault: only a folder no unit names is an old vault left behind without a unit.
+        const orphan = [join(paths.data, "vault.enc"), join(home, ".local/share/aidenhq/vault.enc")].filter(
+          (d) => existsSync(join(d, "gocryptfs.conf")) && !written.some((u) => u.cipher === inodePath(d)),
+        );
+        if (orphan.length) throw new Error(`an old vault is still at ${orphan.join(", ")} and no unit serves ${paths.secrets}: ${await diagnose()}`);
+        const missing = await resetMissing();
+        await resetFailed(missing);
+        record(
+          "complete",
+          missing.length
+            ? `no old vault is left; reset the failed state of ${missing.join(", ")} (no unit file)`
+            : `no old vault is left: no unit file serves ${paths.secrets} and no ciphertext folder holds one`,
+        );
+        return null;
+      }
+      // The release keeps its secrets in the database only once it made the table; before that the vault cannot be taken in.
+      if (!(await vaultTable())) throw new Error(`the release has no core.secrets table, so the old vault at ${paths.secrets} cannot be taken in: ${await diagnose()}`);
+      record("running", "moving the old vault's secrets into the database");
+      const headless = units.find((u) => !u.cipher);
+      if (headless) throw new Error(`${headless.name} (${headless.file}) serves ${paths.secrets} but names no cipher before it: ExecStart=${headless.raw}`);
+      const candidates = units;
+      const backedUp = join(paths.opt, "secrets-moved.dumped");
+      // A marker in the current format names the ciphertext folders whose secrets the fresh dump holds: a run resumed after the
+      // unmount skips the dump only for those, so it can never delete a vault its dump does not cover. An older marker (empty, or
+      // not this JSON) records only that a dump was made, not what it covers: the parser that wrote it may not have recognized
+      // every vault (a view spelled with a trailing slash), so it is trusted as neither coverage nor a finished dump.
+      const markerText = existsSync(backedUp) ? readFileSync(backedUp, "utf8").trim() : undefined;
+      const named = (() => {
+        if (!markerText) return null;
+        try {
+          const listed = z.object({ ciphers: z.array(z.string()) }).safeParse(JSON.parse(markerText));
+          return listed.success ? new Set(listed.data.ciphers.map(inodePath)) : null;
+        } catch {
+          return null;
+        }
+      })();
+      const marker = named ? markerText : undefined;
+      const covered = new Set<string>(named ?? []);
+      let ciphers = [...new Set(units.map((u) => u.cipher).filter((c): c is string => c !== null).filter((c) => existsSync(join(c, "gocryptfs.conf"))))];
+      // One view can only be one vault. With two ciphertext folders, the one findmnt says is mounted at the view is the one to
+      // take in and remove; the other unit and folder stay for their own view. A run cut short after the selected vault was
+      // unmounted leaves both folders with no mount to pick one: its marker names the vault the dump holds, so resume on that one.
+      const servingMounted = source ? units.filter((u) => u.cipher === source) : [];
+      if (ciphers.length > 1) {
+        const resumed = ciphers.filter((c) => covered.has(c));
+        if (source && servingMounted.length) {
+          units = servingMounted;
+          ciphers = ciphers.filter((c) => c === source);
+        } else if (!source && resumed.length === 1) {
+          units = units.filter((u) => u.cipher === resumed[0]);
+          ciphers = resumed;
+        } else {
+          const why = !source && resumed.length > 1
+            ? `its dump marker names them all (${resumed.join(", ")})`
+            : exact ? `${exact.source} (${exact.fstype}) names none of their ciphertext folders` : "the mounted cipher could not be determined";
+          throw new Error(`more than one vault serves ${paths.secrets}: ${ciphers.join(", ")}; ${why}; reconcile them before the cutover`);
+        }
+      } else if (source && !servingMounted.length) {
+        throw new Error(`the old vault at ${paths.secrets} is ${await holder(exact)}; no unit here serves that cipher (${units.map((u) => `${u.name} names ${u.cipher}`).join(", ")}); reconcile it before the cutover`);
+      }
+      const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+      const s = await o.state();
+      const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
+      // Which unit was holding the view before the stop: the rollback starts that one again, not the one whose start lost.
+      let restore: readonly string[] = servingMounted.length ? servingMounted.map((u) => u.name) : units.some((u) => u.name === VAULT_UNIT) ? [VAULT_UNIT] : [units[0]!.name];
+      const unitState = async (names: readonly string[]) => {
+        const active = await run(["systemctl", "is-active", ...names]);
+        const states = active.out.trim().split("\n");
+        return names.map((name, i) => `${name}=${states[i]?.trim() || "unknown"}`).join(", ");
+      };
+      // gocryptfs refuses a view that is still an old mount: wait for it to clear before starting, and retry the start once.
+      const startAgain = async (names: readonly string[]) => {
+        await resetFailed(units.map((u) => u.name));
+        const start = async () => {
+          for (const name of names) await ok(["systemctl", "enable", "--now", name], `starting ${name} again`);
+        };
+        await poll("the old vault's view to clear", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
+        try {
+          await start();
+        } catch {
+          await poll("the old vault's view to clear", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
+          try {
+            await start();
+          } catch (e) {
+            // A start that still cannot mount must not leave the unit failed forever: the reason is in the thrown error.
+            await resetFailed(names);
+            throw e;
+          }
+        }
+      };
+      // A plain folder is what renders write while the old vault unit is down. gocryptfs refuses to mount over one that holds
+      // files, so it is moved aside and the vault mounts on an empty view; the database rebuilds the plain folder after the unmount.
+      // The fixed name lets a run interrupted after the move find the copy and finish importing it.
+      const asidePath = `${paths.secrets}.plain`;
+      let aside: string | null = existsSync(asidePath) ? asidePath : null;
+      const viewHasFiles = (): boolean => {
+        try {
+          return statSync(paths.secrets).isDirectory() && readdirSync(paths.secrets).length > 0;
+        } catch {
+          return false;
+        }
+      };
+      const setAside = async (): Promise<void> => {
+        if (await mounted()) return;
+        if (aside) {
+          if (viewHasFiles()) throw new Error(`both ${paths.secrets} and the moved plain folder ${aside} hold files: reconcile them before the cutover`);
+          return;
+        }
+        if (!viewHasFiles()) return;
+        const was = statSync(paths.secrets);
+        renameSync(paths.secrets, asidePath);
+        // gocryptfs runs as the vault's user: the empty mountpoint must keep the folder's owner and mode.
+        mkdirSync(paths.secrets, { recursive: true, mode: was.mode & 0o777 });
+        chmodSync(paths.secrets, was.mode & 0o777);
+        if (process.getuid?.() === 0) chownSync(paths.secrets, was.uid, was.gid);
+        aside = asidePath;
+      };
+      const discardAside = (): void => {
+        if (!aside) return;
+        rmSync(aside, { recursive: true, force: true });
+        aside = null;
+      };
+      // Files in the plain folder that have no row (an installer's own) are taken in when a vault opens: copy them into the mounted
+      // view before provision opens it, and let the live plain copy win where the old vault holds an older file of the same name.
+      const keepAsideFiles = (): void => {
+        if (!aside) return;
+        const from = aside;
+        const own = (path: string) => {
+          if (process.getuid?.() === 0) chownSync(path, UID, UID);
+        };
+        const folder = (rel: string): string => {
+          let at = paths.secrets;
+          for (const part of rel.split("/").filter(Boolean)) {
+            at = join(at, part);
+            const found = lstatSync(at, { throwIfNoEntry: false });
+            if (found) {
+              // A plain secret below a path the old vault holds as a file (or a link) has nowhere to go on the mounted view:
+              // refuse the cutover rather than skip the secret and lose it with the moved folder.
+              if (!found.isDirectory()) throw new Error(`${at} is not a directory: reconcile the plain secrets folder and the old vault before the cutover`);
+            } else {
+              mkdirSync(at, { mode: 0o700 });
+              own(at);
+            }
+          }
+          return at;
+        };
+        const walk = (rel: string): void => {
+          for (const entry of readdirSync(join(from, rel), { withFileTypes: true })) {
+            const name = rel ? `${rel}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+              walk(name);
+              continue;
+            }
+            if (!entry.isFile()) continue;
+            const parent = folder(rel);
+            const to = join(parent, entry.name);
+            const found = lstatSync(to, { throwIfNoEntry: false });
+            if (found && !found.isFile()) throw new Error(`${to} is not a regular file: reconcile it before the cutover`);
+            // The live release serves the plain folder; a same-named file there is newer than the old vault's copy.
+            copyFileSync(join(from, name), to);
+            chmodSync(to, 0o600);
+            own(to);
+          }
+        };
+        walk("");
+      };
+      const restoreAside = async (): Promise<void> => {
+        if (!aside) return;
+        // A partial start may already have mounted the vault at the view: never remove a mountpoint's contents, and take the
+        // plain folder's files in before giving up so a later run can finish from the vault.
+        if (await mounted()) {
+          try {
+            keepAsideFiles();
+            discardAside();
+          } catch (e) {
+            console.error(`updater: taking the plain secrets folder ${aside} into the mounted vault failed:`, errText(e));
+          }
+          return;
+        }
+        try {
+          rmSync(paths.secrets, { recursive: true, force: true });
+          renameSync(aside, paths.secrets);
+          aside = null;
+        } catch (e) {
+          console.error(`updater: restoring the plain secrets folder from ${aside} failed:`, errText(e));
+        }
+      };
+      // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
+      // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.
+      let wasMounted = mountedBefore;
+      const serving = units.find((u) => u.name === VAULT_UNIT && u.cipher && existsSync(join(u.cipher, "gocryptfs.conf")))
+        ?? units.find((u) => u.cipher && existsSync(join(u.cipher, "gocryptfs.conf")));
+      if (!wasMounted && marker === undefined && serving) {
+        restore = [serving.name];
+        await setAside();
+        try {
+          await startAgain(restore);
+          if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
+        } catch (e) {
+          // A vault that still cannot mount is reported with its exact reason, and its unit is reset so UnitFailed stops firing.
+          await restoreAside();
+          await resetFailed(units.map((u) => u.name));
+          throw new Error(`the old vault could not mount at ${paths.secrets}: ${errText(e)}`);
+        }
+        wasMounted = true;
+      }
+      // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
+      // The moved folder stays until its release is stopped: a running kernel may still have it bind-mounted, and a provision
+      // that fails must leave that live directory in place.
+      let copiedAside = false;
+      if (wasMounted) {
+        keepAsideFiles();
+        copiedAside = true;
+        await again();
+      }
+      if (wasMounted) for (const u of units) if (u.cipher) covered.add(u.cipher);
+      // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
+      // restore never brings back a database whose secrets lived only in that vault. Made again while the old vault is still
+      // there (it may have taken in more); marked done, so a run resumed after the unmount skips it.
+      if (wasMounted || marker === undefined) {
+        await backup();
+        writeFileSync(backedUp, `${JSON.stringify({ ciphers: [...covered] })}\n`);
+      }
+      // Docker's requirement that the old vault be up: put back when a move rolls back, so a reboot never starts Docker without it.
+      // Removed before the stop: stopping a required unit stops Docker even when another unit holds the view. Every unit that serves
+      // the view loses that requirement, one left for its own cipher too: after the cutover it cannot mount the plain folder anyway.
+      const dropins = candidates.map(({ name }) => join(etc, "systemd", "system", "docker.service.d", name.replace(/\.service$/, ".conf")));
+      const savedDropins = dropins.filter((f) => existsSync(f)).map((f) => [f, readFileSync(f, "utf8")] as const);
+      const restoreDropins = async () => {
+        if (!savedDropins.length) return;
+        for (const [f, text] of savedDropins) {
+          mkdirSync(dirname(f), { recursive: true });
+          writeWhole(f, text);
+        }
+        await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      };
+      const removeDropins = async () => {
+        const present = dropins.filter((f) => existsSync(f));
+        if (!present.length) return;
+        for (const f of present) rmSync(f, { force: true });
+        await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      };
+      if (await mounted()) {
+        // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
+        // the vault writes. The launcher's boxes mount none of them and keep running (a stopped app stays down: `unless-stopped`).
+        await stopCompose();
+        // Its users are stopped and the vault holds the files: the moved plaintext copy can go.
+        if (copiedAside) discardAside();
+        try {
+          // Docker no longer requires either vault (or stopping it would stop Docker), then the view goes.
+          await removeDropins();
+          const active: string[] = [];
+          for (const { name } of candidates) if ((await run(["systemctl", "is-active", "--quiet", name])).code === 0) active.push(name);
+          if (active.length) restore = active;
+          // Every unit that serves the view, not only the active ones: a failed one can be what a previous rollback left holding a
+          // stale mount, and one left for its own cipher could remount it under Restart= the moment the selected one goes. Its
+          // files stay; only the run and the boot requirement go.
+          for (const { name } of candidates) await ok(["systemctl", "disable", "--now", name], `stopping ${name}`);
+          try {
+            await poll("the old vault to unmount", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
+          } catch {
+            const at = await mountedAt();
+            throw new Error(`the old vault is still mounted at ${paths.secrets} after ${UNMOUNT_WAIT_MS / 1000} s: ${await holder(at)} (${await unitState(candidates.map((u) => u.name))})`);
+          }
+        } catch (e) {
+          // Still mounted: the vault and everything starts again as it was, Docker's requirement included.
+          let startError: unknown;
+          try {
+            await startAgain(restore);
+          } catch (x) {
+            startError = x;
+          }
+          await restoreDropins();
+          if (await mounted()) await run([...compose, "up", "-d"]);
+          if (startError) throw new Error(`${errText(e)}; starting the old vault again failed (${errText(startError)})`);
+          throw e;
+        }
+      }
+      // A run resumed after the unmount skips the start and import block. Its current marker names a vault whose dump covers
+      // this view, and that vault took the moved folder in before the unmount: the view is rebuilt from the dump below, so the
+      // plaintext copy beside it can go. A marker naming no cipher covers nothing, and the folder stays.
+      if (!wasMounted && marker !== undefined && covered.size > 0) discardAside();
+      mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+      if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
+      chmodSync(paths.secrets, 0o700);
+      try {
+        await again();
+      } catch (e) {
+        // The files could not be written: the old vault is mounted again and everything starts on it as before (a service never
+        // starts on a missing file, which Docker would make a folder). A failed start is reset and retried once the view is clear.
+        for (const f of readdirSync(paths.secrets)) rmSync(join(paths.secrets, f), { recursive: true, force: true });
+        let startError: unknown;
+        try {
+          await startAgain(restore);
+        } catch (x) {
+          startError = x;
+        }
+        await restoreDropins();
+        if (await mounted()) await run([...compose, "up", "-d"]);
+        if (startError) throw new Error(`${errText(e)}; starting the old vault again failed (${errText(startError)})`);
+        throw e;
+      }
+      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
+      await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
+      // Docker must not require a unit that is about to be deleted, even when the view was already unmounted at the start.
+      await removeDropins();
+      // Last, so a run cut short is done again: each unit whose secrets the dump holds (or that has no ciphertext left to take in),
+      // its sealed password, its folder and its recovery key. A vault it does not cover (the other cipher of two, or one left
+      // behind by a cut-short run) stays whole.
+      const vaulted = (u: (typeof units)[number]) => u.cipher !== null && existsSync(join(u.cipher, "gocryptfs.conf"));
+      const removed = units.filter((u) => !vaulted(u) || (u.cipher !== null && covered.has(u.cipher)));
+      const kept = [...candidates.filter((u) => !units.includes(u)), ...units.filter((u) => !removed.includes(u))];
+      for (const { name } of removed) {
+        const vault = name.replace(/\.service$/, "");
+        for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(home, `${vault}-recovery.txt`)]) rmSync(f, { force: true });
+      }
+      // Only a folder that holds a vault's config is a ciphertext dir: an `ExecStart` option's own path is not one, and is left alone.
+      for (const dir of ciphers.filter((c) => covered.has(c))) rmSync(dir, { recursive: true, force: true });
+      // A kept vault keeps the marker naming what the dump holds: a later start must not read it as the whole cutover.
+      if (!kept.length) rmSync(backedUp, { force: true });
+      await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      // Every unit that serves the view is reset, kept ones too, as is any vault name systemd still holds loaded after its file went:
+      // a failed state cannot keep UnitFailed firing.
+      await resetFailed([...new Set([...candidates.map((u) => u.name), ...(await resetMissing())])]);
+      const took = removed.map((u) => (u.cipher ? `${u.name} from ${u.cipher}` : u.name));
+      const keptLine = kept.map((u) => `${u.name} (${u.cipher ?? "no cipher"})`).join(", ");
+      return `the secrets now live in the database; removed ${took.length} ${took.length === 1 ? "vault unit" : "vault units"}${took.length ? ` (${took.join(", ")})` : ""}${kept.length ? `; left ${keptLine} in place` : ""}`;
+      };
+      try {
+        const line = await tidySecretsNow();
+        if (line) record("complete", line);
+        return line;
+      } catch (e) {
+        record("failed", errText(e));
+        throw e;
+      }
+    },
+
+    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `dump` and `rolesFile`
+    // read another folder (a backup being restored) without that pair being copied over this server's own first.
+    async restoreDump(x: { roles?: boolean; dump?: string; rolesFile?: string } = {}) {
+      const source = x.dump ?? dumpFile;
+      const roles = x.rolesFile ?? rolesFile;
+      if (!existsSync(source)) throw new Error(`there is no dump at ${source} to restore`);
+      // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one). A record
+      // from before roles were kept has none: this cluster's own roles stand.
+      if (x.roles !== false && existsSync(roles)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: roles });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
-      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
-      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
+      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (the baseline migration revokes PUBLIC's CONNECT).
+      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: source });
     },
 
     async migrate(image) {
@@ -489,9 +1378,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     async installedSchema() {
       // Two statements: a relation that does not exist fails at parse time, so its absence is checked first.
       const psql = `psql -U ${USER} -d ${DB} -tAc`;
-      // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0.
+      // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0. A ledger from before the
+      // baseline (ADR 0031) also reads 0: its migrator run rewrites the ledger, so a dump is due whatever the counts.
+      const count = `select count(*) from core_meta.migrations where exists (select 1 from core_meta.migrations where name = '${BASELINE_MIGRATION}')`;
       const r = await inPg(
-        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "select count(*) from core_meta.migrations"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
+        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "${count}"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
         "reading the installed schema",
       );
       const n = Number(r.out.trim());
@@ -499,12 +1390,14 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       return n;
     },
 
-    async up(release: CoreManifest) {
+    async up(release: CoreManifest, x: { force?: boolean; core?: boolean } = {}) {
       const s = await o.state();
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+      // `core`: only the release's own services; the modules' stay down until the reopen decision (writers quiesced for a dump).
+      const only = x.core ? (await services()).filter((n) => RESERVED.has(n)) : [];
+      await ok([...compose, "up", "-d", ...(x.core ? [] : ["--remove-orphans"]), ...(x.force ? ["--force-recreate"] : []), ...only], `starting ${release.release}`);
       // The health tick joins again within a minute, so an upgrade is not held on it.
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },
@@ -515,7 +1408,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       const s = await o.state();
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
-      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
+      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front, {}, [], undefined, false);
       await ok([...compose, "up", "-d", pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0);
     },
@@ -578,20 +1471,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
     // launcher's warmed images); other unused images go, then the build cache over its cap.
-    async prune(keep) {
-      const digests = new Set(keep.flatMap((m) => Object.values(m.images).map((i) => i.slice(i.indexOf("@") + 1))));
-      const listed = await ok(["docker", "image", "ls", "-a", "--digests", "--no-trunc", "--format", "{{json .}}"], "listing images");
-      for (const line of listed.out.split("\n").filter(Boolean)) {
-        const row = ImageRow.parse(JSON.parse(line));
-        // Still in use (or shared with a kept tag): docker refuses and the image stays.
-        if (digests.has(row.Digest)) continue;
-        const inspected = await run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", row.ID]);
-        if (inspected.code !== 0) continue;
-        const labels = z.record(z.string(), z.string()).nullable().safeParse(JSON.parse(inspected.out.trim() || "null"));
-        // Kept only when the label's key exists, whatever its value; an unreadable inspection keeps the image.
-        if (labels.success && !(labels.data && KEEP_LABEL in labels.data)) await run(["docker", "image", "rm", row.ID]);
-      }
-      await capBuildCache();
+    async prune(keep, x = {}) {
+      const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)), { preparing: launcherPreparing(paths.data) });
+      if (out.listing) throw failure("listing images", out.listing);
+      if (x.cache !== false) await capBuildCache();
+      if (out.problems.length) throw new Error(out.problems.join("; "));
     },
     capBuildCache,
   };

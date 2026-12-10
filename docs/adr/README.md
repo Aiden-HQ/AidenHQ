@@ -32,4 +32,10 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0023](0023-app-images-on-host-buildkit.md) App images build from source on the host daemon's BuildKit, through the launcher
 - [0024](0024-codex-runtime.md) Every agent runs as Codex in its computer
 - [0025](0025-engine-contained.md) The durable engine stays contained, so a swap is a drain
+- [0026](0026-one-install-per-workspace.md) The hosted team version is one install per workspace
+- [0027](0027-versioned-module-api.md) The module API is versioned, with one deprecation window per breaking change
 - [0028](0028-core-release-channel.md) Core releases follow one channel file on the distro's main
+- [0029](0029-secrets-in-postgres.md) Secrets live in Postgres, sealed under one master key
+- [0030](0030-advisor-is-ergo.md) The OpenRouter advisor is Ergo 1.0 at medium effort
+- [0031](0031-core-migrations-baseline.md) The core migrations squash into one baseline before public installs
+- [0032](0032-spend-limits-in-process-total.md) The spend limits read an in-process running total

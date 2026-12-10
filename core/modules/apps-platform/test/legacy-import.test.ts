@@ -27,7 +27,7 @@ async function world() {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-import-"));
   cpSync(join(fixtures, "apps-run", "official"), official, { recursive: true });
   cpSync(join(import.meta.dir, ".."), join(official, "apps-platform"), { recursive: true });
-  const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "" };
+  const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "", restore: async () => Promise.reject(new Error("nothing kept")), release: async () => undefined, request: async () => ({ status: 401, headers: {}, body: "" }) };
   const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, parts: { apps: appsPart }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
@@ -88,7 +88,7 @@ test("legacy state imports and re-imports idempotently", async () => {
     previews: { carried: 1 },
   } } });
   // A preview's PR note carries (its comment and head), so the next pass rewrites legacy's comment; the removed app's does not.
-  expect((await h.db.owner.pool.query('select name, app, pr, repo, said, comment from "mod_apps-platform".previews order by name')).rows).toEqual([{ name: "dash-pr-3", app: "dash", pr: 3, repo: null, said: `${"d".repeat(40)}:carried`, comment: "4242" }]);
+  expect((await h.db.owner.pool.query('select name, app, pr, repo, said, comment from "mod_apps_platform".previews order by name')).rows).toEqual([{ name: "dash-pr-3", app: "dash", pr: 3, repo: null, said: `${"d".repeat(40)}:carried`, comment: "4242" }]);
   const value = (first as { value: { obligations: { key: string; state: string; file: string }[]; dropped: { table: string; why: string }[] } }).value;
   // Roles are live where the gate reads them: addresses lowercased, a bad address or role name refused, a custom role and default
   // carried as they are (the gate admits any role but blocked and the app decides), the removed app's rows not written.
@@ -178,7 +178,7 @@ test("the warehouse's people and identity links carry as legacy holds them, and 
       link("github", "g2", 40, "proposed", null),
     ],
   };
-  const mod = (sql: string) => h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"')).then((r) => r.rows);
+  const mod = (sql: string) => h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"')).then((r) => r.rows);
   const rows = () => mod("select i.source, i.source_user_id, i.person_id::int, i.status, i.decided_by, i.decision_reason, i.decided_at is not null as decided, p.email from <m>.person_identity i join <m>.person p using (person_id) order by i.source, i.source_user_id");
   const want = [
     { source: "github", source_user_id: "g2", person_id: 40, status: "proposed", decided_by: null, decision_reason: null, decided: false, email: "bob@example.test" },

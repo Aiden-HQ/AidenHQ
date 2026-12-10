@@ -1,7 +1,8 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { DOOR_PORT, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, originOf, redirectPorts, type Exposure, type Front } from "./compose.ts";
+import { TRUSTED_WEB, appOwns, type TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -39,8 +40,29 @@ export function parseFront(v: string): Front | { problem: string } {
   return { address: m[1] ?? "", port };
 }
 
+// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, and monitoring's Grafana site.
+const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
+/** The reason a port can't be one of a migrated install's kept addresses, or null. */
+export const portProblem = (p: number) => (Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) ? null : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`);
+
+/** The reason a kept board port or redirect list is not usable, or null. */
+function keptProblem(e: Exposure): string | null {
+  if (e.mode !== "tailscale" && e.mode !== "public") return null;
+  const board = e.mode === "tailscale" ? (e.port ?? 443) : 443;
+  const redirect = e.redirect ?? [];
+  for (const p of [board, ...redirect]) {
+    const why = portProblem(p);
+    if (why) return why;
+  }
+  if (redirect.includes(board)) return `port ${board} is the board's own and can't also redirect to it`;
+  if (new Set(redirect).size !== redirect.length) return "a redirect port is listed twice";
+  return null;
+}
+
 // Nothing a name or an address carries reaches a config file unchecked.
 export function checked(e: Exposure): Exposure {
+  const kept = keptProblem(e);
+  if (kept) throw new Error(kept);
   if (e.mode === "public") {
     const p = publicIPv4Problem(e.ip);
     if (p) throw new Error(p);
@@ -51,7 +73,7 @@ export function checked(e: Exposure): Exposure {
   }
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
-  if (e.mode === "cloudflare") for (const h of e.hosts ?? []) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
+  if (e.mode === "cloudflare") for (const h of [...(e.hosts ?? []), ...(e.apps ?? [])]) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
   return e;
 }
 
@@ -82,7 +104,25 @@ const GLOBAL = `{
 	# Only the gate and the kernel share the gate secret: a visitor's copy of this header is never passed on.
 	header_up -X-Aidenhq-Gate
 }
+# Compression is the proxy's job in every mode (the kernel sends plain bytes). The allow list names text types only, so an event
+# stream (text/event-stream) can never match and keeps flushing frame by frame.
+(compress) {
+	encode zstd gzip {
+		minimum_length 512
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type application/manifest+json*
+			header Content-Type image/svg+xml*
+			header Content-Type text/plain*
+		}
+	}
+}
 (upstream) {
+	import compress
 	reverse_proxy ${KERNEL} {
 		import strip
 		header_up X-Forwarded-Proto {scheme}
@@ -90,6 +130,7 @@ const GLOBAL = `{
 }
 # From outside (a public name, the tailnet, the tunnel) the probe header is dropped; the loopback sites keep it, for the updater.
 (outside) {
+	import compress
 	reverse_proxy ${KERNEL} {
 		import strip
 		header_up -X-Aidenhq-Probe
@@ -109,6 +150,16 @@ const GLOBAL = `{
 		header_up -X-Aidenhq-Probe
 		header_up X-Forwarded-Proto {scheme}
 	}
+}
+# A module's own web service that signs people in itself (Grafana): no probe header exists to drop, and the gate's secret is stripped.
+# The Board's sign-in cookies are host-scoped, not port-scoped, so a service on the same host at another port gets none of them.
+(trusted) {
+	import strip
+	header_up Cookie "(^|;\\s*)better-auth\\.[^;=]+=[^;]*" "$1"
+	header_up Cookie ";\\s*;" ";"
+	header_up Cookie "^;\\s*" ""
+	header_up Cookie ";\\s*$" ""
+	header_up X-Forwarded-Proto {scheme}
 }
 (response) {
 	header {
@@ -130,15 +181,47 @@ http://:3130 {
 }
 `;
 
+// The apps' doors reached from a LAN or a tailnet (compose publishes it on the host's address there as 3130): the outside hygiene.
+const APPS_OUTSIDE = `http://:3132 {
+	import gate_outside
+}
+`;
+
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
+/** A legacy address the install kept (a port the board or its admin listener once answered on): it sends the browser to the board,
+ * and a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) to that task on the board. */
+function redirectSite(host: string, origin: string, tls = ""): string {
+  return `# A legacy address of this install: it sends the browser to the board.
+https://${host} {
+${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z0-9]+-[0-9]+)/?$
+	handle @task {
+		redir ${origin}/#/t/{re.task.1} 302
+	}
+	handle {
+		redir ${origin}{uri} 308
+	}
+	import response
+}
+`;
+}
+
 /** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
-export function renderCaddy(e: Exposure, door = false): string {
+export function renderCaddy(e: Exposure, door = false, web: TrustedWeb[] = []): string {
   checked(e);
+  // Each trusted service: an https site on the board's host in public and tailscale, the tunnel's own name in cloudflare, none in local.
+  const site = (t: TrustedWeb, host: string, tls = "") => `# ${t.module}'s own web service, which signs people in itself (never an app behind the gate).
+${host} {
+${tls}	reverse_proxy ${t.upstream} {
+		import trusted
+	}
+	import response
+}
+`;
   switch (e.mode) {
     case "local":
-      return `${HEAD}${off(GLOBAL)}${LOOPBACK}`;
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}${e.lan ? APPS_OUTSIDE : ""}`;
     case "public": {
       const acme = `		issuer acme {
 			profile shortlived
@@ -164,7 +247,7 @@ https://${e.ip}:${DOOR_PORT} {
 ${tls()}	import gate_outside
 	import response
 }
-` : ""}https://*.${dashes(e.ip)}.sslip.io {
+` : ""}${redirectPorts(e).map((p) => redirectSite(`${e.ip}:${p}`, originOf(e), tls())).join("")}${web.map((t) => site(t, `https://${e.ip}:${t.port}`, tls())).join("")}https://*.${dashes(e.ip)}.sslip.io {
 	tls {
 		on_demand
 		issuer acme {
@@ -178,7 +261,7 @@ ${tls()}	import gate_outside
     }
     case "tailscale":
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
-      return `${HEAD}${GLOBAL}${LOOPBACK}https://${e.name} {
+      return `${HEAD}${GLOBAL}${LOOPBACK}${APPS_OUTSIDE}${originOf(e)} {
 	import outside
 	import response
 }
@@ -187,7 +270,7 @@ https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-` : ""}`;
+` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}`;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.
@@ -196,7 +279,13 @@ https://${e.name}:${DOOR_PORT} {
 	handle @kernel {
 		import outside
 	}
-	handle {
+${(e.apps === undefined ? [] : web.filter((t) => !appOwns(t, e.domain, e.apps))).map((t) => `	@${t.module} host ${t.label}.${e.domain}
+	handle @${t.module} {
+		reverse_proxy ${t.upstream} {
+			import trusted
+		}
+	}
+`).join("")}	handle {
 		import gate_outside
 	}
 	import response
@@ -224,7 +313,7 @@ export function renderFrontCaddy(f: Front): string {
 
 /** The hostnames that need a rule of their own: not the domain's fixed names, nor any name the one-label wildcard already covers. */
 export function tunnelHosts(domain: string, hosts: string[]): string[] {
-  const fixed = new Set([...["board", "signin", "apps", "door"].map((n) => `${n}.${domain}`), `*.${domain}`]);
+  const fixed = new Set([...["board", "signin", "apps", "door", ...TRUSTED_WEB.map((t) => t.label)].map((n) => `${n}.${domain}`), `*.${domain}`]);
   const covered = (h: string) => h.endsWith(`.${domain}`) && !h.slice(0, -domain.length - 1).includes(".");
   return [...new Set(hosts)].filter((h) => !fixed.has(h) && !covered(h)).sort();
 }

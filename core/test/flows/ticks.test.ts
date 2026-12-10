@@ -28,7 +28,7 @@ function modules(clock = false): string {
   const write = (name: string, manifest: string, main: string) => {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     mkdirSync(join(dir, name, "migrations"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${manifest}\n`);
     writeFileSync(join(dir, name, "migrations", "0001_heard.sql"), "create table heard (kind text not null, body jsonb not null);\n");
     writeFileSync(join(dir, name, "src", "main.ts"), main);
   };

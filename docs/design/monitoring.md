@@ -18,7 +18,7 @@ tell the owner.
 | Board `/internal/metrics` | board's internal listener | `board:3122`, monitoring token only |
 | Fleet Steward service `/alerts`, `/metrics` | `aidenhq-mod-fleet-steward`, shared only with Alertmanager and Prometheus | `fleet-steward:8097`, the monitoring token only (the service asks the kernel's `/v1/whoami`: module `monitoring`) |
 | Gateway metrics | `data/modules/monitoring/textfile/gateway.prom`, written by the kernel every 30 s while the directory exists | node-exporter's textfile collector |
-| Unit, container and apply-generation states | `ops/host-metrics.sh` (user timer `aidenhq-host-metrics`, every 30 s): `units.prom`, `containers.prom`, `generations.prom`, `docker.prom` | the same |
+| Unit, container and Docker disk states | the updater's 30 s host-metrics loop (`core/src/updater/host-metrics.ts`): `units.prom`, `containers.prom`, `docker.prom` | node-exporter's textfile collector |
 | Docker reclaim | the updater (`core/src/updater/host-metrics.ts`, every 30 s): `reclaim.prom` (`aidenhq_docker_reclaim_*`: last run and success, removed containers and images, bytes freed) | node-exporter's textfile collector |
 
 Networks (generated from `services:` in `modules/monitoring/module.yaml`): `aidenhq-mod-monitoring` (the module's services),
@@ -63,13 +63,17 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
   `aidenhq_container_running|restarts|unhealthy{id,project,service,name}`, `aidenhq_apply_failed{n,reason,log,health}`,
   the Docker disk breakdown `aidenhq_docker_{images,containers,build_cache,volumes}_{size,reclaimable}_bytes` (from
   `docker system df`, capped at 10 s) and `aidenhq_docker_collect_ok`. `docker system df` walks every image, container and
-  volume, so its answer is cached for 5 minutes (`data/modules/monitoring/docker-df.json`): a run inside that window
-  republishes the cache without calling Docker, and each `docker.prom` write does not cost a full walk. When a read past
-  the window times out or errors the file is still rewritten, with `aidenhq_docker_collect_ok 0` and no size series at
-  all: the last bytes never stay on the scrape as if they were current, a fresh install still gets a file whose mtime
-  `HostMetricsStale` reads, and 0 means the breakdown is unknown, never that Docker holds nothing (that would be a size of
-  0). A read that succeeds still publishes even if writing the cache fails, and a successful read with no Build Cache row
-  is not a failure: nothing cached means the build-cache ceiling holds.
+  volume, so the updater caches its answer in memory for 5 minutes: a round inside that window republishes the cache
+  without calling Docker, and each `docker.prom` write does not cost a full walk (the cache is process state, so a
+  restarted updater reads `docker system df` once more). When a read past the window times out or errors the file is
+  still rewritten, with `aidenhq_docker_collect_ok 0` and no size series at all: the last bytes never stay on the
+  scrape as if they were current, a fresh install still gets a file whose mtime `HostMetricsStale` reads, and 0 means
+  the breakdown is unknown, never that Docker holds nothing (that would be a size of 0). A failed read is a problem
+  the updater logs once per cause (`startHostMetrics`), never a silent empty file. A successful read with no Build
+  Cache row is not a failure: nothing cached means the build-cache ceiling holds. The build cache is pruned only by
+  the updater's `capBuildCache` (after an upgrade, and every 4 hours from the health loop; the legacy `prune-docker`
+  timer is retired): it records its outcome in `data/updater/build-cache-prune.json`, and `docker.prom` carries
+  `aidenhq_docker_build_cache_prune_{last_run,last_success}_timestamp_seconds` for it.
   A planned drain records the units it stopped in `data/fleet-paused.json`, and `aidenhq_unit_failed` stays 0 for them while
   that record exists: `UnitFailed` pages on a crash, not on maintenance. It also needs a fresh `units.prom` (written within 3
   minutes), so a dead exporter is a freshness alert and never reads as "0 failed".
@@ -88,9 +92,8 @@ limit), `KernelEventLogOff` (the event log off for 10 minutes: every source's ev
 nothing), `KernelEventLoopSaturated` and `AppsCpuStarved` (an `app-*` container's own CPU pressure over 20% while the host's
 is over 15%; the alert names the app's project, and host pressure alone never fires it). Only `CoreServiceDown` and `ApplyFailed` are critical.
 
-The CI runners' health is not a Prometheus rule: their containers write no series, so the kernel's runner reconciler files the
-`host.alert` event (one per org outage, cleared when the org is healthy or leaves the plan) that the monitoring module turns into
-a task for the fleet's operator. The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires
+The CI runners' health is not a Prometheus rule: their containers write no series, so the kernel's runner reconciler raises the
+fleet's incident itself (`core:runners`, one per org outage, closed once every slot of the org has stayed up; `core/src/work/incidents.ts`). The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires
 nothing, an `app-*` match carries its project, an app at its own limit with an idle host does not fire). The
 `promtool` job of `.github/workflows/ci.yml` runs `promtool check rules rules.yml` and `promtool test rules
 rules.test.yml` on every pull request head and push to main, with the image
@@ -120,9 +123,16 @@ first line built from slugs.
 
 ## Access
 
-Every listener is loopback or in-network. Grafana is published on `127.0.0.1:3131` and reaches the tailnet through the host's
-`tailscale serve`; `scripts/host-serve.ts` allows it next to Paperclip and the board (trusted services that sign people in;
-never an app). Grafana: admin user `admin`, password in the vault (`grafana_admin_password`, made by compile), anonymous access
+Every listener is loopback or in-network, but Grafana's own https site. Grafana is published on `127.0.0.1:3131` (the local
+mode's address and the updater's, for its token); everywhere else the updater's Caddy gives it a site of its own while the
+module is on (`core/src/updater/trusted-web.ts`: a module's own web service that signs people in itself, never an app behind the
+apps gate): `https://<board host>:8444` in tailscale and public (the same names and certificates as the board's site; Caddy joins
+the module's network to reach `monitoring-grafana:3000`; 8444 is published on the tailnet address, or opened in ufw in public mode),
+`https://grafana.<domain>` through the tunnel in cloudflare, and the loopback port alone in local. The updater sets
+`grafana_root_url` from the exposure in every mode but local (it follows a mode switch; the setting only matters in local, where
+empty means `http://localhost:3131`). Legacy served 8444 with the host's `tailscale serve`; on a tailnet the updater removes
+that rule (only one that proxies `127.0.0.1:3131`) before it binds the port, and a port held by any other serve rule leaves the
+site unbound with an alert instead of failing the release. Grafana: admin user `admin`, password in the vault (`grafana_admin_password`, made by compile), anonymous access
 and sign-up off, update checks and plugin installs off. The datasource and the dashboards (Node Exporter Full, stock from
 rfmoz/grafana-dashboards, Apache-2.0; Containers, ours) are provisioned from git and cannot be edited in the UI. There is no fleet dashboard (owner, 2026-12-08): jobs, spend, Steward incidents and cards are the board's, not Grafana's.
 
@@ -142,10 +152,9 @@ apply. Fleet Ops has `grafana?: read` (granted whenever the grafana module is on
 
 ## Enabling
 
-1. Instance: add `monitoring` to `modules:` (and optionally `grafana_root_url`), commit, apply. Compile
+1. Instance: add `monitoring` to `modules:`, commit, apply. Compile
    creates the secrets and `data/monitoring/*`; apply starts the services and the `aidenhq-host-metrics` timer.
-2. Tailnet: `tailscale serve --bg --https=8444 http://127.0.0.1:3131` on the host (the operator is tailscaled's operator, no
-   sudo), then set `grafana_root_url: https://<host>.<tailnet>.ts.net:8444`.
+2. Nothing on the host: the updater serves it at the address above (an old `tailscale serve --https=8444` rule is removed).
 3. Optional (agents read metrics): the service account token above, the `grafana` module with `grafana_source: local`.
 
 No sudo is needed: every metric is read as the owner's user. Turning the module off removes the services and the timer.

@@ -3,9 +3,8 @@
 // setting's writers.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { readConfig } from "./config.ts";
-import { SLUG } from "./findings.ts";
 import { readSettingRow } from "./settings.ts";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, repoName, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 
 const WATCH_FIELDS = ["repo", "preset", "repo_class", "drafts", "forks", "rules", "by_tier", "ignore", "max_nits"];
 
@@ -21,15 +20,15 @@ export async function configure(input: unknown, ctx: HostApi) {
   const doc = isMap(value) ? value : {};
   let repos = (Array.isArray(doc.repos) ? doc.repos : []).filter(isMap);
   for (const r of unwatch) {
-    const name = typeof r === "string" ? r.toLowerCase() : "";
-    if (!SLUG.test(name)) throw new Error("unwatch names repos as owner/name");
+    const name = repoName(r)?.toLowerCase();
+    if (name === undefined) throw new Error(`unwatch names repos as owner/name, for example ${REPO_EXAMPLE}`);
     repos = repos.filter((e) => String(e.repo).toLowerCase() !== name);
   }
   for (const w of watch) {
-    if (!isMap(w) || typeof w.repo !== "string" || !SLUG.test(w.repo)) throw new Error("watch names each repo as { repo: owner/name, … }");
+    if (!isMap(w) || repoName(w.repo) === undefined) throw new Error(`watch names each repo as { repo: owner/name, … }, for example ${REPO_EXAMPLE}`);
     const extra = Object.keys(w).filter((k) => !WATCH_FIELDS.includes(k));
     if (extra.length) throw new Error(`watch takes ${WATCH_FIELDS.join(", ")}, not ${extra.join(", ")} `);
-    const name = w.repo.toLowerCase();
+    const name = repoName(w.repo)!.toLowerCase();
     // A field left out keeps the repo's value, or the default for a repo not watched yet.
     const at = repos.findIndex((e) => String(e.repo).toLowerCase() === name);
     const was: Record<string, unknown> = { ...(at >= 0 ? repos[at] : {}) };

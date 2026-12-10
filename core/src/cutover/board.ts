@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -57,12 +58,15 @@ async function pcRows<T>(ctx: StepCtx, schema: z.ZodType<T>, sql: string): Promi
   return rows.map((r) => schema.parse(r));
 }
 
-const Marker = z.object({ conv: z.string(), task: z.string(), open: z.number() });
-/** Intake's open conversation markers on imported tasks, so Intake never files the same conversation again. */
+const Marker = z.object({ conv: z.string(), task: z.string(), open: z.number(), key: z.string().nullable(), author: z.string().nullable(), account: z.string().nullable(), name: z.string().nullable() });
+/**
+ * Intake's open conversation markers on imported tasks, so Intake never files the same conversation again: the conversation
+ * marker, and Intake's filing (its key for the conversation, with the sender, account and name its rules read).
+ */
 export async function importMarkers(ctx: StepCtx): Promise<Counts> {
   const c = none();
   await withSqlite(ctx.src.root, [INTAKE], async (dbs) => {
-    const rows = dbs.get(INTAKE)?.rows(Marker, "select conv, task, open from markers order by conv") ?? [];
+    const rows = dbs.get(INTAKE)?.rows(Marker, "select conv, task, open, key, author, account, name from markers order by conv") ?? [];
     await ctx.owner.tx(async (tx) => {
       for (const m of rows) {
         c.legacy++;
@@ -76,6 +80,8 @@ export async function importMarkers(ctx: StepCtx): Promise<Counts> {
           continue;
         }
         await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ctx.ws, `source:${m.conv}`, task]);
+        const evidence = Object.fromEntries(Object.entries({ conv: m.conv, key: m.key, author: m.author, account: m.account, name: m.name }).filter(([, v]) => v !== null));
+        await tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, 'intake', 'owner', $4) on conflict do nothing", [ctx.ws, `intake:conv:${createHash("sha256").update(m.conv).digest("hex").slice(0, 32)}`, task, JSON.stringify(evidence)]);
         c.imported++;
       }
     });

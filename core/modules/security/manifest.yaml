@@ -2,6 +2,8 @@
 # `scan` check, the module's `security_record_scan` settles each pass into mod_security.findings, and the `security`
 # source mirrors it into src_security for agents. Findings the scan files as fix tasks come from the subscriber below.
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: security
 title: Security
 description: Security Watch scans everything you run for known vulnerabilities and files fix tasks; the Red Teamer attacks your own apps and agents and reports what it finds, but never patches.
@@ -100,7 +102,7 @@ sources:
   security:
     connection: security
     reads: [scan_status]
-# A new or changed finding files its fix task in code (one per vulnerability in a package version, markers finding-group:<hash>
+# A new or changed finding files its fix task in code (one per source package version, markers finding-group:<hash>
 # and finding:<id>). The module's own tick starts a scan round and `check.finished` moves it on (src/rounds.ts).
 ticks:
   hourly:
@@ -175,6 +177,7 @@ agents:
         - web_view
         - warehouse_query
         - source_new
+        - source_export
         - source_ack
       security:
         - scan_status

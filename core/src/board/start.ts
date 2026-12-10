@@ -14,11 +14,11 @@ import { pushRoutes } from "./push.ts";
 import { reachRoutes } from "./reach.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import { startSearchIndexer, type SearchPorts } from "./search.ts";
-import type { ModelsPort, SourcesPort } from "./ports.ts";
+import type { BoxProofPort, ModelsPort, SourcesPort } from "./ports.ts";
 import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
@@ -60,6 +60,8 @@ export type BoardOpts = {
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
   // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
   updates?: OwnerUpdates;
+  // The release proof graduation asks for: absent, its route refuses `not_wired`.
+  boxProof?: BoxProofPort;
 };
 
 type Parts = {
@@ -123,7 +125,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const added = m.name === ADDED_MODULE;
       // A pairing step waits on the connection it names in `pending_on`, else on the attesting one; its pairing is read from the attesting one.
       const pending = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps).find((x) => x.pairs !== undefined && (x.pending_on ?? x.pairs) === name);
-      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(pending?.pairs ? { pairs: pending.pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
+      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.optional ? { optional: true } : {}), ...(pending?.pairs ? { pairs: pending.pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
         const secret = pastedSecret(c);
@@ -161,7 +163,9 @@ function scopesOf(manifest: Manifest | undefined): string {
 export function setupFlows(m: ModuleHost, module: string, setting?: (module: string, key: string) => unknown): ReturnType<SetupPort["flows"]> {
   const loaded = m.registry.modules.get(module);
   if (!loaded?.manifest.setup_flows) return undefined;
-  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  // `{settings.<key>}`: the module's own setting as saved (empty when unset), such as the app id a step's link opens.
+  const fill = (text: string) => text.split("{scopes}").join(scopesOf(loaded.manifest)).replace(/\{settings\.([a-z0-9_]+)\}/g, (_, key: string) => (loaded.manifest.settings?.[key] ? String(setting?.(module, key) ?? "") : ""));
+  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}), ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
@@ -170,6 +174,30 @@ export function setupArgs(args: Record<string, unknown> | undefined, https: URL 
 function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">, https: URL | undefined, setting: (ws: WorkspaceId, module: string, key: string) => unknown): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
+  // A write's credential saves that failed: the page shows them and reopens each secret's step.
+  const unsavedOf = (result: unknown): { secret: string; why: string }[] | undefined => {
+    if (!isMap(result) || !Array.isArray(result.unsaved)) return undefined;
+    const items = result.unsaved.flatMap((x) => (isMap(x) && typeof x.secret === "string" && typeof x.why === "string" ? [{ secret: x.secret, why: x.why }] : []));
+    return items.length ? items : undefined;
+  };
+  // An action's `remember`: fields of its answer saved as the module's own settings, the owner's own change (Slack's new app's id).
+  const remember = async (ws: WorkspaceId, module: string, fields: Record<string, string>, result: unknown, user: UserId) => {
+    const changes = [];
+    for (const [field, key] of Object.entries(fields)) {
+      const value = isMap(result) ? result[field] : undefined;
+      if (typeof value !== "string" || !module_(module)?.manifest.settings?.[key]) continue;
+      changes.push({ subject: { kind: "setting" as const, key }, value, base: (await settings.read(ws, [{ kind: "setting", key }]))[0]?.rev ?? 0 });
+    }
+    const saved = changes.length ? await settings.ownerSave(ws, user, changes, "board") : undefined;
+    if (saved && "kind" in saved) console.error(`setup: ${module} could not remember ${Object.values(fields).join(", ")}: ${saved.why}`);
+  };
+  // An action's `forget`: secrets a new identity makes stale (Slack's bot token after Create makes a new app) are cleared, so their paste step asks again.
+  const forgetSecrets = async (module: string, secrets: string[]) => {
+    for (const name of secrets) {
+      const cleared = await m.saveSecret(module, name, "");
+      if (cleared && "kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
+    }
+  };
   return {
     flows: (ws, module) => setupFlows(m, module, (mod, key) => setting(ws, mod, key)),
     async run(ws, module, flow, step, input, press) {
@@ -180,12 +208,16 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       const action = manifest ? ownerAction(manifest, flow, step) : undefined;
       if (action) {
         const r = await writes.ownerWrite(ws, { ...action, args: { ...setupArgs(s.args, https), ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
-        return r.kind === "ok" ? { ok: true, value: r.result } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
+        if (r.kind === "ok" && s.remember) await remember(ws, module, s.remember, r.result, press.user);
+        if (r.kind === "ok" && s.forget) await forgetSecrets(module, s.forget);
+        const unsaved = r.kind === "ok" ? unsavedOf(r.result) : undefined;
+        return r.kind === "ok" ? { ok: true, value: r.result, ...(unsaved ? { unsaved } : {}) } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
       }
       // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
       if (s.kind !== "paste") {
         if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
         const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
+        if ("ok" in r && s.forget) await forgetSecrets(module, s.forget);
         return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       }
       if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
@@ -235,7 +267,7 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
       async tiles(ws) {
         const { rows } = await store.pool.query("select name, module, status, problem, last_ok_at from core.connections where workspace_id = $1 order by name", [ws]);
         const decls = new Map(m ? declsOf(m.registry.modules.values(), undefined).map((d) => [d.name, d]) : []);
-        return rows.filter((raw) => { const r = ConnRow.parse(raw); return listed(decls.get(r.name), r.status); }).map((raw) => {
+        return rows.filter((raw) => { const r = ConnRow.parse(raw); return listed(decls.get(r.name), r.status) && !(decls.get(r.name)?.optional && r.status === "needs_connect"); }).map((raw) => {
           const r = ConnRow.parse(raw);
           return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}), ...(r.last_ok_at ? { since: r.last_ok_at.toISOString() } : {}) };
         });
@@ -264,10 +296,14 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
+  // Home's Today card: its slot is kept by the board's own pass, never by a request.
+  const today = m ? todayPort(store, m) : undefined;
+  today?.start();
   // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
   const pages: PagesPort = m
     ? {
         pages: () => declaredPages(m.registry.modules.values()),
+        digestOf: (module) => m.registry.modules.get(module)?.digest,
         invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
         read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
         registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
@@ -284,7 +320,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         keys: async (ws, module, secret) => (ws === m.registry.ws ? m.secretMaps.keys(module, secret) : []),
         put: async (ws, module, secret, key, entry) => {
           if (ws !== m.registry.ws) return refuse("not_found", "no such workspace");
-          m.secretMaps.put(module, secret, key, entry);
+          await m.secretMaps.put(module, secret, key, entry);
+          // A connection signed by the map reads connected from its first entry on.
+          await m.settingsChanged();
           return { ok: true };
         },
       }
@@ -298,7 +336,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ports: {
         search,
         // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
-        ...(m ? { today: todayPort(store, m) } : {}),
+        ...(today ? { today } : {}),
         // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
         status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {
@@ -345,6 +383,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         },
         ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined), catalogue: () => m.catalogue() }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
         ...(o.models ? { models: o.models } : {}),
+        ...(o.boxProof ? { boxProof: o.boxProof } : {}),
         // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
         ...(o.updates
           ? {
@@ -474,6 +513,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
+      today?.stop();
       await hub.close();
       await indexer.close();
     },

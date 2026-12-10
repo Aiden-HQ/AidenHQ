@@ -8,23 +8,25 @@ import { dirname, join } from "node:path";
 import { bound, checklistDiff, dedupe, history, review, unreadDiffs, writeFailure } from "../../recipe/review.ts";
 import { guidePaths } from "../../recipe/scope.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../../recipe/tiers.ts";
-import { scrub } from "../../recipe/brief.ts";
+import { answer, fault, scrub } from "../../recipe/brief.ts";
 import { deepsec } from "../../recipe/deepsec.ts";
 
 import { page, tools } from "../../recipe/review-tools.ts";
 import { execFileSync, spawnSync } from "node:child_process";
-import { plan, runEngine } from "../../recipe/engines.ts";
+import { createHash } from "node:crypto";
+import { plan, runEngine, skillOutcome } from "../../recipe/engines.ts";
 import { engineError } from "../../recipe/proc.ts";
 import { checkVerdict } from "../../../../src/sandbox/index.ts";
 
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40);
 const lay = (dir, files) => { for (const [f, t] of Object.entries(files)) (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t)); };
-function box({ head, base, from }) {
+function box({ head, base, from, previous }: { head: object; base: object; from?: object; previous?: string }) {
   const root = mkdtempSync(join(tmpdir(), "cr-box-")), ws = join(root, "ws"), out = join(root, "out");
   mkdirSync(join(out, "home"), { recursive: true });
   lay(ws, head);
   lay(join(out, "base"), base);
   if (from) lay(join(out, "incremental_from"), from);
+  if (previous !== undefined) writeFileSync(join(out, "previous"), previous);
   return { ws, out };
 }
 // codex at high effort: two finders and a verifier; at low effort one finder, no verifier (engines.ts plan).
@@ -127,6 +129,12 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });
 
+test("a tier's reason reads by a member and by an outsider", () => {
+  const facts = (author) => factsOf([{ path: "src/a.ts", additions: 2, deletions: 0 }], { author, base: "main", repo_class: "standard" });
+  assert.match(classify(facts("outsider"), DEFAULT_RULES).why, /by an outsider/);
+  assert.match(classify(facts("member"), DEFAULT_RULES).why, /by a member/);
+});
+
 test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {
   // guidePaths loads them as guidance, so a member's two-line edit must not fall to `trivial`: the tier list holds the same paths.
   for (const path of ["modules/agent-anatomy.md", "modules/teammates.md"]) {
@@ -208,20 +216,23 @@ test("a recheck judges each finding on its own: an incomplete answer clears the 
   const [x, y, z] = ["0123456789abcdef", "1123456789abcdef", "2123456789abcdef"];
   const run = async () => ({ read: true, calls: [{ tool: "read_file", path: "src/pay.js" }], message: JSON.stringify({ fixed: [x], still: [y], unsafe: [], findings: [] }) });
   const previous = JSON.stringify({ findings: [x, y, z].map((id) => ({ id, severity: "important", path: "src/pay.js", line: 2, title: `T${id}`, gating: true })) });
-  const r = await review({ spec: spec({ previous }), ...box({ head, base }), run });
+  const r = await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous }), run });
   assert.deepEqual(r.fixed, [x]);
   assert.match(r.coverage.incomplete, new RegExp(`left 1 earlier finding unanswered.*${z}`));
 });
 
-test("a bad previous shard is a gap naming it, the other shards still count; a verdict without a file read is a gap", async () => {
+test("an unreadable previous file is a gap, not a crash; a verdict without a file read is a gap", async () => {
   const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nb\n" };
   const [x, y] = ["0123456789abcdef", "1123456789abcdef"];
-  const run = async () => ({ read: true, calls: [], message: JSON.stringify({ fixed: [x], still: [], unsafe: [], findings: [] }) });
+  const run = async () => ({ read: true, calls: [], message: JSON.stringify({ fixed: [x], still: [], findings: [] }) });
   const f = (id) => ({ id, severity: "important", path: "src/pay.js", line: 2, title: `T${id}`, gating: true });
-  const r = await review({ spec: spec({ previous: JSON.stringify({ findings: [f(x), f(y)], cut: 3 }), previous_c: "null" }), ...box({ head, base }), run });
+  const bad = await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: "{not json" }), run });
+  assert.match(bad.coverage.incomplete, /earlier findings were unreadable/);
+  const none = await review({ spec: spec(), ...box({ head, base, previous: "" }), run });
+  assert.doesNotMatch(none.coverage.incomplete ?? "", /unreadable/, "an empty value is no previous findings");
+  const r = await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: JSON.stringify({ findings: [f(x), f(y)] }) }), run });
   assert.deepEqual(r.fixed, [], "no file was opened: nothing is fixed");
-  assert.match(r.coverage.incomplete, /3 earlier findings didn't fit/);
-  assert.match(r.coverage.incomplete, /spec field 3 were unreadable/);
+  assert.match(r.coverage.incomplete, /gave a verdict on 1 earlier finding without opening/);
 });
 
 test("a recheck asks about every finding, in chunks, and judges across them", async () => {
@@ -234,7 +245,7 @@ test("a recheck asks about every finding, in chunks, and judges across them", as
     return { read: true, calls: [{ tool: "read_file", path: "src/pay.js" }], message: JSON.stringify({ fixed: here, still: [], unsafe: [], findings: [] }) };
   };
   const previous = JSON.stringify({ findings: ids.map((id) => ({ id, severity: "important", path: "src/pay.js", line: 2, title: `T${id}`, gating: true })) });
-  const r = await review({ spec: spec({ previous }), ...box({ head, base }), run });
+  const r = await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous }), run });
   assert.ok(asked.length > 1 && asked.every((a) => a.length <= 15), "more findings than one chunk: several calls, each small");
   assert.deepEqual(asked.flat().sort(), [...ids].sort(), "every finding is asked");
   assert.equal(r.fixed.length, 40);
@@ -249,12 +260,15 @@ test("a review: incremental from the last head, a finder that fails is said, a v
     if (n++ === 0) return { read: false, message: "", cause: "the install's spend limit was reached" };
     return { read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings: [F({ path: "a.js", line: 3 }), F({ severity: "nit", path: "a.js", line: 1, title: "n" })] }) };
   };
-  const r = await review({ spec: spec({ incremental_from: C, combo: combo({ max_nits: 0 }) }), ws, out, run });
+  const r = await review({ spec: spec({ incremental_from: C, since: C, since_base: B, combo: combo({ max_nits: 0 }) }), ws, out, run });
   assert.deepEqual([r.full, r.incremental_from], [false, C]);
   assert.deepEqual(r.coverage.reviewed, ["a.js", "b.js"]);
   assert.deepEqual(r.findings, []);
   assert.deepEqual(r.withheld, { important: 1, nit: 1, pre_existing: 0 });
   assert.match(r.coverage.incomplete, /1 of 2 finders didn't finish \(the install's spend limit was reached\); the verifier didn't finish/);
+  assert.equal(r.failed.length, 2, "a partial finder failure and the verifier are typed failures");
+  assert.match(r.failed[0], /1 of 2 finders didn't finish/);
+  assert.match(r.failed[1], /the verifier didn't finish/);
   // Every finder failing is no review at all; an effort the engine doesn't take is refused by name.
   await assert.rejects(review({ spec: spec(), ...box({ head, base }), run: async () => ({ read: false, message: "", cause: "timed out" }) }), /no finder finished: timed out/);
   await assert.rejects(review({ spec: spec({ combo: combo({ engine: "claude-code", effort: "minimal" }) }), ...box({ head, base }), run }), /effort for claude-code/);
@@ -343,51 +357,102 @@ test("a review: text addressed to a reviewer in a left-out file still flags it; 
   assert.equal(bound({ coverage: { reviewed: [], excluded: [], incomplete: "x".repeat(900) }, withheld: { important: 0, nit: 0, pre_existing: 0 }, findings: [] }).coverage.incomplete.length, 498);
 });
 
-test("the recheck asks for a reason per unsafe id, and only an entry that names one reopens the claim", async () => {
-  const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nb\n" };
-  const id = "0123456789abcdef";
-  const previous = JSON.stringify({ findings: [{ id, path: "src/pay.js", line: 2, title: "t", claim: "disputed: the suite is the same" }] });
-  const prompts = [];
-  const reviewWith = async (unsafe) => {
-    const { ws, out } = box({ head, base });
-    const run = async (_e, o) => {
-      if (o.prompt.startsWith("These findings")) {
-        prompts.push(o.prompt);
-        return { read: true, calls: [{ tool: "read_file", path: "src/pay.js" }], message: JSON.stringify({ fixed: [], still: [], unsafe }) };
-      }
-      return { read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings: [] }) };
-    };
-    return review({ spec: spec({ combo: combo({ effort: "low" }), previous }), ws, out, run });
-  };
-  // The prompt asks for the reason and the defect's line, and says a reasonless entry is silence; the claims stay fenced data.
-  const silent = await reviewWith([id, null, { id }, { id, why: "   " }]);
-  assert.ok(prompts[0].includes(`"unsafe": [{"id": "...", "why": "...", "line": 12}]`), "the answer's shape asks for the reason and line");
-  assert.match(prompts[0], /DATA-[0-9a-f]+[\s\S]*"claim": "disputed: the suite is the same"[\s\S]*DATA-[0-9a-f]+/);
-  assert.deepEqual(silent.unsafe, [], "a bare id, null or an entry without a why is silence");
-  // An entry with a reason is echoed, with the defect's line at the head when it gives one.
-  const named = await reviewWith([{ id, why: "the alias still moves at src/pay.js:2", line: 2 }]);
-  assert.deepEqual(named.unsafe, [{ id, why: "the alias still moves at src/pay.js:2", line: 2 }]);
+const anchorOf = (path: string, text: string) => createHash("sha256").update(`${path}\n${text}`).digest("hex").slice(0, 16);
+const lowRun = (findings: object[], prompts: string[] = []) => async (_e, o) => {
+  prompts.push(o.prompt, `BRIEF ${o.instructions}`);
+  return o.prompt.startsWith("These findings") ? { read: true, calls: [{ tool: "read_file", path: "src/pay.js" }], message: JSON.stringify({ fixed: [], still: [] }) } : { read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings }) };
+};
+
+test("a finding's id tells identical lines apart and is the place's, not the title's; its anchor is the line's text alone", async () => {
+  const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nx = 1\nb\nx = 1\n" };
+  const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ line: 2, title: "one" }), F({ line: 4, title: "two" })]) });
+  const [one, two] = r.findings.sort((p, q) => p.line - q.line);
+  // The anchor an answer is matched by is the path and the line's text, so an identical line added above never moves it.
+  assert.equal(one.anchor, anchorOf("src/pay.js", "x = 1"));
+  assert.equal(two.anchor, one.anchor);
+  assert.notEqual(one.id, two.id);
+  assert.notEqual(one.id, one.alt);
+  const again = await review({ spec: spec({ combo: combo({ effort: "low" }) }), ...box({ head, base }), run: lowRun([F({ line: 2, title: "reworded entirely" })]) });
+  assert.equal(again.findings[0].id, one.id, "the id survives a new title");
 });
 
-test("a recheck's line is kept only when it is a line the post can carry", async () => {
-  const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nb\n" };
-  const id = "0123456789abcdef";
-  const previous = JSON.stringify({ findings: [{ id, path: "src/pay.js", line: 2, title: "t", claim: "disputed: the suite is the same" }] });
-  const reviewWith = async (line) => {
-    const { ws, out } = box({ head, base });
-    const run = async (_e, o) => o.prompt.startsWith("These findings")
-      ? { read: true, calls: [{ tool: "read_file", path: "src/pay.js" }], message: JSON.stringify({ fixed: [], still: [], unsafe: [{ id, why: "the defect is still there", line }] }) }
-      : { read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings: [] }) };
-    return review({ spec: spec({ combo: combo({ effort: "low" }), previous }), ws, out, run });
-  };
-  assert.deepEqual((await reviewWith(2)).unsafe, [{ id, why: "the defect is still there", line: 2 }], "a line is kept");
-  assert.deepEqual((await reviewWith(0)).unsafe, [{ id, why: "the defect is still there" }], "a line below 1 is dropped");
-  assert.deepEqual((await reviewWith(10_000_001)).unsafe, [{ id, why: "the defect is still there" }], "a line past the post schema's range is dropped");
+test("two findings at one place keep apart: the id collision falls back to each one's alt", async () => {
+  const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nrefund()\n" };
+  const r = await review({ spec: spec({ combo: combo({ effort: "low" }) }), ...box({ head, base }), run: lowRun([F({ line: 2, title: "Refund adds instead of subtracting" }), F({ severity: "nit", line: 2, title: "Unrelated naming of the thing" })]) });
+  assert.equal(r.findings.length, 2);
+  assert.equal(new Set(r.findings.map((f) => f.id)).size, 2);
+  for (const f of r.findings) assert.equal(f.id, f.alt);
 });
 
+test("a new finding whose id is an earlier finding's it does not restate takes its alt", async () => {
+  const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nrefund()\n" };
+  const [probe] = (await review({ spec: spec({ combo: combo({ effort: "low" }) }), ...box({ head, base }), run: lowRun([F({ line: 2 })]) })).findings;
+  // An earlier answered finding with that id (answered ones are never restated by a bare id).
+  const previous = JSON.stringify({ findings: [{ id: probe.id, severity: "important", path: "src/pay.js", line: 2, title: "old", answered: "fixed", anchor: probe.anchor }] });
+  const r = await review({ spec: spec({ previous: "sha", combo: combo({ effort: "low" }) }), ...box({ head, base, previous }), run: lowRun([F({ line: 2 })]) });
+  assert.equal(r.findings.length, 1);
+  assert.equal(r.findings[0].id, probe.alt);
+  assert.notEqual(r.findings[0].id, probe.id);
+});
+
+test("an answered finding is reported to the finders, never rechecked, and dropped only at the same anchor", async () => {
+  const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nrefund()\nother()\n" };
+  const [probe] = (await review({ spec: spec({ combo: combo({ effort: "low" }) }), ...box({ head, base }), run: lowRun([F({ line: 2 })]) })).findings;
+  const id = "0123456789abcdef";
+  const entry = (anchor?: string) => JSON.stringify({ findings: [{ id, severity: "important", path: "src/pay.js", line: 2, title: "old", gating: true, answered: "disputed", ...(anchor ? { anchor } : {}) }] });
+  const go = async (anchor: string | undefined, line: number) => {
+    const prompts: string[] = [];
+    const r = await review({ spec: spec({ previous: "sha", combo: combo({ effort: "low" }) }), ...box({ head, base, previous: entry(anchor) }), run: lowRun([F({ line, same_as: id })], prompts) });
+    return { r, prompts };
+  };
+  const same = await go(probe.anchor, 2);
+  assert.deepEqual(same.r.findings, [], "the restatement at the same anchor is dropped");
+  assert.ok(same.prompts.every((p) => !p.startsWith("These findings")), "an answered finding is not rechecked");
+  assert.ok(same.prompts.some((p) => p.startsWith("BRIEF") && p.includes('"answered": "disputed"')), "the finders are told it is answered");
+  assert.equal((await go(probe.anchor, 3)).r.findings.length, 1, "another place is a new finding");
+  // An answer recorded before anchors existed has none: the finder's restatement in the same file is taken.
+  assert.deepEqual((await go(undefined, 2)).r.findings, [], "an entry with no anchor matches its restatement in the same file");
+});
+
+test("each finding is placed from the PR's own diff: on a line the diff shows, else on its changed file, else nowhere", async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `line${i + 1}`);
+  const base = { "src/pay.js": `${body.join("\n")}\n`, "src/same.js": "a\nb\n", "src/my file.js": "a\nb\n" };
+  const head = { "src/pay.js": `${body.map((l, i) => (i === 1 ? "changed" : l)).join("\n")}\n`, "src/same.js": "a\nb\n", "src/my file.js": "a\nc\n" };
+  const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ line: 2 }), F({ line: 5, title: "Within the hunk's context" }), F({ line: 25, title: "Far from any hunk" }), F({ path: "src/same.js", line: 1, title: "In a file the PR leaves alone" }), F({ path: "src/my file.js", line: 2, title: "A name with a space" })]) });
+  const at = Object.fromEntries(r.findings.map((f) => [`${f.path}:${f.line}`, f.place ?? null]));
+  // A name with a space (git ends its header with a tab) is matched like any other.
+  assert.deepEqual(at, { "src/pay.js:2": "line", "src/pay.js:5": "line", "src/pay.js:25": "file", "src/same.js:1": null, "src/my file.js:2": "line" });
+});
+
+test("a renamed file is placed through its rename: its changed lines take line comments, the rest a file comment", async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `line${i + 1}`);
+  const base = { "src/pay.js": `${body.join("\n")}\n` };
+  const head = { "src/payments.js": `${body.map((l, i) => (i === 1 ? "changed" : l)).join("\n")}\n` };
+  const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ path: "src/payments.js", line: 2 }), F({ path: "src/payments.js", line: 25, title: "Far from the change" })]) });
+  assert.deepEqual(Object.fromEntries(r.findings.map((f) => [`${f.path}:${f.line}`, f.place ?? null])), { "src/payments.js:2": "line", "src/payments.js:25": "file" });
+});
+
+test("a review is incremental only when since is the covered ancestor and the merge base is unchanged", async () => {
+  const base = { "a.js": "1\n" }, from = { "a.js": "1\n2\n" }, head = { "a.js": "1\n2\n3\n" };
+  const go = async (p: object) => {
+    const { ws, out } = box({ head, base, from });
+    const prompts: string[] = [];
+    const r = await review({ spec: spec({ combo: combo({ effort: "low" }), ...p }), ws, out, run: lowRun([], prompts) });
+    return { r, h: history(ws, out, spec(p)), prompts };
+  };
+  const inc = await go({ incremental_from: C, since: C, since_base: B });
+  assert.deepEqual([inc.r.full, inc.r.incremental_from], [false, C]);
+  assert.notEqual(inc.h.from, inc.h.base);
+  assert.deepEqual(inc.r.coverage.reviewed, ["a.js"]);
+  for (const p of [{ incremental_from: C }, { incremental_from: B, since: C, since_base: B }, { incremental_from: C, since: C, since_base: A }, { incremental_from: C, since: C }]) {
+    const full = await go(p);
+    assert.deepEqual([full.r.full, full.r.incremental_from], [true, null], JSON.stringify(p));
+    assert.equal(full.h.from, full.h.base, "a full review diffs from the base");
+  }
+});
 
 test("every engine's output loses the run's token and key-shaped text before it is mapped, the finding kept", async () => {
-  const tok = "ahqj_eyJydW4iOiJ4In0.c2lnbmF0dXJl";
+  const tok = ["ahqj", "eyJydW4iOiJ4In0.c2lnbmF0dXJl"].join("_");
   const leak = (t) => JSON.stringify({ findings: [F({ why: `env has CI_REVIEW_KEY=${t} and ${["sk-or", "v1", "0123456789abcdef0123"].join("-")}`, evidence: t })], stale_guidance: [] });
   const r = scrub({ message: leak(tok), read: true, cause: `refused ${tok}` }, [tok]);
   assert.ok(!r.message.includes(tok) && !r.message.includes("sk-or-v1") && !r.cause.includes(tok));
@@ -481,7 +546,7 @@ test("a git-quoted path in a whole-diff header counts as read", async () => {
 });
 
 test("a rule id in a title does not make two different findings look alike", () => {
-  const f = (id, title) => ({ id, severity: "important", path: "a.ts", line: 10, title, evidence: "e" });
+  const f = (id, title) => ({ id, alt: id, severity: "important", path: "a.ts", line: 10, title, evidence: "e" });
   const got = dedupe([f("1", "Missing await [R:code.no-any] [R:design.one-way]"), f("2", "Lost update [R:code.no-any] [R:design.one-way]")].map((x, i) => ({ ...x, line: 10 + i * 2, severity: i ? "nit" : "important" })));
   assert.equal(got.length, 2);
 });
@@ -500,4 +565,85 @@ console.log(JSON.stringify(r.coverage));`);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /does not exist|fatal/);
   assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)).reviewed, ["src/a.js"]);
+});
+
+test("an answer is found with prose around it, a fence in the middle, or text after it; an example object never stands in for it", () => {
+  const f = { findings: [{ path: "a.js", title: "has } and \"{\" in a string" }] };
+  const J = JSON.stringify(f), shape = (j) => Array.isArray(j.findings);
+  assert.deepEqual(answer(J, shape), f);
+  assert.deepEqual(answer(`I reviewed the change.\n${J}\nLet me know if you want more.`, shape), f, "prose before and after");
+  assert.deepEqual(answer(`Result: ${J} (done)`, shape), f, "inline, with text after it");
+  assert.deepEqual(answer(`Here you go:\n\`\`\`json\n${J}\n\`\`\`\nHope that helps.`, shape), f, "a fenced block with text after it");
+  assert.deepEqual(answer(`The shape is {"findings": "list"} and my answer:\n${J}`, shape), f, "the first object with the asked shape wins");
+  assert.equal(answer(`{"findings": [{"path": "a.js"`, shape), undefined, "a cut-off answer is none, never its inner object");
+  assert.deepEqual(answer(`Example: \`\`\`json\n{"findings":[]}\n\`\`\`\nMy answer:\n${J}`, shape), f, "the final answer wins over an earlier example of the same shape");
+  assert.equal(answer(`[{"findings":[]}]`, shape), undefined, "an array is no answer, nor is an object inside one");
+  assert.equal(answer(`{"draft": 1, "findings": [{"path": "a"}], "more": [`, shape), undefined, "a cut-off answer is none");
+  assert.equal(answer(`Example: {"findings":[]}\nMy answer: {"findings": [{"path": "a.js"}`, shape), undefined, "a cut-off final answer never leaves an earlier example standing");
+  assert.equal(answer(`Example: {"findings":[]}\nMy answer: {"findings": [}`, shape), undefined, "a malformed final answer never leaves an earlier example standing");
+  assert.deepEqual(answer(`Quoting { x } then my answer:\n${J}`, shape), f, "quoted non-JSON prose before the answer is skipped");
+  assert.deepEqual(answer(`${J}\nsee [1`, shape), f, "a stray unclosed bracket after the answer is prose");
+  assert.deepEqual(answer(`${J}\nFor example {"example":true}`, shape), f, "a trailing unrelated object is prose");
+  assert.deepEqual(answer(`${J}\nNote: use {foo} for the path`, shape), f, "a malformed prose brace after the answer is prose");
+  assert.deepEqual(answer(`${J}\nuse {foo`, shape), f, "an unclosed prose brace after the answer is prose");
+  assert.equal(answer(`${J}\nAnother: {"findings": [`, shape), undefined, "a cut-off JSON answer after an answer is not prose");
+  assert.equal(answer(`prose only {not json}`, shape), undefined);
+  assert.equal(answer(`{"other": 1}`, shape), undefined, "the shape is not loosened");
+  assert.match(fault("prose only", "\"findings\" list", shape), /no JSON object/);
+  assert.match(fault(`{"other": 1}`, "\"findings\" list", shape), /no valid "findings" list/);
+  assert.equal(fault(J, "x", shape), undefined);
+});
+
+test("a skill restate keeps its findings when trailing prose holds an object", () => {
+  const restated = { findings: [{ path: "a.js", title: "kept" }], skills: [{ skill: "review", ran: true, partial: false }] };
+  const r = skillOutcome({ message: `Here is my answer:\n${JSON.stringify(restated)}\nFor example {"example":true}`, read: true }, ["review"]);
+  assert.equal(r.read, true);
+  assert.equal(r.cause, undefined);
+  assert.deepEqual(answer(r.message, (j) => Array.isArray(j.skills)), restated);
+});
+
+function fakeCodex(answers: string[]) {
+  const bin = mkdtempSync(join(tmpdir(), "cr-codex-repair-"));
+  writeFileSync(join(bin, "codex"), `#!/bin/sh
+out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+n=$(cat "${join(bin, "n")}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${join(bin, "n")}"
+echo "$*" >> "${join(bin, "argv")}"
+echo '{"type":"thread.started","thread_id":"t-1"}'
+echo '{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"diff","status":"completed","arguments":{"stat":true}}}'
+case $n in
+${answers.map((a, i) => `${i + 1}) cat > "$out" <<'EOT'\n${a}\nEOT\n;;`).join("\n")}
+esac
+echo '{"type":"turn.completed"}'
+`);
+  chmodSync(join(bin, "codex"), 0o755);
+  return bin;
+}
+const runFake = async (bin) => {
+  const old = { ...process.env };
+  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, OPENROUTER_API_KEY: "ahqj_run", OPENROUTER_BASE_URL: "http://10.0.0.1:8201/api/v1" });
+  try {
+    return await runEngine("codex", { prompt: "Review", instructions: "brief", model: "~deepseek/deepseek-flash-latest", effort: "low", root: "/workspace", base: A, minutes: 1, scratch: mkdtempSync(join(tmpdir(), "cr-s-")), own: true,
+      check: (m) => fault(m, "\"findings\" list", (j) => Array.isArray(j.findings)) });
+  } finally { process.env = old; }
+};
+
+test("a malformed answer is asked for once more on the same session, and the repaired one is kept", async () => {
+  const bin = fakeCodex(["I found one problem in a.js but forgot the JSON.", '{"findings":[{"severity":"nit","path":"a.js","line":1,"title":"t"}]}']);
+  const r = await runFake(bin);
+  assert.equal(JSON.parse(r.message).findings.length, 1);
+  const argv = readFileSync(join(bin, "argv"), "utf8").trim().split("\n");
+  assert.equal(argv.length, 2, "one repair turn");
+  assert.match(argv[1], /exec resume t-1 /, "on the same session");
+  assert.match(argv[1], /it holds no JSON object/, "the repair says what was wrong");
+});
+
+test("a valid answer needs no repair turn; one still malformed is asked for once only and then fails with its cause", async () => {
+  const ok = fakeCodex(['{"findings":[]}']);
+  assert.equal(JSON.parse((await runFake(ok)).message).findings.length, 0);
+  assert.equal(readFileSync(join(ok, "argv"), "utf8").trim().split("\n").length, 1);
+  const bad = fakeCodex(["no json here", '{"findings": "none"}', '{"findings":[]}']);
+  const r = await runFake(bad);
+  assert.equal(readFileSync(join(bad, "argv"), "utf8").trim().split("\n").length, 2, "bounded to one repair");
+  const base = { "a.js": "1\n" }, head = { "a.js": "1\n2\n" };
+  await assert.rejects(review({ spec: spec(), ...box({ head, base }), run: async () => ({ read: true, calls: [{ tool: "diff" }], message: r.message }) }), /no finder finished: an answer that isn't the JSON asked for \(its JSON object has no valid "findings" list\)/);
 });

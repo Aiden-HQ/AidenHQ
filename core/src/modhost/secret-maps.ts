@@ -41,7 +41,7 @@ const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export type SecretMaps = {
   keys(module: string, secret: string): string[];
   // `entry` null clears the key.
-  put(module: string, secret: string, key: string, entry: Record<string, string> | null): void;
+  put(module: string, secret: string, key: string, entry: Record<string, string> | null): Promise<void>;
 };
 
 export function secretMaps(vault: Vault): SecretMaps {
@@ -60,7 +60,7 @@ export function secretMaps(vault: Vault): SecretMaps {
       const map = read(module, secret);
       if (entry === null) delete map[key];
       else map[key] = entry;
-      vault.put(file(module, secret), JSON.stringify(map));
+      return vault.put(file(module, secret), JSON.stringify(map));
     },
   };
 }

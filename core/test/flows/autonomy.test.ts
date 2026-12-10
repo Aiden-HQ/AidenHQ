@@ -161,7 +161,7 @@ test("max_parallel holds admission and a raised cap starts the held row", async 
 // An attempt the owned loop left suspended on its own write's decision is resumed by the box body through the write record:
 // a delivered send is its result, and an unknown one goes to a self-task, as a detached call's does.
 for (const lost of [false, true]) {
-  test(`an attempt's own approved write resumes through the write record${lost ? ", its unknown delivery held by a self-task" : ""}`, async () => {
+  test(`an attempt's own approved write resumes through the write record${lost ? ", its unknown delivery recorded and left unknown" : ""}`, async () => {
     const calls: unknown[] = [];
     const executor: Executor = { execute: async (c) => (calls.push(c.args), lost ? { outcome: "unknown", why: "socket hang up" } : { outcome: "delivered", result: { ok: true } }) };
     const x = (w = await settingsWorld({ executor, review: async () => ({ decision: "approve", reason: "looks fine" }) }));
@@ -188,8 +188,9 @@ for (const lost of [false, true]) {
     expect(calls).toHaveLength(1);
     const [after] = await x.q("select state, wait_task from core.writes where id = $1", [id]);
     if (lost) {
-      expect(results[0]).toMatchObject({ kind: "refused", code: "delivery_unknown" });
-      expect(after?.wait_task).not.toBeNull();
+      expect(results[0]).toEqual({ kind: "unknown" });
+      expect(after?.state).toBe("unknown");
+      expect(after?.wait_task).toBeNull();
     } else {
       expect(results[0]).toMatchObject({ kind: "ok" });
       expect(after?.state).toBe("delivered");

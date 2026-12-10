@@ -80,7 +80,7 @@ const setting: SubjectKind = {
     // The gateway reads every call's model from this map: a value it can't read would stop every agent on the provider.
     if (s.kind === "setting" && s.key === "model_picks" && after !== null) {
       const r = ModelPicksSetting.safeParse(after);
-      if (!r.success) return refuse("invalid", `model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, chat (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+      if (!r.success) return refuse("invalid", `model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, vision, chat (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
     }
     if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
     // A plan provider that isn't signed in can't run the agents: choosing it is refused.

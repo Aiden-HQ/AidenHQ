@@ -3,12 +3,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool as storeLogin, type Store } from "../store/index.ts";
+import { loginPool as storeLogin, lockCatalog, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 import { errText } from "../kinds/index.ts";
 
-// `list`: every secret's name, which the share scan reads to keep each value out of a shared module.
-export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void; list(): string[] };
+// `list`: every secret's name, which the share scan reads to keep each value out of a shared module. A write is seen by `get`
+// at once and its promise settles once it is stored (`vault.ts`).
+export type Vault = { get(name: string): string | undefined; put(name: string, value: string): Promise<void>; remove(name: string): Promise<void>; list(): string[] };
 export type ModDb = {
   // One parameterised statement, confined to the module's schema and ending by the call's absolute deadline (epoch ms).
   // `alive` is asked before committing, so a call that ended meanwhile leaves nothing behind.
@@ -22,6 +23,14 @@ const MAX_ROWS = 10_000;
 const LEDGER = "aidenhq_migrations";
 // A migration waits at most this long, for a lock or a statement, then the module is refused and the rest load on.
 const MIGRATION_MS = 60_000;
+// A file may declare, beside it in `<file>.accepted`, its own sha first and then the ledger shas a shipped release left
+// for it in another form (one sha256 per line; blank and `#` lines skipped). Only that file, at that sha, accepts them.
+function acceptedLedgerShas(dir: string, file: string, sha: string): Set<string> {
+  const at = join(dir, `${file}.accepted`);
+  if (!existsSync(at)) return new Set();
+  const [current, ...before] = readFileSync(at, "utf8").split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  return current === sha ? new Set(before) : new Set();
+}
 // Statements that would end or split a host-managed transaction or change the login's identity.
 const TX_CONTROL = /^(begin|commit|rollback|end|abort|start|savepoint|release|prepare|set (session |local )?(role|session authorization)|reset (role|session))( |$)/;
 
@@ -55,7 +64,9 @@ function leadingWords(sql: string): string {
   return words.join(" ");
 }
 const ident = pg.escapeIdentifier;
-const schemaOf = (module: string) => `mod_${module}`;
+// A module name's `-` is `_` in its schema and role names (module names hold no `_`), so none needs quoting.
+const sqlName = (module: string) => module.replaceAll("-", "_");
+const schemaOf = (module: string) => `mod_${sqlName(module)}`;
 
 class Expired extends Error {
   constructor() {
@@ -76,13 +87,13 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       const { rows } = await o.store.pool.query("select current_database() as db");
       tag = createHash("sha256").update(String(rows[0]?.db)).digest("hex").slice(0, 8);
     }
-    return { runtime: `mod_${tag}_r_${module}`, migrator: `mod_${tag}_m_${module}` };
+    return { runtime: `mod_${tag}_r_${sqlName(module)}`, migrator: `mod_${tag}_m_${sqlName(module)}` };
   };
   const password = (key: string) => {
     let p = o.vault.get(key);
     if (!p) {
       p = randomBytes(24).toString("base64url");
-      o.vault.put(key, p);
+      void o.vault.put(key, p);
     }
     return p;
   };
@@ -148,14 +159,15 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         [o.ws, m.name, schema],
       );
       if (!claim.rowCount) {
-        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and schema = $2", [o.ws, schema]);
-        if (!mine.rowCount) return { refused: `another workspace in this database holds module ${m.name}'s schema` };
+        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and module = $2 and schema = $3", [o.ws, m.name, schema]);
+        if (!mine.rowCount) return { refused: `another module or workspace in this database holds the schema ${schema}` };
       }
       const role = await roleOf(m.name);
       const pass = { runtime: password(`pg/runtime/${m.name}`), migrator: password(`pg/migrator/${m.name}`) };
       const admin = o.admin();
       try {
         await admin.tx(async (tx) => {
+          await lockCatalog(tx);
           for (const [r, p] of [[role.runtime, pass.runtime], [role.migrator, pass.migrator]] as const) {
             const exists = await tx.query("select 1 from pg_roles where rolname = $1", [r]);
             await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(r)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(p)}`);
@@ -182,6 +194,12 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         await migrator.query(`alter default privileges in schema ${ident(schema)} grant usage, select, update on sequences to ${ident(role.runtime)}`);
         const r = await migrate(m, migrator, schema);
         if ("refused" in r) return r;
+        for (const w of m.manifest.worklist ?? []) {
+          const col = await migrator.query("select 1 from information_schema.columns where table_schema = $1 and table_name = $2 and column_name = $3 and data_type = 'timestamp with time zone'", [schema, w.table, w.due]);
+          if (!col.rowCount) return { refused: `worklist ${w.table}.${w.due} is not a timestamptz column of this module's schema` };
+          const fails = w.fails ? await migrator.query("select 1 from information_schema.columns where table_schema = $1 and table_name = $2 and column_name = $3 and data_type in ('integer', 'bigint', 'smallint')", [schema, w.table, w.fails]) : undefined;
+          if (fails && !fails.rowCount) return { refused: `worklist ${w.table}.${w.fails} is not an integer column of this module's schema` };
+        }
         await migrator.query(`grant select, insert, update, delete on all tables in schema ${ident(schema)} to ${ident(role.runtime)}`);
       } finally {
         await migrator.end();
@@ -214,7 +232,11 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       const sha = createHash("sha256").update(sql).digest("hex");
       const was = done.get(file);
       if (was === sha) continue;
-      if (was !== undefined) return { refused: `migration ${file} was edited after it was applied` };
+      if (was !== undefined) {
+        // A declared predecessor already built this file's shape: treat it as applied and let later files converge.
+        if (acceptedLedgerShas(dir, file, sha).has(was)) continue;
+        return { refused: `migration ${file} was edited after it was applied` };
+      }
       const c = await pool.connect();
       try {
         await c.query("begin");

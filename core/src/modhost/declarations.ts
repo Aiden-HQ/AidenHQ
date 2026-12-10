@@ -123,13 +123,24 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   const labels = man.labels ?? [];
   const takenLabels = await tx.query("select name, module from core.module_labels where workspace_id = $1 and name = any($2) and module <> $3", [ws, labels.map((l) => l.name), m.name]);
-  if (takenLabels.rows[0]) refuse(`label ${String(takenLabels.rows[0].name)} belongs to module ${String(takenLabels.rows[0].module)}`);
+  // A recorded owner that is gone from this load (turned off, or refused before the load) is retracted anyway; one whose
+  // new revision no longer declares the label has given it up. Either way the label is free for this revision to claim.
+  // Only an owner that is in this load and still declares the label keeps it.
+  for (const r of takenLabels.rows) {
+    const owner = String(r.module);
+    if (all.get(owner)?.manifest.labels?.some((l) => l.name === r.name) === true) refuse(`label ${String(r.name)} belongs to module ${owner}`);
+  }
   const contributions = contributionsOf(m, admitted);
   for (const c of contributions) {
     const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4", [ws, c.point, c.id, m.name]);
     if (taken.rows[0]) refuse(`contribution ${c.id} to ${c.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
   }
   await recheckPointEntries(tx, ws, m);
+  const adopted = adoptedContributions(m, admitted, contributions);
+  for (const a of adopted) {
+    const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4 and contributor <> $5", [ws, a.point, a.id, a.contributor, m.name]);
+    if (taken.rows[0]) refuse(`module ${a.contributor}'s contribution ${a.id} to ${a.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
+  }
   const skills = skillsOf(all, m);
   // Skills other modules add to an agent by key (a local `library` module's `agent_skills`), alongside the agent's own module's list.
   const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
@@ -192,10 +203,18 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     await tx.query("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, $2, $3, $4, $5, $6, $7)", [ws, m.name, p.id, text, sha256(text), JSON.stringify(applies), p.order === "first"]);
   }
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, m.name]);
-  for (const l of labels) await tx.query("insert into core.module_labels (workspace_id, name, module, color) values ($1, $2, $3, $4)", [ws, l.name, m.name, l.color]);
+  // A row still recorded for an owner that dropped the label (or left this load) moves to this module, colour and all.
+  for (const l of labels) {
+    await tx.query("insert into core.module_labels (workspace_id, name, module, color) values ($1, $2, $3, $4) on conflict (workspace_id, name) do update set module = excluded.module, color = excluded.color", [ws, l.name, m.name, l.color]);
+  }
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, m.name]);
   for (const c of contributions) {
     await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, c.point, m.name, c.id, JSON.stringify(c.entry)]);
+  }
+  // What admitted modules contribute to this module's points (their `<module>.<point>?` ones skipped while it was absent).
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and starts_with(point, $2 || '.') and contributor = any($3)", [ws, m.name, [...new Set(adopted.map((a) => a.contributor))]]);
+  for (const a of adopted) {
+    await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, a.point, a.contributor, a.id, JSON.stringify(a.entry)]);
   }
 
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
@@ -210,19 +229,23 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
 // ---- Routines ----
 
 
-// A recipe's `needs` name connections or the modules that declare them (`name?` drops while absent): the connections a
-// slot waits on.
+// A recipe's required `needs` name connections or the modules that declare them: the connections a slot waits on. An
+// optional one (`name?`) never holds a routine.
 async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]> {
   const out: string[] = [];
   for (const raw of man.needs ?? []) {
+    if (optional(raw)) continue;
     const n = bare(raw);
     // A connection counts only while an admitted module declares it: a removed or refused one's row stays behind.
     if ([...admitted.values()].some((a) => a.manifest.connections?.[n] !== undefined)) out.push(n);
     else if (admitted.get(n)?.manifest.connections) out.push(...Object.keys(admitted.get(n)?.manifest.connections ?? {}));
-    else if (!optional(raw)) refuse(`needs ${n}, which is no loaded connection or connection module (write ${n}? when optional)`);
+    else refuse(`needs ${n}, which is no loaded connection or connection module (write ${n}? when optional)`);
   }
   return out;
 }
+
+// Only a routine's required needs hold it: a `name?` need never does.
+const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
 const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 
@@ -273,6 +296,11 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
   return [...out].sort();
 }
 
+// A contribution whose point owner ended unadmitted (refused or absent) leaves no row. Publish validated what stays.
+export async function settleContributions({ tx, ws, admitted }: Load) {
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
+}
+
 // Every other recipe's tools resolve again against today's tools and grants, so a tool reclassified or a grant dropped
 // since that recipe published never stays in its runs' scope. One that no longer resolves runs with no tools.
 export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
@@ -285,7 +313,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
       // A required need that no longer resolves holds every slot.
-      needs = (r.manifest.needs ?? []).map(bare);
+      needs = (r.manifest.needs ?? []).filter((n) => !optional(n)).map(bare);
     }
     for (const row of rows) {
       let tools: string[] = [];
@@ -296,7 +324,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       }
       const template = Template.parse(row.task_template);
       const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
-      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...(routine?.needs ?? []), ...needs])].sort()]);
+      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...routineNeeds(routine?.needs), ...needs])].sort()]);
       await narrowOpen(c, String(row.id), tools);
     }
   }
@@ -390,7 +418,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
              and (x <> 'after_setup' or excluded.after_setup) and (x <> 'trial' or excluded.trial))
          where core.schedules.module = excluded.module
          returning id, (xmax = 0) as created, cron, tz`,
-        [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...(r.needs ?? []), ...needs])].sort(),
+        [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...routineNeeds(r.needs), ...needs])].sort(),
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
@@ -504,6 +532,30 @@ function contributionsOf(m: LoadedModule, admitted: ReadonlyMap<string, LoadedMo
   return out;
 }
 
+// The contributions already-admitted modules make to this module's points, checked by its schemas, so an owner that
+// publishes after its contributors still carries them. A refusal refuses this (the owner's) revision, naming both modules.
+function adoptedContributions(owner: LoadedModule, admitted: ReadonlyMap<string, LoadedModule>, own: readonly Contribution[]): (Contribution & { contributor: string })[] {
+  const out: (Contribution & { contributor: string })[] = [];
+  const by = new Map<string, string>(own.map((c) => [`${c.point}\0${c.id}`, owner.name]));
+  for (const x of [...admitted.values()].filter((a) => a.name !== owner.name).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const [raw, entries] of Object.entries(x.manifest.contributes ?? {})) {
+      const [ownerName = "", point = ""] = bare(raw).split(".");
+      if (ownerName !== owner.name) continue;
+      const schema = pointSchema(owner, point);
+      for (const e of entries) {
+        const key = `${bare(raw)}\0${e.id}`;
+        const other = by.get(key);
+        if (other) refuse(`module ${x.name}'s contribution ${e.id} to ${bare(raw)} is already module ${other}'s: give it another id`);
+        by.set(key, x.name);
+        const bad = entryProblem(schema, e);
+        if (bad) refuse(`point ${bare(raw)}'s schema refuses module ${x.name}'s contribution ${e.id}: ${bad}`);
+        out.push({ point: bare(raw), id: e.id, entry: e, contributor: x.name });
+      }
+    }
+  }
+  return out;
+}
+
 // A point owner's new schema must still accept what other modules contribute, or its revision is refused naming them.
 async function recheckPointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule) {
   for (const point of Object.keys(m.manifest.points ?? {})) {
@@ -527,18 +579,32 @@ export async function pointEntries(tx: Tx, ws: WorkspaceId, m: LoadedModule, poi
 
 type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
 
-// The tools a connection has now, with `named` from its declaring module's manifest; undefined when none is loaded.
+// The tools a connection has now: the manifest of a module of this load that declares it, else the stored rows (the
+// core's own tools, and a connection no loaded module declares); undefined when it has none.
 async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolRow[] | undefined> {
-  const { rows } = await tx.query(
-    // The core's own grant-checked tools (connection `core`, the settings tools) have no module's connection row.
-    "select t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2",
-    [ws, connection],
-  );
+  // The manifest is the revision being loaded: its tools are visible before their owner publishes, and a tool it drops
+  // is not granted mid-load from the previous revision's rows.
+  for (const m of all.values()) {
+    const decl = m.manifest.connections?.[connection];
+    if (!decl) continue;
+    const tools = toolsOf(decl);
+    return tools.length ? tools.map((t) => ({ tool: t.tool, access: t.access, named: t.named })) : undefined;
+  }
+  const { rows } = await tx.query("select tool, access from core.tools where workspace_id = $1 and connection = $2", [ws, connection]);
   if (!rows.length) return undefined;
-  const parsed = rows.map((r) => z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]), module: z.string().nullable() }).parse(r));
-  const decl = all.get(parsed[0]?.module ?? "")?.manifest.connections?.[connection];
-  const named = new Set(decl ? toolsOf(decl).filter((t) => t.named).map((t) => t.tool) : []);
-  return parsed.map((t) => ({ tool: t.tool, access: t.access, named: named.has(t.tool) }));
+  return rows.map((r) => ({ ...z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]) }).parse(r), named: false }));
+}
+
+/** Why an agent of `m` is granted a required connection that no admitted module declares, once admission is final. */
+export async function uncoveredRequiredConnection(l: Load, m: LoadedModule): Promise<string | undefined> {
+  for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
+    for (const raw of Object.keys(a.connections ?? {})) {
+      if (optional(raw)) continue;
+      const connection = bare(raw);
+      if (!(await toolsOn(l, connection))) return `agent ${key} is granted ${connection}, which no loaded module declares (write ${connection}? to grant it only while it is loaded)`;
+    }
+  }
+  return undefined;
 }
 
 // `read`: the unnamed read tools; `write`: those and the write tools; a list: exactly those. Named and destructive tools
@@ -556,17 +622,34 @@ const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), modu
 
 /**
  * The tools (`<connection>.<tool>`) an agent may hold. A third-party module's agent keeps writes only on its own
- * module's connections (reads elsewhere, an owner-added connection included) and never the code-host powers.
+ * module's connections (reads elsewhere, an owner-added connection included) and never the code-host powers. `all`, when
+ * the check runs during a load, resolves a connection from the revision being loaded as `toolsOn` does: its tools are
+ * visible before their owner publishes, and the stored rows answer only for connections no loaded module declares.
  */
-export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]> {
+export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
   const { rows } = await tx.query("select m.tier, a.module from core.agents a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.id = $2", [ws, agent]);
   const r = z.object({ tier: z.string(), module: z.string() }).optional().parse(rows[0]);
   if (r?.tier !== "third-party") return tools;
+  const of = new Map<string, { access: string; module: string | null }>();
+  // The first module of the load that declares a connection owns it here, as it does in `toolsOn`.
+  const declared = new Set<string>();
+  for (const m of all?.values() ?? []) {
+    for (const [connection, decl] of Object.entries(m.manifest.connections ?? {})) {
+      if (declared.has(connection)) continue;
+      declared.add(connection);
+      for (const t of toolsOf(decl)) of.set(`${connection}.${t.tool}`, { access: t.access, module: m.name });
+    }
+  }
   const access = await tx.query(
-    "select t.connection || '.' || t.tool as name, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection || '.' || t.tool = any($2)",
+    "select t.connection, t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection || '.' || t.tool = any($2)",
     [ws, tools],
   );
-  const of = new Map(access.rows.map((x) => [String(x.name), { access: String(x.access), module: x.module === null ? null : String(x.module) }]));
+  for (const x of access.rows) {
+    const connection = String(x.connection);
+    // A connection a loaded module declares is the manifest's to describe, never the previous revision's rows.
+    if (declared.has(connection)) continue;
+    of.set(`${connection}.${String(x.tool)}`, { access: String(x.access), module: x.module === null ? null : String(x.module) });
+  }
   return tools.filter((t) => !NEVER_UNTRUSTED.has(t) && (of.get(t)?.access === "read" || of.get(t)?.module === r.module));
 }
 
@@ -607,7 +690,7 @@ async function restoreUnseen(tx: Tx, ws: WorkspaceId, agent: AgentId, connection
 }
 
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
-  const { tx, ws, admitted } = l;
+  const { tx, ws, admitted, all: loaded } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
   const toolCache = new Map<string, ToolRow[] | undefined>();
   const tools = async (c: string) => {
@@ -658,7 +741,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         }
       }
     }
-    const allowed = new Set(await ceilingOf(tx, ws, a.id, [...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))));
+    const allowed = new Set(await ceilingOf(tx, ws, a.id, [...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`)), loaded));
     for (const [c, ts] of held) {
       const list = [...ts].filter((t) => allowed.has(`${c}.${t}`)).sort();
       if (list.length) desired.set(`${a.id}\0${c}`, list);
@@ -700,7 +783,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   for (const a of rows) {
     if (admitted.get(a.module)?.tier !== "third-party") continue;
     const held = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2", [ws, a.id])).rows.map((r) => String(r.t));
-    const allowed = new Set(await ceilingOf(tx, ws, a.id, held));
+    const allowed = new Set(await ceilingOf(tx, ws, a.id, held, loaded));
     const above = held.filter((t) => !allowed.has(t));
     if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
   }

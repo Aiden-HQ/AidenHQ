@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { MASK, maskSecrets, maskValues, secretValues } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
+import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
+import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
 import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./push.ts";
 import { sandboxIdOf } from "./session.ts";
@@ -36,6 +39,8 @@ export type AgentRunAsk = {
   notes: string[];
   // The tools the run's attempt is offered (its grants within its scope; `core`: the core's own): a thread resumes only under the set it began with.
   tools: { name: string; core: boolean }[];
+  // The MCP tool names the harness lists, as the catalog: `all` for a trusted task and `core` for an untrusted one.
+  catalog: { all: string[]; core: string[] };
   // Codex's own web search: the run is offered the `web` tools (its agent's `web_search`, its recipe's scope).
   web: boolean;
   agentName: string;
@@ -103,13 +108,16 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
 export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
 
-const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
-const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
-const ToolSet = z.looseObject({ toolSet: z.string().optional() });
+const Thread = z.object({ id: z.string(), spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
+const Frozen = z.looseObject({ fresh: z.boolean() });
+const ThreadSpec = z.looseObject({ toolSet: z.string().optional(), toolCatalog: ToolCatalog.optional() });
 
 /** What the model is offered, as one digest of the tool names: an untrusted task is offered only the core's. */
 const toolSetOf = (tools: AgentRunAsk["tools"], untrusted: boolean): string =>
   createHash("sha256").update(JSON.stringify([...new Set(tools.filter((t) => t.core || !untrusted).map((t) => t.name))].sort())).digest("hex");
+
+/** The catalog a run would serve now (an untrusted task is served only the core's), to compare with the one its thread registered. */
+const catalogOf = (catalog: AgentRunAsk["catalog"], untrusted: boolean): z.infer<typeof ToolCatalog> => catalogDigest(untrusted ? catalog.core : catalog.all);
 const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional() }).optional() });
 
 /**
@@ -118,9 +126,9 @@ const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional()
  * last box left no thread starts fresh. Read in the launch transaction. `billedUsd`: on the Claude plan, what Claude Code already
  * reported for the thread this run resumes (its running total), which this run's cost is counted above.
  */
-async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
+async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string, catalog: z.infer<typeof ToolCatalog>): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
   const { rows } = await tx.query(
-    `select spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
+    `select id, spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
      order by created_at desc limit $4`,
     [a.ws, a.agent, a.task, THREAD_RUNS],
@@ -133,12 +141,25 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   // A thread remembers the tools it was offered, and its model keeps calling them. One resumed under a different set (a narrower
   // recipe scope, a grant added or withdrawn) starts afresh, so what it sees is what the run can do. A run from before this
   // record has no set and starts afresh once.
-  if (ToolSet.safeParse(last.spec).data?.toolSet !== toolSet) return fresh;
+  if (ThreadSpec.safeParse(last.spec).data?.toolSet !== toolSet) return fresh;
   // The runs since the thread began, the one that began it included.
   const began = runs.findIndex((r) => Frozen.safeParse(r.spec).data?.fresh === true);
   if (began < 0 || began + 1 >= THREAD_RUNS) return fresh;
-  const frozen = Frozen.safeParse(runs[began]?.spec).data?.handbook;
+  const { rows: frozenRows } = await tx.query("select coalesce(texts->>'handbook', spec->>'handbook') as handbook from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, runs[began]?.id]);
+  const frozen = typeof frozenRows[0]?.handbook === "string" ? frozenRows[0].handbook : undefined;
   if (frozen === undefined) return fresh;
+  // A thread keeps the MCP catalog its harness registered at its first turn, whatever a later run would list: a different catalog
+  // (a grant added or withdrawn, a connection back from the down, a different split) is a fresh thread. A replacement thread in
+  // the same box lists and records its own catalog, so read the record of the run that carries the session being resumed, never
+  // the launch's `fresh` flag. A thread from before this record has none and starts afresh once, as one from before `toolSet` does.
+  // The earliest record wins: the run that began the session registered its catalog first, and a later run of the same session
+  // listing again (a connection disabled for a moment) does not change what the thread already holds.
+  const recorded = runs
+    .filter((r) => r.harness_session === last.harness_session)
+    .map((r) => ThreadSpec.safeParse(r.spec).data?.toolCatalog)
+    .filter((c) => c !== undefined)
+    .at(-1);
+  if (!recorded || recorded.hash !== catalog.hash || recorded.count !== catalog.count) return fresh;
   const billedUsd = SessionResult.partial().safeParse(last.result).data?.costUsd ?? Billed.safeParse(last.spec).data?.plan?.billedUsd ?? 0;
   return { fresh: false, handbook: frozen, billedUsd };
 }
@@ -152,15 +173,27 @@ export type AgentRuns = {
   late(a: AttemptCtx, id: SandboxId): Promise<boolean>;
   /** How the run ended, read once; a box that went unobserved past both waits is lost. */
   collect(a: AttemptCtx, id: SandboxId): Promise<AgentRunEnd | Refusal>;
+  /** One page of a named run's session log, masked and bounded: a task in the caller's own workspace, and the harness only
+   *  when the caller holds every read grant the run's agent held. */
+  log(a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number): Promise<RunLogView | Refusal>;
   // How long past its deadline a box is waited on before it is asked to stop, and then before it is given up as lost.
   lateMs: number;
   stopWaitMs: number;
 };
 
+export type RunLogFile = "events" | "harness";
+export type RunLogPage = { name: string; size: number; text: string; from: number; more: boolean };
+export type RunLogView = { run: string; task: number; files: Partial<Record<RunLogFile, RunLogPage>>; withheld?: string };
+export type RunLogPort = (a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number) => Promise<RunLogView | Refusal>;
+
+// A page inside one fenced tool reply, and the bytes on either side of it read only to mask a credential split at its edge.
+const RUN_LOG_PAGE = 8_000;
+const RUN_LOG_EDGE = 4_096;
+
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -169,6 +202,99 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
   return {
     lateMs: LATE_MS,
     stopWaitMs: STOP_WAIT_MS,
+    async log(a, run, file, from = 0, max = RUN_LOG_PAGE) {
+      const { rows } = await store.pool.query(
+        `select t.number, x.agent_id as agent, s.id as sandbox, s.purged_done_at is not null as purged
+         from core.attempts x
+         join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+         join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
+         left join lateral (
+           select s.id, s.purged_done_at from core.sandboxes s
+           where s.workspace_id = x.workspace_id and s.launched_by = x.id and s.kind = 'session' and s.spec->>'mode' = 'agent'
+           order by s.gen desc limit 1
+         ) s on true
+         where x.id = $1 and x.workspace_id = $2`,
+        [run, a.ws],
+      );
+      if (!rows[0]) return refuse("unknown_run", `no run ${run}`);
+      const found = z.object({ number: z.coerce.number(), agent: z.string(), sandbox: z.string().nullable(), purged: z.boolean() }).parse(rows[0]);
+      if (!found.sandbox) return refuse("unknown_run", `run ${run} has no agent session`);
+      // The harness holds the run's tool output: another agent reads it only where it holds every read grant the run's own
+      // agent held. The run's events and progress are redacted as they are written, so they carry no connection's output.
+      const missing = await store.pool.query(
+        `select g.connection from core.grants g
+         join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+         left join core.connections c on c.workspace_id = g.workspace_id and c.name = g.connection
+         where g.workspace_id = $1 and g.agent_id = $2 and t.access = 'read' and t.drift is null
+           and not (g.connection = any($3)) and coalesce(c.status, '') <> 'disabled'
+           and not exists (
+             select 1 from core.grants cg
+             left join core.connections cc on cc.workspace_id = cg.workspace_id and cc.name = cg.connection
+             where cg.workspace_id = $1 and cg.agent_id = $4 and cg.connection = g.connection and cg.tool = g.tool
+               and coalesce(cc.status, '') <> 'disabled')
+         order by g.connection`,
+        [a.ws, found.agent, ["core", "code", "web"], a.agent],
+      );
+      const held = [...new Set(missing.rows.map((r) => z.object({ connection: z.string() }).parse(r).connection))];
+      const withheld = held.length ? `you have no grant on ${held.join(", ")}, which the run could read` : undefined;
+      const sandbox = found.sandbox;
+      const values = [...(d.secrets?.() ?? [])].flatMap(secretValues);
+      const mask = (text: string) => maskValues(maskSecrets(text), values);
+      const readPage = async (name: string): Promise<RunLogPage | undefined> => {
+        const start = Math.max(0, from - RUN_LOG_EDGE);
+        const got = await d.launcher.read(sandbox, name, start, RUN_LOG_EDGE + max + RUN_LOG_EDGE);
+        if (!got) return undefined;
+        const buf = Buffer.from(got.data);
+        let bodyStart = Math.min(from - start, buf.length);
+        // A page starts and ends on a UTF-8 character: a cut inside one moves to its edge, never decodes a replacement letter.
+        while (bodyStart > 0 && (buf[bodyStart] ?? 0) >= 0x80 && (buf[bodyStart] ?? 0) <= 0xbf) bodyStart--;
+        const before = buf.subarray(0, bodyStart).toString("utf8");
+        const maskedBefore = mask(before);
+        let bodyEnd = Math.min(buf.length, bodyStart + max);
+        for (let tries = 0; ; tries++) {
+          while (bodyEnd < buf.length && (buf[bodyEnd] ?? 0) >= 0x80 && (buf[bodyEnd] ?? 0) <= 0xbf) bodyEnd++;
+          const page = buf.subarray(bodyStart, bodyEnd).toString("utf8");
+          const after = buf.subarray(bodyEnd).toString("utf8");
+          // Mask the whole window first: a credential split at either page edge is replaced before anything is cut for the reply.
+          const masked = mask(before + page + after), pageMask = mask(before + page);
+          let at = 0;
+          while (at < masked.length && at < maskedBefore.length && masked[at] === maskedBefore[at]) at++;
+          if (at < maskedBefore.length) {
+            const end = masked.indexOf(MASK, at);
+            at = end < 0 ? at : end + MASK.length;
+          }
+          // A page ended inside a secret: the full window masks its head too, so leave room for the marker the page-only mask misses.
+          const edge = pageMask.length <= masked.length && pageMask.slice(at) !== masked.slice(at, pageMask.length);
+          let need = pageMask.length - at;
+          if (edge) {
+            let atPage = at;
+            while (atPage < pageMask.length && atPage < masked.length && pageMask[atPage] === masked[atPage]) atPage++;
+            need = atPage - at + MASK.length;
+          }
+          need = Math.max(0, need);
+          const text = masked.slice(at, at + Math.min(max, need));
+          // A mask can be longer than the value it hides; if it pushed the page past the cap, read less and move the cursor only
+          // over what the reply shows, so no raw text between pages is skipped.
+          if (need <= max || tries === 20 || bodyEnd - bodyStart <= 1) return { name, size: got.size, text, from: start + bodyEnd, more: start + bodyEnd < got.size };
+          const room = bodyEnd - bodyStart;
+          bodyEnd -= tries < 8 ? Math.max(1, Math.min(need - text.length, Math.floor(room / 2))) : Math.floor(room / 2);
+        }
+      };
+      const pick = async (which: RunLogFile) => (which === "harness" ? (withheld ? undefined : readPage("harness.log")) : ((await readPage("events.jsonl")) ?? readPage("progress.jsonl")));
+      const files: RunLogView["files"] = {};
+      if (file) {
+        const page = await pick(file);
+        if (page) files[file] = page;
+      } else {
+        const events = await pick("events");
+        if (events) files.events = events;
+        const harness = await pick("harness");
+        if (harness) files.harness = harness;
+      }
+      // A finished run's folder is purged an hour after it is removed: say so rather than reporting a log it never wrote.
+      if (!Object.keys(files).length && found.purged) return refuse("logs_expired", `run ${run}'s session folder was removed after it finished, so its logs are no longer kept`);
+      return { run, task: found.number, ...(withheld ? { withheld } : {}), files };
+    },
     // Legacy's `cloneNamed`: the repos named, filtered by scope (legacy: the dispatcher's clone grant), then the first five.
     async named(a) {
       const scope = d.named;
@@ -212,7 +338,8 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
         const toolSet = toolSetOf(ask.tools, untrusted);
-        const thread = await threadOf(tx, a, ask.provider, ask.handbook, toolSet);
+        const toolCatalog = catalogOf(ask.catalog, untrusted);
+        const thread = await threadOf(tx, a, ask.provider, ask.handbook, toolSet, toolCatalog);
         // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
         // more than the hold it settles against.
         const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;
@@ -225,11 +352,14 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
           ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
+        // The long texts go beside the spec (the box reads both back as one); a first-turn prompt that is the prompt is not stored twice.
+        const { handbook, prompt, fullPrompt, ...row } = spec;
+        const texts = { handbook, prompt, ...(fullPrompt !== undefined && fullPrompt !== prompt ? { fullPrompt } : {}) };
         await tx.query(
-          `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)
-           values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9,
+          `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, texts, envelope, untrusted, deadline_at, provider, volume)
+           values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $14, $9,
                    $13, $10, $11, $12)`,
-          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, volume, untrusted],
+          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts)],
         );
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);

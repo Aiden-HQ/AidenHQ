@@ -3,6 +3,8 @@
 # Alertmanager webhook, Coach, scorecard, MCP) is gone: the agent reads the core's own state with `core.fleet_status`, which
 # the core offers only to the agent of the module providing `fleet_ops`.
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: fleet-steward
 title: Fleet Steward
 description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident until it is fixed, and keeps notes and memory tidy."
@@ -44,7 +46,7 @@ agents:
     connections:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
       # fleet_operate (stop a run, restart a module's service) is the settler's alone; the AI reviewer reads each one.
-      core?: [change_settings, change_authority, fleet_catalog, fleet_operate]
+      core?: [change_settings, change_authority, fleet_catalog, fleet_operate, source_replay]
       monitoring?: [alerts, prometheus_query]
       grafana?: read
       # The host's own Grafana (the monitoring module's mcp-grafana), where Grafana isn't Grafana Cloud.
@@ -81,6 +83,8 @@ routines:
       Now {{timestamp}}. Follow your fleet-check skill: read `fleet_status`, settle each open item, own each incident to a
       live fix and log it on your log task. Then close this task with one line.
     concurrency: skip_if_active
+    # Code asks the core first: an hour with no list holding rows files no run.
+    only_if: { tool: core.fleet_due, nonempty: [lists] }
     schedules:
       - { schedule: "10 * * * *", timezone: "${settings.timezone}", label: "every hour" }
   owner-triage:
@@ -90,7 +94,10 @@ routines:
       Now {{timestamp}}. Follow your owner-recheck skill: call `owner_tasks_recheck` once (this run's slice of the owner's
       tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel duplicates.
       Then close this task with the counts and `due`.
+    # Slack-sourced asks are read when Slack is connected; an optional need never holds the routine.
+    needs: [slack?]
     concurrency: skip_if_active
+    only_if: { tool: core.fleet_due, nonempty: [owner_due] }
     schedules:
       - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
   fleet-ops-digest:

@@ -7,11 +7,11 @@ import { boardPart, firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
+import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, mountHttpTimings, openCanaryTargets, proofResults, proveRelease, providerConnected, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -20,6 +20,8 @@ import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
+import { envVault } from "./links.ts";
+import { upgradeVector } from "./vector.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -96,16 +98,19 @@ export async function runKernel(env: Env): Promise<void> {
   // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
   if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
 
-  const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
+  const lcStore = openStore(cfg);
+  const owner = openStore(cfg, { role: "owner" });
+  const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
+  const vector = await upgradeVector(owner.pool);
+  if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
+  await owner.close();
+  // Every secret decrypted now: a wrong or missing master key stops the start here, before anything could mint a replacement.
+  const vault = await envVault(env, lcStore, ws, { listen: true });
   const secret = (name: string) => {
     const v = vault.get(name);
     if (v === undefined) throw new Error(`the vault has no secret ${name}`);
     return v;
   };
-  const lcStore = openStore(cfg);
-  const owner = openStore(cfg, { role: "owner" });
-  const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
-  await owner.close();
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
@@ -127,6 +132,11 @@ export async function runKernel(env: Env): Promise<void> {
     // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
     authFailed: (id, startedAt) => lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
     log: (m, f) => console.error(m, f ?? ""),
+    // Each provider's last good price list survives a restart, so a start whose provider is slow still has prices.
+    catalogs: {
+      load: async (provider, account) => (await lcStore.tx((tx) => tx.query("select models from core.model_catalogs where workspace_id = $1 and provider = $2 and account = $3", [ws, provider, account]))).rows[0]?.models,
+      save: async (provider, account, list) => void (await lcStore.tx((tx) => tx.query("insert into core.model_catalogs (workspace_id, provider, account, models, fetched_at) values ($1, $2, $3, $4, now()) on conflict (workspace_id, provider, account) do update set models = excluded.models, fetched_at = excluded.fetched_at", [ws, provider, account, JSON.stringify(list)]))),
+    },
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
@@ -191,7 +201,20 @@ export async function runKernel(env: Env): Promise<void> {
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
-  const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
+  // Graduation's release proof (`/api/box-proof`), on the core once it runs.
+  const proofCore = () => startedCore ?? (() => { throw new Error("the core has not started yet: try again"); })();
+  // A saved OpenRouter key is its setup (OpenRouter has no sign-in row of its own to say so); a plan is set up once it was signed in.
+  const configured = (store: Store) => async (p: ProviderId) => (p === "openrouter" && keyed !== undefined && Boolean(vault.get(keyed.secret))) || providerConnected(store, ws, p);
+  const boxProof = {
+    release,
+    ask: async () => {
+      const c = proofCore();
+      const r = await proveRelease({ store: c.store, ws, models, release, configured: configured(c.store), run: c.incidents, log: (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "") }, { kind: "ask" });
+      return { notConfigured: r.inventory.notConfigured, proofs: r.proofs };
+    },
+    results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
+  };
+  const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
   const ownerUpdateEntry = updater
     ? {
         updateNow: () => ownerUpdatesNow().updateNow(),
@@ -218,7 +241,7 @@ export async function runKernel(env: Env): Promise<void> {
     appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_DOOR_ORIGIN ? { doorOrigin: env.AIDENHQ_DOOR_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, library, stream: loop.stream, models, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, setKey: async (key) => { const r = await provider(p.store).setKey(p.ws, "openrouter", key); return "kind" in r ? r : { connected: true as const }; }, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    board: { ws, library, stream: loop.stream, models, boxProof, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, setKey: async (key) => { const r = await provider(p.store).setKey(p.ws, "openrouter", key); return "kind" in r ? r : { connected: true as const }; }, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
     modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
@@ -226,7 +249,17 @@ export async function runKernel(env: Env): Promise<void> {
   started = { registry: core.modules?.registry };
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
-  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  await models.hydrate();
+  // A start with a saved list does not wait on the vendor; one with none does, and fails its calls loudly if it cannot load.
+  const refreshed = models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const noList = () => {
+    try {
+      return models.catalog() === "cold";
+    } catch {
+      return false;
+    }
+  };
+  if (noList()) await refreshed;
   bound();
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {
@@ -238,22 +271,30 @@ export async function runKernel(env: Env): Promise<void> {
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
   // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
-  // the updater's health loop reads what failed and tells the owner once.
+  // what fails is the fleet's incident, probed again hourly until it answers (`settleCanary`).
   let canary: ReturnType<typeof startCanary> | undefined;
-  mountCanary(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, report: () => canary?.report() });
+  let proofs: ReturnType<typeof startBoxProof> | undefined;
+  mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
+  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
+  mountHttpTimings(core.http, { probeKey: env.AIDENHQ_PROBE_KEY });
   const gateway = core.gateway;
   if (gateway) {
     const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
-    void gate.whenOpen().then(() => {
+    const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
+    void gate.whenOpen().then(async () => {
+      // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
+      proofs = startBoxProof({ store: core.store, ws, models, release, configured: configured(core.store), run: core.incidents, log, ...(review ? { review } : {}) });
+      await proofs.ready;
       canary = startCanary({
         log,
-        run: async () => {
-          const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
-          const targets = await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) });
+        run: async (only) => {
+          const targets = only ?? (await configuredModels(review ? { review } : {}));
           // Code review's models are OpenRouter's whatever runs the agents: its list loads beside the active provider's.
           await catalogsLoaded(models, [...new Set(targets.map((t) => t.provider))]);
           return runCanary({ store: core.store, ws, gateway, release, log }, targets);
         },
+        settle: (r) => settleCanary(core.incidents, ws, r),
+        open: () => openCanaryTargets(core.incidents, ws),
       });
     });
   }
@@ -299,28 +340,54 @@ export async function runKernel(env: Env): Promise<void> {
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
-  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
-  // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
-  // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
   let attesting: ReturnType<typeof setInterval> | undefined;
-  if (host) {
-    let busy = false;
-    const attest = () => {
-      if (busy) return;
-      busy = true;
-      void host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err)).finally(() => (busy = false));
-    };
-    void lifecycle.whenOpen().then(() => {
+  let stopping = false;
+  void lifecycle.whenOpen()
+    .then(async () => {
+      // A sign-in that was only expired while the kernel held refreshes now, before the upgrade check reads the rows. A
+      // vendor outage there is tried again on the minute pass while it lasts, never left signed out.
+      let outages: string[] = [];
+      let retryAll = false;
+      const resume = async () => {
+        if (!host) return;
+        try {
+          outages = (await host.signin.resumeSignins(outages.length ? { only: outages } : undefined)).retry;
+          retryAll = false;
+        } catch (err) {
+          // A pass that failed before naming its rows is tried again whole on the minute pass.
+          retryAll = true;
+          throw err;
+        }
+      };
+      if (host) await resume().catch((err: unknown) => console.error("kernel: re-checking the saved sign-ins failed", err));
+      if (stopping) return;
+      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater });
+      // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
+      // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
+      if (!host) return;
+      let busy = false;
+      const attest = () => {
+        if (busy) return;
+        busy = true;
+        void (async () => {
+          if (outages.length || retryAll) await resume().catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
+          await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+        })().finally(() => (busy = false));
+      };
+      if (stopping) return;
       attest();
       attesting = setInterval(attest, 60_000);
-    });
-  }
+    })
+    .catch((err: unknown) => console.error("kernel: starting the open work failed", err));
   process.on("SIGTERM", () => {
+    stopping = true;
     clearInterval(attesting);
     updates?.stop();
+    canary?.stop();
+    proofs?.stop();
     control?.stop();
     void cutoverOwner.close();
     models.close();
-    void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
+    void drain(core).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });
 }

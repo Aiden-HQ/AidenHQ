@@ -28,8 +28,6 @@ const isPrGateCheck = (name: string | null | undefined): boolean => !!name && PR
 export const HOLD_LABEL = "ship:stop";
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. */
 export const isHold = (name: string): boolean => name.toLowerCase() === HOLD_LABEL;
-/** How long after the head's last check GitHub's BLOCKED may still be its merge state catching up. */
-const SETTLE_MS = 2 * 60_000;
 
 const Node = z.looseObject({
   __typename: z.string().optional(),
@@ -47,8 +45,8 @@ const Node = z.looseObject({
   isRequired: z.boolean().nullish(),
 });
 type Node = z.infer<typeof Node>;
-const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(Node) }) }).nullish();
-type Rollup = z.infer<typeof Rollup>;
+const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(Node) }) }).nullish();
+export type Rollup = z.infer<typeof Rollup>;
 
 export const MergeState = z.looseObject({
   repository: z
@@ -84,8 +82,8 @@ export const MergeState = z.looseObject({
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), author: z.looseObject({ login: z.string() }).nullish() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
-          commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
-          baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
+          commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup }) })) }).nullish(),
+          baseRef: z.looseObject({ target: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
         })
         .nullish(),
     })
@@ -172,6 +170,9 @@ function skippedImageScan(pr: Pr): boolean {
 
 const names = (r: Rollup) => (r?.contexts.nodes ?? []).map((n) => n.name ?? n.context);
 
+/** Whether a rollup carries the PR's aggregate gate: `decide` reads a base rollup only when the head lacks it. */
+export const hasPrGate = (r: Rollup): boolean => names(r).some((n) => isPrGateCheck(n));
+
 /** The merge method: squash, then merge commit, then rebase, as the repository allows. */
 function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
   const r = s.repository;
@@ -189,11 +190,11 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };
 export type Decision =
   | { do: "merge"; method: "squash" | "merge" | "rebase"; via: "direct" | "queue" }
-  | { do: "wait"; why: string; retarget?: string; approval?: true }
+  | { do: "wait"; why: string; retarget?: string; approval?: true; settling?: true }
   | { do: "done" | "fail"; why: string };
 
-/** The one readiness rule for a merge at `head`. `now` reads GitHub's BLOCKED as still settling just after the last check. */
-export function decide(s: MergeState, head: string, now: number, review: Review, path: Path = { queue: false }): Decision {
+/** The one readiness rule for a merge at `head`. */
+export function decide(s: MergeState, head: string, review: Review, path: Path = { queue: false }): Decision {
   const pr = s.repository?.pullRequest;
   if (!pr) return { do: "fail", why: "not found on GitHub" };
   if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${pr.headRefOid.slice(0, 12)}\`, not the asked head` };
@@ -233,37 +234,37 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
   const method = mergeMethod(s);
   if (!method) return { do: "fail", why: "the repository allows no merge method" };
+  const merge: Decision = review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
   switch (pr.mergeStateStatus) {
-    case "CLEAN":
-    case "HAS_HOOKS":
-    // Only an informational (non-required) or advisory context isn't green: every gating one is, above.
-    case "UNSTABLE":
-      return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
     case "DIRTY":
       return { do: "fail", why: `it conflicts with \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BEHIND":
       return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
-    case "BLOCKED": {
-      // Everything passes and GitHub's rules ask for an approving review: the App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's.
-      if (pr.reviewDecision === "REVIEW_REQUIRED") return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
-      // On a merge-queue branch a direct merge always reads BLOCKED and everything above passed: entering the queue is the
-      // path, and GitHub's refusal of it is its own answer.
-      if (path.queue) return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: "queue" };
-      const landed = Math.max(0, ...(rollup?.contexts.nodes ?? []).map((c) => time(c.completedAt ?? c.createdAt) ?? 0));
-      if (now - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
-      return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
-    }
+    // Only an informational (non-required) or advisory context isn't green: every gating one is, above.
+    case "CLEAN":
+    case "HAS_HOOKS":
+    case "UNSTABLE":
+      return merge;
+    // BLOCKED, or a state GitHub has not worked out (UNKNOWN), with every gate above green. Its rules ask for an approving review: the
+    // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. On a merge-queue branch a direct merge
+    // always reads BLOCKED: entering the queue is the path, and GitHub's refusal of it is its own answer.
     default:
-      return { do: "wait", why: "GitHub is still working out whether it can merge" };
+      if (pr.reviewDecision === "REVIEW_REQUIRED" && review !== "unchecked") return { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
+      if (path.queue) return merge;
+      // Otherwise GitHub computes its merge state lazily and reads it stale for a while after the base moved: a wait that clears by
+      // itself (`settling`, read again on a short backoff), never a failure. Not a merge either: a merge sent as an identity that
+      // may bypass the branch rules (an admin's sign-in where the App isn't installed) would skip a required check no rollup shows yet.
+      return review === "unchecked" ? merge : { do: "wait", why: `GitHub has not said it can merge it yet (it reads ${pr.mergeStateStatus ?? "UNKNOWN"})`, settling: true };
   }
 }
 
-/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
-export function checksOf(pr: Pr): { name: string; status: string | null; required?: false }[] {
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. `key` names the entry across a check run and a status context of the same name, so a page cursor resumes after exactly the entry it names. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
+export type NamedCheck = { key: string; name: string; status: string | null; required?: false };
+export function checksOf(pr: Pr): NamedCheck[] {
   const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   const gates = new Set(gating(all));
-  const named: { name: string; status: string | null; required?: false }[] = latestChecks(judgedRuns(all)).map((c) => ({ name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
+  const named: NamedCheck[] = latestChecks(judgedRuns(all)).map((c) => ({ key: `${c.kind}:${c.name}`, name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
   // The aggregate is unsettled exactly when some spelling is on the head and no run of it survived judgement (judgedCheck's undefined).
-  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ name: GATE_CHECK, status: "PENDING" });
+  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ key: `run:${GATE_CHECK}`, name: GATE_CHECK, status: "PENDING" });
   return named;
 }

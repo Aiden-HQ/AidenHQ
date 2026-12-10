@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { composeServices, createHealth, diskUsage, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
-function setup(o: { usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: () => Promise<void> } = {}) {
+function setup(o: { freeNow?: () => number; total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: (tight?: boolean) => Promise<void>; cache?: (tight?: boolean) => Promise<void> } = {}) {
   const log: string[] = [];
   const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
   const clock = { t: 1_000_000 };
@@ -10,7 +10,7 @@ function setup(o: { usage?: () => Promise<string>; free?: number[]; live?: () =>
   const free = [...(o.free ?? [100e9])];
   const deps: HealthDeps = {
     store, now: () => clock.t,
-    disk: async () => ({ free: free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9 }),
+    disk: async () => ({ free: o.freeNow ? o.freeNow() : free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9, total: o.total ?? 100e9 }),
     prune: async () => void calls.push("prune"),
     live: async () => o.live?.() ?? true,
     ready: async () => o.ready ?? true,
@@ -18,9 +18,13 @@ function setup(o: { usage?: () => Promise<string>; free?: number[]; live?: () =>
     ping: async (u) => void calls.push(`ping ${u}`),
     ...(o.usage ? { usage: o.usage } : {}),
     ...(o.services ? { services: async () => o.services?.() ?? [] } : {}),
-    ...(o.reclaim ? { reclaim: async () => {
-      calls.push("reclaim");
-      await o.reclaim?.();
+    ...(o.reclaim ? { reclaim: async (tight?: boolean) => {
+      calls.push(tight ? "reclaim tight" : "reclaim");
+      await o.reclaim?.(tight);
+    } } : {}),
+    ...(o.cache ? { cache: async (tight?: boolean) => {
+      calls.push(tight ? "cache tight" : "cache");
+      await o.cache?.(tight);
     } } : {}),
   };
   const health = createHealth(deps);
@@ -59,6 +63,23 @@ test("free disk below the reserve prunes first, and alerts only if still low", a
   expect(await still.alerts()).toEqual(["disk"]);
 });
 
+test("a low disk is one incident per filesystem episode, not every hour, resolved when room is back, raised again only after that", async () => {
+  // Low for 2.5 hours, room again, then low again: two episodes, the first resolved.
+  const disk = { free: 5e9 };
+  const w = setup({ freeNow: () => disk.free });
+  for (let i = 0; i < 10; i++) await w.at(15);
+  const entries = async () => (await w.store.alerts()).map((a) => ({ kind: a.kind ?? "alert", cause: a.cause, episode: a.episode }));
+  expect(await entries()).toEqual([{ kind: "alert", cause: "disk:data", episode: expect.any(String) }]);
+  const first = (await entries())[0]?.episode;
+  disk.free = 50e9;
+  await w.at(15);
+  expect(await entries()).toEqual([{ kind: "alert", cause: "disk:data", episode: first }, { kind: "resolved", cause: "disk:data", episode: first }]);
+  disk.free = 5e9;
+  await w.at(15);
+  expect((await entries()).at(-1)).toMatchObject({ kind: "alert", cause: "disk:data" });
+  expect((await entries()).at(-1)?.episode).not.toBe(first);
+});
+
 test("/live failing for 5 minutes alerts once, and an answer in between starts over", async () => {
   let up = false;
   const w = setup({ live: () => up });
@@ -88,20 +109,32 @@ test("the dead-man ping resolves the name first: an internal address is refused,
   expect(got).toEqual(["https://ping.example.test/x manual"]);
 });
 
-test("a service stopped for 5 minutes alerts once per episode, a core one apart from a module's", async () => {
-  let list = [{ name: "caddy", running: false, core: true }, { name: "prometheus", running: true, core: false }, { name: "kernel", running: false, core: true }];
-  const w = setup({ services: () => list });
+test("a service stopped for 5 minutes is one incident per outage, resolved only when the listing shows it running, also across an updater restart", async () => {
+  let list: { name: string; running: boolean; core: boolean }[] | undefined = [{ name: "caddy", running: false, core: true }, { name: "prometheus", running: true, core: false }, { name: "kernel", running: false, core: true }];
+  const w = setup({ services: () => {
+    if (!list) throw new Error("docker did not answer");
+    return list;
+  } });
   await w.health.tick();
   await w.at(4);
-  expect(await w.alerts()).toEqual([]);
+  expect(await w.store.alerts()).toEqual([]);
   await w.at(1);
   await w.at(1);
-  expect(await w.alerts()).toEqual(["service"]);
-  expect((await w.store.alerts()).map((a) => a.id.split(":").slice(0, 3).join(":"))).toEqual(["service:core:caddy"]);
-  list = [{ name: "caddy", running: true, core: true }, { name: "prometheus", running: false, core: false }];
+  const raised = await w.store.alerts();
+  // A core service is critical; the kernel's own outage is `/live`'s.
+  expect(raised).toEqual([expect.objectContaining({ id: "service:caddy:1000000", cause: "service:caddy", episode: "1000000", severity: "critical" })]);
+  // A listing that fails is no recovery, nor a service the release no longer lists.
+  list = undefined;
   await w.at(1);
-  await w.at(6);
-  expect((await w.store.alerts()).map((a) => a.id.split(":").slice(0, 3).join(":"))).toEqual(["service:core:caddy", "service:module:prometheus"]);
+  list = [{ name: "prometheus", running: false, core: false }];
+  await w.at(1);
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([]);
+  // A new updater (restarted) still knows the open outage from the spool, and resolves it on sight of the service running.
+  const restarted = createHealth({ store: w.store, now: () => 2_000_000, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, services: async () => [{ name: "caddy", running: true, core: true }] });
+  await restarted.tick();
+  expect((await w.store.alerts()).at(-1)).toMatchObject({ id: "service:caddy:1000000:resolved", kind: "resolved", cause: "service:caddy", episode: "1000000" });
+  await restarted.tick();
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toHaveLength(1);
 });
 
 test("a disk alert names where the disk goes, by product area, largest first; an area that cannot be read counts as other", async () => {
@@ -166,4 +199,90 @@ test("Docker images in the containerd store are measured where that store lives,
   };
   const where = await diskUsage(run, { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" }, 150e9, 10);
   expect(where).toBe("other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB");
+});
+
+test("an empty breakdown reads as no breakdown", async () => {
+  const w = setup({ free: [30e9], usage: async () => "" });
+  await w.health.tick();
+  expect(w.health.usedBy()).toBeNull();
+});
+
+test("a crowded disk is measured for the fleet's read whether or not it is low, and the reading clears with the crowding", async () => {
+  const w = setup({ free: [30e9, 60e9], usage: async () => "launcher run folders 60 GB, other 10 GB" });
+  await w.health.tick();
+  // 70% used, well above the reserve: no alert, but the operator can read where the disk goes.
+  expect(w.health.usedBy()).toBe("launcher run folders 60 GB, other 10 GB");
+  expect(await w.alerts()).toEqual([]);
+  await w.at(16);
+  expect(w.health.usedBy()).toBeNull();
+});
+
+test("a disk over 80% used runs the no-age reclaim, leaving the reserve prune alone", async () => {
+  const w = setup({ free: [19e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  expect(w.calls).toContain("reclaim tight");
+  expect(w.calls).toContain("cache tight");
+  expect(w.calls).not.toContain("prune");
+  expect(await w.alerts()).toEqual([]);
+});
+
+test("a disk under 80% with no forecast takes no no-age reclaim", async () => {
+  const w = setup({ free: [21e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  expect(w.calls).not.toContain("reclaim tight");
+  expect(w.calls).not.toContain("cache tight");
+  expect(w.calls).not.toContain("prune");
+});
+
+test("6 h of falling samples trigger the alert's forecast clause while free is under half", async () => {
+  const free = Array.from({ length: 24 }, (_, i) => 90e9 - i * 2e9);
+  const w = setup({ free, total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  for (let i = 0; i < 23; i++) await w.at(15);
+  expect(w.calls).toContain("reclaim tight");
+});
+
+test("a falling disk with under 6 h of samples leaves the forecast clause inert", async () => {
+  const w = setup({ free: [80e9, 70e9, 60e9, 50e9, 40e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  for (let i = 0; i < 4; i++) await w.at(15);
+  expect(w.calls).not.toContain("reclaim tight");
+});
+
+test("a sweep still running at the next disk tick does not postpone the reserve prune", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // 19 GB free (81% used) starts the tight sweep; the next tick reads 10 GB, below the 15 GB reserve.
+  const w = setup({ free: [19e9, 10e9, 10e9, 10e9], total: 100e9, reclaim: () => held, cache: async () => undefined });
+  const sweep = w.health.tick();
+  while (!w.calls.includes("reclaim tight")) await new Promise((resolve) => setTimeout(resolve, 1));
+  await w.at(15);
+  expect(w.calls).toContain("prune");
+  expect(await w.alerts()).toContain("disk");
+  release();
+  await sweep;
+});
+
+test("a reserve prune that fails still reads the disk again and raises the low-disk alert", async () => {
+  const w = setup({ free: [5e9, 6e9] });
+  const health = createHealth({ store: w.store, now: () => 1_000_000, disk: async () => ({ free: 5e9, reserve: 15e9, total: 100e9 }), prune: async () => { throw new Error("removing image sha256:x: storage driver failed"); }, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined });
+  await health.tick();
+  expect(await w.alerts()).toEqual(["disk"]);
+});
+
+test("a stopped service spooled before causes existed: running ends that outage, still stopped is raised as a new one", async () => {
+  let list = [{ name: "prometheus", running: false, core: false }, { name: "grafana", running: true, core: false }];
+  const w = setup({ services: () => list });
+  await w.store.alert("service:module:prometheus:123", "The prometheus service has been stopped for over 5 minutes.");
+  await w.store.alert("service:module:grafana:124", "The grafana service has been stopped for over 5 minutes.");
+  await w.store.ack(["service:module:prometheus:123", "service:module:grafana:124"]);
+  await w.health.tick();
+  // grafana runs: the old outage resolves under its spooled episode.
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([expect.objectContaining({ cause: "service:grafana", episode: "124" })]);
+  await w.at(6);
+  // prometheus is still stopped: its own outage now, not the spooled one.
+  expect((await w.store.alerts()).filter((a) => a.cause === "service:prometheus")).toEqual([expect.objectContaining({ id: "service:prometheus:1000000", episode: "1000000" })]);
+  list = [{ name: "prometheus", running: true, core: false }, { name: "grafana", running: true, core: false }];
+  await w.at(1);
+  expect((await w.store.alerts()).at(-1)).toMatchObject({ kind: "resolved", cause: "service:prometheus", episode: "1000000" });
 });

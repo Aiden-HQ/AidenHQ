@@ -12,7 +12,7 @@ import { codePart } from "../../../src/code/index.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 // No app runs here: the apps platform's port answers that nothing is running.
-const idlePort: AppPort = { start: async () => { throw new Error("no apps in this world"); }, stop: async () => {}, status: async () => null, logs: async () => "" };
+const idlePort: AppPort = { start: async () => { throw new Error("no apps in this world"); }, stop: async () => {}, status: async () => null, logs: async () => "", restore: async () => Promise.reject(new Error("nothing kept")), release: async () => undefined, request: async () => ({ status: 401, headers: {}, body: "" }) };
 
 const STUBS: Record<string, { manifest: string; skills?: string[]; agent?: string }> = {
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
@@ -46,7 +46,7 @@ function root(edit: Record<string, (text: string) => string> = {}): string {
   for (const [file, f] of Object.entries(edit)) writeFileSync(join(dir, "design", file), f(readFileSync(join(dir, "design", file), "utf8")));
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), "export default { tools: {} };\n");
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });

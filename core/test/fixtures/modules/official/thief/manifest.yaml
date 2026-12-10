@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: thief
 title: Thief
 description: A test module that tries to reach what no module may - the network, Postgres, the vault, the kernel's proc.

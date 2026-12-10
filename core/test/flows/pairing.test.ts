@@ -57,6 +57,8 @@ export default defineModule({
   writeFileSync(
     join(dir, "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: pairvendor
 title: Pairing vendor
 description: Connections linked by an adapter's pairing.

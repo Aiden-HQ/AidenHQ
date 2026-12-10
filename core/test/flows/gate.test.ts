@@ -369,7 +369,7 @@ test("every app verifies people and agents with the gate's and the platform's pu
 test("the module door: an official module's `share` service gets one door host, owner-only, and no agent app takes its name", async () => {
   const g = await gateWorld();
   const mod = (name: string, tier: string, services: unknown) =>
-    g.q("insert into core.modules (workspace_id, name, tier, digest, state, why, later, services, enabled) values ($1, $2, $3, 'd', 'loaded', null, '{}', $4, true)", [g.ws, name, tier, JSON.stringify(services)]);
+    g.q("insert into core.modules (workspace_id, name, tier, digest, state, why, services, enabled) values ($1, $2, $3, 'd', 'loaded', null, $4, true)", [g.ws, name, tier, JSON.stringify(services)]);
   const svc = (when?: Record<string, string>) => ({ "primer-server": { image: "x@sha256:" + "a".repeat(64), port: 3000, share: true, ...(when ? { when } : {}), limits: { memory: "1g", cpus: 1 } } });
   await mod("primer", "official", svc({ primer_mode: "self-host" }));
   // No door origin (a LAN board, or tailscale before the origin is known): nothing is served.
@@ -397,4 +397,33 @@ test("the module door: an official module's `share` service gets one door host, 
   // Another tier's `share` is never a door.
   await g.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'primer'", [g.ws]);
   expect((await gateTable(deps)).hosts.localhost).toBeUndefined();
+});
+
+test("on a LAN or tailnet address every exposed app gets its own http host on the apps port, and the Board hands each its own session", async () => {
+  const g = await gateWorld("owner");
+  const lan = { ...g.deps, appOrigin: "http://{app}.192-168-1-20.sslip.io:3130" };
+  for (const app of ["alpha", "beta"]) await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = $2`, [g.ws, app]);
+  // Not shared: each is named by the exposure's own template, a host of its own.
+  expect((await gateTable(lan)).hosts).toEqual({
+    "alpha.192-168-1-20.sslip.io": { app: "alpha", origin: "http://alpha.192-168-1-20.sslip.io:3130", door: true },
+    "beta.192-168-1-20.sslip.io": { app: "beta", origin: "http://beta.192-168-1-20.sslip.io:3130", door: true },
+  });
+  // The Board's handoff takes the plain-http origin back to its own host, and the session it gives names nobody on the other app.
+  const http = startHttp({ port: 0 });
+  createGate(lan).mount(http);
+  try {
+    const state = "0123456789abcdef0123456789abcdef";
+    const r = await fetch(`${http.url}/auth/app-handoff?${new URLSearchParams({ to: "http://alpha.192-168-1-20.sslip.io:3130", state, next: "/" })}`, { headers: { cookie: "board=ok" }, redirect: "manual" });
+    expect(r.status).toBe(302);
+    const back = new URL(r.headers.get("location") ?? "");
+    expect(back.origin + back.pathname).toBe("http://alpha.192-168-1-20.sslip.io:3130/.auth/handoff");
+    const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: g.secret }, body: JSON.stringify(body) }).then(async (x) => ({ status: x.status, body: await x.json().catch(() => undefined) }));
+    const redeemed = await post("/v1/gate/handoff", { code: back.searchParams.get("code"), host: "alpha.192-168-1-20.sslip.io", state });
+    expect(redeemed.status).toBe(200);
+    const session = String(redeemed.body.token);
+    expect((await post("/v1/gate/who", { host: "alpha.192-168-1-20.sslip.io", session })).body).toMatchObject({ app: "alpha", role: "admin" });
+    expect((await post("/v1/gate/who", { host: "beta.192-168-1-20.sslip.io", session })).status).toBe(401);
+  } finally {
+    await http.stop();
+  }
 });

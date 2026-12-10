@@ -5,7 +5,7 @@ import { str } from "@aidenhq/core-sdk";
 //   2. Signals: the `Aiden` label added routes to the owner and removed closes its task; the owner's task emoji on a Slack
 //      message routes to the owner; an item in a conversation with an open task is noted on it, and also judged when it may
 //      answer the task (the owner writing in it, or the task's asker writing again).
-//   3. Module rules (other modules' `intake.rules` contributions), then learned rules.
+//   3. Module rules (other modules' `intake.rules` contributions), 
 //   4. Builtin rules: automated mail and bots are dropped. A Slack message naming another bot and not the owner
 //      (`data.other_bot`) is that bot's ask: left after the owner's rules and an open task's note.
 //   5. Everything else is judged by the agent.
@@ -14,6 +14,8 @@ import { str } from "@aidenhq/core-sdk";
 export type Ev = {
   at?: string;
   connection: string;
+  // The connected account the event came through, as the source names it.
+  account?: string;
   resource: string;
   id: string;
   kind: string;
@@ -29,6 +31,13 @@ export type Ev = {
   data?: Record<string, unknown>;
   from_owner?: boolean;
   held?: true;
+  // The vendor ids of the other parties the source names (recipients, the DM peer, mentioned users): routing facts in code.
+  parties?: string[];
+  // A message of the source's history before its account was connected (its Day 0 look back).
+  day0?: true;
+  // The vendor's revision of `object` (an edit), and a deletion of it: both are that message's, never a new object.
+  revision?: string;
+  deleted?: true;
 };
 type SelectorValue = string | number | boolean | null;
 export type Match = {
@@ -43,12 +52,13 @@ export type Match = {
   held?: true;
   present?: string[];
 };
-export type Origin = "owner" | "module" | "learned" | "builtin";
-// `source` names the rule everywhere (its hits are counted by it): `page:<key>`, `learned:<key>`, `module:<m>:<id>`, `builtin:<x>`.
+export type Origin = "owner" | "module" | "builtin";
+// `source` names the rule everywhere (its hits are counted by it): `page:<key>`, `module:<m>:<id>`, `builtin:<x>`.
 export type Rule = { id?: number; origin: Origin; match: Match; action: string; key?: string | null; name?: string | null; source: string };
-export type Marker = { conv: string; task: string; key: string | null; author: string | null; open: boolean };
+// `task` is the core task's id (`number` what people read); `keys` are Intake's own filing keys on it, which it may close.
+export type Marker = { conv: string; task: string; number: number; key: string | null; author: string | null; open: boolean; keys: string[] };
 // `missed`: a rule matched but could not route to its teammate (why), so the item went to judgment instead.
-export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; judge?: boolean; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
+export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; keys?: string[]; closedTask?: number; judge?: boolean; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
 // `refuse(agent, connection)`: why that teammate can't take an item from the connection now (removed, disabled, no read
 // access), or undefined when it can.
 export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[] };
@@ -80,6 +90,8 @@ export function matches(s: Selector, e: Pick<Ev, "connection" | "resource" | "ki
 
 const LABEL = "aiden";
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
+/** The ts of the Slack message an event id names: the id is `[<team>:]<channel>:<ts>`, then an edit's `:edit:<ts>` or a reaction's `:<kind>:<at>`. */
+const slackTs = (id: string) => /[CGD][A-Z0-9]+:(\d{1,12}\.\d{1,8})/.exec(id)?.[1] ?? lastPart(id);
 /** A marker as the task store accepts it. */
 export const safe = (s: string) => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
 const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []);
@@ -88,12 +100,10 @@ const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
   return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false } : { prefix: connection, type: connection, channels: true };
 };
 
-/** The Slack message a reaction is on: its id is `<resource>:<ts>:<kind>:<at>`, where an extra workspace's resource is `<team>:<channel>`. */
-const reactedTs = (ev: Ev) => (ev.id.startsWith(`${ev.resource}:`) ? ev.id.slice(ev.resource.length + 1) : ev.id).split(":")[0] ?? "";
+/** The Slack message a reaction is on: its id is `[<team>:]<channel>:<ts>:<kind>:<at>`. */
+const reactedTs = (ev: Ev) => slackTs(ev.id);
 /** The thread marker of the message a Slack reaction is on. */
 export const pinnedThread = (ev: Ev) => safe(`slack:${ev.resource}:${reactedTs(ev)}`);
-/** A reaction names the owner who reacted, not the message's sender: it teaches nothing about anyone. */
-export const isPin = (ev: Ev) => ev.kind.startsWith("reaction_");
 
 /**
  * The conversation an item belongs to, as task markers name it: `gmail:<thread>`, `slack:<channel>:<thread or ts>`,
@@ -103,7 +113,7 @@ export const isPin = (ev: Ev) => ev.kind.startsWith("reaction_");
 export function conv(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   if (ev.connection === "google_workspace") return safe(`gmail:${ev.thread ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id))}`);
   if (ev.connection === "slack" && ev.kind.startsWith("reaction_")) return safe(`slack:pin:${ev.resource}:${reactedTs(ev)}`);
-  const thread = ev.thread ?? str(ev.data?.thread) ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id));
+  const thread = ev.thread ?? str(ev.data?.thread) ?? (ev.connection === "slack" ? slackTs(ev.object ?? ev.id) : ev.object ? lastPart(ev.object) : lastPart(ev.id));
   return safe(`${sourceOf(ctx, ev.connection).prefix}:${ev.resource.replace(/@/g, "_")}:${thread}`);
 }
 
@@ -116,7 +126,7 @@ export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
 }
 
-/** The narrow keys an item counts toward for learned rules: its sender, and its channel when the source has channels. */
+/** The narrow keys of an item: its sender (a task marker's key; an owner rule's), and its channel when the source has channels. */
 export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];
   const rn = str(ev.data?.resource_name);
@@ -171,14 +181,20 @@ function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   return undefined;
 }
 
+/**
+ * Whether a message in a conversation with an open task is judged as well as noted: the owner's own (it may answer the task),
+ * and anyone's who is named (the asker again, or another participant whose ask is its own), so an independent ask surfaces.
+ */
+const answers = (ev: Ev) => fromOwner(ev) || Boolean(ev.author);
+
 export function settle(ev: Ev, ctx: Ctx): Settled {
   if (ev.connection === "intake") return { action: "leave", why: "Intake's own events" };
   const s = decide(ev, ctx);
   // A conversation whose task was closed gets no second task from code: reopening it, or a new task, is a judgment.
   const m = s.action === "route" ? ctx.marker(conv(ev, ctx)) : undefined;
-  if (m?.open === false) return { action: "judge", why: `${s.why} Its earlier task is closed.` };
+  if (m?.open === false) return { action: "judge", why: `${s.why} Its earlier task is closed.`, closedTask: m.number };
   // One task per conversation: a rule hit in a conversation whose task is open (the owner may have handed it on) is noted there.
-  if (m?.open) return { action: "note", task: m.task, ...(s.rule ? { rule: s.rule } : {}), judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: `${s.why} Its task is open.` };
+  if (m?.open) return { action: "note", task: m.task, ...(s.rule ? { rule: s.rule } : {}), judge: answers(ev), why: `${s.why} Its task is open.` };
   return s;
 }
 
@@ -195,11 +211,11 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     const thread = c.slice("gmail:".length);
     const m = ctx.marker(c);
     if (list(ev.data?.added).some((l) => l.toLowerCase() === LABEL)) {
-      if (m?.open) return { action: "leave", task: m.task, why: "Labelled `Aiden` in Gmail; its task is already open." };
+      if (m?.open) return { action: "leave", task: m.task, keys: m.keys, why: "Labelled `Aiden` in Gmail; its task is already open." };
       return { action: "route", target: "owner", why: "Labelled `Aiden` in Gmail.", source: `gmail:label:${thread}`, labels: ["todo", "email"] };
     }
     if (list(ev.data?.removed).some((l) => l.toLowerCase() === LABEL)) {
-      if (m?.open) return { action: "close", task: m.task, why: "Label removed in Gmail." };
+      if (m?.open) return { action: "close", task: m.task, keys: m.keys, why: "Label removed in Gmail." };
       return { action: "close", source: `gmail:label:${thread}`, why: "Label removed in Gmail before its task was filed." };
     }
     return { action: "drop", why: "a label change" };
@@ -211,16 +227,17 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   }
   const m = ctx.marker(c);
   if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
-  if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
+  if (m?.open) return { action: "note", task: m.task, judge: answers(ev), why: "In a conversation with an open task." };
   if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
-  for (const o of ["module", "learned", "builtin"] as const) {
+  for (const o of ["module", "builtin"] as const) {
     for (const r of byOrigin(o)) {
       if (!hit(r.match, ev)) continue;
       const s = act(r, ev, ctx, c);
       if (s) return s;
     }
   }
-  return { action: "judge", why: "needs judgment" };
+  // A conversation whose task is closed: the new message is judged, with that task named (it may reopen it).
+  return m && !m.open ? { action: "judge", why: "needs judgment; its conversation's task is closed", closedTask: m.number } : { action: "judge", why: "needs judgment" };
 }
 
 /**
@@ -238,7 +255,11 @@ export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title
 }
 
 // A label change is its own item (every change on one thread shares the thread's object); anything else is its object.
-export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}`;
+// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it; an event that names
+// no object (a pin) is its own.
+export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
+/** An item's id: its event's, with its revision (a vendor's edit keeps the message's id). */
+export const itemId = (ev: Ev) => `${ev.connection}:${ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}`;
 
 /**
  * A message's own time when its source carries it: a Slack event id ends in the message's `ts`, Outlook carries
@@ -246,8 +267,9 @@ export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_chang
  */
 export function messageAt(ev: Ev): number {
   if (ev.connection === "slack") {
-    const ts = ev.id.split(":").reverse().find((p) => /^\d{10}(\.\d{1,6})?$/.test(p));
-    if (ts) return Math.round(Number(ts) * 1000);
+    // An edit is news at its revision's time; the original ts stays the conversation's identity (`slackTs`).
+    const ts = /:edit:(\d{1,12}\.\d{1,8})/.exec(ev.id)?.[1] ?? slackTs(ev.id);
+    if (/^\d{10}(\.\d{1,8})?$/.test(ts)) return Math.round(Number(ts) * 1000);
   }
   const sent = typeof ev.data?.sent_at === "string" ? Date.parse(ev.data.sent_at) : NaN;
   if (Number.isFinite(sent)) return sent;

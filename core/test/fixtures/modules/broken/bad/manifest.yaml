@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: bad
 title: Bad
 description: A module whose write tool declares no send.

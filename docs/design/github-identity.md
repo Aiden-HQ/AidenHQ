@@ -83,6 +83,7 @@ Each write names an op, and each op the permissions an App installation must hol
 | `pr` | pull_requests | PRs, reviews, review comments, replies, resolves, approvals |
 | (core) opening a PR | pull_requests, contents | GitHub refuses a token that cannot read the repo's refs (422 "not all refs are readable"), so the open's route asks contents too |
 | (core) a comment write | issues, pull_requests | a PR's conversation is the issue-comments API, and GitHub refuses an issues-only token on a PR (403 "Resource not accessible by integration"); the path can't tell a PR from an issue, so POST, PATCH and DELETE of a comment ask both |
+| (core) an issue label write | issues, pull_requests | a PR's labels are the issue-labels API, refused the same way for an issues-only token; the path can't tell a PR from an issue, so POST, PUT and DELETE of a label ask both on either |
 | `dequeue` | pull_requests | leaving the merge queue |
 | `issue` | issues | issues, labels, conversation comments, notices |
 | `status` | statuses | commit statuses |
@@ -190,6 +191,9 @@ moves each op to it, repo by repo, as installations accept the permissions.
 ## A refused App write is remembered (core)
 
 When GitHub answers an App-sent write's first request 403 "Resource not accessible by integration", the write fails naming the App, the
-permissions asked and the repository, and the kernel remembers it for 15 minutes by App id, repository and permission set: the next
-such write is refused when filed (`app_lacks`), sending nothing. Ship's status note that did not post waits out its 10-minute note window
-before it is asked again.
+permissions asked and the repository, and the kernel remembers it for 15 minutes by App id, repository, operation (the request's method
+and path) and permission set, so a refusal on one operation never changes the actor of another that declares the same permissions. The next
+such write on a connection with a sign-in (the `github` connection) is filed as the owner instead: it is sent with the owner's token,
+so a missing sign-in or GitHub's own refusal of that token is what it reports, never `app_lacks` alone. Only an App-only connection
+(the checker's `github_checker`) refuses it when filed (`app_lacks`), sending nothing. Ship's status note that did not post waits out its
+10-minute note window before it is asked again.

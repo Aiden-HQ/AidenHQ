@@ -1,18 +1,13 @@
-import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
+import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 // Routing and subscriber wiring: the consumer's ports bound to the module host and the write path, and each loaded
 // module's `subscribes:` block turned into its subscription rows.
-
-const HandlerName = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
-// `subscribes: { <connection>: { handler, filter } }` as the port writes it; a connection ending `?` is optional.
-const Subscribes = z.record(z.string().min(1), z.strictObject({ handler: HandlerName, filter: z.record(z.string(), z.unknown()), history: z.boolean().optional() }));
 
 export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | undefined; sources: () => LoadedSource[]; tapDeps?: (ws: WorkspaceId) => TapDeps | undefined }): ConsumerPorts {
   const host = o.host;
@@ -73,6 +68,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       },
     },
     trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
+    closesLabelled: (module) => host.registry.modules.get(module)?.manifest.closes_labelled ?? [],
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;
       if (!calls) return undefined;
@@ -83,28 +79,31 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
   };
 }
 
-// Each loaded module's subscribers, synced at start: a filter that does not parse (a setting reference not yet bound)
-// leaves that module's subscriptions as they were, loudly, and syncs the rest.
+/** The read gate delivery applies, without the consumer: module reads the detector must judge as delivery would. */
+export function consumerGate(host: ModuleHost | undefined): ModuleGate & WorklistPorts {
+  const ports = consumerPorts({ ...(host ? { host } : {}), writes: () => undefined, sources: () => [] });
+  return {
+    ...(ports.readsOf ? { readsOf: ports.readsOf } : {}),
+    ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
+    ...(ports.callsOf ? { callsOf: ports.callsOf } : {}),
+    ...(host
+      ? {
+          worklists: () => [...host.registry.modules.values()].flatMap((m) => (m.manifest.worklist ?? []).map((w) => ({ module: m.name, ...w }))),
+          readOwn: (module, sql, params) => host.ownRows(module, sql, params),
+        }
+      : {}),
+  };
+}
+
+// Each loaded module's subscribers (`subscribes:`, checked with its manifest), synced at start.
 export async function syncSubscribers(store: Store, ws: WorkspaceId, host: ModuleHost): Promise<void> {
   const names = [...host.registry.modules.keys()];
   // A module no longer loaded keeps no subscriber.
   await store.pool.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and not (module = any($2))", [ws, names]);
   for (const m of host.registry.modules.values()) {
-    const parsed = Subscribes.safeParse(m.later.subscribes ?? {});
-    const entries = parsed.success
-      ? Object.entries(parsed.data).map(([conn, s]) => ({ handler: s.handler, filter: Selector.safeParse({ ...s.filter, connection: conn.replace(/\?$/, "") }), history: s.history === true }))
-      : undefined;
-    // One subscription per handler: two connections naming one handler would overwrite each other's selector.
-    const unique = entries !== undefined && new Set(entries.map((e) => e.handler)).size === entries.length;
-    const valid = unique ? entries?.flatMap((e) => (e.filter.success ? [{ handler: e.handler, filter: e.filter.data, history: e.history }] : [])) : undefined;
-    // A block that does not parse (a setting not bound yet) changes nothing: its existing rows keep their checkpoints, so
-    // no event is skipped while it is fixed.
-    if (!entries || !valid || valid.length !== entries.length) {
-      console.error(`runtime: module ${m.name}'s subscribes block does not parse (or names one handler twice); its subscriptions are left as they were`);
-      continue;
-    }
+    const subs = Object.entries(m.manifest.subscribes ?? {}).map(([conn, s]) => ({ handler: s.handler, filter: Selector.parse({ ...s.filter, connection: conn.replace(/\?$/, "") }), history: s.history === true, ...(s.on_behind ? { onBehind: s.on_behind } : {}) }));
     await store.tx(async (tx) => {
-      await syncModuleSubscriptions(tx, ws, m.name, valid);
+      await syncModuleSubscriptions(tx, ws, m.name, subs);
       // Loaded, its routines and handlers made again from where they stood: nothing parked is owed any more.
       await dropParked(tx, ws, m.name);
     });

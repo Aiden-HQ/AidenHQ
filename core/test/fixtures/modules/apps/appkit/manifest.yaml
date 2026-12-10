@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: appkit
 title: App kit
 description: The connection and the agent the test apps act through.

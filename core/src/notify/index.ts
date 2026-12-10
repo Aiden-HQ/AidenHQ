@@ -9,7 +9,7 @@ import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type Tap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
-import { serialPass } from "../work/index.ts";
+import { blocksAgentWork, serialPass } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 // Owner notices ([R:core.writes-through-executor], [R:design.event-log]): whatever tells the owner something appends a
@@ -136,6 +136,20 @@ function ownerClock(zone: string, at: Date): { date: string; hour: number } {
   }
   const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
   return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+}
+
+/**
+ * Records the owner's own board task as the page for a connection outage: the task is the work they already have, so a
+ * later producer's request about the same connection is refused as already told, with no second message on a channel.
+ * `source` is the filing's stable key, so a replay records nothing new.
+ */
+export async function recordBoardPage(tx: Tx, ws: WorkspaceId, o: { source: string; task: TaskId; text: string; subject: string }): Promise<void> {
+  const dedupe = sha256(`${o.task}\nkey:board:${o.subject}`);
+  await tx.query(
+    `insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, channels, subject)
+     values ($1, $2, $3, 'alert', $4, $5, 'delivered', '{}', $6) on conflict (workspace_id, source) do nothing`,
+    [ws, o.source, o.task, o.text, dedupe, o.subject],
+  );
 }
 
 export function createNotices(d: Deps) {
@@ -276,6 +290,8 @@ export function createNotices(d: Deps) {
       const dropped = rows.filter((r) => !kept.includes(r));
       if (dropped.length) await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, dropped.map((r) => r.id)]);
       const lines = kept.map((r) => `- ${clip(r.text.replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      const owed = await stillWaiting(tx, d.ws, now());
+      if (owed) lines.push(`- ${owed}`);
       const batches: string[][] = [];
       for (const l of lines) {
         const b = batches.at(-1);
@@ -296,7 +312,27 @@ export function createNotices(d: Deps) {
     });
   }
 
-  // A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,
+  /**
+ * "Still waiting on you", computed from the rows now: what the owner alone can move that agent work waits on (their tasks an agent's
+ * work is blocked on, and asks to them). An agent's reply wait and a delivery wait are not the owner's. Undefined when there is none.
+ */
+async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
+  const { rows } = await tx.query(
+    // An owner task's wait began when the first agent task blocked on it (else when it was last touched), an ask's when it was asked.
+    `select count(*) as n, min(coalesce((select min(b.since) from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id), t.updated_at)) as since from core.tasks t
+     where t.workspace_id = $1 and t.merged_into is null and (
+       (t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and t.status in ('open', 'waiting_owner') and ${blocksAgentWork("t")})
+       or (t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'))`,
+    [ws],
+  );
+  const n = Number(rows[0]?.n ?? 0);
+  const since = rows[0]?.since;
+  if (!n || !(since instanceof Date)) return undefined;
+  const days = Math.max(0, Math.floor((at.getTime() - since.getTime()) / 86_400_000));
+  return `Still waiting on you: ${n} item${n === 1 ? "" : "s"}, the oldest for ${days} day${days === 1 ? "" : "s"}.`;
+}
+
+// A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,
   // while the owner can still make it from a notification and Phone approvals cover it, the id and digest a tap binds to.
   async function decisionView(id: string | null, summary: string, connection: string): Promise<{ text: string; decision: { write: string; id?: string; digest?: string; pending?: number; before?: number } } | undefined> {
     if (!id) return undefined;

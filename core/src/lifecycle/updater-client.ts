@@ -9,7 +9,8 @@ import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).default("alert") });
+// With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "resolved"]).default("alert"), cause: z.string().optional(), episode: z.string().optional(), severity: z.literal("critical").optional() });
 const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
@@ -26,7 +27,7 @@ const UpdaterStatus = z.object({
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
-  disk: z.object({ free: z.number(), reserve: z.number() }),
+  disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
 });
 type UpdaterStatus = z.infer<typeof UpdaterStatus>;
@@ -44,7 +45,7 @@ export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   return async () => {
     const s = await client.state();
     const waiting = s.available && s.available.release !== s.running ? { release: s.available.release, product: s.available.kernel } : null;
-    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" && s.settled, phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null };
+    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" && s.settled, phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null, disk_used_by: s.disk.used_by };
   };
 }
 
@@ -69,7 +70,7 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     if (r.status >= 500) throw new Error(`the updater answered ${r.status} to ${method} ${path}`);
     return r;
   };
-  const state = async () => UpdaterStatus.parse((await must("GET", "/status")).body);
+  const state = async () => UpdaterStatus.parse((await must("GET", "/status?incidents=1")).body);
   return {
     state,
     async status() {
@@ -88,7 +89,7 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return { revision, state: "failed", detail: `the updater refused the settings (${r.status})` };
     },
     async check() {
-      const r = await must("POST", "/check");
+      const r = await must("POST", "/check?incidents=1");
       if (r.status === 429) deferred(r.body);
       return UpdaterStatus.parse(r.body);
     },
@@ -139,8 +140,10 @@ type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;
-  /** An updater alert, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
-  host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
+  /** An updater incident (a stopped service, a full disk, a model a release broke) raised for the fleet, or resolved on the recovery the updater saw. */
+  incidents: { raise(a: { cause: string; episode: string; text: string; severity?: "critical" }): Promise<void>; resolve(a: { cause: string; episode: string; evidence: string }): Promise<boolean> };
+  /** The host rebooted itself when idle: the fleet's `host.reboot` event, never the owner's notice. */
+  rebooted(id: string, text: string, at: Date): Promise<void>;
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
@@ -156,9 +159,6 @@ type UpdateLoopDeps = {
  * night window with auto-update on (or on Update now) it has the reviewer read the update and asks for it only when approved. A
  * refused release is told once and not reviewed again.
  */
-/** The updater alerts (by id prefix) the fleet's operator can act on: a stopped service, a full disk, a model a release broke. */
-const FLEET_ALERTS = new Set(["service", "disk", "model"]);
-
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
@@ -178,15 +178,22 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
-      // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
-      // What the fleet can act on (a stopped service, a disk the prune could not free, a model a release broke) is first the fleet's
-      // operator's task, which acts or files the product bug and brings the owner only what is theirs (the owner gate). The owner
-      // hears it directly when nobody files it (no monitoring module), and at once for a stopped core service. Any other alert
-      // (a firewall that stopped the agents' computers, a host prerequisite) and news (`info`) are the owner's.
-      const core = a.id.startsWith("service:core:");
-      const fleet = a.kind === "alert" && FLEET_ALERTS.has(a.id.split(":")[0] ?? "");
-      const filed = fleet ? await d.host.alert(a.id, a.text, core) : false;
-      if (core || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
+      // The host's own idle reboot (the updater's `reboot:<since>` id): the fleet's log, never the owner. A `reboot:kernel:`
+      // id is not that: the reboot happened but the bootloader still selected the old kernel, which the owner must hear.
+      if (a.id.startsWith("reboot:") && !a.id.startsWith("reboot:kernel:")) {
+        await d.rebooted(a.id, a.text, new Date(a.at));
+        await d.client.ack([a.id]);
+        continue;
+      }
+      // Delivered once, then acknowledged so the updater stops listing it. An incident (`cause`) is the fleet's: a task for the agent
+      // responsible that closes on the recovery the updater reports; it reaches the owner only when critical. Anything else (a
+      // firewall that stopped the agents' computers, a host prerequisite) and news (`info`) are the owner's.
+      if (a.cause && a.episode) {
+        // A recovery that cannot close its task yet stays listed and comes again next poll.
+        if (a.kind === "resolved") {
+          if (!(await d.incidents.resolve({ cause: a.cause, episode: a.episode, evidence: a.text }))) continue;
+        } else await d.incidents.raise({ cause: a.cause, episode: a.episode, text: a.text, ...(a.severity ? { severity: a.severity } : {}) });
+      } else if (a.kind !== "resolved") await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }
   }

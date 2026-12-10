@@ -36,25 +36,29 @@ export function asEv(v: unknown): Ev | undefined {
   const connection = s(v.connection), resource = s(v.resource), id = s(v.id), kind = s(v.kind);
   if (!connection || resource === undefined || !id || !kind) return undefined;
   const ev: Ev = { connection, resource, id, kind };
-  for (const k of ["at", "object", "author", "author_name", "text", "url", "thread"] as const) {
+  for (const k of ["at", "account", "object", "author", "author_name", "text", "url", "thread"] as const) {
     const x = s(v[k]);
     if (x !== undefined) ev[k] = x;
   }
   const labels = strs(v.labels);
   if (labels) ev.labels = labels;
+  const parties = strs(v.parties);
+  if (parties) ev.parties = parties;
   if (typeof v.bot === "boolean") ev.bot = v.bot;
   if (v.truncated === true) ev.truncated = true;
   if (v.from_owner === true) ev.from_owner = true;
   if (v.held === true) ev.held = true;
+  if (v.day0 === true) ev.day0 = true;
+  if (v.deleted === true) ev.deleted = true;
+  const revision = s(v.revision);
+  if (revision !== undefined) ev.revision = revision;
   if (isMap(v.data)) ev.data = v.data;
   return ev;
 }
 
-const origin = (v: unknown): Origin => (v === "owner" || v === "learned" ? v : "learned");
-
 export async function storedRules(q: Query): Promise<Rule[]> {
-  const { rows } = await q("select id, origin, match, action, key, name, source from rules order by case origin when 'owner' then 0 else 1 end, id");
-  return rows.map((r) => ({ id: Number(r.id), origin: origin(r.origin), match: asMatch(r.match), action: String(r.action), key: s(r.key) ?? null, name: s(r.name) ?? null, source: String(r.source) }));
+  const { rows } = await q("select id, match, action, key, name, source from rules where origin = 'owner' order by id");
+  return rows.map((r) => ({ id: Number(r.id), origin: "owner" as const, match: asMatch(r.match), action: String(r.action), key: s(r.key) ?? null, name: s(r.name) ?? null, source: String(r.source) }));
 }
 
 type Entry = { contributor: string; id: string; entry: unknown };
@@ -76,10 +80,46 @@ async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
   });
 }
 
-export async function markers(q: Query, convs: string[]): Promise<Map<string, Marker>> {
-  if (!convs.length) return new Map();
-  const { rows } = await q("select conv, task, key, author, open from markers where conv = any($1)", [convs]);
-  return new Map(rows.map((r) => [String(r.conv), { conv: String(r.conv), task: String(r.task), key: s(r.key) ?? null, author: s(r.author) ?? null, open: r.open === true }]));
+/** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
+export type Found = { task: string; number: number; status: string; assignee: string | null; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
+const asFound = (v: unknown): Found[] =>
+  isMap(v) && Array.isArray(v.tasks)
+    ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
+    : [];
+
+/** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }): Promise<Found[]> {
+  if ("markers" in by && !by.markers.length) return [];
+  if ("keys" in by && !by.keys.length) return [];
+  const out: Found[] = [];
+  let after: string | undefined;
+  do {
+    const r = await host("tasks.find", { ...by, ...(after ? { after } : {}) });
+    out.push(...asFound(r));
+    after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
+  } while (after);
+  return out;
+}
+
+export const isOpen = (t: Pick<Found, "status">) => t.status === "open" || t.status === "waiting_owner";
+/** Intake's own filings on a task (its route, judged, or carried conversation keys), with their evidence. */
+export const ownFilings = (t: Found) => t.filings.filter((f) => f.filer === "intake" && f.role === "owner");
+
+/**
+ * The conversation markers of these conversations, as the rules read them: the conversation's task (the open one first, then the
+ * newest), the sender key and asker Intake's filing on it recorded, and the keys Intake may close it by. The core is the one truth.
+ */
+export async function markers(host: HostApi["host"], convs: string[]): Promise<Map<string, Marker>> {
+  const out = new Map<string, Marker>();
+  for (const conv of [...new Set(convs)]) {
+    const found = await find(host, { markers: [`source:${conv}`] });
+    const t = found.find(isOpen) ?? found[0];
+    if (!t) continue;
+    const own = ownFilings(t);
+    const ev = own.map((f) => f.evidence).find((e) => e && (typeof e.author === "string" || typeof e.key === "string"));
+    out.set(conv, { conv, task: t.task, number: t.number, key: s(ev?.key) ?? null, author: s(ev?.author) ?? null, open: isOpen(t), keys: own.map((f) => f.key) });
+  }
+  return out;
 }
 
 type Member = { key: string; enabled: boolean; reads: string[] };
@@ -90,7 +130,7 @@ async function directory(host: HostApi["host"], connections: string[]): Promise<
 }
 
 /** Why a teammate can't take an item from a connection now, or undefined when it can: one directory read per call. */
-export async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
+async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
   const team = await directory(host, connections);
   return (agent, connection) => {
     const m = team.find((x) => x.key === agent);
@@ -100,9 +140,18 @@ export async function refuser(host: HostApi["host"], connections: string[]): Pro
   };
 }
 
+/** Why the agent's chosen teammate can't be filed a task now (not on the team, or disabled), or undefined when it can. */
+export async function teammateGap(host: HostApi["host"]): Promise<(agent: string) => string | undefined> {
+  const team = await directory(host, []);
+  return (agent) => {
+    const m = team.find((x) => x.key === agent);
+    return !m ? `${agent} is not on the team (team lists who is)` : !m.enabled ? `${agent} is disabled` : undefined;
+  };
+}
+
 export type Base = Omit<Ctx, "marker">;
-/** The rules in their order (owner, module, learned, builtin), the source names and the directory for the connections. */
+/** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
   const [stored, mod, sources, refuse] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections)]);
-  return { rules: [...stored.filter((r) => r.origin === "owner"), ...mod, ...stored.filter((r) => r.origin === "learned"), ...BUILTIN], refuse, sources };
+  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources };
 }

@@ -171,6 +171,10 @@ subscribes:
   vendor?:
     kind: [ vendor.event ]
     resource: { setting: repos, path: "repos[].repo" }
+  feed:
+    kind: feed.event
+    resource: acme/api
+    history: true
 check_jobs:
   gate:
     dir: checks
@@ -229,9 +233,12 @@ contributes:
     expect(get(m, "routines", "daily", "schedules", 0, "schedule")).toBe("0 8 * * 1-5");
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
-    expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: { setting: "repos", path: "repos[].repo" } } });
+    // A bare legacy value becomes a one-item list, and `history` sits beside the filter.
+    expect(get(m, "subscribes", "feed")).toEqual({ handler: "on_feed", filter: { kind: ["feed.event"], resource: ["acme/api"] }, history: true });
+    expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: expect.stringContaining(PORT_TODO) } });
     expect(get(m, "checks", "gate")).toEqual({ recipe: "checks", argv: ["bash", "/aidenhq-judge/gate.sh"], timeout_min: 10, title: "the gate" });
-    expect(get(m, "journeys", 0, "name")).toBe("pr");
+    // Legacy journeys are a person's to rewrite in the manifest's shape.
+    expect(get(m, "journeys")).toContain(PORT_TODO);
     expect(get(m, "signins", 0)).toEqual({ id: "vendor", label: "Vendor", connection: "vendor", route: { https_only: true }, secrets: ["vendor_key"], missing: "m", stopped: "s" });
     expect(get(m, "pages", "demo")).toEqual({ title: "Demo", icon: "rocket", connection: "own", view: "ui://demo/page", tools: ["look"], order: 10 });
     expect(get(m, "contributes", "intake.sources?", 0, "id")).toBe("vendor");

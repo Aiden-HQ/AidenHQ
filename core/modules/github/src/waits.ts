@@ -1,7 +1,7 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { parseRef, ref, Refused, splitRepo } from "./client.ts";
 import { armDeployed, contains, wakeFlipped } from "./deploys.ts";
-import { configOf } from "./source-op.ts";
+import { feedWatches } from "./source-op.ts";
 import { read, type Read } from "./tool.ts";
 
 // `github_wait`: the task waits for a pull request or issue to close (a merge is a close), for a commit to reach the
@@ -27,7 +27,7 @@ export const waitReads: Record<string, Read> = {
       const full = `${r.owner}/${r.name}`;
       const key = full.toLowerCase();
       if (a.until === "deployed") return armDeployed({ full, key, ...(sha ? { sha } : { number: r.number }) }, { gh, ctx }, task);
-      const watched = (await configOf(ctx).repos()).some((x) => x.toLowerCase() === key);
+      const watched = await feedWatches(gh, ctx, full);
       const what = sha ? `${full}@${sha}` : `${full}#${r.number}`;
       if (!watched) throw new Refused(`the change feed does not watch ${full}, so nothing would wake this task: read ${what} again at a time you pick (remind_at), or add the repo to the GitHub connection's repos.`);
       const look = async (): Promise<string | undefined> => {

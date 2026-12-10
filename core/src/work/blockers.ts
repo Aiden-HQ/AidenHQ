@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { TaskId, refuse, type Actor, type Authority, type Refusal } from "../kinds/index.ts";
 import { lockHead } from "../events/index.ts";
-import { emit, type W } from "./tasks.ts";
+import { emit, ownerWaitStarts, type W } from "./tasks.ts";
 
 // First-class blockers: a task waits on other open tasks and resumes by itself once the last of them closes. A row lives
 // only while its blocker is open, so "blocked" is simply "has a row".
@@ -45,6 +45,8 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
     "update core.task_blockers set authority = 'external' where workspace_id = $1 and task_id = $2 and exists (select 1 from core.task_blockers x where x.workspace_id = $1 and x.task_id = $2 and x.authority = 'external')",
     [w.ws, task],
   );
+  // An owner's task that agent work now waits on starts a wait on them: told once.
+  for (const id of want) await ownerWaitStarts(w, id);
   await emit(w, "task.blocked", { actor: by.actor, task, body: { blockers: found.filter((r) => r.id !== task).map((r) => r.number) } });
   return { ok: true };
 }

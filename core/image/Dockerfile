@@ -2,7 +2,7 @@
 # `bun run image` (core/image/build.ts); runs under gVisor or runc, one container per run, as the launcher's uid. No login, key or
 # token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; `gh` reads with a per-call, repo-narrowed read token the kernel hands only its own child process (bin/gh).
 # Layer order: slow, stable layers first; the runner and configs last.
-# Pins: every FROM by digest; every download checksummed; every package at least 7 days old (versions as of 2026-11-30).
+# Pins: every FROM by digest; every download checksummed. Debian packages take the distro's security upgrade at build time.
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
 # syft and grype at the pins legacy's SBOM timer and scanner used: a check run's inventory (bin/aidenhq-sbom) and its CVE match.
@@ -11,19 +11,14 @@ FROM anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eed
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 LABEL aidenhq.keep=true
-# glibc >= 2.43-8 (CVE-2026-84243) is a floor: the build fails below it.
-# apt-source: debian sid
-RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 || apt-get upgrade -y libc6 libc-bin; } \
- && for p in libc6 libc-bin libc-gconv-modules-extra; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
-    done \
- && rm -rf /var/lib/apt/lists/*
-# Every system package in one layer. Floors (naming an installed package upgrades it): openssl 3.6.5-2, krb5 1.22.3-1, ffmpeg 7:9.1.
+# The distro's security upgrade, at build time (no per-package pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
+ARG SECURITY_REFRESH=unset
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
+# Every system package in one layer.
 # Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database; pgvector for the same major,
 # because the product's own migrations create the `vector` extension (a box that must build it by hand is minutes lost per run). bubblewrap (the module host's
-# sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) are exact, with tmux and ttyd.
-# apt-source: debian sid
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) come with tmux and ttyd.
+RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends \
       libssl3t64 openssl openssl-provider-legacy libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
       ca-certificates curl unzip \
       libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 libxcomposite1 libxcursor1 libxdamage1 libxfixes3 libxi6 \
@@ -35,16 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       yq postgresql-client postgresql-18 postgresql-18-pgvector fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       build-essential pkg-config libssl-dev python3-pip python3-dev golang-go make gnupg openssh-client \
-      bubblewrap=0.13.1-1 libnss-wrapper=1.1.16-5+b2 tmux=3.8-1 ttyd=1.7.7-8 \
- && for p in libssl3t64 openssl openssl-provider-legacy; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 3.6.5-2 || { echo "openssl: $p is ${v:-not installed}, need >= 3.6.5-2" >&2; exit 1; }; \
-    done \
- && for p in libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
-    done \
- && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" && { dpkg --compare-versions "${fv:-0}" ge 7:9.1 || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; }; } \
- && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
- && pv="$(dpkg-query -W -f='${Version}' postgresql-18-pgvector)" && { dpkg --compare-versions "$pv" ge 0.8.7-1 || { echo "pgvector: $pv, need >= 0.8.7-1" >&2; exit 1; }; } \
+      bubblewrap libnss-wrapper tmux ttyd \
+ && bwrap --version && tmux -V && ttyd --version && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/postgresql/18/bin:$PATH
 COPY --from=node /usr/local /usr/local
@@ -88,7 +75,7 @@ RUN case "$(dpkg --print-architecture)" in \
     esac \
  && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_$(dpkg --print-architecture).deb" \
  && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
- && apt-get update && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
+ && apt-get update --error-on=any && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
  && /usr/bin/gh --version | grep -q 2.105.0
 # rustup-init 1.29.3 (checksummed) installs the pinned toolchain into /opt/rust; CARGO_HOME stays under the user's HOME.
 ENV RUSTUP_HOME=/opt/rust/rustup
@@ -190,7 +177,8 @@ RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin
 RUN mkdir -p /opt/aidenhq/bin && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done \
  && printf '#!/bin/sh\nexec node /opt/aidenhq/ui-review/main.ts "$@"\n' > /usr/local/bin/ui-review && chmod 755 /usr/local/bin/ui-review
 # Writable by any uid, and inherited by a fresh named volume: the box runs as the launcher's uid.
-RUN mkdir -p /workspace && chmod 1777 /workspace
+# The shared package cache's mount point (launcher kinds.ts PKG_CACHE_VOLUME), the same.
+RUN mkdir -p /workspace /aidenhq-cache && chmod 1777 /workspace /aidenhq-cache
 WORKDIR /workspace
 # ---- Lockfile installs (only each manifest, lockfile and bunfig, so a source change re-runs none) ----
 # ui-review: the UI review engine (core/image/ui-review; its job tools are the design module's box ops).

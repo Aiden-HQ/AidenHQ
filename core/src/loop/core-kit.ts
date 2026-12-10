@@ -1,11 +1,11 @@
 import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk";
-import type { FilingGate } from "../sandbox/index.ts";
+import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import { z } from "zod";
 import { TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import type { AttemptCtx, ModuleGate } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "../modhost/index.ts";
@@ -21,7 +21,8 @@ export type SetupGuidePort = (module: string) => Promise<SetupGuide | undefined>
 /** One GET of a public web page, refused for a private, local or metadata address (the module host's net policy); no redirect is followed. */
 export type PageFetch = (url: URL, o: { timeoutMs: number; maxBytes: number }) => Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
 /** The live deploy as the updater reports it: the release running, its product commit, whether it is healthy, the updater's
- * `phase`, when its last update run began, the release before it, a newer release waiting and the last update's error. */
+ * `phase`, when its last update run began, the release before it, a newer release waiting, the last update's error and, while the
+ * disk is over half full, where it goes by product area (`disk_used_by`). */
 export type Deploy = {
   release: string | null;
   product: string | null;
@@ -31,12 +32,11 @@ export type Deploy = {
   previous: string | null;
   update_waiting: { release: string; product: string } | null;
   last_error: string | null;
+  disk_used_by?: string | null;
 };
 export type DeployPort = () => Promise<Deploy>;
 /** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
 export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
-/** Whether a loaded module holds a wait it armed for the task (its `hook:waits`): the core can't read modules' own tables. */
-export type TaskWaits = (task: TaskId) => Promise<boolean>;
 /** The state of the items tasks link to, as the modules that recognise them say (`linked:state`); absent without a module host. */
 export type LinkedSaid = { items: Map<number, LinkedFact[]>; unread: Map<number, string[]>; skipped: Map<number, string[]>; unavailable?: string | undefined };
 export type LinkedState = (tasks: LinkedTask[]) => Promise<LinkedSaid>;
@@ -65,6 +65,10 @@ export type ToolEnv = {
   linkedState?: LinkedState;
   // The push policy asked when a task is filed (security work only): the repos it names whose security fix PRs are off.
   filing?: FilingGate;
+  // A named run's session log, masked and paged; absent where the install reads no run's computer.
+  runLog?: RunLogPort;
+  // The module host's read gate, for a read that must judge an event as delivery would (fleet_status's feed_lag).
+  fleet?: ModuleGate;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   // Per run: tasks it created, and advisor answers it got (replayed calls count again, so a rerun counts the same).
   counters: { created: number; advice: number };

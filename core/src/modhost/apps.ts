@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockCatalog, type Store, type Tx } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 // The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
@@ -24,6 +24,17 @@ export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
 export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
 /** An app's own database login: `app_`, a tag of the database's name (so two installs on one server never share a role), and its name with `_` for `-`. */
+/** The limits every app login runs under (no per-app override): one app's query never holds the shared database. An app that hits one
+ * fails that query in its own log, and the apps platform's health look raises it for the app's agent. */
+export const ROLE_LIMITS: Readonly<Record<string, string>> = {
+  statement_timeout: "60s",
+  transaction_timeout: "120s",
+  idle_in_transaction_session_timeout: "60s",
+  temp_file_limit: "1GB",
+  work_mem: "16MB",
+  max_parallel_workers_per_gather: "0",
+  jit: "off",
+};
 export const appLogin = (db: string, app: string) => `app_${sha256(db).slice(0, 8)}_${app.replaceAll("-", "_")}`;
 /** Where the app's caller credential is written for the launcher, in place. */
 export const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
@@ -82,12 +93,12 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     db ??= String((await o.store.pool.query("select current_database() as db")).rows[0]?.db);
     return appLogin(db, app);
   };
-  const password = (app: string) => {
+  const password = async (app: string) => {
     const key = `pg/app/${app}`;
     let p = o.vault.get(key);
     if (!p) {
       p = randomBytes(24).toString("base64url");
-      o.vault.put(key, p);
+      await o.vault.put(key, p);
     }
     return p;
   };
@@ -102,13 +113,16 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext($1))", [schema]);
+        const pw = await password(app);
+        await lockCatalog(tx);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
-        await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(password(app))}`);
+        await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(pw)}`);
         await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${pg.escapeLiteral(role)}); end $$`);
         await tx.query(`revoke create on schema public from ${ident(role)}`);
         await tx.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
         await tx.query(`revoke all on schema ${ident(schema)} from public`);
         await tx.query(`alter role ${ident(role)} set search_path = ${ident(schema)}`);
+        for (const [k, v] of Object.entries(ROLE_LIMITS)) await tx.query(`alter role ${ident(role)} set ${k} = ${pg.escapeLiteral(v)}`);
       });
     } finally {
       await admin.close();
@@ -118,7 +132,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
   // A new credential for the app, replacing its last one at once; the launcher reads it from the vault.
   async function mint(app: string): Promise<string> {
     const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
-    o.vault.put(appTokenSecret(app), token);
+    await o.vault.put(appTokenSecret(app), token);
     const r = await o.store.pool.query(
       `insert into core.app_tokens (workspace_id, app, hash) select $1, $2, $3 from core.apps where workspace_id = $1 and name = $2 and enabled
        on conflict (workspace_id, app) do update set hash = excluded.hash, minted_at = now()`,
@@ -139,7 +153,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       return held;
     }
     const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
-    o.vault.put(appTokenSecret(app), token);
+    await o.vault.put(appTokenSecret(app), token);
     const r = await o.store.pool.query(
       `insert into core.app_tokens (workspace_id, app, hash, next, next_gen, next_until)
        select $1, $2, null, $3, $4, now() + interval '${STAGED_MINUTES} minutes' from core.apps where workspace_id = $1 and name = $2 and enabled
@@ -193,6 +207,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        await lockCatalog(tx);
         if (!(await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) return;
         await tx.query(`drop owned by ${ident(role)} cascade`);
         await tx.query(`drop role ${ident(role)}`);
@@ -200,7 +215,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     } finally {
       await admin.close();
     }
-    o.vault.remove(`pg/app/${name}`);
+    await o.vault.remove(`pg/app/${name}`);
   }
 
   return {
@@ -226,7 +241,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       for (const a of await rows("and module = $2 and enabled", [module])) {
         if (a.decl.database === "warehouse") await provisionDb(a.name);
         if (!Object.keys(callsOf(a.decl)).length) {
-          o.vault.remove(appTokenSecret(a.name));
+          await o.vault.remove(appTokenSecret(a.name));
           continue;
         }
         const held = await o.store.pool.query("select 1 from core.app_tokens where workspace_id = $1 and app = $2", [o.ws, a.name]);

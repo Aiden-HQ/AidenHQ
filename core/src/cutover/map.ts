@@ -18,6 +18,8 @@ export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: /^[0-9a-f]{
  */
 export const VAULT_NAMES: Record<string, string> = {
   openrouter_key: "openrouter_key",
+  // The tunnel credentials legacy's cloudflare exposure wrote at the vault's root.
+  "cloudflared_credentials.json": "cloudflared_credentials.json",
   // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
   "modules/github/github-app/app_id": "github-app/app_id",
   "modules/github/github-app/key.pem": "github-app/key.pem",
@@ -104,7 +106,8 @@ export const STORES: Record<string, Record<string, Fate>> = {
     // The first grader's tables, unread since grading moved to its own store (grades.sqlite) on 2026-11-16.
     ...allOf(["grades", "grade_resubmits"], drop("the first grader's rubric checks, unread by legacy since grading moved to its own store: history")),
     ...allOf(["approval_batches", "approvals", "authored", "repeats", "stale_mentions"], CACHE),
-    // Of its keys only `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting.
+    // Of its keys `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting,
+    // and the sign-ins' redirect memory (`signin_redirect:*`, `google_client:*`), as `core.signin_redirects` (the credentials step).
     meta: imp("settings"),
   },
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
@@ -295,7 +298,7 @@ export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = 
   "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
   "hubspot.crm_write": { tool: "hubspot.manage_crm_objects" },
   "slack.post": { tool: "slack_bot.slack_post", omit: ["agent", "by_record"] },
-  "slack.memory": { tool: "slack_live.channel_memory", omit: ["agent", "provenance"], pending: "the note is written from the thread it was asked in, which the new core does not read from a resumed write: ask the agent to note it again" },
+  "slack.memory": { left: "Slack channel binding and its notes are gone (owner decision, 12-10)" },
   ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own", delete_incoming: "delete_incoming", block: "block_user" }).map(([k, t]): [string, Target] => [`telegram.${k}`, { tool: `telegram_account.telegram_${t}`, omit: chat }])),
   ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own" }).map(([k, t]): [string, Target] => [`whatsapp.${k}`, { tool: `whatsapp_account.whatsapp_${t}`, omit: [...chat, "source_text"] }])),
   "github.create_repo": { tool: "github.repo_create" },
@@ -318,6 +321,7 @@ export const NOT_CARRIED: Record<string, string> = {
   "code-review.notice": "it is filed by the module's own code, which writes again from its own state",
   "code-review.status": "it is filed by the module's own code, which writes again from its own state",
   "apps-platform.run": "the new tool also needs the app's running generation, a reason and the task: ask for the run again",
+  "intake.intake_day0": "a source's Day 0 is the sources kernel's owe in the new core: its history arrives as recovered items Intake judges",
   "intake.rule": "its arguments are the expanded rule, not the agent's tool arguments: Intake proposes the rule again while its decisions agree",
   "slack.bind": "a pairing is carried by the pairings step",
   "server-manager.patch": "a maintenance run's arguments differ in the new core: the due slot files it again",

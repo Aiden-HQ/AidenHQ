@@ -20,14 +20,10 @@ FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a
 # Debian sid, not bookworm: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image
 # still carries zlib CVE-2026-85091 (fixed in 13, not yet in the image: image-scan fails it). Node and npm come from the node
 # stage above, as services/computer/image does; this base has no `node` account, so it is re-created.
-# The base layer lags sid (glibc 2.43-7 with CVE-2026-84243, openssl 3.6.5-1 with ten high CVEs): upgrading every installed
-# package is what clears them, and image-scan-exceptions.yaml takes this plain `apt-get upgrade` step as the reason the base's
-# package list never ships. The floors below fail the build on a stale mirror instead of shipping the lagging copies.
-RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists
-RUN for f in libc6=2.43-8 libc-bin=2.43-8 libc-gconv-modules-extra=2.43-8 libssl3t64=3.6.5-2 openssl-provider-legacy=3.6.5-2; do \
-      p="${f%%=*}"; v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge "${f#*=}" \
-        || { echo "$p is ${v:-not installed}, need >= ${f#*=}" >&2; exit 1; }; \
-    done
+# The base layer lags sid: the distro's security upgrade at build time (no per-package pins or floors) clears it, and image-scan-exceptions.yaml takes
+# this plain `apt-get upgrade` step as the reason the base's package list never ships.
+ARG SECURITY_REFRESH=unset
+RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 COPY --from=node /usr/local /usr/local
 RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --shell /bin/bash node
 WORKDIR /app

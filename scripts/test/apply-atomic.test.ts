@@ -80,7 +80,8 @@ if (!stage) fs.appendFileSync(process.env.CALLS, "compile\\n");
   "scripts/edge.ts": "",
   "scripts/host-serve.ts": "",
   "scripts/agent-check.ts": "",
-  "scripts/paperclip-setup.ts": `import fs from "node:fs"; fs.appendFileSync(process.env.CALLS, "setup\\n");\n`,
+  // ctrl/fail-setup: setup exits nonzero while its tracing succeeds, which a bare `return` in stepRun would read as success.
+  "scripts/paperclip-setup.ts": `import fs from "node:fs"; fs.appendFileSync(process.env.CALLS, "setup\\n"); if (fs.existsSync(process.env.CTRL + "/fail-setup")) process.exit(1);\n`,
   // The kernel loads the compiler at startup (kernel/src/settings-change.ts imports scripts/modules.ts): the closure the
   // apply restarts on is main.ts and what it imports, so a scripts/-only change reaches the running kernel.
   "kernel/src/main.ts": `import "../../scripts/modules.ts";\n`,
@@ -696,6 +697,23 @@ test("a failed switch step is named in the generation's reason and the switch lo
   const log = readFileSync(failed.log, "utf8");
   assert.match(log, /the switch failed \(exit 1\) at step `.*compose-recreate\.sh/, "the log carries the step too");
   assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
+});
+
+// stepRun records a failed command and returns its status: the recording itself succeeds, so a bare `return` would have
+// read as success and let the switch mark a generation good with setup incomplete.
+test("a failed setup step keeps its exit status, so the generation fails and names it", async () => {
+  const w = world();
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/fail-setup"), "");
+  const p2 = w.commitProduct("2");
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const failed = w.gens().find((x) => x.health === "failed");
+  assert.ok(failed, `a generation failed: ${JSON.stringify(w.gens())}`);
+  const reason = /the switch failed \(exit 1\) at step `node scripts\/paperclip-setup\.ts`/;
+  assert.match(failed.reason, reason, failed.reason);
+  assert.match(readFileSync(failed.log, "utf8"), reason);
 });
 
 test("A14: a post-apply health failure reverts to the LKG's product, keeps what the instance gained since, and holds the pair until --force", async () => {

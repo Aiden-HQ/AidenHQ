@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
+import { PolicyRefused } from "../../src/policy/index.ts";
 import { agentReview, itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -141,6 +143,36 @@ test("a retried MCP request replays its first answer, not the handler against ne
   const retried = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) }, "9");
   expect(retried.isError).toBe(true);
   expect(retried.text).toBe(first.text);
+}, 30_000);
+
+test("answers are journaled as rows: the newest 16 are readable, the last 200 steps stay applied, and a box from before the journal still replays", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, state, task, onBox } = await waiting(l);
+  await onBox();
+  const said = () => l.comments(task as TaskId).then((cs) => cs.filter((c) => c.body.startsWith("n")).length);
+  for (let i = 0; i < 20; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}` }, `a${i}`);
+  expect(await said()).toBe(20);
+  // The run's state carries no journal; the rows keep the newest 16 answers and every step.
+  expect(await state()).toMatchObject({ calls: 20 });
+  expect((await state()).answers).toBeUndefined();
+  expect(await l.q("select count(*)::int as n from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 20 }]);
+  // Past a block of 50 steps the text outside the window is dropped, the steps stay.
+  for (let i = 20; i < 50; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}` }, `a${i}`);
+  expect(await l.q("select count(*)::int as n, count(text)::int as kept from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 50, kept: 16 }]);
+  // A retry of the newest replays its answer; one past the window is still applied, so it does not run twice.
+  await ac.call(caller(), "core__task_comment", { body: "n49" }, "a49");
+  await ac.call(caller(), "core__task_comment", { body: "n0" }, "a0");
+  expect(await said()).toBe(50);
+  expect(await l.q("select count(*)::int as n from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 50 }]);
+
+  // A box that journaled in its run state before the rows existed still replays and never applies a step twice.
+  await ac.call(caller(), "core__task_comment", { body: "n20" }, "old");
+  const [row] = await l.q("select step, text, is_error from core.sandbox_answers where sandbox = $1 and step like '%:old:%'", [SBX]);
+  await l.q("delete from core.sandbox_answers where sandbox = $1 and step = $2", [SBX, row?.step]);
+  await l.q("update core.sandboxes set run_state = run_state || $2::jsonb where id = $1", [SBX, JSON.stringify({ applied: [row?.step], answers: { [String(row?.step)]: { text: row?.text, isError: row?.is_error } } })]);
+  expect((await ac.call(caller(), "core__task_comment", { body: "n20" }, "old")).text).toBe(row?.text);
+  expect(await said()).toBe(51);
 }, 30_000);
 
 test("a retried MCP request is the same step: it files and says nothing a second time", async () => {
@@ -332,4 +364,43 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
     ].sort((a, b) => b.calls - a.calls || (a.tool < b.tool ? -1 : 1)),
     find_misses: [{ query: "zebra crossing", times: 1 }],
   });
+}, 60_000);
+
+test("a spend limit refused inside a box's write review pages the owner", async () => {
+  w = await loopWorld({
+    manualBoxes: true,
+    executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) },
+    review: async () => {
+      throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
+    },
+  });
+  const l = w;
+  const { ac, caller, task } = await waiting(l, async (agent) => {
+    await l.tool(agent, "gh", "pr_merge", { access: "destructive" });
+  });
+  // The refusal is answered to the tool call, so the attempt never ends at the limit: the core pages the owner here.
+  const r = await ac.call(caller(), "gh__pr_merge", {});
+  expect(r.isError).toBe(true);
+  expect(r.text).toContain("spend limit");
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(task);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+}, 60_000);
+
+test("a spend limit a box's tool call is refused at pages the owner too", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task } = await waiting(l, async (agent) => {
+    await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
+  });
+  // The install is over its day limit: the call itself is refused before it runs, as a return rather than an exception.
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.5'::jsonb)", [l.ws]);
+  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1, 'sandbox')", [l.ws]);
+  const r = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(r.isError).toBe(true);
+  expect(r.text).toContain("spend limit");
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(task);
 }, 60_000);

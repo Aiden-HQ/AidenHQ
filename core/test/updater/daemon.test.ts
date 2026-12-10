@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, reason, type Exec } from "../../src/updater/index.ts";
+import { buildCacheCeilingGb, buildCachePruneFile, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, readBuildCachePrune, reason, type Exec } from "../../src/updater/index.ts";
 
 const RUNSC = "/usr/bin/runsc";
 const diskBytes = (path: string) => {
@@ -24,7 +24,7 @@ test("a failed reload puts the old file back, so the next call reloads again", a
   writeFileSync(daemonFile, "{}");
   let fail = true;
   const exec: Exec = async () => (fail ? { code: 1, out: "", err: "no" } : { code: 0, out: "", err: "" });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   await expect(host.applyDaemonConfig(RUNSC)).rejects.toThrow("reloading docker");
   expect(readFileSync(daemonFile, "utf8")).toBe("{}");
   fail = false;
@@ -37,7 +37,7 @@ test("the host writes the merge, reloads docker once, and does nothing when conv
   writeFileSync(daemonFile, '{"log-driver": "local"}');
   const calls: string[] = [];
   const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
   expect(JSON.parse(readFileSync(daemonFile, "utf8"))).toMatchObject({ "log-driver": "local", runtimes: { runsc: { path: RUNSC, runtimeArgs: ["--overlay2=none"] } } });
   expect(await host.applyDaemonConfig(RUNSC)).toBe(false);
@@ -48,7 +48,7 @@ test("networkUp lays the CI runners' network beside the computers': legacy's val
   const dir = mkdtempSync(join(tmpdir(), "ahq-net-"));
   const calls: { argv: string[]; env?: Record<string, string> }[] = [];
   const exec: Exec = async (argv, o = {}) => (calls.push({ argv, ...(o.env ? { env: o.env } : {}) }), { code: 0, out: "", err: "" });
-  const host = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   await host.networkUp();
   expect(calls.map((c) => [c.argv.join(" "), c.env ?? null])).toEqual([
     [`bash ${join(dir, "computer-net.sh")}`, null],
@@ -58,17 +58,67 @@ test("networkUp lays the CI runners' network beside the computers': legacy's val
   expect(readFileSync(join(dir, "run", "firewall", "ci"), "utf8")).toBe("ok\n");
   // A CI rule that fails leaves no marker and removes any runner still running, without failing the computers' network.
   calls.length = 0;
-  const failing = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec: async (argv, o = {}) => (calls.push({ argv }), o.env ? { code: 1, out: "", err: "subnet in use" } : argv[1] === "ps" ? { code: 0, out: "abc\n", err: "" } : { code: 0, out: "", err: "" }), daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const failing = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec: async (argv, o = {}) => (calls.push({ argv }), o.env ? { code: 1, out: "", err: "subnet in use" } : argv[1] === "ps" ? { code: 0, out: "abc\n", err: "" } : { code: 0, out: "", err: "" }), daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   await failing.networkUp();
   expect(existsSync(join(dir, "run", "firewall", "ci"))).toBe(false);
   expect(calls.at(-1)?.argv).toEqual(["docker", "rm", "-f", "abc"]);
+});
+
+test("the build-cache prune records its outcome for docker.prom", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec: async () => ({ code: 0, out: "", err: "" }), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  await host.prune([]);
+  expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
+});
+
+test("the build-cache prune records its attempt before the prune runs", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const seen: ({ last_run: number; last_success: number | null } | null)[] = [];
+  let open!: () => void;
+  const held = new Promise<void>((resolve) => { open = resolve; });
+  let gated = false;
+  const exec: Exec = async (argv) => {
+    if (!gated && argv.includes("prune")) {
+      gated = true;
+      seen.push(readBuildCachePrune(buildCachePruneFile({ data })));
+      await held;
+    }
+    return { code: 0, out: "", err: "" };
+  };
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  const running = host.prune([]);
+  while (seen.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  expect(seen[0]).toEqual({ last_run: 1_700_000_000, last_success: null });
+  open();
+  await running;
+  expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
+});
+
+test("a failed build-cache prune records the attempt and keeps the last success", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const file = buildCachePruneFile({ data });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ last_run: 1_600_000_000, last_success: 1_600_000_000 }));
+  const exec: Exec = async (argv) => argv.includes("prune") ? { code: 1, out: "", err: "daemon busy" } : { code: 0, out: "", err: "" };
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  await expect(host.prune([])).rejects.toThrow("pruning the week's unused build cache failed (1): daemon busy");
+  expect(readBuildCachePrune(file)).toEqual({ last_run: 1_700_000_000, last_success: 1_600_000_000 });
+});
+
+test("the no-age build-cache prune carries no age filter", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const calls: string[][] = [];
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec: async (argv) => (calls.push(argv), { code: 0, out: "", err: "" }), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  await host.capBuildCache(true);
+  expect(calls).toEqual([["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af"]]);
+  expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
 });
 
 test("a failed docker pull keeps the end of its output, marked as truncated, and the whole output in detail", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-pull-tail-"));
   const progress = "Pulling fs layer:".padEnd(500, "x");
   const exec: Exec = async () => ({ code: 1, out: "", err: `${progress} EACCES: provisioning the vault files` });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
   expect(error).toBeInstanceOf(CommandFailed);
   if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
@@ -93,7 +143,7 @@ test("a digest-pinned image the host holds is not pulled; a missing one and a ta
     // Only the held digest inspects; every pull succeeds.
     return argv[1] === "image" && argv.at(-1) !== held ? { code: 1, out: "", err: "No such image" } : { code: 0, out: "", err: "" };
   };
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   const quiet = spyOn(console, "error").mockImplementation(() => undefined);
   try { await host.pull([held, missing, tagged]); } finally { quiet.mockRestore(); }
   expect(seen.filter((c) => c.startsWith("docker pull"))).toEqual([`docker pull --quiet ${missing}`, `docker pull --quiet ${tagged}`]);

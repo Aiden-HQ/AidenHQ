@@ -3,8 +3,10 @@
 How the rebuilt core (`core/`) is written. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
 cite them) for any change under `core/`.
 
-- **[R:core.workspace-scoped]** Every tenant-owned table carries `workspace_id uuid not null references core.workspaces`,
-  and foreign keys between tenant tables include it. Kernel queries run as the non-bypass role `aidenhq_app` (the app
+- **[R:core.workspace-scoped]** Every table of the core's own schemas (`core`, `events`, and the sources' `src_*`)
+  carries `workspace_id uuid not null references core.workspaces`, and foreign keys between them include it. A module's
+  own schema (`mod_<name>`) carries none: an install is one workspace, and the hosted team version runs one install per
+  workspace (ADR 0026). Kernel queries run as the non-bypass role `aidenhq_app` (the app
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
@@ -13,7 +15,8 @@ cite them) for any change under `core/`.
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
 - **[R:core.event-positions]** An event's position comes from its workspace's `events.heads` row, locked in the append
-  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none, and
+  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none (its receipt in
+  `events.keys`, the only dedupe, outlives the log: 30 days), and
   pruning raises `pruned_through` but never lowers the head. Readers checkpoint a position and treat `gap` as missed
   events. Enforced by: `core/test/flows/events.test.ts`.
 - **[R:core.step-contract]** Every side effect inside an attempt (model, tool, clock, randomness, network, a local
@@ -24,7 +27,8 @@ cite them) for any change under `core/`.
 - **[R:core.pending-work]** Pending work is one row per agent and task. It records only independent new input (a
   comment, an event, an assignment, a child's need); owner replies, decisions, deliveries and timers are suspensions of
   the attempt that asked. An attempt acks exactly the snapshot it read, so input that arrives during a run is the next
-  work item. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
+  work item. A module's news whose subject (module, body, authority, tools) matches news still unclaimed on the row merges
+  into it; once a run claims it, later news is owed again. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
 - **[R:core.transitions]** Every lifecycle move is a row of the phase-1 transition table, applied under the task lock as
   a conditional update on run, fence, state and current assignee; a move that loses changes nothing else. Authority is
   rechecked at entry, before every local write and at finish, never frozen at admission. Enforced by:
@@ -37,9 +41,10 @@ cite them) for any change under `core/`.
   transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
   the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
   result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
-  under one install-wide lock, against the install's day and month limits (summed over every workspace) and, for an
-  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started
-  settles at zero. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
+  against the install's day and month limits (summed over every workspace) and, for an attempt, its task's cap
+  (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started settles at zero. The day and
+  month limits read the kernel's running total (`src/policy/meter.ts`, ADR 0032), with no lock and no database read: a
+  kernel may pass a limit by about its concurrent calls times the largest call. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
   lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
@@ -126,9 +131,13 @@ cite them) for any change under `core/`.
   `core/test/flows/context.test.ts`.
 - **[R:core.loop-steps]** The agent loop is phase 1's attempt body. Its step names are positional: `context`, `m<i>`
   for a model call, `fix<k>` for a corrective one, `t<i>.<j>` for a tool call, and `pause:<call>:<n>` for a plan-limit
-  timer. Every effect sits in a step or behind an effect-key claim. The reply, the requester's `child.done` and the
-  own-task close are committed by `finish`. Streamed text is an in-memory preview, never a record. Enforced by:
-  `core/test/flows/loop.test.ts`.
+  timer. Every effect sits in a step or behind an effect-key claim. The reply and the own-task close are committed by
+  `finish`. A child wakes its requester when it really closes, whoever closes it (`child.done`, once per close, from `close`;
+  a requester still blocked on other open tasks keeps it owed until its last blocker closes), when its work parks
+  (`child.failed`, once per parked item) or when it asks something (`child.needs`). A reply (or silent note) from a child
+  that stays open wakes no one: a later close or failure carries what it said before (`earlier`; `child.done` also carries
+  the answer that closed it). Streamed text is an in-memory preview, never a record.
+  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/work-lifecycle.test.ts`.
 - **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
   tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
@@ -146,8 +155,9 @@ cite them) for any change under `core/`.
   coverage or more; the report informs and does not block, and is re-run as tape days arrive; each task is scored against its recorded outcome, an owner correction in the capture overriding it. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
   `core/test/flows/evals.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
-  transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
-  order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
+  transaction (a page over 200 items in chunks, the cursor with the last). A page that can write a row or an event takes the workspace's
+  `events.heads` lock first, so warehouse `seq` and event positions follow commit order, and so does any scope transition that appends an event;
+  a page that can write neither (an empty live poll) leaves the head alone; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
   `core/test/flows/sources-commit.test.ts`.
 - **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
   baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is
@@ -183,8 +193,11 @@ cite them) for any change under `core/`.
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
-  reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
-  by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
+  reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. A token that
+  does not verify is a 401. A verified token whose session is over (an old generation, a stopped box, a record the box would
+  refuse) is a terminal 410 `sandbox_ended`; one whose work item has no live run now is a 503 (the reconciler decides). A record the box would refuse also stops the current generation as a `fault`,
+  fenced by the token's id and generation. Enforced by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`,
+  `core/test/flows/codex-steer.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
   through granted read tools, and writes go through write tools (`code.push`; `code.publish` for a branch an agent run
   uploaded as a bundle), where the kernel pushes what the session left. The exceptions. A box's `gh` (legacy parity): per call it is handed the code
@@ -241,12 +254,16 @@ cite them) for any change under `core/`.
   `core/test/flows/connection-status.test.ts`.
 - **[R:core.migration-order]** The migrator applies every unapplied migration in file-name order, even one that sorts below the
   newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are named
-  `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name; the
-  `NNNN_` files stop at 0096 and sort first. A migration that needs another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
-  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.
+  `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
+  `0000_baseline.sql`, the squash of every file up to core-2026.12.10.1 (ADR 0031), sorts first. A migration that needs
+  another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
+  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/baseline.test.ts`.
 - **[R:core.migrations-forward]** Migrations are forward-only and expand then contract. A release adds what the new code
   needs and keeps reading the old shape; dropping or rewriting a column, table or value lands only in a later release, after
-  a release that no longer reads it. No migration edits or deletes an applied file. A squash into a baseline lands only in
+  a release that no longer reads it. The one exception is a source table's key, which cannot be widened beside the old one
+  (the source loader refuses a changed key): its migration rewrites it before the new declaration loads, guarded with
+  `to_regclass` and run per `core.source_schemas` row, so a release before it cannot write that table again
+  (`202612101930_google_docs_account.sql`, `src_docs.doc` by account). No migration edits or deletes an applied file. A squash into a baseline lands only in
   a required stop release ([R:core.release-stops]), so every host runs the squashed files before it.
 - **[R:core.release-stops]** A required stop is a core release that a promoted release names as `min_from`. Every release the
   stable channel (`core/stable.json` in the distro) lists, its `newest` and each stop, keeps its GitHub release, assets and

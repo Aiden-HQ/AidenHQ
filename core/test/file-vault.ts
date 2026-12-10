@@ -1,0 +1,48 @@
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Vault } from "../src/modhost/index.ts";
+
+// A vault of one file per secret, for tests that read or plant a secret as a file (a sandbox test checks the folder stays out
+// of every worker's reach). The product's vault is `openVault` (Postgres).
+export function fileVault(dir: string): Vault {
+  const path = (name: string) => {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+    return join(dir, name);
+  };
+  return {
+    get(name) {
+      const p = path(name);
+      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
+      return text === "" ? undefined : text;
+    },
+    async put(name, value) {
+      const p = path(name);
+      mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+      const fd = openSync(p, "w", 0o600);
+      try {
+        writeSync(fd, value);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    async remove(name) {
+      rmSync(path(name), { force: true });
+    },
+    list() {
+      const out: string[] = [];
+      const walk = (rel: string, open: Set<string>) => {
+        const here = realpathSync(join(dir, rel));
+        if (open.has(here)) return;
+        const seen = new Set(open).add(here);
+        for (const e of readdirSync(join(dir, rel))) {
+          const name = rel ? `${rel}/${e}` : e;
+          const st = statSync(join(dir, name), { throwIfNoEntry: false });
+          if (st?.isDirectory()) walk(name, seen);
+          else if (st?.isFile()) out.push(name);
+        }
+      };
+      if (existsSync(dir)) walk("", new Set());
+      return out.sort();
+    },
+  };
+}

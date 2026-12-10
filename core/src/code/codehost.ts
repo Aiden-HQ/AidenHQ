@@ -23,7 +23,7 @@ const ShipFacts = z.strictObject({
   baseRef: z.string().exactOptional(),
   current: z.number().int().nullable().exactOptional(),
   task: z.string().exactOptional(),
-  hold: z.strictObject({ kind: z.string(), heldKind: z.string().exactOptional(), heldFor: z.string().exactOptional(), reason: z.string().exactOptional() }).exactOptional(),
+  hold: z.strictObject({ kind: z.string(), reason: z.string().exactOptional() }).exactOptional(),
   filedOn: z.array(z.string()).exactOptional(),
 });
 const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
@@ -55,9 +55,9 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
           }),
       );
       const ship = answers.find((a) => a.ship)?.ship;
-      // The write's task is the kernel's, never the module's; an adoption that names no task it was filed on can't be
-      // checked against the write's, so it refuses rather than skip that check.
-      if (ship && !ship.filedOn?.length) throw new Error(`the adoption of ${repo}#${ship.number} names no task it was filed on`);
+      // The write's task is the kernel's, never the module's; an adoption that lists no tasks (`filedOn` absent) can't be checked
+      // against it, so it refuses rather than skip that check. An empty list is Ship's answer that no task may write yet.
+      if (ship && ship.filedOn === undefined) throw new Error(`the adoption of ${repo}#${ship.number} names no task it was filed on`);
       if (ship) return { ship: { ...ship, task } };
       if (answers.some((a) => a.adopted)) return { adopted: true };
       if (answers.some((a) => a.handoff)) return { handoff: true };
@@ -232,7 +232,7 @@ function reviewRoute(engine: string, harness?: string): ReviewTarget["route"] {
 
 /**
  * Every review combo's engine and model (`review:targets` of the module declaring `provides: [review_gate]`): what the model canary
- * probes on each engine's route. None loaded, or an answer that does not parse, is no targets.
+ * probes on each engine's route. None loaded is no targets; an answer that does not come or parse throws, never read as "none".
  */
 export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<ReviewTarget[]> {
   return async () => {
@@ -240,7 +240,7 @@ export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model:
     if (!host || !m) return [];
     const r = await host.workers.invoke(m.name, "review:targets", {}, FACTS_MS);
     const list = "ok" in r ? ReviewTargets.safeParse(r.value) : undefined;
-    if (!list?.success) return [];
+    if (!list?.success) throw new Error(`code review's models could not be read from module ${m.name}`);
     const out = new Map<string, ReviewTarget>();
     // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
     for (const t of list.data) {

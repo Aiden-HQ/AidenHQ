@@ -5,6 +5,7 @@ import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../
 import { Turn, createChatGPT, createModels, createOpenRouter, modelCall, type Provider, type TurnRequest } from "../../src/models/index.ts";
 import { modelStep, releaseUnstarted, stampGeneration, type ModelAttempt } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
+import { until } from "../until.ts";
 import { withDb } from "../harness.ts";
 import { answer, fakeServer, listed } from "../fake-openrouter.ts";
 
@@ -61,9 +62,12 @@ test("late stamp after reclaim touches nothing", async () => {
   const a = await attempt(db.store);
   const step = modelStep(db.store, a, { limits });
   // Try 1's headers come late; try 2 (the engine's retry) closes try 1's reservation and answers first, with no generation id.
-  or.reply({ headersMs: 400, headers: { "x-generation-id": "gen-late" }, events: answer("one", { cost: 0.01 }) }, { events: answer("two", { cost: 0.02 }) });
+  let lateHeaders = () => {};
+  const gate = new Promise<void>((r) => (lateHeaders = r));
+  or.reply({ headersGate: gate, headers: { "x-generation-id": "gen-late" }, events: answer("one", { cost: 0.01 }) }, { events: answer("two", { cost: 0.02 }) });
   const first = step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) });
-  await Bun.sleep(100);
+  // Try 1 has reserved and reached the server (which hands it the gated reply) before try 2 starts.
+  await until("try 1's request", async () => or.requests.length === 1);
   const second = await step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) });
   expect(second).toMatchObject({ kind: "final", text: "two" });
   const mid = await rows(db.store, a.ref.ws);
@@ -72,6 +76,7 @@ test("late stamp after reclaim touches nothing", async () => {
     { try: 2, status: "settled", cost: 0.02, generation_id: null },
   ]);
   // The late headers stamp nothing: the reservation they named was already closed.
+  lateHeaders();
   expect(await first).toMatchObject({ kind: "final", text: "two" });
   expect((await rows(db.store, a.ref.ws))[1]).toEqual({ try: 2, status: "settled", cost: 0.02, generation_id: null });
 });

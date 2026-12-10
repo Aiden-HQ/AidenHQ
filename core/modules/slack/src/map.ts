@@ -39,7 +39,6 @@ const channelType = (t: unknown): string | undefined => CHANNEL_KINDS.get(String
 export const conversationType = (c: Obj): string => (c.is_im ? "im" : c.is_mpim ? "mpim" : c.is_private || c.is_group ? "private" : c.is_channel ? "public" : "private");
 // What a channel id says of its kind when the listing that carried the type is not at hand: `D` is a DM; `C` never is.
 export const guessType = (channel: string): string | undefined => (channel.startsWith("D") ? "im" : undefined);
-const mayBeDm = (type: string | undefined): boolean => type === "im" || type === "mpim" || type === undefined;
 
 export function fullText(m: Obj): string {
   const parts = [str(m.text)];
@@ -65,22 +64,20 @@ export const tombstone = tombstoneRow;
 
 export type Write = { row: Row; tombstone: boolean };
 
-// A Slack message object as its write: a message row, or a tombstone for a deleted thread parent. A pairing code in a
-// possible DM keeps its metadata and loses its text.
-export function messageWrite(team: Team, channel: string, m: Obj, type: string | undefined, mayBeDirect = mayBeDm(type)): Write {
+// A Slack message object as its write: a message row, or a tombstone for a deleted thread parent. A pairing code in the DM with the
+// instance's own bot (`direct`) keeps its metadata and loses its text.
+export function messageWrite(team: Team, channel: string, m: Obj, type: string | undefined, direct: boolean): Write {
   if (m.subtype === "tombstone") return { row: tombstoneRow(team, channel, String(m.ts), type), tombstone: true };
-  if (mayBeDirect && carriesCode(m)) return { row: { ...messageRow(team, channel, { ...m, text: "" }, type), text: null }, tombstone: false };
+  if (direct && carriesCode(m)) return { row: { ...messageRow(team, channel, { ...m, text: "" }, type), text: null }, tombstone: false };
   return { row: messageRow(team, channel, m, type), tombstone: false };
 }
 
 // One Events API `message` event as its write (an edit updates the row, a delete is a tombstone), or none.
-export function eventWrite(body: unknown, team: Team): Write | null {
+export function eventWrite(body: unknown, team: Team, direct: boolean): Write | null {
   const ev = isObj(body) && isObj(body.event) ? body.event : undefined;
   const channel = str(ev?.channel);
   if (!ev || ev.type !== "message" || !channel) return null;
   const type = channelType(ev.channel_type);
-  const raw = str(ev.channel_type);
-  const mayBeDirect = raw === "im" || raw === "mpim" || raw === undefined;
   if (ev.subtype === "message_deleted") {
     const ts = str(ev.deleted_ts);
     return ts ? { row: tombstoneRow(team, channel, ts, type), tombstone: true } : null;
@@ -88,7 +85,7 @@ export function eventWrite(body: unknown, team: Team): Write | null {
   // An edit's new text lives under `message`; the DM-ness is the outer event's.
   const m = ev.subtype === "message_changed" ? (isObj(ev.message) ? ev.message : undefined) : ev;
   if (!m || !str(m.ts)) return null;
-  return messageWrite(team, channel, m, type, mayBeDirect);
+  return messageWrite(team, channel, m, type, direct);
 }
 
 // The entry point of messages sent to the instance's own bot: a conversation with it is its own conversation.
@@ -97,48 +94,44 @@ export const BOT_ENTRY = "slack:bot";
 export const APP_ENTRY = "slack:app:";
 
 export type Target = { to: string; entry: string };
-// What classification reads of the instance: the owner's command DM, and the bots of ours a message may be addressed to.
-export type Route = { ownerChannel?: string; receiver?: Target; bots?: Record<string, Target>; bound?: (channel: string) => string | undefined; peers?: Map<string, string>; isBot?: (user: string) => boolean | undefined };
+// What classification reads of the instance: the owner's command DM, the bots of ours by user id (the instance's and each agent's
+// app), and, for one DM, the bot of ours that is in it and who is in it.
+export type Route = { team?: string; ownerChannel?: string; bots?: Record<string, Target>; dm?: Target | undefined; members?: string[] | undefined; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
 
 const KINDS = new Set(["message", "app_mention"]);
 // The owner's task emoji: reacting with it hands a message to Intake.
-const TASK_EMOJI = "pushpin";
+export const TASK_EMOJI = "pushpin";
 const SYSTEM_SUBTYPES = new Set(["channel_join", "channel_leave", "group_join", "group_leave"]);
 const OWN_SUBTYPES = new Set(["thread_broadcast", "file_share"]);
 const CHANNEL_TYPES = new Set(["channel", "group", "public", "private"]);
 const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 const HUMAN = /^[UW][A-Z0-9]{2,}$/;
-const mentionedUsers = (text: string): string[] => [...text.matchAll(MENTION)].map((m) => m[1] ?? "");
+export const mentionedUsers = (text: string): string[] => [...text.matchAll(MENTION)].map((m) => m[1] ?? "");
 
-// Who a message is addressed to, decided once per message from its text and place (only a person's plain message
-// addresses a bot): the owner's command DM nobody, a bound channel's agent, an addressed bot, else nobody.
-function addressedTo(ev: Obj, channel: string, text: string, dm: boolean, auths: Obj[], route: Route | undefined): Target | undefined {
-  const botAuth = auths.some((a) => a.is_bot === true);
-  if (!route || str(ev.subtype) || str(ev.bot_id) || str(ev.app_id) || !HUMAN.test(str(ev.user) ?? "")) return undefined;
-  if (dm && channel === route.ownerChannel) return undefined;
-  const through = (t: Target): Target => {
-    const bound = !dm && t.to === "*" ? route.bound?.(channel) : undefined;
-    return bound ? { to: bound, entry: t.entry } : t;
-  };
-  const receiver = route.receiver;
-  if (receiver && dm && botAuth) return through(receiver);
-  const bots: Record<string, Target> = { ...(receiver ? Object.fromEntries(auths.flatMap((a) => (a.is_bot === true && typeof a.user_id === "string" ? [[a.user_id, receiver] as const] : []))) : {}), ...route.bots };
-  const peer = dm ? route.peers?.get(channel) : undefined;
-  const viaPeer = peer ? bots[peer] : undefined;
-  if (viaPeer) return through(viaPeer);
-  if (dm) return undefined;
-  const named = [...text.matchAll(MENTION)].flatMap((m) => {
-    const t = bots[m[1] ?? ""];
-    return t ? [t] : [];
-  });
-  const pick = named.find((t) => t.to === "*" && route.bound?.(channel)) ?? named[0];
-  if (pick) return through(pick);
-  if (receiver && str(ev.type) === "app_mention") return through(receiver);
+// Who a message is addressed to, decided once for every copy of it (live, poll, any reader) from its text and place, never from
+// who delivered it: only a person's plain message addresses a bot. A DM goes to the bot of ours that is in it (the owner's own
+// command DM to nobody); anywhere else, the first of our bots its text names.
+export function addressedTo(text: string, type: string | undefined, channel: string, o: { human: boolean; route: Route | undefined }): Target | undefined {
+  const route = o.route;
+  if (!route || !o.human) return undefined;
+  if (type === "im") return channel === route.ownerChannel ? undefined : route.dm;
+  for (const m of text.matchAll(MENTION)) {
+    const t = route.bots?.[m[1] ?? ""];
+    if (t) return t;
+  }
   return undefined;
 }
 
+// What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time. It has no `object` of its
+// own to share with the message it is on (each transition is its own work for Intake); `data.target` names the message.
+export type Pin = { channel: string; ts: string };
+export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", at: string, owner: string, team: string, how: "event" | "seen" = "event"): SourceEvent => ({
+  connection: "slack", ns: team, resource: pin.channel, id: `${eventId(pin.channel, pin.ts)}:${kind}:${how === "seen" ? "seen:" : ""}${at}`, kind, author: owner,
+  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), data: { target: { channel: pin.channel, ts: pin.ts } },
+});
+
 // The owner's task emoji added or removed on a message; anyone else's reaction or another emoji is no event.
-function reactionEvent(ev: Obj | undefined, owner?: string): SourceEvent | null | undefined {
+function reactionEvent(ev: Obj | undefined, owner: string | undefined, team: string): SourceEvent | null | undefined {
   const kind = str(ev?.type);
   if (kind !== "reaction_added" && kind !== "reaction_removed") return undefined;
   const item = isObj(ev?.item) ? ev.item : undefined;
@@ -146,17 +139,39 @@ function reactionEvent(ev: Obj | undefined, owner?: string): SourceEvent | null 
   const ts = str(item?.ts);
   const at = str(ev?.event_ts);
   if (!owner || str(ev?.user) !== owner || str(ev?.reaction) !== TASK_EMOJI || str(item?.type) !== "message" || !channel || !ts || !at) return null;
-  return { connection: "slack", resource: channel, id: `${channel}:${ts}:${kind}:${at}`, kind, author: owner, text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${ts}`, bot: false, url: permalink(channel, ts) };
+  return pinEvent({ channel, ts }, kind, at, owner, team);
 }
 
-// An envelope as a routine's event: messages and mentions with text, bot posts flagged `bot`, system subtypes dropped.
-// Its id is the message (channel and ts), so one message delivered as a bot and a user event, or live and by the gap
-// sync, is one event. `from_owner` is decided in code from the author alone (the paired owner, no bot marker, a plain
-// message).
-export function toSourceEvent(body: unknown, owner?: string, route?: Route): SourceEvent | null {
-  const ev = isObj(body) && isObj(body.event) ? body.event : undefined;
-  const reaction = reactionEvent(ev, owner);
-  if (reaction !== undefined) return reaction;
+// A message's identity is its channel and ts inside the team (the event's `ns`); an edit is a revision of it (`edited.ts`).
+export const eventId = (channel: string, ts: string): string => `${channel}:${ts}`;
+const MESSAGE_AT = /([CGD][A-Z0-9]+):(\d{1,12}\.\d{1,8})/;
+/** The channel and ts of the message an event id names, wherever a revision or a transition follows them. */
+export function messageOf(id: string): { channel: string; ts: string } | undefined {
+  const m = MESSAGE_AT.exec(id);
+  return m?.[1] && m[2] ? { channel: m[1], ts: m[2] } : undefined;
+}
+
+// What a message is to the instance: the event it announces, and whether Intake needs it with bulk ingest off.
+export type Mapped = { event: SourceEvent; needed: boolean };
+
+// An envelope as a routine's event: messages and mentions with text, bot posts flagged `bot`, system subtypes dropped. One mapping
+// for the live feed and every poll, whatever account or reader brought the message, so every copy is the same event (same `ns`, id and
+// revision, same routing facts). `from_owner` is decided in code from the author alone (the verified owner, no bot marker, a plain
+// message). `known`: a thread the owner is in that the warehouse already knows of.
+export function eventOf(body: unknown, owner: string | undefined, route: Route | undefined, known = false): Mapped | null {
+  const outer = isObj(body) && isObj(body.event) ? body.event : undefined;
+  const team = (isObj(body) ? str(body.team_id) : undefined) ?? route?.team;
+  if (!team) return null;
+  const reaction = reactionEvent(outer, owner, team);
+  if (reaction !== undefined) return reaction ? { event: reaction, needed: true } : null;
+  const channelOf = str(outer?.channel);
+  // A deletion is the message's last revision: Intake retires what it made of it.
+  if (outer?.subtype === "message_deleted" && channelOf && str(outer.deleted_ts)) {
+    const ts = String(outer.deleted_ts);
+    return { event: { connection: "slack", ns: team, resource: channelOf, id: `${eventId(channelOf, ts)}:deleted`, kind: "message", object: eventId(channelOf, ts), deleted: true }, needed: true };
+  }
+  // An edit is a message revision of its own: its new text lives under `message`, the place under the outer event.
+  const ev = outer?.subtype === "message_changed" && isObj(outer.message) ? { ...outer.message, type: "message", channel: outer.channel, channel_type: outer.channel_type } : outer;
   const kind = str(ev?.type);
   const channel = str(ev?.channel);
   const ts = str(ev?.ts);
@@ -164,44 +179,42 @@ export function toSourceEvent(body: unknown, owner?: string, route?: Route): Sou
   if (!ev || !kind || !KINDS.has(kind) || !channel || !ts || !text) return null;
   const subtype = str(ev.subtype);
   if (subtype && SYSTEM_SUBTYPES.has(subtype)) return null;
-  const dm = ["im", "mpim"].includes(str(ev.channel_type) ?? "");
-  const auths = isObj(body) ? objs(body.authorizations) : [];
-  const target = addressedTo(ev, channel, text, str(ev.channel_type) === "im", auths, route);
-  if (dm && !target && !auths.some((a) => a.is_bot === false)) return null;
+  const edit = tsDate(isObj(ev.edited) ? ev.edited.ts : undefined) ? str(isObj(ev.edited) ? ev.edited.ts : undefined) : undefined;
+  const type = str(ev.channel_type);
+  const dm = type === "im" || type === "mpim";
   const author = str(ev.user) ?? str(ev.bot_id);
   const bot = subtype === "bot_message" || Boolean(str(ev.bot_id) || str(ev.app_id));
-  const type = str(ev.channel_type);
+  const target = addressedTo(text, type, channel, { human: !subtype && !bot && HUMAN.test(str(ev.user) ?? ""), route });
   const inChannel = type ? CHANNEL_TYPES.has(type) : /^[CG]/.test(channel);
   const root = str(ev.thread_ts);
   const thread = inChannel ? (root ?? ts) : root && root !== ts ? root : undefined;
   const namedOwner = Boolean(owner) && new RegExp(`<@${owner}[>|]`).test(text);
-  const catchUp = !target && (dm ? channel !== route?.ownerChannel : namedOwner);
   const fromOwner = Boolean(owner) && author === owner && !bot && (!subtype || OWN_SUBTYPES.has(subtype));
   const named = mentionedUsers(text);
   const ownerThread = Boolean(owner) && str(ev.parent_user_id) === owner;
-  const otherBot =
-    !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !route?.bots?.[u] && route?.isBot?.(u) === true);
-  const data: Record<string, Json> = { ...(catchUp ? { catch_up: true } : {}), ...(otherBot ? { other_bot: true } : {}) };
+  const ours = named.some((u) => route?.bots?.[u] !== undefined);
+  const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !ours && route?.isBot?.(u) === true);
+  const parties = [...new Set([...named, ...(dm ? (route?.members ?? []) : [])])].filter((u) => u !== author);
+  const needed = dm || target !== undefined || namedOwner || ours || fromOwner || ownerThread || known;
+  const revision = edit;
   return {
-    connection: "slack", resource: channel, id: `${channel}:${ts}`, kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner,
-    ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(Object.keys(data).length ? { data } : {}),
+    needed,
+    event: {
+      connection: "slack", ns: team, resource: channel, id: eventId(channel, ts), ...(revision ? { revision } : {}), object: eventId(channel, ts), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot,
+      url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(parties.length ? { parties } : {}),
+      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(otherBot ? { data: { other_bot: true } } : {}),
+    },
   };
 }
 
-// A workspace without the live feed: its gap sync is the only reader. Its events are namespaced by team, and only what
-// needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`).
-export type Extra = { team: string; domain: string; name?: string; owner?: string };
-
-// A message as an event: the bot workspace's as the live feed makes it (same id, so a gap copy and a live copy are one);
-// an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never top-level `from_owner`.
-export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; extra?: Extra | undefined }): SourceEvent | null {
-  const x = o.extra;
-  const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }] }, x ? x.owner : o.ownerId, x ? undefined : o.route);
-  if (!e || !x) return e;
-  if (!e.data?.catch_up) return null;
-  const { from_owner: owner, ...rest } = e;
+// A polled message as its event: the same mapping as a live one, from the message and where it was read.
+export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; team: Team; known?: boolean }): Mapped | null {
+  const mapped = eventOf({ event: { ...m, type: "message", channel, channel_type: type }, team_id: o.team.team }, o.ownerId, o.route, o.known);
+  if (!mapped) return null;
+  const e = mapped.event;
   const named = name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {};
-  return { ...rest, id: `${x.team}:${e.id}`, resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain), data: { catch_up: true, team: x.team, ...(owner ? { from_owner: true } : {}), ...(x.name ? { workspace: x.name } : {}), ...named } };
+  const data = { ...e.data, ...named };
+  return { needed: mapped.needed, event: { ...e, url: permalink(channel, String(m.ts), o.team.domain), ...(Object.keys(data).length ? { data } : {}) } };
 }
 
 export const jsonOf = asJson;

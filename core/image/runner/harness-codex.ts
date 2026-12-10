@@ -1,13 +1,12 @@
-import type { SessionSpec } from "../../launcher/protocol.ts";
+import { z } from "zod";
+import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
-import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
-import { clip, withArg } from "./steps.ts";
+import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { clip, sameOf, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
 const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
-// Codex's own maximum for both: a few minutes with no listener are ridden out here; the runner resumes the thread for the rest.
-const RETRIES = 100;
 // Legacy's longest per-connection tool timeout below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
 const AGENT_TOOL_TIMEOUT_SEC = 600;
 
@@ -22,17 +21,102 @@ export function codexArgv(spec: SessionSpec): string[] {
   const mcp = agent ? [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')] : [];
   return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...(spec.effort ? c(`model_reasoning_effort="${spec.effort}"`) : []),
     ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
-    ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${RETRIES}`), ...c(`${p}.request_max_retries=${RETRIES}`),
+    ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${NO_RETRIES}`), ...c(`${p}.request_max_retries=${NO_RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,
     ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
 }
 
+// Codex re-sends nothing itself: the gateway owns the retries of a call proven to have run nothing, and a call that may have run
+// is never sent again (a second owner would pay twice). A kernel that is down ends the turn, and the runner resumes the thread
+// once the listener answers (`runHarness`).
+const NO_RETRIES = 0;
+
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
+// A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
+const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[] };
-type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
+type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
+export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; itemId?: string; delta?: unknown } };
+// A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
+const BUSY_EVERY_MS = 60_000;
+// The items that are tool calls.
+const CALLS = new Set(["commandExecution", "mcpToolCall", "webSearch", "fileChange"]);
+const labelOf = (item: Item): string =>
+  item.type === "commandExecution" ? `Running ${clip(item.command, 120)}`
+  : item.type === "mcpToolCall" ? withArg(`${item.server} · ${item.tool}`, item.arguments)
+  : item.type === "webSearch" ? `Searching the web: ${clip(item.query, 120)}`
+  : `Editing ${clip((item.changes ?? []).map((c) => c.path).join(", ") || "files", 120)}`;
+// Ended in a way that is progress: a command that ran to its end (whatever its exit), an MCP call or an edit that succeeded, a search.
+const finished = (item: Item) => item.type === "webSearch" || (item.type === "commandExecution" ? item.status === "completed" || item.status === "failed" : item.status === "completed");
+
+/**
+ * The liveness facts of Codex's app-server messages (0.166.0's protocol, `codex app-server generate-ts`): a tool call that ended as
+ * progress is a step, as is an agent message; output from a command or MCP tool that has run a minute and still runs is `busy`, at
+ * most once a minute per call. A start, and a call that failed or was declined, are none.
+ */
+export function codexFacts(now: () => number = Date.now) {
+  const running = new Map<string, string>();
+  const lastBusy = new Map<string, number>();
+  return {
+    read(m: Message): ProgressFact[] {
+      const item = m.params?.item;
+      if (m.method === "item/started" && item?.id && CALLS.has(item.type ?? "")) {
+        running.set(item.id, labelOf(item));
+        // A call's output is a sign of life only once it has run a while: a quick command's output says nothing its end won't.
+        lastBusy.set(item.id, now());
+      }
+      if (m.method === "item/completed" && item) {
+        if (item.type === "agentMessage" && item.text?.trim()) return [{ line: `Said: ${clip(item.text, 120)}`, step: true }];
+        if (!CALLS.has(item.type ?? "")) return [];
+        if (item.id) {
+          running.delete(item.id);
+          lastBusy.delete(item.id);
+        }
+        if (!finished(item)) return [];
+        const line = labelOf(item);
+        return [{ line, step: true, ...(item.type === "commandExecution" ? { same: sameOf(item.command, item.exitCode, item.aggregatedOutput) } : {}) }];
+      }
+      const id = m.params?.itemId;
+      if ((m.method === "item/commandExecution/outputDelta" || m.method === "item/mcpToolCall/progress") && id) {
+        const t = now();
+        if (t - (lastBusy.get(id) ?? -Infinity) < BUSY_EVERY_MS) return [];
+        lastBusy.set(id, t);
+        return [{ line: running.get(id) ?? "a running call", busy: true }];
+      }
+      return [];
+    },
+  };
+}
+
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
+// A function-call output's body: 0.166.0 serializes it directly as a string or content items, and an older build wrapped it in `{ success, body }`, whose `success` is never serialized.
+const ContentItem = z.looseObject({ text: z.string().optional() });
+const OutputBody = z.union([z.string(), z.array(ContentItem), z.looseObject({ body: z.union([z.string(), z.array(ContentItem)]).optional() })]);
+const outputText = (output: unknown): string | undefined => {
+  const out = OutputBody.safeParse(output);
+  if (!out.success) return undefined;
+  const body = typeof out.data === "object" && !Array.isArray(out.data) ? out.data.body : out.data;
+  return typeof body === "string" ? body : body?.map((c) => c.text ?? "").join("\n");
+};
+
+/** Codex's own non-dispatched answer carries an empty call id, while a tool's output carries the model's: text a tool returned can't be mistaken for the registry's miss. */
+const REFUSED_CALL = /^unsupported call: \S+$/;
+const refusedOutput = (item: Item | undefined): string | undefined => {
+  if (item?.type !== "function_call_output" || item.call_id) return undefined;
+  const said = outputText(item.output)?.trim();
+  return said !== undefined && REFUSED_CALL.test(said) ? said.slice(0, 500) : undefined;
+};
+
+/** The message of Codex's refusal: a tool absent from the thread's catalog is never text the run merely read. */
+const missingTool = (m: Message): string | undefined => {
+  const errors = [m.error, m.params?.error, m.params?.turn?.error, m.params?.item?.error];
+  for (const e of errors) {
+    const said = typeof e === "string" ? e : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : undefined;
+    if (said !== undefined && MISSING_TOOL.test(said)) return said.slice(0, 500);
+  }
+  return refusedOutput(m.params?.item);
+};
 
 export const codex: Harness = {
   name: "codex",
@@ -44,6 +128,7 @@ export const codex: Harness = {
     let seq = 0;
     let turnId = "";
     const step = o.step ?? o.progress;
+    const facts = codexFacts();
     // Comments handed to the turn and not yet read, and the acknowledgements in flight (a comment is read once its user message starts).
     const unread: { id: string; text: string }[] = [];
     let acks: Promise<void> = Promise.resolve();
@@ -76,6 +161,14 @@ export const codex: Harness = {
     const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
     let turnDone: (t: Turn) => void = () => {};
     const turn = new Promise<Turn>((r) => (turnDone = r));
+    let gone: string | null = null;
+    let missing: string | null = null;
+    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
+    const lost = (why: string) => {
+      gone ??= why;
+      for (const c of calls.values()) c.no(new Error(why));
+      calls.clear();
+    };
     const proc = startProcess(codexArgv(spec), {
       ...o,
       cwd: o.workdir,
@@ -87,7 +180,19 @@ export const codex: Harness = {
         } catch {
           return;
         }
+        const refused = missingTool(m);
+        if (!missing && refused !== undefined) {
+          missing = refused;
+          forgetSession(o.stateDir);
+          turnDone({ status: "failed", error: { message: missing } });
+          lost(missing);
+          return;
+        }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
+        for (const f of facts.read(m)) {
+          if (o.fact) o.fact(f);
+          else if (f.step) step(f.line);
+        }
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {
@@ -99,21 +204,10 @@ export const codex: Harness = {
         else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
         else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
-        else if (m.method === "item/started" && m.params?.item?.type === "commandExecution" && m.params.item.command) step(`Running ${clip(m.params.item.command, 120)}`);
-        else if (m.method === "item/started" && m.params?.item?.type === "mcpToolCall") step(withArg(`${m.params.item.server} · ${m.params.item.tool}`, m.params.item.arguments));
-        else if (m.method === "item/started" && m.params?.item?.type === "webSearch" && m.params.item.query) step(`Searching the web: ${clip(m.params.item.query, 120)}`);
-        else if (m.method === "item/completed" && m.params?.item?.type === "fileChange") step(`Editing ${(m.params.item.changes ?? []).map((c) => c.path).join(", ") || "files"}`);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },
     });
-    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
-    let gone: string | null = null;
-    const lost = (why: string) => {
-      gone ??= why;
-      for (const c of calls.values()) c.no(new Error(why));
-      calls.clear();
-    };
     proc.child.stdin?.on("error", (e) => lost(`codex app-server pipe: ${e.message}`));
     proc.child.on("error", (e) => lost(`codex app-server failed to start: ${e.message}`));
     void proc.exited.then((code) => lost(`codex app-server exited (${code})`));
@@ -130,7 +224,8 @@ export const codex: Harness = {
       await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
       proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
       const base = { cwd: o.workdir, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.model };
-      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : base);
+      // The registry's miss arrives only as a raw Response item, which 0.166.0 emits only when `thread/start` opts in (`thread/resume` has no such field, so its miss is the provider error below).
+      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : { ...base, experimentalRawEvents: true });
       const id = threadId(started);
       session = id;
       saveSession(o.stateDir, id);
@@ -139,6 +234,7 @@ export const codex: Harness = {
       // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
       void steering(id);
       const result = await Promise.race([turn, end]);
+      if (missing) return { exit: "failed", final: missing, session: null };
       if ("exited" in result) {
         if (proc.timedOut()) return { exit: "timeout", final: said, session };
         return { exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session };
@@ -147,6 +243,7 @@ export const codex: Harness = {
       return { exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session };
     } catch (e) {
       if (proc.timedOut()) return { exit: "timeout", final: said, session };
+      if (missing) return { exit: "failed", final: missing, session: null };
       return { exit: "failed", final: e instanceof Error ? e.message : String(e), session };
     } finally {
       polling.abort();

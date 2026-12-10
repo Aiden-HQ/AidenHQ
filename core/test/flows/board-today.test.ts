@@ -6,8 +6,9 @@ import type { UserId } from "../../src/kinds/index.ts";
 import { todayPort } from "../../src/board/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
-// Home's Today card: the module that declares `board.reads` `calendar_today` (google does) supplies the owner's day; an open
-// task whose words name an event is its prep; a read that fails leaves the card out; the answer is kept five minutes.
+// Home's Today card: the module that declares `board.reads` `calendar_today` (google does) supplies the owner's day through the board's own
+// pass, never on a request; an open task whose words name an event is its prep; a failed read keeps the last answer beside its error; the
+// answer is read again after five minutes, when its day has ended and when the connection is not the one it was read from.
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -16,6 +17,8 @@ afterEach(async () => {
 });
 
 const MANIFEST = `protocol: 2
+version: 1.0.0
+core: ^2.0.0
 name: agenda
 title: Agenda
 description: A calendar written by a test.
@@ -39,7 +42,7 @@ export default defineModule({
 });
 `;
 
-test("Today comes from the contributing module's read, with its prep task; a failing read leaves it out", async () => {
+test("Today is read by the board's own pass, kept with its age, and a request never calls the module", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-today-"));
   cpSync(new URL("../../modules/board", import.meta.url).pathname, join(dir, "board"), { recursive: true });
   mkdirSync(join(dir, "agenda", "src"), { recursive: true });
@@ -49,19 +52,78 @@ test("Today comes from the contributing module's read, with its prep task; a fai
   if (!x.host.registry.modules.has("agenda")) throw new Error(`agenda did not load: ${JSON.stringify([...x.host.registry.refused])}`);
   const agent = await x.agent("prepper");
   await x.task(agent, { title: "Prep for the standup", body: "Meeting evt1: read the notes." });
-  let at = 1_000_000;
+  let at = Date.parse("2026-12-06T05:00:00Z");
   const port = todayPort(x.db.owner, x.host, () => at);
   const user = x.ownerId as UserId;
+  const events = async () => Number((await x.db.owner.pool.query("select count(*) from events.log where workspace_id = $1 and kind = 'board.today'", [x.ws])).rows[0]?.count);
+  // Nothing is read until the pass runs: a request has no vendor to ask.
+  expect(await port.today(x.ws, user)).toEqual({ read: { at: null, error: null } });
+  await port.tick();
   expect(await port.today(x.ws, user)).toEqual({
-    timezone: "Asia/Dubai",
-    events: [
-      { id: "evt1", start: "2026-12-06T13:00:00+04:00", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
-      { id: "evt2", start: "2026-12-06", title: "Offsite", all_day: true },
-    ],
+    read: { at: "2026-12-06T05:00:00.000Z", error: null },
+    today: {
+      timezone: "Asia/Dubai",
+      events: [
+        { id: "evt1", start: "2026-12-06T13:00:00+04:00", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
+        { id: "evt2", start: "2026-12-06", title: "Offsite", all_day: true },
+      ],
+    },
   });
-  // Kept: the module is not asked again inside five minutes; after them it is, and its failure leaves the card out.
+  // The Board is told once that the card changed.
+  expect(await events()).toBe(1);
+  // Not read again inside five minutes (the module's second call is the one that fails).
   at += 60_000;
-  expect(await port.today(x.ws, user)).toMatchObject({ timezone: "Asia/Dubai" });
+  await port.tick();
+  expect((await port.today(x.ws, user))?.read.error).toBeNull();
+  expect(await events()).toBe(1);
+  // The next read fails: the answer stays, with its age and the error beside it.
   at += 5 * 60_000;
-  expect(await port.today(x.ws, user)).toBeUndefined();
+  await port.tick();
+  const failed = await port.today(x.ws, user);
+  expect(failed?.read).toEqual({ at: "2026-12-06T05:00:00.000Z", error: expect.stringContaining("calendar down") });
+  expect(failed?.today?.events).toHaveLength(2);
+  expect(await events()).toBe(2);
+  // It recovers on the pass after.
+  at += 5 * 60_000;
+  await port.tick();
+  expect((await port.today(x.ws, user))?.read.error).toBeNull();
+  // The day it was read for ends: its events are not today's before the pass has read again, and the pass tells the Board.
+  const before = await events();
+  at += 30 * 3_600_000 - 5 * 60_000;
+  expect((await port.today(x.ws, user))?.today).toBeUndefined();
+  await port.tick();
+  expect(await events()).toBeGreaterThan(before);
+  expect((await port.today(x.ws, user))?.today?.events).toHaveLength(2);
+  // Read once more, then not again a minute later: only a different account moves it before its five minutes.
+  at += 6 * 60_000;
+  await port.tick();
+  const readAt = (await port.today(x.ws, user))?.read.at;
+  expect(readAt).toBe(new Date(at).toISOString());
+  at += 60_000;
+  await port.tick();
+  expect((await port.today(x.ws, user))?.read.at).toBe(readAt);
+  // The account is another one now: what was read from the old one is not shown, even before the pass; the pass reads again at once.
+  await x.db.owner.pool.query("update core.connections set account = 'other' where workspace_id = $1 and name = 'agenda'", [x.ws]);
+  expect(await port.today(x.ws, user)).toEqual({ read: { at: null, error: null } });
+  at += 60_000;
+  await port.tick();
+  expect((await port.today(x.ws, user))?.read.at).toBe(new Date(at).toISOString());
 }, 120_000);
+
+test("a calendar that answers after the board gave up replaces the error with its answer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-today-"));
+  cpSync(new URL("../../modules/board", import.meta.url).pathname, join(dir, "board"), { recursive: true });
+  mkdirSync(join(dir, "agenda", "src"), { recursive: true });
+  writeFileSync(join(dir, "agenda", "manifest.yaml"), MANIFEST);
+  writeFileSync(join(dir, "agenda", "src", "main.ts"), WORKER.replace("calls++;", "await new Promise((r) => setTimeout(r, 600)); calls++;"));
+  const x = (h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 }));
+  if (!x.host.registry.modules.has("agenda")) throw new Error("agenda did not load");
+  const port = todayPort(x.db.owner, x.host, () => Date.parse("2026-12-06T05:00:00Z"), 100);
+  const user = x.ownerId as UserId;
+  await port.tick();
+  expect((await port.today(x.ws, user))?.read.error).toContain("did not answer");
+  for (let i = 0; i < 100 && (await port.today(x.ws, user))?.read.error !== null; i++) await Bun.sleep(100);
+  const got = await port.today(x.ws, user);
+  expect(got?.read.error).toBeNull();
+  expect(got?.today?.events).toHaveLength(2);
+}, 60_000);

@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
-import { runArgs } from "../../launcher/kinds.ts";
+import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
 import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
 import { planPause } from "../../src/sandbox/index.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
@@ -184,7 +185,10 @@ test("an agent's plan turn reports its words, its work steps, its cost, and a pl
   const stub = join(tmp, "agent-claude.ts");
   const lines = (limit: boolean) => [
     { type: "system", subtype: "init", session_id: "s9" },
-    { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Bash", input: { command: "ls" } }, { type: "tool_use", name: "mcp__aidenhq__core__task_search", input: { query: "x" } }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }, { type: "tool_use", id: "t2", name: "mcp__aidenhq__core__task_search", input: { query: "x" } }, { type: "tool_use", id: "t3", name: "mcp__aidenhq__core__task_get", input: { task: 9 } }, { type: "tool_use", id: "t4", name: "Bash", input: { command: "sleep 3600" } }, { type: "tool_use", id: "t5", name: "Edit", input: { file_path: "a.ts" } }] } },
+    // Results come back as user events: a shell command that ended (even with an error) and an MCP success are progress; an MCP
+    // error, an edit that failed (t5) and a command still running (t4: no result) are not.
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true }, { type: "tool_result", tool_use_id: "t2" }, { type: "tool_result", tool_use_id: "t3", is_error: true }, { type: "tool_result", tool_use_id: "t5", is_error: true }] } },
     ...(limit ? [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } }] : []),
     limit ? { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit", total_cost_usd: 0.4 } : { type: "result", subtype: "success", result: "All done.", total_cost_usd: 0.4 },
   ];
@@ -204,8 +208,8 @@ for (const l of (limit ? ${JSON.stringify(lines(true))} : ${JSON.stringify(lines
   const said: string[] = [];
   try {
     const o = { workdir: tmp, stateDir: home, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal, progress() {}, step: (s: string) => void steps.push(s), delta: (t: string) => void said.push(t), log() {} };
-    expect(await claude.run(agentRun(), o)).toEqual({ exit: "done", final: "All done.", session: "s9", steps: 1, costUsd: 0.4 });
-    expect(steps).toEqual(["Running ls", "aidenhq · core__task_search: x"]);
+    expect(await claude.run(agentRun(), o)).toEqual({ exit: "done", final: "All done.", session: "s9", steps: 3, costUsd: 0.4 });
+    expect(steps).toEqual(["Said: Looking.", "Running ls", "aidenhq · core__task_search: x"]);
     expect(said).toEqual(["Looking."]);
     expect(loadSession(home)).toBe("s9");
     const got = JSON.parse(readFileSync(report, "utf8"));
@@ -230,4 +234,39 @@ test("an agent's plan run mounts the plan login, and none before a sign-in", () 
   mkdirSync(join(state, "claude-login"), { recursive: true });
   writeFileSync(join(state, "claude-login", ".credentials.json"), "{}");
   expect(runArgs("a1", 1, spec, ctx)).toContain(`${join(state, "claude-login")}:/claude-login`);
+});
+
+test("every session shares one package cache volume, and no bun or npm cache lives in the workspace", () => {
+  const spec = { kind: "session" as const, image: "img", token: "t", limits: { memoryMb: 1, cpus: 1, pids: 1 }, deadlineAt: new Date().toISOString(), sessionJson: agentRun(), volume: "ws-0123456789ab" };
+  const args = runArgs("a1", 1, { ...spec, sessionJson: { ...agentRun(), plan: undefined } }, { state: tmp, runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 });
+  expect(args).toContain(`${PKG_CACHE_VOLUME}:/aidenhq-cache`);
+  expect(args).toContain("ws-0123456789ab:/workspace");
+  expect(args).toContain("BUN_INSTALL_CACHE_DIR=/aidenhq-cache/bun");
+  expect(args).toContain("npm_config_cache=/aidenhq-cache/npm");
+  // A session the kernel marks `ownCache` (the owner's login, untrusted code) keeps its own cache.
+  const plan = runArgs("a1", 1, { ...spec, sessionJson: { ...agentRun(), plan: undefined }, ownCache: true }, { state: tmp, runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 });
+  expect(plan.some((x) => x.includes("aidenhq-cache") || x.startsWith("BUN_INSTALL_CACHE_DIR"))).toBe(false);
+});
+
+// The trim script run for real on a workspace: ignored dependencies and build output and the home's caches go; tracked files,
+// uncommitted changes, an ignored .env and the thread's home stay; the marker is left for the next run.
+test("a closed task's trim drops regenerable files and keeps the checkout and its changes", () => {
+  const ws = join(tmp, "trim-ws"), repo = join(ws, "repo");
+  const sh = (cmd: string, cwd = repo) => { const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } }); expect(r.status, r.stderr).toBe(0); };
+  mkdirSync(repo, { recursive: true });
+  sh("git init -q . && printf 'node_modules\ndist\ncoverage\ntarget\n.env\n' > .gitignore && mkdir -p src dist target coverage packages/a/node_modules/x node_modules/y && echo c > src/a.ts && echo b > coverage/c.json && echo d > dist/keep.js && echo S=2 > target/.env && echo n > packages/a/node_modules/x/i.js && echo n > node_modules/y/i.js && echo S=1 > .env && git add .gitignore src && git -c user.email=a@b -c user.name=n commit -qm c && echo wip >> src/a.ts && echo new > src/new.ts");
+  sh("mkdir -p .aidenhq/home/.bun/install/cache .aidenhq/home/.npm .aidenhq/codex && echo z > .aidenhq/home/.bun/install/cache/p && echo t > .aidenhq/codex/thread", ws);
+  sh(TRIM_SCRIPT.replaceAll("/workspace", ws), ws);
+  const left = spawnSync("sh", ["-c", "find . -name .git -prune -o -type f -print | sort"], { cwd: ws, encoding: "utf8" }).stdout.trim().split("\n");
+  expect(left).toEqual(["./.aidenhq/codex/thread", "./.aidenhq/trimmed", "./repo/.env", "./repo/.gitignore", "./repo/dist/keep.js", "./repo/src/a.ts", "./repo/src/new.ts", "./repo/target/.env"]);
+  expect(readFileSync(join(repo, "src/a.ts"), "utf8")).toBe("c\nwip\n");
+});
+
+test("the shared cache is emptied only above its budget", () => {
+  const dir = join(tmp, "cache");
+  mkdirSync(join(dir, "bun"), { recursive: true });
+  writeFileSync(join(dir, "bun", "pkg"), "x".repeat(5000));
+  const run = (max: number) => spawnSync("sh", ["-c", capScript(max).replaceAll("/aidenhq-cache", dir)], { encoding: "utf8" }).status;
+  expect([run(1e6), readdirSync(dir)]).toEqual([0, ["bun"]]);
+  expect([run(100), readdirSync(dir)]).toEqual([0, []]);
 });

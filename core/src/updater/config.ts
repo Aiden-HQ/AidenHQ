@@ -9,8 +9,9 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import { checked, parseFront, publicIPv4Problem, tunnelHosts } from "./caddy.ts";
-import type { Exposure, Front } from "./compose.ts";
-import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
+import { originOf, withoutFront, type Exposure, type Front } from "./compose.ts";
+import { applyExposure, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
+import { TRUSTED_WEB, appOwns } from "./trusted-web.ts";
 import { writeWhole } from "./host.ts";
 import { ModuleServiceSpec, errText } from "../kinds/index.ts";
 
@@ -51,6 +52,13 @@ export function configStore(dir: string) {
 }
 
 const sameExposure = (a: Exposure, b: Exposure) => JSON.stringify(a) === JSON.stringify(b);
+// What a route depends on: in cloudflare the tunnel's own names and rules, never the apps the domain's wildcard already covers.
+const routeOf = (e: Exposure) => (e.mode === "cloudflare" ? { mode: e.mode, domain: e.domain, hosts: e.hosts ?? [] } : e);
+const sameRoute = (a: Exposure, b: Exposure) => JSON.stringify(routeOf(a)) === JSON.stringify(routeOf(b));
+/** The trusted web services a render would publish: in cloudflare an app's own name is never taken by one (`unknown`: the
+ * first render after an upgrade, before the kernel's host list, publishes none). */
+const servedTrusted = (e: Exposure, enabled: string[]) =>
+  e.mode !== "cloudflare" ? "" : e.apps === undefined ? "unknown" : TRUSTED_WEB.filter((t) => enabled.includes(t.module) && !appOwns(t, e.domain, e.apps)).map((t) => t.module).sort().join(",");
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : typeof v === "string" ? v === "on" || v === "true" : fallback);
 
 type ApplyDeps = {
@@ -58,7 +66,7 @@ type ApplyDeps = {
   exposure: ReturnType<typeof exposureStore>;
   ops: ExposureOps;
   verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
-  /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
+  /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name), with the addresses a migrated install kept; throws with the reason. */
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs. */
   foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean): Promise<void>;
@@ -99,6 +107,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     if (parsed && "problem" in parsed) return failed(parsed.problem);
     const front: Front | null = parsed;
     const cur = d.config.read();
+    const previous = d.exposure.read();
+    const changedFront = !isDeepStrictEqual(front, cur.front);
     // A push without the list keeps the stored one. Each spec is the kernel's own strict shape (the socket checked it); the same
     // container twice would be one compose service silently replacing the other.
     const hold = new Set(c.foreign_hold ?? []);
@@ -115,22 +125,24 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     try {
       let next: Exposure;
       try {
-        next = mode === undefined ? d.exposure.read() : await d.resolve(mode, typeof c.domain === "string" && c.domain ? c.domain : undefined);
+        const domain = typeof c.domain === "string" && c.domain ? c.domain : undefined;
+        next = mode !== undefined ? await d.resolve(mode, domain) : changedFront && previous.mode !== "local" ? await d.resolve(previous.mode, previous.mode === "cloudflare" ? previous.domain : undefined) : previous;
       } catch (e) {
         return failed(errText(e));
       }
-      // The tunnel also routes every hostname an app is shared at: a plain list of DNS names (the kernel's own check ran first).
-      // Only the tunnel reads them; stored as the names that need a rule of their own, so a name the domain's wildcard covers is no change.
+      // Every hostname an app is shared at (the kernel's own check ran first): the tunnel routes the ones outside the domain's
+      // wildcard, and the render needs them all so a module's own name never takes an app's.
       if (next.mode === "cloudflare") {
-        const hosts = tunnelHosts(next.domain, c.app_hosts ?? []);
+        const apps = [...new Set(c.app_hosts ?? next.apps ?? [])].sort();
+        const hosts = tunnelHosts(next.domain, apps);
         try {
-          checked({ mode: "cloudflare", domain: next.domain, hosts });
+          checked({ mode: "cloudflare", domain: next.domain, hosts, apps });
         } catch (e) {
           return failed(errText(e));
         }
-        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
+        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}), apps };
       }
-      const previous = d.exposure.read();
+      if (front && withoutFront(next, front).dropped.length) return failed(`app_front ${front.address}:${front.port} is an address the board publishes (${originOf(next)}): choose another port`);
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
       const enabled = [...c.foreign_enabled, ...kept].sort();
       const env: Record<string, Record<string, string>> = { ...(c.foreign_env ?? cur.foreign_env) };
@@ -142,17 +154,25 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // with the last of them when the owner turns them off.
       const door = (c.module_door ?? (hold.size ? false : cur.module_door)) || (cur.module_door && (kept.length > 0 || services.some((s) => hold.has(s.module))));
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
-      const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
-      // The foreign set first, the front door next, the exposure switch last (it verifies a real route), and the settings after
-      // them: a revision that reports failed leaves neither a new route nor new settings, and a switch cut short is undone at the
-      // next start.
-      // Putting the old front door and foreign set back; what doesn't come back is said in the revision's failure.
+      // A revision that reports failed leaves neither a new route nor new settings; a switch cut short is undone at the next start.
+      let movedFirst = false;
+      // Putting the old front door, exposure and foreign set back; what doesn't come back is said in the revision's failure.
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
         if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
+        if (movedFirst) {
+          const back = await switchExposure(d.ops, d.verify, d.exposure, next, previous);
+          if (!back.ok) failures.push(`the old exposure did not come back (${back.hop})`);
+        }
         if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
+      };
+      const switchTo = async (): Promise<string | null> => {
+        const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
+        if (r.ok) return null;
+        await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
+        return `${r.hop}${await undo()}`;
       };
       if (changedForeign) {
         try {
@@ -163,6 +183,22 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(errText(e));
         }
       }
+      const moving = !sameExposure(previous, next);
+      // A front door that needs the port the board holds now waits until the switch has released it.
+      const frontNeedsRoom = changedFront && moving && withoutFront(previous, front).dropped.length > 0;
+      if (frontNeedsRoom) {
+        // The old front door may hold a port the new exposure reclaims: release it before the switch can use that port.
+        if (cur.front && withoutFront(next, cur.front).dropped.length) {
+          try {
+            await d.front(null);
+          } catch (e) {
+            return failed(`releasing the old front door failed: ${errText(e)}${await undo()}`);
+          }
+        }
+        const why = await switchTo();
+        if (why) return failed(why);
+        movedFirst = true;
+      }
       if (changedFront) {
         try {
           await d.front(front);
@@ -172,26 +208,39 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         }
       }
       const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
-      if (!sameExposure(previous, next) && routesOnly) {
+      if (!sameRoute(previous, next) && routesOnly) {
         // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
+        // A name a module's own service owns (or gives back) is a Caddyfile change, so the whole site is applied instead.
+        const served = servedTrusted(previous, enabled) !== servedTrusted(next, enabled);
+        const restore = served ? () => applyExposure(d.ops, previous) : () => d.routes(previous);
         try {
-          await d.routes(next);
+          if (served) await applyExposure(d.ops, next);
+          else await d.routes(next);
           // A connector that started is not one that serves: the route is verified (as a switch verifies its own) before it is kept.
           const ok = await d.verify(next);
           if (!ok.ok) throw new Error(`${ok.hop} with the new routes`);
           d.exposure.write(next);
         } catch (e) {
-          // The old routes back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
-          const back = await d.routes(previous).then(() => "", (r: unknown) => `; the old routes did not come back either (${errText(r)})`);
+          // The old routes (and site) back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
+          const back = await restore().then(() => "", (r: unknown) => `; the old routes did not come back either (${errText(r)})`);
           const after = (await undo()) + back;
           return failed(`the tunnel's routes did not apply: ${errText(e)}${after}`);
         }
+      } else if (!sameRoute(previous, next)) {
+        if (!movedFirst) {
+          const why = await switchTo();
+          if (why) return failed(why);
+        }
       } else if (!sameExposure(previous, next)) {
-        const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
-        if (!r.ok) {
-          const after = await undo();
-          await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
-          return failed(`${r.hop}${after}`);
+        // A shared name inside the domain's wildcard changes no route, but is kept so the render never gives it to a module's service.
+        const served = servedTrusted(previous, enabled) !== servedTrusted(next, enabled);
+        try {
+          if (served) await applyExposure(d.ops, next);
+          d.exposure.write(next);
+        } catch (e) {
+          // The old site back on disk and running, and the foreign set and front door with it, so a failed change leaves nothing of the new one.
+          const back = served ? await applyExposure(d.ops, previous).then(() => "", (r: unknown) => `; the old site did not come back either (${errText(r)})`) : "";
+          return failed(`${errText(e)}${(await undo())}${back}`);
         }
       }
       d.config.write(stored);

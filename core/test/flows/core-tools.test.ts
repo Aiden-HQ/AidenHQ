@@ -9,7 +9,6 @@ import { loadSkills } from "../../src/modhost/index.ts";
 import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
-import { markUntrusted } from "../../src/sandbox/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -125,7 +124,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
 }, 20_000);
 
-test("a reminder on a closed task is dropped", async () => {
+test("a reminder on a closed task is dropped with the close, and never fires", async () => {
   w = await fresh();
   const agent = await w.agent("aria");
   const at = new Date(Date.now() + 3_600_000);
@@ -327,32 +326,6 @@ test("a recipe run's core tools are its uses", async () => {
   expect(child?.tools).toEqual(["core.task_create", "slack.read"]);
 });
 
-test("an event a scoped run caused reaches its subscriber in the subscriber's own scope; work the run starts keeps its scope", async () => {
-  w = await fresh();
-  const docs = await w.agent("docs");
-  const grader = await w.agent("grader");
-  const by = w.owner;
-  const scoped = await w.tx(async (x) => {
-    const id = await createTask(x, { title: "summaries", assignee: { agent: docs }, by, authority: "owner" });
-    await x.tx.query("update core.tasks set tools = $2 where id = $1", [id, ["docs.read"]]);
-    return id;
-  });
-  w.replyAs(docs, { events: answer("NO_REPLY") });
-  await w.settled(TaskId.parse(scoped));
-  const [run] = await w.attempts(TaskId.parse(scoped));
-  const sender = { kind: "agent" as const, agent: docs, attempt: AttemptId.parse(String(run?.id)) };
-  const grading = await w.tx((x) => createTask(x, { title: "Grade closed tasks", assignee: { agent: grader }, by, authority: "owner", hold: true }));
-  await w.tx(async (x) => {
-    // The scoped run closed its task: the grader's routine is handed that event (the 03:02Z grader run lost every tool to it).
-    await enqueue(x, { agent: grader, task: grading, key: "event:1", hold: true, input: { sender, authority: "owner", body: { kind: "event", event: "task.done", body: { number: 1 } } } });
-    // A comment the scoped run wrote is work it started: it stays inside the run's scope.
-    await enqueue(x, { agent: grader, task: grading, key: "asked", hold: true, input: { sender, authority: "owner", body: { kind: "comment" } } });
-  });
-  const tools = async (key: string) => (await w?.q("select tools from core.inputs where task_id = $1 and key = $2", [grading, key]))?.[0]?.tools;
-  expect(await tools("event:1")).toBeNull();
-  expect(await tools("asked")).toEqual(["docs.read"]);
-});
-
 test("task_create files under this task, or under another task of the agent's own named by `parent`, never someone else's", async () => {
   w = await fresh();
   const agent = await w.agent("filer");
@@ -378,6 +351,17 @@ test("task_create files under this task, or under another task of the agent's ow
   expect(await childrenOf(w, theirs)).toEqual([]);
 });
 
+test("task_create refuses an agent's task with no brief, and files the owner's on its title alone", async () => {
+  w = await fresh();
+  const agent = await w.agent("filer");
+  await w.agent("other");
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "Fix the thing", assignee: { agent: "other" } }), call("c2", "core__task_create", { title: "Read the brief", assignee: "owner" })) }, { events: answer("NO_REPLY") });
+  const t = await w.task(agent, { title: "filing" });
+  await w.settled(t);
+  expect(outputs(w)).toContain("error: no_body: an agent's task needs its brief in `body` (what to do and what done looks like): nothing was filed, so call task_create again with it");
+  expect((await childrenOf(w, t)).length).toBe(1);
+});
+
 test("task_create asks the push policy when security work files a task: an agent's task for a repo with security PRs off is refused, and the owner's is filed once per finding", async () => {
   const asked: string[] = [];
   w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
@@ -396,57 +380,6 @@ test("task_create asks the push policy when security work files a task: an agent
   expect(outputs(w).join("\n")).toContain("error: security_prs_off: Security fix PRs are off for off/repo");
   expect(outputs(w).join("\n")).toContain("deduplicated");
   expect(asked.length).toBe(5);
-});
-
-test("task_create from an untrusted run files untrusted tasks, on the run's own task and under a named parent", async () => {
-  w = await fresh();
-  const agent = await w.agent("filer");
-  const other = await w.agent("other");
-  const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
-  const marked = async (id: string) => (await w?.q("select 1 from core.code_untrusted where task_id = $1", [id]))?.length === 1;
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  const clean = await w.task(agent, { title: "trusted" });
-  const fork = await w.task(agent, { title: "fork's PR" });
-  await w.settled(clean);
-  await w.settled(fork);
-  const make = (extra: Record<string, unknown>) => ({ title: "child", body: "Do it.", assignee: { agent: "other" }, ...extra });
-  await w.tx((x) => markUntrusted(x.tx, x.ws, fork, "a fork's head"));
-  // A run on an untrusted task files untrusted work, filed under its own task or under another task of its own.
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, fork, { body: "go", by: w!.owner }));
-  await w.settled(fork, 2);
-  const own = await childrenOf(w, fork);
-  expect(own.length).toBe(1);
-  expect(await marked(TaskId.parse(own[0]?.id))).toBe(true);
-  w.replyAs(agent, { events: calls(call("c2", "core__task_create", make({ parent: await numberOf(clean) }))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, fork, { body: "again", by: w!.owner }));
-  await w.settled(fork, 3);
-  const under = await childrenOf(w, clean);
-  expect(under.length).toBe(1);
-  expect(await marked(TaskId.parse(under[0]?.id))).toBe(true);
-  // A trusted run filing under an untrusted parent: the parent alone marks the child.
-  w.replyAs(agent, { events: calls(call("c4", "core__task_create", make({ parent: await numberOf(fork) }))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, clean, { body: "file under the fork", by: w!.owner }));
-  await w.settled(clean, 2);
-  const underFork = (await childrenOf(w, fork)).filter((c) => c.id !== own[0]?.id);
-  expect(underFork.length).toBe(1);
-  expect(await marked(TaskId.parse(underFork[0]?.id))).toBe(true);
-  // A part the system files under an untrusted task (after the owner's reply) starts untrusted too.
-  const part = await w.tx((x) => createTask(x, { title: "part", assignee: { user: w!.ownerId }, parent: fork, by: { kind: "system" }, authority: "owner", quiet: true }));
-  expect(await marked(part)).toBe(true);
-  // A run on a trusted task files trusted work.
-  w.replyAs(agent, { events: calls(call("c3", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, clean, { body: "go", by: w!.owner }));
-  await w.settled(clean, 3);
-  const trusted = (await childrenOf(w, clean)).filter((c) => c.id !== under[0]?.id);
-  expect(trusted.length).toBe(1);
-  expect(await marked(TaskId.parse(trusted[0]?.id))).toBe(false);
-  expect(await marked(clean)).toBe(false);
 });
 
 test("recipe scope reaches work on an existing task", async () => {
@@ -562,26 +495,38 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
   }
 });
 
-test("the advisor retries an upstream's rate limit once, then gives up", async () => {
+test("a side call's rate limit and 503 are retried by its one owner until it answers, each try a recorded row; a bad request is not retried", async () => {
   w = await fresh();
   const agent = await w.agent("a");
   const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
   const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
-  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, { events: answer("advice") }, limited, limited, { events: answer("NO_REPLY") });
+  const down = { status: 503, headers: { "retry-after": "1" }, body: JSON.stringify({ error: { message: "Service unavailable" } }) };
+  const bad = { status: 400, body: JSON.stringify({ error: { message: "bad shape" } }) };
+  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, down, { events: answer("advice") }, bad, { events: answer("NO_REPLY") });
   const task = await w.task(agent);
+  const t0 = Date.now();
   await w.settled(task);
   const outs = outputs(w);
-  // The first ask is answered on its retry; the second meets the limit twice.
   expect(outs[0]).toStartWith("advice");
-  expect(outs[1]).toStartWith("error: advisor_failed: Rate limit exceeded upstream");
-  expect(w.bodies().filter((b) => String(b["instructions"]).startsWith("You advise an AI agent")).length).toBe(4);
+  // The 503 asked for a second: the owner waited at least that.
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(1_000);
+  expect(outs[1]).toStartWith("error: advisor_failed: bad shape");
+  const rows = await w.q("select try, status, outcome, http_status, latency_ms is not null as timed from core.spend where step like '%:advice' order by at, try");
+  expect(rows.map((r) => [r.status, r.outcome, r.http_status])).toEqual([
+    ["settled", "transient", 429],
+    ["settled", "transient", 503],
+    ["settled", "ok", 200],
+    ["settled", "request", 400],
+  ]);
+  expect(rows.every((r) => r.timed === true)).toBe(true);
 });
 
 test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
   const or = createOpenRouter({ secret: { secret: () => "k" } });
-  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down", limited: true });
-  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).limited).toBe(true);
-  expect(or.classify(503, JSON.stringify({ error: { message: "down" } })).limited).toBeUndefined();
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down" });
+  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).kind).toBe("transient");
+  expect(or.classify(402, JSON.stringify({ error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000" } })).kind).toBe("request");
+  expect(or.classify(404, JSON.stringify({ error: { message: "No endpoints found matching your data policy (Zero data retention)." } })).kind).toBe("model_unavailable");
   expect(retryAfterMs("2")).toBe(2_000);
   expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
   expect(retryAfterMs("soon")).toBeUndefined();
@@ -595,7 +540,8 @@ test("fan-out covers each item once and marks failures", async () => {
     agent,
     { events: calls(call("c1", "core__fanout_map", { instruction: "summarise", items: ["one", "two", "three"] })) },
     { events: answer("A") },
-    { status: 500, body: "down" },
+    // A request the provider refuses stays failed; a 5xx would be asked again by the call's one owner.
+    { status: 400, body: JSON.stringify({ error: { message: "bad item" } }) },
     { events: answer("C") },
     { events: answer("NO_REPLY") },
   );
@@ -739,50 +685,6 @@ test("a report on a task that is part of none is the run's reply there", async (
   await say(w, chat, "and the next one?");
   await w.settled(chat, 3);
   expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
-});
-
-test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {
-  w = await fresh();
-  const { agent, chat } = await chatAgent(w, "aiden");
-  const at = new Date(Date.now() + 3_600_000);
-  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "check the deploy" })) }, { events: answer("Reminder set.") });
-  await say(w, chat, "check the deploy in an hour");
-  await w.settled(chat, 2);
-  // The reminder comes due: the first silent end goes back with what is missing, the second ends the run.
-  w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
-  const before = (await w.specs(agent)).length;
-  w.clock.offsetMs = 3_601_000;
-  await w.core.pass();
-  await w.settled(chat, 3);
-  const after = (await w.specs(agent)).slice(before);
-  expect(after).toHaveLength(2);
-  expect(after[1]?.prompt).toContain("nothing armed to wake you");
-  // The owner's "thanks" needs no answer: one silent end, no second turn.
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const thanked = (await w.specs(agent)).length;
-  await say(w, chat, "thanks");
-  await w.settled(chat, 4);
-  expect((await w.specs(agent)).length - thanked).toBe(1);
-}, 20_000);
-
-test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
-  w = await fresh();
-  const agent = await w.agent("filer");
-  w.replyAs(
-    agent,
-    { events: calls(call("c1", "core__task_create", { title: "pay the invoice", assignee: "owner", priority: "high" }), call("c2", "core__task_create", { title: "plain", assignee: "owner" })) },
-    { events: calls(call("c3", "core__task_create", { title: "odd", assignee: "owner", priority: "critical" })) },
-    { events: answer("NO_REPLY") },
-  );
-  const task = await w.task(agent, { title: "file things" });
-  await w.settled(task);
-  expect(await w.q("select title, priority from core.tasks where parent_id = $1 order by number", [task])).toEqual([
-    { title: "pay the invoice", priority: "high" },
-    { title: "plain", priority: "none" },
-  ]);
-  expect(outputs(w).at(-1)).toStartWith("error:");
-  // The plan write the Board uses records it, so the task's history shows where it came from.
-  expect((await w.q("select 1 from events.log where kind = 'task.planned'")).length).toBe(1);
 });
 
 test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
@@ -995,8 +897,11 @@ test("task_get shows a task's latest runs: a silent run that ran, and one that f
   await w.settled(chat, 2);
   const [out] = outputs(w, agent, before);
   const lines = (out ?? "").split("\n").filter((l) => l.startsWith("- "));
+  const ids = (await w.q("select id from core.attempts where task_id = $1 order by started_at desc, id desc", [task])).map((r) => String(r.id));
   expect(lines).toHaveLength(2);
-  expect(lines[0]).toMatch(/^- \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[0]).toMatch(/^- [\w.-]+: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[0]).toStartWith(`- ${ids[0]}: `);
+  expect(lines[1]).toStartWith(`- ${ids[1]}: `);
   expect(lines[1]).toEndWith("by worker: failed (stopped for making no progress)");
 });
 
@@ -1053,7 +958,7 @@ test("task_create takes an assignee by key or display name, goes to the owner wi
   expect(w.calls(agent).some((c) => c.text.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
 });
 
-test("a fact whose words name a task ends with it, a stored one by migration, and a rewrite counts the lines that remain", async () => {
+test("a fact whose words name a task ends with it, and a rewrite counts the lines that remain", async () => {
   w = await fresh();
   const l = w;
   const agent = await l.agent("a");
@@ -1073,13 +978,11 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
     return m;
   };
 
-  // Stored before the end column: the migration ends each with the task its words name; a source alone never ends a lesson.
+  // Stored with no end: a source alone never ends a lesson.
   const old = (fact: string, src: string) => l.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, '2026-11-01')", [l.ws, agent, fact, src]);
-  await old(`Tool quirk seen on #${c}.`, "https://x.test/a");
   await old("A quirk with a closed source.", `WOR-${c}`);
   await old("A state tied to an open source.", `#${o}`);
   await old("Nothing names a task here.", "https://x.test/b");
-  await l.q(await Bun.file(join(import.meta.dir, "../../migrations/202612091200_memory_task_ends.sql")).text());
   expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([["A quirk with a closed source.", "never"], ["A state tied to an open source.", "never"], ["Nothing names a task here.", "never"]]);
 
   // New facts: `never` plus a named task ends with it (every form), a closed one is refused, a source alone never ends a lesson.

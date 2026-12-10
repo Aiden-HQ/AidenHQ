@@ -14,7 +14,10 @@ already has a durable attempt (phase 1), a persisted context per work item (ADR 
   body on an owner chat (a task that names its agent, `chat_agent`; an agent has many, and `chat_task` is the one channels land
   in), with the chat prompt and the agent's `chat` model pick.
 - Every model call and tool call is an engine step with a positional name (`[R:core.loop-steps]`). A rerun replays the
-  stored outputs, so nothing is bought or sent twice. The reply, `child.done` and the own-task close commit in `finish`.
+  stored outputs, so nothing is bought or sent twice. The reply and the own-task close commit in `finish` (the close delivers `child.done`).
+  Superseded (2026-12-09): a reply wakes the requester only when its child closes, fails or asks; a reply from a child
+  that stays open wakes no one and reaches the requester with the close (`[R:core.loop-steps]`). A parent woken on
+  every progress reply ran ~530 times in one day, mostly to say nothing changed.
 - Model output is parsed strictly and never repaired (`[R:core.strict-output]`). This replaces the lane's ~600 lines of
   markup scrubbing.
 - Core tools (tasks, reports, reminders, memory, skills, the advisor, fan-out) are local actions keyed by step name.

@@ -2,10 +2,10 @@ import { z } from "zod";
 import { startOfDay } from "../notify/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import { ProofSpec, type AttemptCtx, type ModuleGate } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
-import type { FilingGate } from "../sandbox/index.ts";
+import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import type { BilledCall, ToolEnv } from "./tools.ts";
@@ -23,9 +23,11 @@ export type EnvDeps = Pick<ContextDeps, "prompts" | "skills" | "facts" | "now"> 
   deploy?: DeployPort;
   linkedState?: LinkedState;
   filing?: FilingGate;
+  runLog?: RunLogPort;
+  fleet?: ModuleGate;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional(), proof: ProofSpec.optional() }).nullable() });
 export type AgentRow = z.infer<typeof AgentRow>;
 
 export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow; chat: boolean; standing: boolean; scope: string[] | null; taskSince: Date | undefined; env: ToolEnv }> {
@@ -46,7 +48,8 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
   row.models = declared(d.models, row, role);
   // A task's model given as a role (a routine's `model: role:…`) runs that role's pick on the provider in use.
   // A role no provider knows (a misspelt routine `model`) is said in the log and the agent's own pick runs.
-  if (row.executor?.model?.startsWith("role:")) {
+  // A release proof's route is its own (an unavailable one is its verdict): never resolved here.
+  if (row.executor?.model?.startsWith("role:") && !row.executor.proof) {
     try {
       const r = d.models.resolve(row.executor.model);
       row.executor = { ...row.executor, model: r.model, effort: row.executor.effort ?? r.effort };
@@ -80,6 +83,8 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
     ...(d.deploy ? { deploy: d.deploy } : {}),
     ...(d.linkedState ? { linkedState: d.linkedState } : {}),
     ...(d.filing ? { filing: d.filing } : {}),
+    ...(d.runLog ? { runLog: d.runLog } : {}),
+    ...(d.fleet ? { fleet: d.fleet } : {}),
     counters: { created: 0, advice: 0 },
   };
   return { row, chat, standing, scope, taskSince, env };

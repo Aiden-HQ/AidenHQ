@@ -9,7 +9,7 @@ Start from the closest build kit (`modules/agent-builder/templates/README.md` li
 `core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
 Engineer can copy) and the closest agents in `team`. The design has:
 
-- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, a one-line module
+- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, `version: 1.0.0`, `core: ^2.0.0`, a one-line module
   `description`, and the agent under `agents: { <key>: … }`: `name`; `description` (one sentence: the routing contract, what
   it owns, when to hand it work, what it does not do; `team` shows this line to agents choosing
   whom to hand work to); `reports_to` (its real manager: `chief-of-staff` unless the person says otherwise); no `model:`
@@ -56,9 +56,6 @@ Engineer can copy) and the closest agents in `team`. The design has:
 - **Seeing its work:** every agent gets `apps: [web_view, app_view]`: an agent that owns or maintains an app looks at it with
   `app_view` before and after each change and reports what it saw. (An app with `access.roles` is viewable only by agents
   holding one of those roles.)
-- **Check-in:** an agent that coordinates multi-step work (delegates, waits on cards, merges or deploys) declares a routine
-  `<key>-check-in` every 4 hours with `concurrency: skip_if_active` and `only_if: open_work` (a slot passes unrun while the agent has no open task), whose description names the shared "Check-ins"
-  section: events wake it when what it waits on moves, and the check-in catches a wake it missed.
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).
 - **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,

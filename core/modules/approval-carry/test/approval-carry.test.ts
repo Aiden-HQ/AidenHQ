@@ -63,7 +63,7 @@ test("a change that is different fails with what needs a person, and nobody is a
   await push(x);
   const done = await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", change: "adds POST /export", model: "m" });
   expect(done).toEqual([check("failure", H, { title: "a change since maya's approval needs a person: adds POST /export" })]);
-  expect((await rows(x, `select reason, uncovered from "mod_approval-carry".verdicts order by at desc limit 1`))[0]).toMatchObject({ reason: "substantive", uncovered: ["1"] });
+  expect((await rows(x, `select reason, uncovered from "mod_approval_carry".verdicts order by at desc limit 1`))[0]).toMatchObject({ reason: "substantive", uncovered: ["1"] });
   expect(x.posts().filter((e) => e.tool === "checker_request_reviewers" || e.tool === "checker_dismiss_review")).toEqual([]);
 });
 
@@ -108,19 +108,108 @@ test("each approval keeps its own baseline, and the check passes only when every
   await x.compare({ [`main>${A2}`]: { status: "ahead", merge_base: M2 }, [`${A2}>${H}`]: { status: "ahead", merge_base: A2 } });
   await push(x);
   expect((await x.runs()).map((r) => r.spec.approved).sort()).toEqual([A, A2].sort());
-  expect((await rows(x, `select review_id, commit, approved_base from "mod_approval-carry".baseline order by review_id`)).map((r) => [r.commit, r.approved_base])).toEqual([[A, M], [A2, M2]]);
+  expect((await rows(x, `select review_id, commit, approved_base from "mod_approval_carry".baseline order by review_id`)).map((r) => [r.commit, r.approved_base])).toEqual([[A, M], [A2, M2]]);
   const first = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
   expect(first).toEqual([check(null, H)]);
   expect(await x.finishJudge({ kind: "rated", rating: "trivial", reason: "r", model: "m" })).toEqual([check("success", H)]);
 });
 
-test("a judge outage is rated again at the same binding on the next resync", async () => {
+/** The feed's snapshot of the repo: PR 7 at `head` (reviews digest `reviews`), read at `at`. */
+const snapshot = (x: ApprovalCarryWorld, head: string, o: { at?: string; reviews?: string; prs?: number[] } = {}) =>
+  x.github("github.pr_state", { v: 1, reason: "heartbeat", fingerprint: "f", at: o.at ?? new Date().toISOString(), default_branch: "main", default_tip: B1, prs: (o.prs ?? [7]).map((number) => ({ number, head, base_ref: "main", draft: false, fork: false, author: "dev", author_kind: "owner", labels: [], reviews: o.reviews ?? "r1", checks: { state: "none", failed: [] }, statuses: {} })) });
+const due = { kind: "emit", event: "approval_carry.due", body: {} };
+const drain = (x: ApprovalCarryWorld) => x.deliver("on_due", "approval_carry.due", {});
+const dueRows = async (x: ApprovalCarryWorld) => (await rows(x, `select number, head, tries, next_at <= now() as now from "mod_approval_carry".due order by number`)).map((r) => [r.number, r.head, r.tries, r.now]);
+
+test("a judge outage is judged again on a later snapshot once due, waiting longer each time, with no attempt cap", async () => {
   const x = await open();
   await push(x);
   await x.finishJudge({ kind: "error", why: "the model timed out" });
-  expect(await x.github("github.resync", {})).toEqual([check(null, H)]);
-  expect((await rows(x, `select attempt, state from "mod_approval-carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+  // The snapshot only marks it due (no GitHub read in the handler) and owes one due pass.
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check(null, H)]);
+  expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+  // Still pending: it waits (5 minutes), so the next snapshot owes nothing yet.
+  expect(await dueRows(x)).toEqual([[7, H, 1, false]]);
+  expect(await snapshot(x, H)).toEqual([]);
+  await x.finishJudge({ kind: "error", why: "the model timed out again" });
+  // Once due, the third attempt; the wait doubles.
+  await x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check(null, H)]);
+  expect((await rows(x, `select extract(epoch from next_at - now()) > 500 as doubled, tries from "mod_approval_carry".due`))).toEqual([{ doubled: true, tries: 2 }]);
   expect(await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" })).toEqual([check("success", H)]);
+  await x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
+  await drain(x);
+  // Judged: the PR is no longer due, and an unchanged snapshot owes nothing.
+  expect(await dueRows(x)).toEqual([]);
+  expect(await snapshot(x, H)).toEqual([]);
+});
+
+test("a push, retarget or review whose event was missed is judged on the next snapshot", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  await drain(x);
+  expect(await snapshot(x, H)).toEqual([]);
+  // The PR moved to H2 and no synchronize reached the module.
+  await x.compare({ [`${A}>${H2}`]: { status: "ahead", merge_base: A }, [`main>${H2}`]: { status: "ahead", merge_base: B1 } });
+  await x.pr({ head: H2 });
+  expect(await snapshot(x, H2)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check(null, H2)]);
+  // A review changed at the same head (a dismissal) is drift too; a closed PR's due row goes.
+  await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  await x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
+  await drain(x);
+  expect(await snapshot(x, H2, { reviews: "r2" })).toEqual([expect.objectContaining(due)]);
+  expect(await snapshot(x, H2, { prs: [] })).toEqual([]);
+  expect(await dueRows(x)).toEqual([]);
+});
+
+test("a judge result whose finish event was missed is shown first on the next snapshot, then the clock runs again", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "error", why: "the model timed out" }, { missed: true });
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  // The recovered outage is posted without starting another run.
+  const shown = await drain(x);
+  expect(shown).toEqual([check("failure", H, { summary: expect.stringContaining("the model timed out") }), expect.objectContaining(due)]);
+  expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"]]);
+  // The next pass, at once, starts the second attempt.
+  await drain(x);
+  expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+});
+
+test("a database error judging one PR undoes only its own work: it backs off and the due pass judges the next", async () => {
+  const x = await open("enforce", A);
+  await x.pr({ head: A }, 8);
+  await x.reviews([{ id: 2, commit: A }], 8);
+  // Storing PR 7's verdict fails in the database (as a statement timeout or a deadlock would).
+  await x.db.owner.pool.query(`alter table "mod_approval_carry".verdicts add constraint fail_seven check (number <> 7) not valid`);
+  try {
+  expect(await snapshot(x, A, { prs: [7, 8] })).toEqual([expect.objectContaining(due)]);
+  // PR 7 first: its judging rolls back, its backoff is still written, and the pass asks for the next.
+  expect(await drain(x)).toEqual([expect.objectContaining(due)]);
+  expect(await dueRows(x)).toEqual([[7, A, 1, false], [8, A, 0, true]]);
+  // The next pass judges PR 8.
+  expect(await drain(x)).toEqual([expect.objectContaining({ tool: "checker_check_run", args: expect.objectContaining({ sha: A, conclusion: "success" }) })]);
+  expect(await dueRows(x)).toEqual([[7, A, 1, false]]);
+  } finally {
+    // The world is shared by the file: the constraint goes with this test.
+    await x.db.owner.pool.query(`alter table "mod_approval_carry".verdicts drop constraint fail_seven`);
+  }
+});
+
+test("opening the board page judges nothing again", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "error", why: "the model timed out" });
+  const before = (await x.runs()).length;
+  await x.openPrs([{ number: 7, head: H }]);
+  await x.tool("approval_carry_overview", {});
+  await x.deliver("on_core", "settings.changed", { revision: "r", keys: [] });
+  expect((await x.runs()).length).toBe(before);
 });
 
 test("a force-push fails without a judge run", async () => {
@@ -140,7 +229,17 @@ test("observe mode posts a neutral check under its own context and changes nothi
   // The rating is kept with its model for tuning, beside what the approver did next.
   await x.reviews([{ id: 1, commit: A }, { id: 2, commit: H, state: "APPROVED", at: "2026-12-07T11:00:00Z" }]);
   await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" });
-  expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval-carry".outcomes o join "mod_approval-carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
+  expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
+});
+
+test("a review's outcome is recorded while the checker App is missing", async () => {
+  const x = await open("observe");
+  await push(x);
+  await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", model: "judge-m" });
+  // The App is missing, so judging is paused: a review is not read again or checked, but its outcome needs no App read.
+  await x.db.owner.pool.query(`insert into "mod_approval_carry".needs_app (repo, retry_at) values ($1, now() + interval '1 hour')`, [REPO]);
+  expect(await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" })).toEqual([]);
+  expect(await rows(x, `select o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ next_state: "re-approved", by: "maya" }]);
 });
 
 test("a replayed event returns the same effects", async () => {
@@ -160,7 +259,7 @@ test("enabling a repo, or switching it to enforce, judges its open PRs at once",
   expect(await changed()).toEqual([check("success", A, { name: CONTEXT })]);
   // A settings change whose delivery was skipped is caught up by the next feed event.
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
-  expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
+  expect(await snapshot(x, A)).toEqual([check("neutral", A, { name: OBSERVE }), expect.objectContaining(due)]);
 });
 
 test("the base moving under an unchanged head leaves the verdict, and no new run", async () => {
@@ -257,14 +356,99 @@ test("approval_carry_dismiss refuses in observe and while the check passes, and 
   await expect(x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H })).rejects.toThrow(/observe/);
 });
 
+test("dismissals asked for while the checker App is gone are kept together, not retried, and applied once the App is back", async () => {
+  const x = await open("enforce", A);
+  await x.reviews([{ id: 1, commit: A }, { id: 2, reviewer: "raj", commit: A }]);
+  await x.compare({ [`${A}>${H}`]: { status: "diverged", merge_base: M }, [`main>${H}`]: { status: "ahead", merge_base: B1 } });
+  await x.pr({ head: H });
+  await push(x, H);
+  // The App is removed: each dismissal finishes instead of stalling, and both asks are kept on the one row.
+  await x.db.owner.pool.query(`insert into mod_github.answers (k, v) values ('pr:7', '"app_required"') on conflict (k) do update set v = excluded.v`);
+  for (const id of [1, 2]) {
+    const asked = { resource: REPO, data: { repo: REPO, number: 7, head: H, review_ids: [id] } };
+    expect(await x.deliver("on_own", "approval_carry.dismiss_requested", asked, `dismiss-${id}`)).toEqual([]);
+  }
+  expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([{ repo: REPO }]);
+  expect(await rows(x, `select repo, number, head, review_ids::text[] as review_ids from "mod_approval_carry".pending_dismissals`)).toEqual([{ repo: REPO, number: 7, head: H, review_ids: ["1", "2"] }]);
+  // The App is back: the hourly settings pass applies both kept dismissals and asks their reviewers again.
+  await x.pr({ head: H });
+  await x.openPrs([{ number: 7, head: H }]);
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  const applied = await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 1, head: H }) }));
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 2, head: H }) }));
+  expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya", "raj"] } }));
+  expect(await rows(x, `select repo from "mod_approval_carry".pending_dismissals`)).toEqual([]);
+  expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([]);
+});
+
+test("a repo the checker App is not installed on is recorded once, not retried on every event, and resumes when the App is installed", async () => {
+  const x = await open("observe", A);
+  await x.openPrs("app_required");
+  const reads = () => rows(x, `select count(*)::int as n from "mod_approval_carry".needs_app`);
+  expect(await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] })).toEqual([]);
+  expect(await reads()).toEqual([{ n: 1 }]);
+  // Later events skip the repo: no read, no failure, nothing due.
+  expect(await snapshot(x, A)).toEqual([]);
+  expect(await push(x)).toEqual([]);
+  expect(await dueRows(x)).toEqual([]);
+  // A merge group is only noted meanwhile (it is never re-sent); it is checked once the App works.
+  const G = sha("f");
+  expect(await x.github("merge_group.checks_requested", { head: G, base_ref: "main", prs: [{ number: 7, head: A }] })).toEqual([]);
+  expect(await rows(x, `select active from "mod_approval_carry".groups`)).toEqual([{ active: true }]);
+  // The page says so, with no PRs read.
+  expect(await x.tool("approval_carry_overview", {})).toMatchObject({ repos: [{ repo: REPO, prs: [], needs_app: true }] });
+  // Still not installed an hour on: recorded again, quietly.
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  expect(await snapshot(x, A)).toEqual([]);
+  expect(await rows(x, `select retry_at > now() as later from "mod_approval_carry".needs_app`)).toEqual([{ later: true }]);
+  // Installed: the next check after the hour judges the open PRs and clears the record.
+  await x.openPrs([{ number: 7, head: A }]);
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  const resumed = await snapshot(x, A);
+  expect(resumed).toContainEqual(check("neutral", A, { name: OBSERVE }));
+  expect(resumed).toContainEqual(check("neutral", G, { name: OBSERVE }));
+  expect(resumed).toContainEqual(expect.objectContaining(due));
+  expect(await reads()).toEqual([{ n: 0 }]);
+});
+
+test("the checker App removed after a repo was judged is recorded on the next PR event, merge group or due pass, never retried", async () => {
+  const x = await open("observe", A);
+  await x.openPrs([{ number: 7, head: A }]);
+  await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
+  // The App is removed: every read is refused.
+  await x.openPrs("app_required");
+  await x.db.owner.pool.query(`insert into mod_github.answers (k, v) values ('pr:7', '"app_required"') on conflict (k) do update set v = excluded.v`);
+  const gone = () => rows(x, `select repo from "mod_approval_carry".needs_app`);
+  expect(await gone()).toEqual([]);
+  expect(await push(x, H)).toEqual([]);
+  expect(await gone()).toEqual([{ repo: REPO }]);
+  // Later events for it are skipped; the repo keeps its record until the hourly look finds the App back.
+  expect(await push(x, H2)).toEqual([]);
+  expect(await x.github("merge_group.checks_requested", { head: sha("f"), base_ref: "main", prs: [{ number: 7, head: H2 }] })).toEqual([]);
+  expect(await gone()).toEqual([{ repo: REPO }]);
+});
+
 test("the page shows each enabled repo's PRs with their verdicts, and the configure tool only proposes a setting change", async () => {
   const x = await open("enforce", A);
   await push(x, A);
   await x.openPrs([{ number: 7, head: A }]);
   const served = await x.host.workers.invoke("approval-carry", "page:approval-carry", {}, 20_000, {});
   expect("ok" in served ? JSON.stringify(served.value) : "").toContain("/*kit:css*/");
-  expect(await x.tool("approval_carry_overview", {})).toEqual({ problems: [], repos: [{ repo: REPO, mode: "enforce", model: MODEL, prs: [{ number: 7, head: A, verdict: { conclusion: "success", reason: "ok", title: expect.any(String), uncovered: [] } }] }] });
+  expect(await x.tool("approval_carry_overview", {})).toEqual({ problems: [], repos: [{ repo: REPO, mode: "enforce", model: MODEL, needs_app: false, prs: [{ number: 7, head: A, verdict: { conclusion: "success", reason: "ok", title: expect.any(String), uncovered: [] } }] }] });
   expect(await x.tool("approval_carry_configure", { repo: REPO, mode: "observe" })).toEqual({ changes: [`set ${REPO}`], _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } }, base: expect.any(Number) }] } });
+});
+
+test("the tools take a repository or a pull request as the full address people paste", async () => {
+  const x = await open("enforce", A);
+  await push(x, A);
+  const url = `https://github.com/${REPO}/pull/7/`;
+  expect(await x.tool("approval_carry_status", { repo: url })).toEqual(await x.tool("approval_carry_status", { repo: REPO, number: 7 }));
+  await expect(x.tool("approval_carry_status", { repo: url, number: 8 })).rejects.toThrow(/#7/);
+  await expect(x.tool("approval_carry_status", { repo: "https://gitlab.com/acme/api/pull/7" })).rejects.toThrow(/for example acme\/api/);
+  const proposed = await x.tool("approval_carry_configure", { repo: `https://www.github.com/${REPO}.git`, mode: "observe" });
+  expect(proposed).toMatchObject({ changes: [`set ${REPO}`] });
+  await expect(x.tool("approval_carry_configure", { repo: "https://example.com/acme/api" })).rejects.toThrow(/for example acme\/api or https:\/\/github\.com\/acme\/api/);
 });
 
 test("a judge result not bound to the inputs the run started with is refused", async () => {
@@ -302,8 +486,8 @@ test("a failure while checking a merge group stores no verdict, so the retry sti
   await x.db.owner.pool.query("delete from mod_github.answers where k = 'pr:8'");
   const event = () => x.github("pull_request_review.submitted", { number: 7, state: "CHANGES_REQUESTED", head: A }, { author: "lee" });
   await expect(event()).rejects.toThrow();
-  const before = (await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length;
+  const before = (await rows(x, 'select 1 from "mod_approval_carry".verdicts where number = 7')).length;
   await x.pr({ head: A8 }, 8);
   expect(await event()).toEqual([check("failure", A), check("failure", G)]);
-  expect((await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length).toBe(before + 1);
+  expect((await rows(x, 'select 1 from "mod_approval_carry".verdicts where number = 7')).length).toBe(before + 1);
 });

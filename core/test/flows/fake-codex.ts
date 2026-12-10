@@ -1,7 +1,10 @@
 // A stand-in `codex app-server` (JSON-RPC over stdio) for the runner's steering tests: it answers the calls the runner makes and
 // notifies as Codex does. FAKE_CODEX_MODE: `steer` (a steer is read at once; the turn completes once FAKE_CODEX_STEERS were),
-// `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes). The turn ends by
-// itself after FAKE_CODEX_HOLD_MS. Every steer's params are appended to FAKE_CODEX_LOG.
+// `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (the pinned
+// registry answers a tool the thread's catalog lacks with a failed function-call output), `missing-provider` (the provider refuses
+// it in an error notification), `reads-marker` (a tool's own output is the refusal text exactly, and the turn completes).
+// `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
+// params are appended to FAKE_CODEX_LOG.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -12,6 +15,8 @@ const log = process.env.FAKE_CODEX_LOG ?? "";
 const send = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
 let taken = 0;
 let over = false;
+// The app-server emits raw Response items only for a thread whose start opted in; `thread/resume` has no such option.
+let raw = false;
 const finish = () => {
   if (over) return;
   over = true;
@@ -29,9 +34,35 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "turn/start":
       send({ id: m.id, result: { turn: { id: "turn-1" } } });
       send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
-      send({ method: "item/started", params: { item: { type: "commandExecution", command: "bun test src/a.test.ts" } } });
-      send({ method: "item/started", params: { item: { type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 7" } } } });
-      send({ method: "item/completed", params: { item: { type: "fileChange", changes: [{ path: "src/a.ts" }] } } });
+      if (mode === "missing") {
+        // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error,
+        // and only on the raw item stream. Codex 0.166.0 serializes the output's body directly, as a string.
+        if (raw) for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", call_id: "", output: "unsupported call: core__task_get" } } });
+        break;
+      }
+      if (mode === "missing-provider") {
+        // A resumed thread's provider says the tool is not in the conversation: an error notification.
+        for (let i = 0; i < 2; i++) send({ method: "error", params: { error: { message: 'Tool "core__task_get" does not exist in this conversation' } } });
+        break;
+      }
+      if (mode === "reads-marker") {
+        // A tool's own output, even the refusal text exactly: its call id is the model's, so it is not the registry's answer.
+        if (raw) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", call_id: "call-1", output: "unsupported call: core__task_get" } } });
+        setTimeout(finish, hold);
+        break;
+      }
+      // Codex 0.166.0's items: started, then completed with a status. Only what finished is progress (a failed MCP call is not),
+      // and a command's output while it runs is a sign of life.
+      send({ method: "item/started", params: { item: { id: "c1", type: "commandExecution", command: "bun test src/a.test.ts", status: "inProgress" } } });
+      send({ method: "item/commandExecution/outputDelta", params: { itemId: "c1", delta: "1 pass" } });
+      send({ method: "item/commandExecution/outputDelta", params: { itemId: "c1", delta: "2 pass" } });
+      send({ method: "item/completed", params: { item: { id: "c1", type: "commandExecution", command: "bun test src/a.test.ts", status: "completed" } } });
+      send({ method: "item/started", params: { item: { id: "m1", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 7" }, status: "inProgress" } } });
+      send({ method: "item/completed", params: { item: { id: "m1", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 7" }, status: "completed" } } });
+      send({ method: "item/started", params: { item: { id: "m2", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 8" }, status: "inProgress" } } });
+      send({ method: "item/completed", params: { item: { id: "m2", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", arguments: { q: "pr 8" }, status: "failed" } } });
+      send({ method: "item/started", params: { item: { id: "c2", type: "commandExecution", command: "sleep 3600", status: "inProgress" } } });
+      send({ method: "item/completed", params: { item: { id: "f1", type: "fileChange", changes: [{ path: "src/a.ts" }], status: "completed" } } });
       setTimeout(finish, hold);
       break;
     case "turn/steer":
@@ -50,7 +81,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (taken >= want) setTimeout(finish, 100);
       break;
     case "thread/start":
+      raw = m.params?.experimentalRawEvents === true;
+      send({ id: m.id, result: { thread: { id: "thr-1" } } });
+      break;
     case "thread/resume":
+      raw = m.params?.experimentalRawEvents === true;
       send({ id: m.id, result: { thread: { id: "thr-1" } } });
       break;
     default:

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A crash between the kernel starting a run's check and the run recording it must not start a second paid check on reclaim.
 
@@ -10,14 +10,13 @@ const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
 
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const event = (pos: number) => ({
   position: String(pos), kind: "pull_request.opened",
   body: { resource: REPO, author: "dev", data: { number: 7, head: "a".repeat(40), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },
 });
 const deliver = async (x: HostWorld, pos: number) => {
-  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [event(pos)] }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
+  await deliverPr(x, [event(pos)]);
 };
 const checks = async (x: HostWorld) => (await x.core.store.pool.query("select id from core.sandboxes where kind = 'check' order by id")).rows.map((r) => String(r.id));
 

@@ -10,10 +10,10 @@ import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { resultText } from "../../src/tool-text/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
+import { createChatGPT, createMemory, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/code/index.ts";
-import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, launcherClient, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -121,6 +121,9 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
   );
   const or = fakeServer();
   cleanup.push(() => or.stop());
+  const memory = createMemory();
+  const router = createOpenRouter({ secret: { secret: () => "k" } });
+  const plan = createChatGPT({ store: { secret: () => undefined, saveSecret: () => undefined }, log: () => undefined, now: Date.now });
   const id = createIdentity(db.store, vault);
   const local = localCodeHost(join(dir, "local"));
   const codeHost = o.codeHost ?? codeHostFor({ local });
@@ -131,7 +134,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
   // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
   const gate = { url: "http://127.0.0.1:9" };
   const clock = { skew: 0 };
-  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
+  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, vault: { get: (k) => keys.get(k), put: async (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {
@@ -150,12 +153,15 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       resolve: (m) => (m === "role:checker" ? MODEL : m),
       // The ChatGPT plan lists its own models: the test's one under a plan price.
       price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
+      memory,
+      ...o.gw,
       openrouterKey: () => "or-key",
       upstream: o.upstream ?? or.url,
       trueUp: o.trueUp ?? (async () => 0.25),
       ...(o.chatgpt ? { chatgpt: { send: async (body: Record<string, unknown>) => o.chatgpt!(body) } } : {}),
       ...(o.claude ? { claude: { send: async (body: Record<string, unknown>) => o.claude!(body) } } : {}),
-      classify: (_p, _status, text) => (text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
+      // The providers' own readings of a refusal, as production wires them.
+      classify: (p, status, text) => (p === "chatgpt" ? plan.classify(status, text) : router.classify(status, text)),
     },
     ...(o.stream ? { agentStream: o.stream } : {}),
     wake: () => void woken++,
@@ -171,17 +177,19 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     http.route(r.method, r.pattern, r.handler, r);
   const token = id.mintSandboxToken(sbx, 1);
   const headers = (t = token) => ({ authorization: `Bearer ${t}`, [LAUNCHER_HEADER]: LAUNCHER_KEY });
-  const post = (path: string, body: unknown, h: Record<string, string> = headers()) =>
-    fetch(`${http.url}/sandbox${path}`, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown, h: Record<string, string> = headers(), signal?: AbortSignal) =>
+    fetch(`${http.url}/sandbox${path}`, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
   const children = async () =>
     (await db.store.pool.query("select status, cost_usd::float8 as cost, generation_id from core.spend where parent_id = $1 order by try", [env.id])).rows;
+  const records = async () =>
+    (await db.store.pool.query("select status, outcome, http_status, latency_ms, first_token_ms, generation_id from core.spend where parent_id = $1 order by at, try", [env.id])).rows;
   const mcp = async (t = token) => {
     const client = new Client({ name: "box", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${http.url}/sandbox/mcp`), { requestInit: { headers: headers(t) } }));
     cleanup.push(() => client.close());
     return client;
   };
-  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
+  return { db, ws, dir, sbx, id, ref, env: env.id, memory, spec, or, http, token, headers, post, children, records, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
@@ -251,85 +259,23 @@ test("gateway forces ZDR and the model list", async () => {
   expect(kids[2]?.cost).toBeCloseTo((4 * PRICE.in + 1 * PRICE.cachedIn + 3 * PRICE.out) / 1e6, 12);
 });
 
-test("an upstream that drops a tool call's required arguments is asked around once, and the run avoids it from then on", async () => {
+test("argument loss: the deferral is asked off, an empty call passes through as it came, and the loss is recorded", async () => {
   const w = await world();
-  // Codex's MCP tools sit in a namespace; `exec` requires nothing, so an empty call to it is a real one.
-  const tools = [
-    { type: "namespace", name: "mcp__aidenhq", tools: [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }] },
-    { type: "function", name: "exec", parameters: { type: "object", properties: {} } },
-  ];
-  const call = (args: string, name = "slack_read") => ({ ...fnCall("c1", name, args), ...(name === "slack_read" ? { namespace: "mcp__aidenhq" } : {}) });
-  const reply = (gen: string, args: string, name?: string): Reply => ({ events: answer("", { items: [call(args, name)], cost: 0.01 }), headers: { "x-generation-id": gen } });
-  // OpenRouter's Responses answers name no upstream: its generation record does, a moment after the answer ends.
-  w.or.served("gen-bad1", "Flaky Host", "flaky", 1);
-  w.or.reply(reply("gen-bad1", "{}"), reply("gen-good1", '{"ch":"C1"}'));
+  const tools = [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }];
+  w.or.reply({ events: answer("", { items: [fnCall("c1", "slack_read", "{}")] }), headers: { "x-generation-id": "gen-lost1" } });
   const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
-  const text = await r.text();
-  // The box sees only the good answer.
-  expect(text).toContain('{\\"ch\\":\\"C1\\"}');
-  expect(text).not.toContain('"arguments":"{}"');
-  expect(w.or.requests.map((q) => q.body["provider"])).toEqual([{ zdr: true }, { zdr: true, ignore: ["flaky"] }]);
-  // Each call keeps the agent on one upstream host for its prompt cache, as legacy's adapter did.
-  expect(w.or.requests.map((q) => q.headers.get("x-session-id"))).toEqual([`aidenhq:agent:${w.agent}`, `aidenhq:agent:${w.agent}`]);
-  // Both answers ran, so both are billed.
-  const kids = await until("both answers settled", async () => {
-    const k = await w.children();
-    return k.length === 2 && k.every((c) => c.status === "settled") ? k : undefined;
-  });
-  expect(kids.map((k) => [k.cost, k.generation_id])).toEqual([
-    [0.01, "gen-bad1"],
-    [0.01, "gen-good1"],
-  ]);
-  // The loss is counted: one event with the agent, model, tool and tool count, never the arguments.
+  // The root cause fix: the request carries the no-deferral ask below the tool limit.
+  expect((w.or.requests[0]?.body["deferred_tools"] as { min_deferred_tools?: number } | undefined)?.min_deferred_tools).toBe(100);
+  // The empty call reaches the box as it came.
+  expect(await r.text()).toContain('"arguments":"{}"');
+  // The one request: no second upstream call is made around the loss.
+  expect(w.or.requests).toHaveLength(1);
   const lost = await until("the lost call is recorded", async () => {
-    const r = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
-    return r.length ? r : undefined;
+    const q = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return q.length ? q : undefined;
   });
-  expect(lost.map((r) => r.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 2 }]);
-
-  // The run's next call avoids the upstream; an empty call to a tool that requires nothing is passed on as it is.
-  w.or.reply(reply("gen-exec", "{}", "exec"));
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools })).text()).toContain('"name":"exec"');
-  expect(w.or.requests[2]?.body["provider"]).toEqual({ zdr: true, ignore: ["flaky"] });
-
-  // Asked around once only: a second bad answer goes to the box.
-  w.or.served("gen-bad2", "Other Host", "other");
-  w.or.reply(reply("gen-bad2", "{}"), reply("gen-bad3", "  "));
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text()).toContain('"arguments":"  "');
-  expect(w.or.requests.slice(3).map((q) => q.body["provider"])).toEqual([
-    { zdr: true, ignore: ["flaky"] },
-    { zdr: true, ignore: ["flaky", "other"] },
-  ]);
-  expect(w.or.requests).toHaveLength(5);
-
-  // OpenRouter never says which upstream served it: the answer goes on as it came, and nothing is asked again.
-  w.or.reply(reply("gen-bad4", "{}"));
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", tools })).text()).toContain('"arguments":"{}"');
-  expect(w.or.requests).toHaveLength(6);
-
-  // No other upstream takes the call: the first answer goes on, and the run's routing stays as it was.
-  w.or.served("gen-bad5", "Only Host", "only");
-  w.or.reply(reply("gen-bad5", "{}"), { status: 404, body: JSON.stringify({ error: { message: "No allowed providers are available for the selected model." } }) });
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "e", stream: true, tools })).text()).toContain('"arguments":"{}"');
-  w.or.reply(reply("gen-next", '{"ch":"C2"}'));
-  await (await w.post("/api/v1/responses", { model: MODEL, input: "f", stream: true, tools })).text();
-  expect(w.or.requests.at(-1)?.body["provider"]).toEqual({ zdr: true, ignore: ["flaky", "other"] });
-
-  // The other upstream answers 200 and then fails in the stream: the first answer goes on, and the run avoids nothing new.
-  w.or.served("gen-bad6", "Third Host", "third");
-  w.or.reply(reply("gen-bad6", "{}"), { events: [{ type: "response.failed", response: { status: "failed", error: { code: "server_error", message: "upstream broke" } } }] });
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "h", stream: true, tools })).text()).toContain('"arguments":"{}"');
-  w.or.reply(reply("gen-after", '{"ch":"C3"}'));
-  await (await w.post("/api/v1/responses", { model: MODEL, input: "i", stream: true, tools })).text();
-  expect(w.or.requests.at(-1)?.body["provider"]).toEqual({ zdr: true, ignore: ["flaky", "other"] });
-
-  // Text the model writes for a reader goes on as it comes: that answer is not held, so it is not asked again.
-  w.or.served("gen-said", "Chatty Host", "chatty");
-  w.or.reply({ events: answer("hello", { items: [call("{}")] }), headers: { "x-generation-id": "gen-said" } });
-  const before = w.or.requests.length;
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "g", stream: true, tools })).text()).toContain('"delta":"hello"');
-  expect(w.or.requests).toHaveLength(before + 1);
-}, 60_000);
+  expect(lost.map((q) => q.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 1 }]);
+}, 30_000);
 
 test("every call is bounded by what it reserved", async () => {
   const w = await world();
@@ -417,7 +363,7 @@ test("a box hang-up still settles", async () => {
       new Response(
         new ReadableStream({
           async start(c) {
-            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "response.created", response: { id: "gen-h1" } })}\n\n`));
+            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "response.created", response: { id: "gen-h1" } })}\n\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: "hi" })}\n\n`));
             await held;
             c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "response.completed", response: { id: "gen-h1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.07 } } })}\n\n`));
             c.close();
@@ -439,27 +385,54 @@ test("a box hang-up still settles", async () => {
   expect(kid.cost).toBeCloseTo(0.07, 6);
 });
 
-test("a refused or unreachable upstream holds nothing", async () => {
+test("an error answer is typed: a refusal costs nothing and a 5xx that named a generation may have run, so it is never replayed", async () => {
   const w = await world();
   w.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad request" } }) });
-  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(400);
-  // A refusal that named a generation ran nothing either; a 5xx that named one is over but unpriced.
-  w.or.reply({ status: 429, headers: { "x-generation-id": "gen-429" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) });
-  expect((await w.post("/api/v1/responses", { model: MODEL, input: "b" })).status).toBe(429);
+  const bad = await w.post("/api/v1/responses", { model: MODEL, input: "a" });
+  expect(bad.status).toBe(400);
+  expect(((await bad.json()) as { error: { type: string } }).error.type).toBe("request");
+  // A refusal that named a generation ran nothing either: the gateway asks again, and the box sees only the answer.
+  w.or.reply({ status: 429, headers: { "x-generation-id": "gen-429", "retry-after": "0" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).status).toBe(200);
+  // A 5xx that named one is over but unpriced, and not replayed.
   w.or.reply({ status: 503, headers: { "x-generation-id": "gen-503" }, body: JSON.stringify({ error: { message: "overloaded", code: 503 } }) });
-  expect((await w.post("/api/v1/responses", { model: MODEL, input: "c" })).status).toBe(503);
-  expect(await w.children()).toEqual([
-    { status: "settled", cost: 0, generation_id: null },
-    { status: "settled", cost: 0, generation_id: "gen-429" },
-    { status: "estimated", cost: expect.any(Number), generation_id: "gen-503" },
+  const ambiguous = await w.post("/api/v1/responses", { model: MODEL, input: "c" });
+  expect(ambiguous.status).toBe(400);
+  expect(((await ambiguous.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  expect(w.or.requests).toHaveLength(4);
+  expect((await w.records()).map((r) => [r.status, r.outcome, r.http_status, r.generation_id])).toEqual([
+    ["settled", "request", 400, null],
+    ["settled", "transient", 429, "gen-429"],
+    ["settled", "ok", 200, null],
+    ["estimated", "ambiguous", 503, "gen-503"],
   ]);
+});
+
+// A review recipe no longer waits out a retryable outcome itself: the gateway is the one place it is waited out.
+test("a review's model call rides out rate limits and transient errors with no attempt cap, and ends only on a non-retryable error", { timeout: 60_000 }, async () => {
+  const w = await world();
+  const limit = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) };
+  w.or.reply(limit, { status: 503, body: JSON.stringify({ error: { message: "upstream unavailable", code: 503 } }) }, sse({ type: "response.created", response: { id: "gen-ok" } }, { type: "response.completed", response: { id: "gen-ok", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  const ok = await w.post("/api/v1/responses", { model: MODEL, input: "review", stream: true });
+  expect(ok.status).toBe(200);
+  await ok.text();
+  expect(w.or.requests).toHaveLength(3);
+  // A sign-in or request error is final: one upstream call, answered typed, never waited on.
+  for (const [status, type] of [[401, "auth"], [400, "request"]] as const) {
+    w.or.reply({ status, body: JSON.stringify({ error: { message: "refused", code: status } }) });
+    const r = await w.post("/api/v1/responses", { model: MODEL, input: "review" });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { error: { type: string } }).error.type).toBe(type);
+  }
+  expect(w.or.requests).toHaveLength(5);
 });
 
 test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
   const w = await world();
   const credits = { error: { code: 402, message: "Insufficient credits" } };
   w.or.reply({ status: 402, headers: { "x-generation-id": "gen-402a" }, body: JSON.stringify(credits) });
-  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(402);
+  const out = await w.post("/api/v1/responses", { model: MODEL, input: "a" });
+  expect([out.status, ((await out.json()) as { error: { type: string } }).error.type]).toEqual([400, "quota"]);
   w.or.reply(sse({ type: "response.created", response: { id: "gen-402b" } }, { type: "response.failed", response: { id: "gen-402b", status: "failed", error: { code: 402, message: "Insufficient credits" } } }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
   // OpenRouter's mid-stream failure carries no event type: the id, a finish reason and a top-level error.
@@ -479,9 +452,10 @@ test("a stream that fails before any output costs nothing; one that fails after 
   const w = await world({ trueUp: async (g) => (g === "gen-lag" ? undefined : 0.25) });
   const spent = () => w.db.store.tx((tx) => taskSpentUsd(tx, w.ws, w.ref.task));
   const before = await spent();
-  // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.
+  // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed, and the
+  // gateway asks again before the box sees a byte.
   w.or.reply(sse({ type: "response.created", response: { id: "gen-rl" } }, { type: "response.failed", response: { id: "gen-rl", status: "failed", error: { code: 429, message: "temporarily rate-limited upstream" } } }));
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).toContain("response.failed");
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).not.toContain("response.failed");
   // The same refusal after some output, and a 5xx before any: either may follow billed work, so the provider's record says
   // what it cost (the test's true-up answers 0.25).
   w.or.reply(sse({ type: "response.created", response: { id: "gen-mid" } }, { type: "response.output_text.delta", delta: "half" }, { type: "response.failed", response: { id: "gen-mid", status: "failed", error: { code: 429, message: "rate-limited" } } }));
@@ -491,18 +465,19 @@ test("a stream that fails before any output costs nothing; one that fails after 
   // The vendor's record is not there yet: the ended call is closed at its estimate, which no limit counts, before the box sees its end.
   w.or.reply(sse({ type: "response.created", response: { id: "gen-lag" } }, { type: "error", code: 502, message: "upstream went away" }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true })).text()).toContain("went away");
-  expect((await w.children())[3]).toMatchObject({ status: "estimated", generation_id: "gen-lag" });
+  expect((await w.children())[4]).toMatchObject({ status: "estimated", generation_id: "gen-lag" });
   expect(await until("all closed", async () => {
     const k = await w.children();
-    return k.every((c) => c.status !== "reserved") && k.length === 4 ? k : undefined;
-  })).toEqual([
+    return k.every((c) => c.status !== "reserved") && k.length === 5 ? k : undefined;
+  })).toMatchObject([
     { status: "settled", cost: 0, generation_id: "gen-rl" },
+    { status: "settled", generation_id: null },
     { status: "settled", cost: 0.25, generation_id: "gen-mid" },
     { status: "settled", cost: 0.25, generation_id: "gen-5xx" },
     { status: "estimated", cost: expect.any(Number), generation_id: "gen-lag" },
   ]);
   // Its estimate counts nowhere: the envelope's room shrank by it, and nothing else grew.
-  expect(await spent()).toBeCloseTo(before - ((await w.children())[3]?.cost ?? 0), 6);
+  expect(await spent()).toBeCloseTo(before - ((await w.children())[4]?.cost ?? 0), 6);
 });
 
 test("the box's own token never reaches the model, wherever it shows up in the call", async () => {
@@ -535,7 +510,9 @@ test("stale or foreign tokens get nothing", async () => {
   const agent = w.id.mintAgentToken(AttemptId.parse("run-1"), 1);
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
   for (const [method, path] of routes) {
-    for (const t of [w.token, other, agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
+    // A verified token whose generation is not the row's, or whose box is gone, is told its session is over; one that doesn't verify, 401.
+    for (const t of [w.token, other]) expect((await call(method, path, w.headers(t))).status).toBe(410);
+    for (const t of [agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
     // Without the launcher's key, nothing is even looked at.
     expect((await call(method, path, { authorization: `Bearer ${w.id.mintSandboxToken(w.sbx, 2)}` })).status).toBe(403);
   }
@@ -883,12 +860,12 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
   // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
   expect((await w.post("/v1/jobtools/module/design/login", {}, { authorization: `Bearer ${w.token}` })).status).toBe(403);
-  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(401);
+  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(410);
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
   await w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"));
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
-  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(401);
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(410);
   expect(w.asked).toHaveLength(1);
   // A session marked untrusted while the module answered gets nothing of the answer.
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'running'"));
@@ -1108,6 +1085,7 @@ test("an agent box's MCP is its run's: every tool it offers, as the item's owner
   ];
   const calls: AgentCalls = {
     tools: async (c) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools),
+    listed: async () => {}, released: async () => {},
     offers: async (c, name) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools).some((t) => t.name === name),
     async call(c, name, args) {
       as.push(`${c.ref.attempt} ${c.item}${c.untrusted ? " untrusted" : ""}`);
@@ -1159,6 +1137,7 @@ test("a mark that lands during an agent run's call withholds a connection tool's
     agent: {},
     agentCalls: {
       tools: async (c) => (c.untrusted ? [] : [{ name: "gh__pr_read", description: "", inputSchema: {}, ack: false }]),
+      listed: async () => {}, released: async () => {},
       offers: async (c, name) => !c.untrusted && name === "gh__pr_read",
       call: async () => (started(), await held, { text: "SECRET-DATA", isError: false }),
     },
@@ -1174,14 +1153,14 @@ test("a mark that lands during an agent run's call withholds a connection tool's
 });
 
 test("an agent box whose attempt does not wait on it is told to ask again", async () => {
-  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, offers: async () => false, call: async () => ({ text: "", isError: true }) } });
+  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, listed: async () => {}, released: async () => {}, offers: async () => false, call: async () => ({ text: "", isError: true }) } });
   const r = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
   expect(r.status).toBe(503);
 });
 
 test("a coding session's box is never served as an agent run", async () => {
   let asked = 0;
-  const w = await world({ agentCalls: { tools: async () => (asked++, []), offers: async () => false, call: async () => (asked++, { text: "", isError: false }) } });
+  const w = await world({ agentCalls: { tools: async () => (asked++, []), listed: async () => {}, released: async () => {}, offers: async () => false, call: async () => (asked++, { text: "", isError: false }) } });
   await (await w.mcp()).listTools();
   expect(asked).toBe(0);
 });
@@ -1196,6 +1175,7 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   const tools = ["code__publish", "code__publish_reviewed"].map((name) => ({ name, description: name, inputSchema: { type: "object" }, ack: false }));
   const agentCalls: AgentCalls = {
     tools: async () => tools,
+    listed: async () => {}, released: async () => {},
     offers: async (_c, name) => tools.some((t) => t.name === name),
     call: async (_c, name, args) => (called.push({ name, args }), name === "code__publish" ? { text: "error: needs_review:\nthis push needs review", isError: true } : { text: "{\"repo\":\"acme/app\"}", isError: false }),
   };
@@ -1296,7 +1276,7 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   // The box's `gh` answers the PR's head repository: the repo itself, or the fork the test names.
   const bin = join(dir, "bin");
   await sh(dir, "mkdir", "-p", bin);
-  await Bun.write(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "${FAKE_PR_HEAD_REPO:-acme/app}"\n');
+  await Bun.write(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\tagent/5/fix\\n" "${FAKE_PR_HEAD_REPO:-acme/app}"\n');
   await sh(dir, "chmod", "755", join(bin, "gh"));
   let headRepo = "acme/app";
   const aidenhqIn = async (workspace: string, ...args: string[]) => {
@@ -1375,6 +1355,8 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   expect(await sh(join(ws, "app"), "git", "rev-parse", "HEAD")).toBe(head);
   expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("ship-pr-5");
   expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/ship/base/pr-5")).toBe(head);
+  // The PR's head branch is recorded too: the fix published from it is the same round to self-review.
+  expect(await sh(join(ws, "app"), "git", "config", "--get", "ship.pr-5.branch")).toBe("agent/5/fix");
   // The PR moves on (a head the clone doesn't hold yet): the branch moves with it, no work of the agent's is lost.
   await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
   await Bun.write(join(up, "pr2.txt"), "pr2\n");
@@ -1398,8 +1380,8 @@ test("an agent box's gateway allows the code-review models the module names, bil
   const SOL = "openai/gpt-6.2-sol";
   const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
   const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
-  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], web: false, agentName: "A", provider: "openrouter" as const };
-  const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
+  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "A", provider: "openrouter" as const };
+  const runs = agentRuns({ store: w.db.store, limits: async () => limits, launcher: launcherClient({ url: "http://10.0.0.1:8200", key: () => "launcher-key" }), boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
   const launched = await runs.launch(at, ask, "codex:1");
   if ("kind" in launched) throw new Error(launched.why);
   const spec = (await w.db.store.pool.query("select spec, envelope from core.sandboxes where workspace_id = $1 and id = $2", [w.ws, launched.id])).rows[0];
@@ -1428,7 +1410,7 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   await makeRepo(join(dir, "acme", "inst.git"), 1);
   const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const called: { name: string; args: unknown }[] = [];
-  const agentCalls: AgentCalls = { tools: async () => [], offers: async () => false, call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
+  const agentCalls: AgentCalls = { tools: async () => [], listed: async () => {}, released: async () => {}, offers: async () => false, call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
   // The instance repository is outside every list a publish reaches (`listed`).
   const w = await world({ agent: {}, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: () => false, instanceRepo: "acme/inst" });
   const grant = (tool: string) =>
@@ -1444,7 +1426,7 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   await sh(dir, "git", "clone", "-q", join(dir, "acme", "inst.git"), join(ws, "inst"));
   await sh(join(ws, "inst"), "git", "remote", "set-url", "origin", "aidenhq://acme/inst");
   await sh(join(ws, "inst"), "git", "checkout", "-q", "-b", "fleet/kit");
-  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\n");
+  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\n");
   await sh(join(ws, "inst"), "git", "add", "-A");
   await sh(join(ws, "inst"), "git", "commit", "-q", "-m", "kit");
   const sha = await sh(join(ws, "inst"), "git", "rev-parse", "HEAD");
@@ -1483,6 +1465,189 @@ test("a model no upstream serves with the deferral protocol is asked again witho
   expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
 });
 
+test("a call for a provider whose list never loaded fails loudly as transient, with no upstream call and no wait", async () => {
+  const OTHER = "openai/gpt-late";
+  const w = await world({ spec: { models: [MODEL, OTHER] }, price: (m) => (m === OTHER ? "cold" : "unlisted") });
+  const t0 = Date.now();
+  const refused = await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
+  expect(refused.status).toBe(400);
+  expect(((await refused.json()) as { error: { type: string; message: string; cold?: boolean } }).error).toMatchObject({ type: "transient", cold: true, message: expect.stringContaining("no model list") });
+  expect(Date.now() - t0).toBeLessThan(2_000);
+  expect(w.or.requests).toHaveLength(0);
+  expect(await w.children()).toHaveLength(0);
+});
+
+// A scripted upstream for what the fake server cannot do: comments, raw sockets, counting what arrives.
+function upstream(handler: (n: number, req: Request) => Response | Promise<Response>) {
+  const state = { n: 0 };
+  const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (req) => handler(++state.n, req) });
+  cleanup.push(() => server.stop(true));
+  return { url: `http://127.0.0.1:${server.port}`, count: () => state.n };
+}
+const enc = new TextEncoder();
+const frame = (e: Record<string, unknown>) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
+const okStream = (gen = "gen-ok") => new Response(new ReadableStream({ start: (c) => (c.enqueue(frame({ type: "response.created", response: { id: gen } })), c.enqueue(frame({ type: "response.output_text.delta", delta: "hi" })), c.enqueue(frame({ type: "response.completed", response: { id: gen, usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } })), c.close()) }), { headers: { "content-type": "text/event-stream" } });
+
+test("a 502 and a 503 that name no generation are asked again by the gateway, honouring Retry-After; each try is its own recorded row", async () => {
+  const up = upstream((n) => (n === 1 ? new Response(JSON.stringify({ error: { message: "Bad Gateway: Unknown error" } }), { status: 502 }) : n === 2 ? new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503, headers: { "retry-after": "1" } }) : okStream()));
+  const w = await world({ upstream: up.url });
+  const t0 = Date.now();
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toContain("hi");
+  expect(up.count()).toBe(3);
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(1_000);
+  const rows = await until("settled", async () => {
+    const k = await w.records();
+    return k.length === 3 && k.every((c) => c.status === "settled") ? k : undefined;
+  });
+  expect(rows.map((r) => [r.outcome, r.http_status])).toEqual([["transient", 502], ["transient", 503], ["ok", 200]]);
+  expect(rows[2]).toMatchObject({ latency_ms: expect.any(Number), first_token_ms: expect.any(Number) });
+});
+
+test("a model with no zero-data-retention route fails fast as model_unavailable, is remembered, and is asked again once the memory clears", async () => {
+  const zdr = { error: { code: 404, message: "No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy" } };
+  const up = upstream((n) => (n === 1 ? new Response(JSON.stringify(zdr), { status: 404 }) : okStream()));
+  const w = await world({ upstream: up.url });
+  const first = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(first.status).toBe(400);
+  expect(((await first.json()) as { error: { type: string; message: string } }).error).toMatchObject({ type: "model_unavailable", message: expect.stringContaining("data policy") });
+  const again = await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true });
+  expect(((await again.json()) as { error: { type: string } }).error.type).toBe("model_unavailable");
+  expect(up.count()).toBe(1);
+  expect((await w.records()).map((r) => [r.status, r.outcome])).toEqual([["settled", "model_unavailable"]]);
+  // A price refresh (or the entry's age) forgets it: the model is tried again.
+  w.memory.clear();
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).status).toBe(200);
+  expect(up.count()).toBe(2);
+});
+
+test("a stream that sent an event and then ended with no output is ambiguous even when it named no generation of ours; one that sent nothing is asked again", async () => {
+  const bare = upstream((n) => (n === 1 ? new Response(new ReadableStream({ start: (c) => (c.enqueue(frame({ type: "response.created", response: { id: "resp_plan1" } })), c.close()) }), { headers: { "content-type": "text/event-stream" } }) : okStream()));
+  const w = await world({ upstream: bare.url });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  expect(bare.count()).toBe(1);
+  const empty = upstream((n) => (n === 1 ? new Response(new ReadableStream({ start: (c) => c.close() }), { headers: { "content-type": "text/event-stream" } }) : okStream()));
+  const w2 = await world({ upstream: empty.url });
+  expect((await w2.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).status).toBe(200);
+  expect(empty.count()).toBe(2);
+  expect((await w2.records()).map((x) => x.outcome)).toEqual(["transient", "ok"]);
+});
+
+test("an announced empty item is not the first token: the first-output deadline keeps running", async () => {
+  const slow = upstream(() => new Response(new ReadableStream({ async start(c) {
+    c.enqueue(frame({ type: "response.created", response: { id: "gen-slow" } }));
+    c.enqueue(frame({ type: "response.output_item.added", item: { type: "message", role: "assistant", content: [] } }));
+    await Bun.sleep(900);
+    c.enqueue(frame({ type: "response.output_text.delta", delta: "late" }));
+    c.enqueue(frame({ type: "response.completed", response: { id: "gen-slow", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }));
+    c.close();
+  } }), { headers: { "content-type": "text/event-stream" } }));
+  const w = await world({ upstream: slow.url, gw: { firstTokenMs: 5_000, idleMs: 300 } });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toContain("late");
+});
+
+test("a box that goes away while an upstream answers with a deferral refusal gets no corrected second call", async () => {
+  const up = upstream(async () => (await Bun.sleep(500), new Response(JSON.stringify({ error: { code: 400, message: "No endpoint supports deferred tools for this model." } }), { status: 400 })));
+  const w = await world({ upstream: up.url });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 150);
+  await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [{ type: "function", name: "exec_command" }] }, w.headers(), stop.signal).catch(() => undefined);
+  await Bun.sleep(1_000);
+  expect(up.count()).toBe(1);
+});
+
+test("an agent run's terminal provider answer is kept in its run state as the typed outcome", async () => {
+  const zdr = { error: { code: 404, message: "No endpoints found matching your data policy (Zero data retention)." } };
+  const up = upstream(() => new Response(JSON.stringify(zdr), { status: 404 }));
+  const w = await world({ agent: {}, upstream: up.url });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).status).toBe(400);
+  const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
+  expect(state).toMatchObject({ provider: { kind: "model_unavailable", message: expect.stringContaining("data policy") } });
+});
+
+test("a call that was sent and got no answer is ambiguous: asked once, never replayed, its hold stays", async () => {
+  const up = upstream(() => new Promise<Response>(() => undefined));
+  const w = await world({ upstream: up.url, gw: { firstTokenMs: 300 } });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  await Bun.sleep(300);
+  expect(up.count()).toBe(1);
+  expect(await w.records()).toMatchObject([{ status: "reserved", outcome: "ambiguous" }]);
+});
+
+test("keep-alive comments never defeat the first-token deadline or the idle deadline", async () => {
+  // Only comments, forever: the first-token deadline passes.
+  const pings = upstream(() => new Response(new ReadableStream({ start: (c) => void setInterval(() => { try { c.enqueue(enc.encode(": OPENROUTER PROCESSING\n\n")); } catch { /* closed */ } }, 30) }), { headers: { "content-type": "text/event-stream" } }));
+  const w = await world({ upstream: pings.url, gw: { firstTokenMs: 400, idleMs: 400 } });
+  const t0 = Date.now();
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  expect(Date.now() - t0).toBeLessThan(5_000);
+  expect(pings.count()).toBe(1);
+  // Output, then only comments: the stream is cut at the idle deadline, not kept alive.
+  const quiet = upstream(() => new Response(new ReadableStream({ start: (c) => { c.enqueue(frame({ type: "response.created", response: { id: "gen-q" } })); c.enqueue(frame({ type: "response.output_text.delta", delta: "hi" })); setInterval(() => { try { c.enqueue(enc.encode(": ping\n\n")); } catch { /* closed */ } }, 30); } }), { headers: { "content-type": "text/event-stream" } }));
+  const w2 = await world({ upstream: quiet.url, gw: { firstTokenMs: 400, idleMs: 400 } });
+  const r2 = await w2.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  const t1 = Date.now();
+  await r2.text().catch(() => undefined);
+  expect(Date.now() - t1).toBeLessThan(5_000);
+  expect((await until("the cut call is closed", async () => (await w2.records()).find((c) => c.status !== "reserved")))).toMatchObject({ outcome: "ambiguous", first_token_ms: expect.any(Number) });
+});
+
+test("a ChatGPT 403 is the request's, never a lost sign-in: no pause is recorded for the run", async () => {
+  const w = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(JSON.stringify({ error: { message: "Forbidden" } }), { status: 403 }) });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("request");
+  const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
+  expect(state?.paused).toBeUndefined();
+  expect(state?.provider?.kind).toBe("request");
+  // A 401 still is one.
+  const s = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(JSON.stringify({ error: { message: "expired" } }), { status: 401 }) });
+  expect(((await (await s.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).json()) as { error: { type: string } }).error.type).toBe("provider_signed_out");
+});
+
+test("healthy output is never held, and an empty tool call is still recorded as lost arguments once the answer ends", async () => {
+  let finish = () => {};
+  const gate = new Promise<void>((r) => (finish = r));
+  const up = upstream(() => new Response(new ReadableStream({ async start(c) {
+    c.enqueue(frame({ type: "response.created", response: { id: "gen-nb" } }));
+    c.enqueue(frame({ type: "response.output_item.done", item: fnCall("c1", "slack_read", "{}") }));
+    await gate;
+    c.enqueue(frame({ type: "response.completed", response: { id: "gen-nb", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }));
+    c.close();
+  } }), { headers: { "content-type": "text/event-stream" } }));
+  const w = await world({ upstream: up.url });
+  const tools = [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }];
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
+  // The box has the call while the upstream is still open.
+  const first = await Promise.race([r.body?.getReader().read(), Bun.sleep(5_000).then(() => "held" as const)]);
+  expect(first).not.toBe("held");
+  finish();
+  const lost = await until("the lost call is recorded", async () => {
+    const q = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return q.length ? q : undefined;
+  });
+  expect(lost.map((q) => q.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 1 }]);
+  expect(up.count()).toBe(1);
+});
+
+test("a box that goes away while the gateway waits out a Retry-After causes no further call or child row", async () => {
+  const up = upstream(() => new Response(JSON.stringify({ error: { message: "slow down" } }), { status: 429, headers: { "retry-after": "5" } }));
+  const w = await world({ upstream: up.url });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 400);
+  await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true }, w.headers(), stop.signal).catch(() => undefined);
+  await Bun.sleep(1_200);
+  expect(up.count()).toBe(1);
+  expect(await w.records()).toHaveLength(1);
+});
+
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
   const w = await world();
@@ -1494,13 +1659,14 @@ test("OpenRouter is asked to defer none of a run's tools, unless there are too m
   await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(99)] })).text();
   await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text();
   expect(w.or.requests.map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
-  // The agent at the limit is told to the owner once, and its request still went up whole.
+  // The agent at the limit is recorded once as an event (never an owner notice), and its request still went up whole.
   const told = await until("the agent at the limit is reported", async () => {
-    const r = await w.db.owner.tx((tx) => tx.query("select body->>'text' as text from events.log where workspace_id = $1 and source = 'tool-limit'", [w.ws]));
+    const r = await w.db.owner.tx((tx) => tx.query("select body->>'offered' as offered from events.log where workspace_id = $1 and kind = 'tool.over_limit'", [w.ws]));
     return r.rows.length ? r.rows : undefined;
   });
   expect(told.length).toBe(1);
-  expect(String(told[0]?.text)).toContain("request of 100 tools");
+  expect(told[0]?.offered).toBe("100");
+  expect((await w.db.owner.tx((tx) => tx.query("select 1 from events.log where workspace_id = $1 and source = 'tool-limit'", [w.ws]))).rows).toEqual([]);
   // An account the protocol is not open to: asked again without it, and never asked again.
   w.or.reply({ status: 403, body: JSON.stringify({ error: { code: 403, message: "Deferred-tool protocol is unavailable for this workspace." } }) }, { events: answer("fine") }, { events: answer("ok") });
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true, tools: [ns(3)] })).text()).toContain("fine");

@@ -2,10 +2,11 @@ import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
-import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, Waiting } from "../contract.ts";
-import { recommended, roster } from "./agents.ts";
+import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, TodayRead, Waiting } from "../contract.ts";
+import { recommended, teamStrip } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
+import { blocksAgentWork, unarmedSql } from "../../work/index.ts";
 
 const PER_CARD = 10;
 const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
@@ -31,7 +32,14 @@ const NEEDS = `with n as (
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
     union all
     select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null
-    from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'needs-response' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
+    from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and ('needs-response' = any(t.labels) or ${blocksAgentWork("t")}) and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    -- An agent's task of the owner's own that stopped with nothing armed: told here once, with no page (work/unarmed.ts).
+    select 'open', t.id::text, e.at, t.id, t.number, t.title, g.key, g.name, null, null
+    from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
+      join core.agents g on g.workspace_id = t.workspace_id and g.id = u.agent
+      join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' = 'owner'
+    where ${awake("'task:' || t.id")}
     union all
     select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why, null
     from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
@@ -104,7 +112,9 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
            and n.kind in ('task.done', 'task.cancelled', 'task.reopened'))) as reopen
      from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
        left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
-     where l.workspace_id = $1 and l.position > $2 and l.kind = any($3) order by l.position desc limit 30`,
+     where l.workspace_id = $1 and l.position > $2 and l.kind = any($3)
+       and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
+     order by l.position desc limit 30`,
     [ws, from, kinds],
   );
   let total = 0;
@@ -147,11 +157,11 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }
 
-type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; todayRead?: TodayRead | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const b = await brief(tx, i.ws);
-  const team = (await roster(tx, i.ws)).filter((a) => a.state !== "paused").map((a) => ({ agent: { key: a.key, name: a.name }, state: a.state }));
+  const team = await teamStrip(tx, i.ws);
   return {
     asOf: iso(i.now),
     greeting: { needs: n.total },
@@ -160,6 +170,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     waiting: await waiting(tx, i.ws, i.user, i.now),
     since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
+    ...(i.todayRead ? { todayRead: i.todayRead } : {}),
     ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order, i.staff) } : {}),
     team,
   };

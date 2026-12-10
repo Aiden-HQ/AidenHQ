@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentPage, Agents, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
+import { AgentPage, Agents, Board, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
 import type { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { LoadedModule, Registry } from "../../src/modhost/index.ts";
 import { seedDefault } from "../../src/settings/index.ts";
@@ -22,7 +22,7 @@ const open = async (ports?: BoardPorts) => (w = await boardWorld(ports ? { ports
 
 // The module host's registry as the Board reads it: one loaded module with its manifest's agents.
 function registryOf(ws: WorkspaceId, mods: { name: string; dir?: string; agents: Record<string, { name: string; teammate?: unknown }> }[]): Registry {
-  const modules = new Map(mods.map((m) => [m.name, { name: m.name, tier: "official", dir: m.dir ?? "/nonexistent", digest: "d", manifest: { agents: m.agents }, later: {}, graphql: new Map() } as unknown as LoadedModule]));
+  const modules = new Map(mods.map((m) => [m.name, { name: m.name, tier: "official", dir: m.dir ?? "/nonexistent", digest: "d", manifest: { agents: m.agents }, graphql: new Map() } as unknown as LoadedModule]));
   return { ws, modules, refused: new Map(), attests: () => false, ownerOf: () => undefined };
 }
 const moduleRow = (x: BoardWorld, name: string) => x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [x.ws, name]);
@@ -87,6 +87,19 @@ test("an agent's title and description save through the Board's settings route a
   expect(page.settings.some((r) => r.subject.kind === "agent" && r.subject.field === "title")).toBe(true);
 });
 
+test("seeding an unchanged default writes nothing", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const sub = { kind: "agent" as const, agent: a, field: "description" as const };
+  await x.tx((t) => seedDefault(t.tx, x.ws, sub, "Same text."));
+  const stamp = async () => (await x.q("select xmin::text as v from core.subject_revs where workspace_id = $1 and seeded is not null", [x.ws])).map((r) => r.v);
+  const first = await stamp();
+  await x.tx((t) => seedDefault(t.tx, x.ws, sub, "Same text."));
+  expect(await stamp()).toEqual(first);
+  await x.tx((t) => seedDefault(t.tx, x.ws, sub, "New text."));
+  expect(await stamp()).not.toEqual(first);
+});
+
 test("an agent's page lists every connection it could be granted, so the last grant removed can be given again", async () => {
   const x = await open();
   const a = await x.agent("alpha");
@@ -101,113 +114,6 @@ test("an agent's page lists every connection it could be granted, so the last gr
   // Removing the last grant leaves the connection to edit.
   expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "grant", agent: a, connection: "cal" }, value: [], base: 1 }] } })).status).toBe(200);
   expect(await grants()).toMatchObject([{ id: "cal", rev: 2, tools: [{ name: "list", granted: false }, { name: "move", granted: false }] }]);
-});
-
-test("teammates come from manifests: the list, the roster's card, and start resumes their paused routines", async () => {
-  let reg: Registry | undefined;
-  let modelReady = false;
-  const x = await open({ modules: { registry: () => reg }, status: { facts: async () => ({ model: { ready: modelReady, state: modelReady ? "ready" : "auth" }, reach: { set: false, transports: [] }, connected: ["probe_chat"] }) } });
-  await moduleRow(x, "probe");
-  const aide = await x.agent("aide", false, "probe");
-  await x.agent("scan", false, "probe");
-  await x.agent("shy", false, "probe");
-  await x.q("update core.agents set enabled = false where key = 'shy'", []);
-  reg = registryOf(x.ws, [
-    {
-      name: "probe",
-      agents: {
-        aide: { name: "Aide", teammate: { job: "Follow-up chaser", sample: "Chased Dana.", face: { hair: "bun", skin: 3 }, staff: ["scan"] } },
-        scan: { name: "Scan" },
-        shy: { name: "Shy", teammate: { job: "Quiet one" } },
-        // A block that doesn't parse is no teammate, never an error.
-        odd: { name: "Odd", teammate: { job: 7 } },
-      },
-    },
-  ]);
-  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'probe_mail', 'probe', '{}', 'needs_connect'), ($1, 'probe_chat', 'probe', '{}', 'connected')", [x.ws]);
-  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'probe_chat', 'read', 'read')", [x.ws]);
-  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe_chat', 'read')", [x.ws, aide]);
-  // Hidden staff sorts first by key and holds a connected tool too: Get started still picks a teammate.
-  const staff = await x.agent("aaa-staff", false, "probe");
-  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe_chat', 'read')", [x.ws, staff]);
-
-  const list = Teammates.parse((await x.call("GET", "/api/teammates")).body);
-  expect(list.rows).toEqual([
-    { ref: "probe:aide", key: "aide", name: "Aide", job: "Follow-up chaser", sample: "Chased Dana.", module: "probe", onTeam: true, connections: ["probe_mail"], face: { kit: { hair: "bun", skin: 3 } }, staff: ["scan"] },
-    { ref: "probe:shy", key: "shy", name: "Shy", job: "Quiet one", sample: "", module: "probe", onTeam: false, connections: ["probe_mail"], face: null, staff: [] },
-  ]);
-  // The same pick as Get started: the first enabled agent holding a tool on a connected source.
-  expect(list.first).toBe("probe:aide");
-  const roster = Agents.parse((await x.call("GET", "/api/agents")).body).roster;
-  expect(roster.find((r) => r.key === "aide")?.teammate).toMatchObject({ job: "Follow-up chaser", staff: ["scan"] });
-  expect(roster.find((r) => r.key === "scan")?.teammate).toBeNull();
-
-  // Setting it up resumes its own and its staff's paused routines in its module, once; another module's stay paused.
-  const scan = (await x.q("select id from core.agents where key = 'scan'", []))[0].id;
-  const routine = (agent: string, module: string, key: string) =>
-    x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, paused) values ($1, $2, '{\"title\":\"r\"}', 'infinity', $3, $4, true)", [x.ws, agent, module, key]);
-  await moduleRow(x, "other");
-  await routine(aide, "probe", "probe.own");
-  await routine(scan, "probe", "probe.staff");
-  await routine(aide, "other", "other.elsewhere");
-  // The teammate's own routine that declares a trial run: setting it up files that first look once, as a trial run task.
-  // The staff's routine counts; another module's routine of the same agent does not.
-  await x.q("update core.schedules set trial = true where workspace_id = $1 and key in ('probe.own', 'probe.staff', 'other.elsewhere')", [x.ws]);
-  const looks = () => x.q("select m.marker from core.task_markers m where m.workspace_id = $1 and m.marker like 'run:trial:%' order by m.marker", [x.ws]);
-  expect(await looks()).toEqual([]);
-  const start = () => x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" } });
-  // Without a model nothing resumes and no first look is owed: the owner is told to connect one.
-  expect((await start()).body).toMatchObject({ code: "model_not_ready" });
-  expect(await looks()).toEqual([]);
-  expect(await x.q("select count(*)::int as n from core.schedules where workspace_id = $1 and (not paused or cardinality(owed) > 0)", [x.ws])).toEqual([{ n: 0 }]);
-  modelReady = true;
-  expect(await start()).toEqual({ status: 200, body: { resumed: 2 } });
-  expect(await x.q("select key, paused from core.schedules where workspace_id = $1 order by key", [x.ws])).toEqual([
-    { key: "other.elsewhere", paused: true },
-    { key: "probe.own", paused: false },
-    { key: "probe.staff", paused: false },
-  ]);
-  // Another module's routine of the same agent was never owed a trial.
-  expect(await x.q("select owed from core.schedules where workspace_id = $1 and key = 'other.elsewhere'", [x.ws])).toEqual([{ owed: [] }]);
-  const filed = [{ marker: "run:trial:probe.own" }, { marker: "run:trial:probe.staff" }];
-  expect((await looks()).sort((a, b) => a.marker.localeCompare(b.marker))).toEqual(filed);
-  expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });
-  // Once ever: a second start files no second first look.
-  expect(await looks()).toHaveLength(2);
-  // Its first look: running until its runs end; a failed run is run again once per press, and a finished one is left alone.
-  const trial = async () => (await x.call("GET", "/api/teammates/:ref/trial", { params: { ref: "probe:aide" } })).body;
-  const retry = async () => (await x.call("POST", "/api/teammates/:ref/retry", { params: { ref: "probe:aide" } })).body;
-  expect(await trial()).toEqual({ state: "running", found: [] });
-  expect(await retry()).toEqual({ retried: 0 });
-  const attempt = async (marker: string, state: string) => {
-    await x.q(
-      `insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key)
-       select m.workspace_id, m.marker, t.assignee_agent_id, t.id, 0, 1, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2`,
-      [x.ws, marker],
-    );
-    await x.q(
-      `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state)
-       select m.workspace_id, 'att-' || m.marker, t.assignee_agent_id, t.id, m.marker, m.marker, 'owner', $3 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2`,
-      [x.ws, marker, state],
-    );
-  };
-  await attempt("run:trial:probe.own", "done");
-  await attempt("run:trial:probe.staff", "failed");
-  expect(await trial()).toEqual({ state: "failed", found: [] });
-  // Home reads the same look: the staff's failed run counts.
-  expect(z.object({ getStarted: z.object({ teammate: z.object({ look: z.string() }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.teammate.look).toBe("failed");
-  expect(await retry()).toEqual({ retried: 1 });
-  expect(await retry()).toEqual({ retried: 0 });
-  expect((await looks()).map((r) => r.marker)).toContain("run:trial:probe.staff:retry:1");
-  expect(await trial()).toEqual({ state: "running", found: [] });
-  await attempt("run:trial:probe.staff:retry:1", "done");
-  expect(await trial()).toEqual({ state: "done", found: [] });
-  expect((await x.call("GET", "/api/teammates/:ref/trial", { params: { ref: "probe:nobody" } })).status).toBe(404);
-  expect((await x.call("POST", "/api/teammates/:ref/retry", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
-  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
-  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" } })).status).toBe(404);
-  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, user: null })).status).toBe(403);
-
 });
 
 test("memory shows the live facts newest first, and the scorecard counts the week against the one before", async () => {
@@ -242,7 +148,7 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
   expect(card.window.days).toBe(7);
 });
 
-test("pause and stop now pauses through settings and settles the running attempt as a stopped failed run", async () => {
+test("pause and stop now pauses through settings and stops the running attempt through the one Stop", async () => {
   const x = await open();
   const a = await x.agent("runner");
   const hold = Promise.withResolvers<void>();
@@ -254,7 +160,8 @@ test("pause and stop now pauses through settings and settles the running attempt
   expect((await x.call("POST", "/api/agents/:key/stop", { params: { key: "runner" }, input: { base: 5 } })).status).toBe(409);
   const res = await x.call("POST", "/api/agents/:key/stop", { params: { key: "runner" }, input: { base: 0 } });
   expect(res).toMatchObject({ status: 200, body: { stopped: 1 } });
-  expect((await x.attempts(t)).map((r) => [r.state, r.why])).toEqual([["failed", "stopped by the owner"]]);
+  // The one Stop: the run is superseded, not a failure, and its input stays owed for when the agent is back.
+  expect((await x.attempts(t)).map((r) => [r.state, r.why])).toEqual([["superseded", "stopped by the owner"]]);
   // The engine run is cancelled, the item stays retryable and the agent reads as paused.
   const run = (await x.attempts(t))[0].id;
   expect(await x.q("select state from absurd.t_runs where task_id::text = $1", [run])).toEqual([{ state: "cancelled" }]);
@@ -311,4 +218,15 @@ test("an off shipped module's teammate is listed from its manifest facts, not on
   reg = registryOf(x.ws, []);
   const list = Teammates.parse((await x.call("GET", "/api/teammates")).body);
   expect(list.rows).toEqual([{ ref: "loops:tess", key: "tess", name: "Tess", job: "Chases loops", sample: "Chased Dana.", module: "loops", onTeam: false, connections: ["chat_api"], face: null, staff: [] }]);
+});
+
+test("the board names who filed a task, and a malformed filer on an old task does not break the board", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const by = (agent: string) => JSON.stringify({ kind: "agent", agent });
+  await x.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 'filed by alpha', $2, $3, 'owner'), ($1, 2, 'filed by nobody', $2, $4, 'owner')", [x.ws, a, by(a), by("not-a-uuid")]);
+  const board = Board.parse((await x.call("GET", "/api/board")).body);
+  const filer = (title: string) => board.work.find((c) => c.title === title)?.filedBy;
+  expect(filer("filed by alpha")).toBe("alpha");
+  expect(filer("filed by nobody")).toBeNull();
 });

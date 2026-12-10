@@ -1,26 +1,30 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, Refused, numberedRef, repoArg, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
-import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
-import { verdict, waitsOn } from "./rubric.ts";
+import { answer, dismiss, FINDING_ID } from "./findings.ts";
+import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
-import { startQueued } from "./runs.ts";
+import { askPass } from "./runs.ts";
 import { factsFor } from "./state.ts";
 
 
 async function config(ctx: HostApi) {
   return loadConfig(ctx);
 }
+// `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
 function ref(a: unknown): { repo: string; number: number } {
-  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
-  const number = isMap(a) ? a.number : undefined;
-  if (!SLUG.test(repo) || typeof number !== "number" || !Number.isInteger(number)) throw new Refused("give repo (owner/name) and number");
-  return { repo, number };
+  // Number 0 is the whole-repository reviews (audits): their findings are read with it.
+  if (isMap(a) && a.number === 0) {
+    if (numberedRef(a.repo)) throw new Refused("repo is a pull request's address but number is 0 (the whole-repository reviews): give one");
+    return { repo: repoArg(a.repo).toLowerCase(), number: 0 };
+  }
+  const at = repoNumberArgs(isMap(a) ? a : {});
+  return { repo: at.repo.toLowerCase(), number: at.number };
 }
 const findingId = (a: unknown) => {
   const id = isMap(a) ? text(a.id) : "";
@@ -32,19 +36,12 @@ const by = (ctx: HostApi) => (ctx.call.ref ? `agent ${ctx.call.ref.agent}` : "ow
 /** The verdict for a PR head: what the merge rule and the review status read. */
 export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
-  // A run stranded before its check started (its worker stopped between the two) is started again here, as at every event.
-  await startQueued(ctx);
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
   const cfg = await config(ctx);
   const entry: Entry | undefined = entryOf(cfg, at.repo);
-  const facts = await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors));
-  // An opening review the head owes but nobody queued (a combo added since) is queued by announcing the head: the gate's advice, "it starts by itself", then holds.
-  if (ctx.call.bound && facts.watched && facts.seen === head && facts.tier) {
-    const missing = waitsOn(facts.tier.cfg, facts.rounds, facts.runs, head).missing;
-    if (missing.length) await announce(ctx, { ...at, head }, `owed:${missing.map(label).join(",")}`);
-  }
-  return verdict(facts);
+  // A pure read: every state change marks its PR for the work pass, so nothing here schedules.
+  return verdict(await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors)));
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
@@ -54,10 +51,10 @@ export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
 
 /** The reviews the gate runs on a change, for an Engineer's self-review: the tier of the change from its merge base (renames detected) and the mandatory combos of that tier. A repo nobody lists gets the defaults. */
 export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
-  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const repo = (isMap(a) ? repoName(a.repo) : undefined)?.toLowerCase() ?? "";
   const base = isMap(a) ? text(a.base) : "";
   const given = isMap(a) && Array.isArray(a.files) ? a.files : undefined;
-  if (!SLUG.test(repo) || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused("repo is owner/name, base a branch and files a list");
+  if (!repo || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused(`repo is a GitHub repository (for example ${REPO_EXAMPLE}), base a branch and files a list`);
   const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
   const cfg = await config(ctx);
   const entry = entryOf(cfg, repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
@@ -102,9 +99,9 @@ const MAX_PATH_PAGES = 250;
  * fits the repo's files and whether an audit can run it (code_review_audit refuses the whole ask when one ticked option can't).
  */
 export const codeReviewRepoOptions = async (a: unknown, ctx: HostApi) => {
-  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const repo = (isMap(a) ? repoName(a.repo) : undefined)?.toLowerCase() ?? "";
   const ref = isMap(a) && typeof a.commit === "string" && a.commit ? a.commit : undefined;
-  if (!SLUG.test(repo)) throw new Refused("a repository is owner/name");
+  if (!repo) throw new Refused(`a repository is a GitHub repository, for example ${REPO_EXAMPLE}`);
   if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) throw new Refused("a commit is the full 40-character sha");
   // The repo's file paths come a page at a time (github repo_head), every page at the first one's commit.
   const paths: string[] = [];

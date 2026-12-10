@@ -2,7 +2,8 @@
 // SQLite transaction, and the caller (wa.ts) acks the event to WhatsApp only after this returns, so WhatsApp redelivers anything lost in a
 // crash. This is only what the read tools and the send checks need; turning events into the warehouse and the kernel's event log is the
 // source's: each change also queues a normalized update for it in the same transaction.
-import { dropped, kindOf, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
+import { createHash } from "node:crypto";
+import { chatKeys, dropped, kindOf, settleAliases, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
 import type { Store } from "./store.js";
 import type { Chat, Update } from "./updates.js";
 import type { WaClient, WaEvent } from "./wa.js";
@@ -10,22 +11,27 @@ import type { WaClient, WaEvent } from "./wa.js";
 const DAY = 86_400;
 const secs = (ts: number) => (ts > 1e12 ? Math.floor(ts / 1000) : ts);
 
-export function createEvents(o: { store: Store; feed: { push(update: Update): void }; aliases: Aliases; excluded: Excluded; agentSends?: Set<string>; me: () => Me | undefined; wa: () => WaClient | undefined; backfillDays?: number; now?: () => number; log: { warn(f: object, m: string): void } }) {
+export function createEvents(o: { store: Store; feed: { push(update: Update): void }; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; wa: () => WaClient | undefined; backfillDays?: number; now?: () => number; log: { warn(f: object, m: string): void } }) {
   const { store, aliases, excluded } = o;
   const { canon } = aliases;
   const { feed } = o;
   const db = store.db;
   const now = o.now ?? Date.now;
   const q = {
-    stored: db.prepare(`SELECT 1 FROM message WHERE chat = ? AND id = ?`),
     msg: db.prepare(`INSERT OR IGNORE INTO message (chat, id, sender, from_me, ts, text, quoted_id, media_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
-    edit: db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0 AND (edited_at IS NULL OR edited_at < ?)`),
+    edit: db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0 AND (edited_at IS NULL OR edited_at <= ?)`),
     tombstone: db.prepare(`INSERT OR IGNORE INTO message (chat, id, ts, deleted) VALUES (?, ?, ?, 1)`),
-    revoke: db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
+    revoke: db.prepare(`UPDATE message SET text = NULL, update_body = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
+    base: db.prepare(`SELECT deleted, key, update_body FROM message WHERE chat = ? AND id = ?`),
+    editSeen: db.prepare(`INSERT OR IGNORE INTO edit_seen (id) VALUES (?)`),
+    pend: db.prepare(`INSERT INTO pending_edit (chat, id, ts, text) VALUES (?, ?, ?, ?) ON CONFLICT (chat, id) DO UPDATE SET ts = excluded.ts, text = excluded.text WHERE excluded.ts >= pending_edit.ts`),
+    pending: db.prepare(`SELECT ts, text FROM pending_edit WHERE chat = ? AND id = ?`),
+    unpend: db.prepare(`DELETE FROM pending_edit WHERE chat = ? AND id = ?`),
+    setText: db.prepare(`UPDATE message SET update_body = ? WHERE chat = ? AND id = ?`),
     hasName: db.prepare(`SELECT name FROM chat WHERE jid = ?`),
     chat: db.prepare(`SELECT name, kind, muted_until, archived, member_count FROM chat WHERE jid = ?`),
     contact: db.prepare(`SELECT name, push_name FROM contact WHERE jid = ?`),
-    parent: db.prepare(`SELECT from_me, quoted_id FROM message WHERE chat = ? AND id = ?`),
+    parent: db.prepare(`SELECT from_me, quoted_id, sender FROM message WHERE chat = ? AND id = ?`),
     upChat: db.prepare(`INSERT INTO chat (jid, name, kind) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, chat.name)`),
     setMute: db.prepare(`INSERT INTO chat (jid, kind, muted_until) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET muted_until = excluded.muted_until`),
     setArchive: db.prepare(`INSERT INTO chat (jid, kind, archived) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET archived = excluded.archived`),
@@ -34,14 +40,41 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     upContact: db.prepare(`INSERT INTO contact (jid, name, push_name) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, contact.name), push_name = COALESCE(excluded.push_name, contact.push_name)`),
   };
   const fetching = new Set<string>();
+  const keys = chatKeys(store, aliases);
+  settleAliases(store, aliases);
+  const setBody = db.prepare(`UPDATE message SET update_body = ?, key = ? WHERE chat = ? AND id = ?`);
+  const ownerLine = db.prepare(`INSERT OR IGNORE INTO owner_line (id, body) VALUES (?, ?)`);
+
+  // The link's session: a gap marker names what it could not prove (from the last moment it was alive: a dropped link still answers the feed, so
+  // core's own coverage cannot say where the silence began), and the vendor's redelivery of what queued while it was down is complete once its
+  // offline sync is done. The last is memory: every start is a new session.
+  let synced: string | undefined;
+  let syncs = 0;
+  let lastAlive = 0;
+  const alive = (): string | null => {
+    const at = Number(store.getKv("alive_at"));
+    return at > 0 ? new Date(at).toISOString() : null;
+  };
+  const touch = () => {
+    if (now() - lastAlive < 60_000) return;
+    lastAlive = now();
+    store.setKv("alive_at", String(lastAlive));
+  };
+  const gap = () => feed.push({ kind: "gap", from: alive() });
 
   /** A chat as the source needs it: its name (a DM's is the contact's), and whether it is muted now. */
   function facts(jid: string): Chat {
     const c = q.chat.get(jid) as { name: string | null; kind: string; muted_until: number; archived: number; member_count: number | null } | undefined; // as: the columns selected
     const k = kindOf(jid) === "dm" ? (q.contact.get(jid) as { name: string | null; push_name: string | null } | undefined) : undefined; // as: the columns selected
     const muted = !!c && (c.muted_until === -1 || c.muted_until > now() / 1000);
-    return { jid, type: kindOf(jid), name: c?.name ?? k?.name ?? k?.push_name ?? null, muted, archived: !!c?.archived, member_count: c?.member_count ?? null };
+    return { jid, key: keys.of(jid), type: kindOf(jid), name: c?.name ?? k?.name ?? k?.push_name ?? null, muted, archived: !!c?.archived, member_count: c?.member_count ?? null };
   }
+  /** A chat as it was keyed when the message under it was queued: a later edit, revoke or reaction names the row the message made, even if two pins have merged since. */
+  const factsOf = (jid: string, id: string): Chat => {
+    const f = facts(jid);
+    const k = (q.base.get(jid, id) as { key: string | null } | undefined)?.key; // as: the columns selected
+    return k ? { ...f, key: k } : f;
+  };
   const contactName = (jid: string | null) => {
     const k = jid ? (q.contact.get(jid) as { name: string | null; push_name: string | null } | undefined) : undefined; // as: the columns selected
     return k?.name || k?.push_name || null;
@@ -95,11 +128,26 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     }
     const me = o.me();
     const owner = new Set([me?.jid, me?.lid].filter((j): j is string => !!j).flatMap((j) => [canon(j), stripDevice(j)]));
-    feed.push({
+    const parent = m.quoted === null ? undefined : (q.parent.get(chat, m.quoted) as { from_me: number; sender: string | null } | undefined); // as: the columns selected
+    const update: Update = {
       kind: "message", chat: facts(chat), message_id: m.id, at: new Date(m.ts * 1000).toISOString(), sender: m.sender, sender_name: contactName(m.sender), outgoing: m.from_me, from_owner: m.from_me && !m.forwarded, text: m.text, media_kind: m.media_kind,
       reply_to_message_id: m.quoted, thread_root_id: root, mentions_me: m.mentions.some((j) => owner.has(canon(j))),
-      replies_to_me: m.quoted !== null && (q.parent.get(chat, m.quoted) as { from_me: number } | undefined)?.from_me === 1, history, agent_sent: agentSent, // as: the columns selected
-    });
+      replies_to_me: m.quoted !== null && parent?.from_me === 1, mentions: [...new Set(m.mentions.map(canon))].filter((j) => !owner.has(j)),
+      reply_to_sender: parent && parent.from_me === 0 && parent.sender ? parent.sender : null, history, agent_sent: agentSent, // as: the columns selected
+    };
+    feed.push(update);
+    // Kept as queued, so a replay carries the message's original routing and provenance.
+    setBody.run(JSON.stringify(update), update.kind === "message" ? update.chat.key : null, chat, m.id);
+  }
+
+  /** An edit of a stored message: the stored row takes the latest (the later arrival on a tie), the edit is queued named by its time and text, and the retained body follows. */
+  function applyEdit(chat: string, id: string, text: string | null, ts: number): boolean {
+    const base = q.base.get(chat, id) as { deleted: number; update_body: string | null } | undefined; // as: the columns selected
+    if (!base || base.deleted) return false;
+    const changed = Number(q.edit.run(text, ts, chat, id, ts).changes) > 0;
+    feed.push({ kind: "edit", chat: factsOf(chat, id), message_id: id, text, at: new Date(secs(ts) * 1000).toISOString(), ...(changed ? {} : { stale: true as const }), revision: `${secs(ts)}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}` });
+    if (changed && base.update_body) q.setText.run(JSON.stringify({ ...JSON.parse(base.update_body), text }), chat, id);
+    return changed;
   }
 
   /**
@@ -119,7 +167,9 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     return store.tx(() => {
       if (store.getKv(`owner:${d.id}`)) return false;
       store.setKv(`owner:${d.id}`, "1");
-      feed.push({ kind: "owner_message", chat, message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), text, reply_to_message_id: d.quoted_id || null });
+      const line: Update = { kind: "owner_message", chat, message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), text, reply_to_message_id: d.quoted_id || null };
+      feed.push(line);
+      ownerLine.run(d.id, JSON.stringify(line));
       return true;
     });
   }
@@ -135,23 +185,29 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     if (chat === store.getKv("aiden_chat")) return ownerMessage(d, chat, history);
     if (d.reaction) {
       const { target, emoji } = d.reaction;
-      if (q.stored.get(chat, target)) store.tx(() => feed.push({ kind: "reaction", chat: facts(chat), message_id: target, reactor: canon(d.sender), emoji }));
+      // Kept as observed, even before its target is stored: the row is written whenever the message turns up.
+      store.tx(() => feed.push({ kind: "reaction", chat: factsOf(chat, target), message_id: target, reactor: canon(d.sender), emoji }));
       return false;
     }
     // A revoke that arrives before its message (history is still coming) leaves a tombstone, so the message never shows once it lands.
     if (d.is_revoke && d.revoke_target) {
       return store.tx(() => {
         q.tombstone.run(chat, d.revoke_target!, secs(d.ts));
+        q.unpend.run(chat, d.revoke_target!); // a held edit's text goes with the message
         const had = Number(q.revoke.run(chat, d.revoke_target!).changes) > 0;
-        if (had) feed.push({ kind: "revoke", chat: facts(chat), message_id: d.revoke_target!, lids: aliases.lidsOf(chat) });
+        if (had) feed.push(revoked(chat, d.revoke_target!));
         return had;
       });
     }
     if (d.is_edit && d.edit_target) {
       return store.tx(() => {
-        const changed = Number(q.edit.run(d.text ?? null, d.ts, chat, d.edit_target!, d.ts).changes) > 0;
-        if (changed) feed.push({ kind: "edit", chat: facts(chat), message_id: d.edit_target!, text: d.text ?? null, at: new Date(secs(d.ts) * 1000).toISOString() });
-        return changed;
+        if (!Number(q.editSeen.run(d.id).changes)) return false; // a redelivery
+        // Before its message is stored an edit waits for it, so the row it makes is never a partial one.
+        if (!q.base.get(chat, d.edit_target!)) {
+          q.pend.run(chat, d.edit_target!, d.ts, d.text ?? null);
+          return false;
+        }
+        return applyEdit(chat, d.edit_target!, d.text ?? null, d.ts);
       });
     }
     const text = typeof d.text === "string" && d.text !== "" ? d.text : null;
@@ -161,7 +217,13 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     const kept = store.tx(() => {
       if (!q.msg.run(chat, d.id, sender, d.from_me ? 1 : 0, secs(d.ts), text, quoted, d.media_kind || null).changes) return false;
       q.upChat.run(chat, null, kind);
-      queue(chat, { id: d.id, sender, from_me: d.from_me, ts: secs(d.ts), text, quoted, media_kind: d.media_kind || null, mentions: d.mentions ?? [], forwarded: !!d.forwarded }, history, o.agentSends?.delete(`${chat}:${d.id}`) ?? false);
+      queue(chat, { id: d.id, sender, from_me: d.from_me, ts: secs(d.ts), text, quoted, media_kind: d.media_kind || null, mentions: d.mentions ?? [], forwarded: !!d.forwarded }, history, store.sends.take(chat, d.id));
+      // An edit that came first follows its message in the same transaction, so a crash between them strands neither.
+      const p = q.pending.get(chat, d.id) as { ts: number; text: string | null } | undefined; // as: the columns selected
+      if (p) {
+        q.unpend.run(chat, d.id);
+        applyEdit(chat, d.id, p.text, p.ts);
+      }
       return true;
     });
     if (kept && kind === "group") fetchGroup(chat);
@@ -175,7 +237,22 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
   /** Applies one event; the return value is whether a live message was kept. */
   function handle(e: WaEvent): boolean {
     const d = e.data ?? {};
+    if (e.event !== "disconnected" && e.event !== "connected" && e.event !== "paired") touch();
     switch (e.event) {
+      case "paired":
+      case "connected":
+        synced = undefined;
+        gap();
+        lastAlive = 0;
+        touch();
+        return false;
+      case "disconnected":
+        synced = undefined;
+        gap();
+        return false;
+      case "offline_sync":
+        if (d.done === true) synced = `${now()}:${++syncs}`;
+        return false;
       case "message":
         return message(d as Msg); // as: wa's message event carries a Msg (wa/events.go)
       case "history": {
@@ -218,5 +295,10 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     }
     return false;
   }
-  return Object.assign(handle, { sent });
+  /** A revoked message as an update, under every address its chat went by: what a replay of a deleted message announces. */
+  const revoked = (chat: string, id: string): Update => {
+    const at = factsOf(chat, id);
+    return { kind: "revoke", chat: at, message_id: id, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) };
+  };
+  return Object.assign(handle, { sent, revoked, /** Names the session's completed offline sync, or none while it is not done. */ synced: () => synced });
 }
