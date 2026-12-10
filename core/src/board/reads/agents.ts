@@ -158,7 +158,7 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
   const idle = await tx.query(
     `select t.id, t.number, t.title, g.key, g.name, e.at as since
      from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task join core.agents g on g.workspace_id = t.workspace_id and g.id = u.agent
-     join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item order by e.at limit 50`,
+     join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' is distinct from 'seeded' order by e.at limit 50`,
     [ws],
   );
   const Since = Ref.extend({ since: z.date() });

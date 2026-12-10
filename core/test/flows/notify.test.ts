@@ -256,7 +256,7 @@ test("an owner task that first blocks agent work pages once, and the digest says
   expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
   // The world is shared: what this test left waiting goes with it.
   await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
-  await x.db.owner.pool.query("update core.tasks set status = 'cancelled', waiting_on = null where workspace_id = $1", [x.ws]);
+  await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
 });
 
 test("the digest says each line once, and leaves out what an alert already told the owner", async () => {

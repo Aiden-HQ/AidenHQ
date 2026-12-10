@@ -82,7 +82,9 @@ async function report(w: W, c: Candidate): Promise<void> {
   await lockNumbering(w.tx, w.ws);
   const earlier = await saidOn(w, c.task);
   const created = z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, c.task])).rows[0]);
-  const authority = lowest([created.created_authority, ...earlier.map((e) => e.authority)]);
+  // No more than the run that just finished held, whatever the filing and earlier words carried.
+  const ran = (await w.tx.query("select authority from core.attempts where workspace_id = $1 and task_id = $2 and agent_id = $3 order by started_at desc limit 1", [w.ws, c.task, c.agent])).rows[0];
+  const authority = lowest([created.created_authority, ...earlier.map((e) => e.authority), ...(ran ? [Authority.parse(ran.authority)] : [])]);
   const why = "its run ended with nothing left to carry it on: no reminder, no task or event it waits on, nothing owed";
   const text = `Task #${c.number} stopped moving: ${why}.`;
   const told = await tellRequester(w, c.task, {
@@ -112,7 +114,9 @@ export async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws:
     if (deps.waits && (await deps.waits(c.task).catch(() => true))) continue;
     await store.tx(async (tx) => {
       const w: W = { ...deps, tx, ws };
+      // The task's lock, then the numbering lock (a child's filing holds it until it commits): the last read sees what is committed.
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, c.task]);
+      await lockNumbering(tx, ws);
       const again = (await candidates(tx, ws, c.task)).find((x) => x.item === c.item);
       if (!again) return;
       await report(w, again);

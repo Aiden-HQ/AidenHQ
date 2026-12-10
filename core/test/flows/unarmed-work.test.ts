@@ -134,6 +134,7 @@ test("the owner's own task that ends with nothing armed is told with no page, an
   const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { user: w.ownerId }, parent: f.ptask, by: as(f.parent), authority: "owner" }));
   await w.tx((x) => stop(x, f.ptask, w.owner));
   await w.tx((x) => close(x, kid, "cancelled", w.owner));
+  await w.settled(f.ptask, 2);
   await quiet();
   // The close delivered its result to the parent (armed again) and the check it asked for was run and cleared.
   expect((await w.q("select 1 from core.unarmed_checks")).length).toBe(0);

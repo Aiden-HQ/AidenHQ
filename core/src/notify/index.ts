@@ -318,9 +318,8 @@ export function createNotices(d: Deps) {
  */
 async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
   const { rows } = await tx.query(
-    // An owner task's wait began when it first blocked agent work (its page's claim), an ask's when it was asked.
-    `select count(*) as n, min(coalesce(e.at, t.updated_at)) as since from core.tasks t
-     left join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'owner-wait:' || t.id
+    // An owner task's wait began when the first agent task blocked on it (else when it was last touched), an ask's when it was asked.
+    `select count(*) as n, min(coalesce((select min(b.since) from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id), t.updated_at)) as since from core.tasks t
      where t.workspace_id = $1 and t.merged_into is null and (
        (t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and t.status in ('open', 'waiting_owner') and ${blocksAgentWork("t")})
        or (t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'))`,

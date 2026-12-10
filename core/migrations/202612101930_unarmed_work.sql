@@ -8,9 +8,10 @@ create table core.unarmed_checks (
 );
 grant select, insert, update, delete on core.unarmed_checks to aidenhq_app;
 
--- An upgrade reports nothing: every open agent task whose newest work item finished already has its episode claimed.
-insert into core.effects (workspace_id, effect_key, work_item, kind)
-select t.workspace_id, 'failed:' || li.id, li.id, 'episode'
+-- An upgrade reports nothing: every open agent task whose newest work item finished already has its episode claimed (`seeded`: no
+-- report was made, so no list shows it as one).
+insert into core.effects (workspace_id, effect_key, work_item, kind, result)
+select t.workspace_id, 'failed:' || li.id, li.id, 'episode', '{"to": "seeded"}'::jsonb
 from core.tasks t
 join lateral (select i.id, i.state from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
               order by i.ended_at desc nulls first, i.id desc limit 1) li on li.state = 'done'

@@ -181,7 +181,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
          select t.number, ${title}, a.key as agent, e.at as since, e.result->>'to' as to
          from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
          join core.agents a on a.workspace_id = t.workspace_id and a.id = u.agent
-         join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item
+         join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' is distinct from 'seeded'
          union all
          -- A failed item parked until input or a Retry: reported once under the same key, and left standing.
          select t.number, ${title}, a.key, e.at, 'parked'
