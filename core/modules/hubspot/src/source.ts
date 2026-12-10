@@ -244,7 +244,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
         { scope: "reference", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },
         { scope: "owner_emails", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },
       ];
-      return [...base, ...kinds.map((k): ScopeDecl => ({ scope: scopeOf(k), retire: "keep", historyDays: HISTORY_DAYS, everyMs: EVERY_MS }))];
+      return [...base, ...kinds.map((k): ScopeDecl => ({ scope: scopeOf(k), retire: "keep", historyDays: isActivity(k) ? HISTORY_DAYS : "all", everyMs: EVERY_MS }))];
     },
     async start(at, since) {
       // The kernel's `now` (the scope's `live_since`), not this worker's later clock: an item landing between the two is
