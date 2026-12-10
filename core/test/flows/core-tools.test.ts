@@ -8,7 +8,7 @@ import { createOpenRouter, EMBEDDING_MODEL, retryAfterMs } from "../../src/model
 import { loadSkills } from "../../src/modhost/index.ts";
 import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
-import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
+import { close, comment, createTask, enqueue, unarmedSql } from "../../src/work/index.ts";
 import { markUntrusted } from "../../src/sandbox/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -395,12 +395,18 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
   const fork = await w.task(agent, { title: "fork's PR" });
   await w.settled(clean);
   await w.settled(fork);
-  // Each step waits for what the run filed, not for a count of finished attempts, then for every wake it caused to run out (a child
-  // filed under a task wakes its owner too) before the next step's replies are queued: a stray wake would take them.
-  const idle = () =>
-    until("no queued or running work", async () => {
-      const busy = await w!.q("select (select count(*) from core.pending where revision > acked and (failed_rev is null or revision > failed_rev)) + (select count(*) from core.attempts where state = 'running') as n");
-      return Number(busy[0]?.n) === 0 || undefined;
+  // Each step waits for what the run filed, not for a count of finished attempts, then for every wake it caused to run out before the
+  // next step's replies are queued: a stray wake would take them. A child filed under a task wakes its owner, and a run that ends with
+  // nothing armed asks for the unarmed check, which reports to whoever asked and wakes them too: so this waits for that check (queued
+  // or running) and for what it filed, keyed by the children whose checks it is waiting on (the same predicate the check reports from).
+  const idle = (kids: { id: string }[] = []) =>
+    until("every wake and unarmed check to run out", async () => {
+      const busy = await w!.q(
+        "select (select count(*) from core.pending where revision > acked and (failed_rev is null or revision > failed_rev)) + (select count(*) from core.attempts where state = 'running') + (select count(*) from core.unarmed_checks) as n",
+      );
+      if (Number(busy[0]?.n) !== 0) return undefined;
+      for (const kid of kids) if ((await w!.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w!.ws, kid.id])).length) return undefined;
+      return true;
     });
   const filed = (parent: TaskId, not: string[]) =>
     until("the filed child", async () => {
@@ -416,14 +422,14 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
   const own = await filed(fork, []);
   expect(own.length).toBe(1);
   expect(await marked(TaskId.parse(own[0]?.id))).toBe(true);
-  await idle();
+  await idle(own);
   w.replyAs(agent, { events: calls(call("c2", "core__task_create", make({ parent: await numberOf(clean) }))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   await w.tx((x) => comment(x, fork, { body: "again", by: w!.owner }));
   const under = await filed(clean, []);
   expect(under.length).toBe(1);
   expect(await marked(TaskId.parse(under[0]?.id))).toBe(true);
-  await idle();
+  await idle(under);
   // A trusted run filing under an untrusted parent: the parent alone marks the child.
   w.replyAs(agent, { events: calls(call("c4", "core__task_create", make({ parent: await numberOf(fork) }))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
@@ -431,7 +437,7 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
   const underFork = await filed(fork, [String(own[0]?.id)]);
   expect(underFork.length).toBe(1);
   expect(await marked(TaskId.parse(underFork[0]?.id))).toBe(true);
-  await idle();
+  await idle(underFork);
   // A part the system files under an untrusted task (after the owner's reply) starts untrusted too.
   const part = await w.tx((x) => createTask(x, { title: "part", assignee: { user: w!.ownerId }, parent: fork, by: { kind: "system" }, authority: "owner", quiet: true }));
   expect(await marked(part)).toBe(true);
