@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../../kinds/index.ts";
 import type { Facts, Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
-import { trialRuns } from "../../work/index.ts";
+import { trialRuns, unarmedSql } from "../../work/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
@@ -145,7 +145,6 @@ async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<Behi
   });
 }
 
-const IDLE_AFTER_MS = 3_600_000;
 /** Failed work, open work with nothing to wake it, and subscriptions behind the log's retention. */
 export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Attention> {
   const failed = await tx.query(
@@ -155,13 +154,12 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
      where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' order by t.updated_at desc limit 50`,
     [ws],
   );
+  // Open work with nothing armed to move it, as the core reported it (work/unarmed.ts: one definition, one report).
   const idle = await tx.query(
-    `select t.id, t.number, t.title, g.key, g.name, t.updated_at as since from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-     where t.workspace_id = $1 and t.status = 'open' and t.merged_into is null and t.chat_agent is null and g.enabled and t.updated_at < $2
-       and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id and (p.live_run is not null or p.revision > p.acked))
-       and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner'))
-     order by t.updated_at limit 50`,
-    [ws, new Date(now.getTime() - IDLE_AFTER_MS)],
+    `select t.id, t.number, t.title, g.key, g.name, e.at as since
+     from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task join core.agents g on g.workspace_id = t.workspace_id and g.id = u.agent
+     join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item order by e.at limit 50`,
+    [ws],
   );
   const Since = Ref.extend({ since: z.date() });
   return {

@@ -346,7 +346,7 @@ export async function startCore(
   // A run log is masked against the install's own secrets, as well as the token shapes maskSecrets knows.
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -400,7 +400,7 @@ export async function startCore(
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const origin = deps.board?.origin;
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);

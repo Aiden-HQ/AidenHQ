@@ -3,7 +3,7 @@ import { NEVER, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { conversationKey } from "../conversation/index.ts";
-import { append, lockHead, recordNotice } from "../events/index.ts";
+import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import { maskSecrets, taskTitle } from "../text/index.ts";
@@ -12,6 +12,7 @@ import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
+import { blocksAgentWork } from "./blocking.ts";
 import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
@@ -26,6 +27,9 @@ export type WorkDeps = {
   // A scheduled slot's pre-check (`only_if: { tool, nonempty }`), made as the routine's agent: whether the routine has anything to do.
   // False only when the tool answered, and every key it names is empty; any failure files the run. Absent, every slot files.
   due?(agent: AgentId, check: Exclude<OnlyIf, "open_work">): Promise<boolean>;
+  // Whether a loaded module holds a wait for the task in its own tables (a module's `hook:waits`); a module that cannot say counts as holding one.
+  // Asked outside any transaction (the unarmed check). Absent, no module holds one.
+  waits?(task: TaskId): Promise<boolean>;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
@@ -756,8 +760,28 @@ export async function createTask(
     const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
     if (!greeted) await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
+  if ("user" in assignee) await ownerWaitStarts(w, id);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
+}
+
+/**
+ * The owner is told once, through the notice queue, when a task of theirs first starts blocking agent work (made under an agent's
+ * open task, handed to them, or blocked on by one): that is the moment a wait on them begins. A task the owner was already paged
+ * about (an ask's own notice is one) counts as told; each task claims `owner-wait:<task>` once, so a re-block pushes nothing.
+ * The standing "still waiting on you" line is the daily digest's (notify/index.ts).
+ */
+export async function ownerWaitStarts(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<void> {
+  const { rows } = await w.tx.query(
+    `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id is not null and t.status in ('open', 'waiting_owner') and ${blocksAgentWork("t")}`,
+    [w.ws, task],
+  );
+  const t = z.object({ number: z.coerce.number(), title: z.string() }).optional().parse(rows[0]);
+  if (!t || !(await claimOnce(w, `owner-wait:${task}`, "", "owner_wait"))) return;
+  const paged = await w.tx.query("select 1 from events.log where workspace_id = $1 and task_id = $2 and kind = $3 and (body->>'kind' in ('alert', 'decision') or body ? 'questions') limit 1", [w.ws, task, NOTICE_EVENT]);
+  if (paged.rowCount) return;
+  const title = t.title.replace(/\s+/g, " ").trim().slice(0, 120);
+  await recordNotice(w.tx, w.ws, { source: "core", key: `owner-wait:${task}`, actor: { kind: "system" }, task, notice: { kind: "decision", text: `Waiting on you: #${t.number} ${title}. Work is blocked until you act on it.` } });
 }
 
 // The sender's authority, loaded fresh: an agent's is that of the attempt that acted.
@@ -929,7 +953,9 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) {
     await ended();
-    return applyTask(w, task, event(b.to), b.by, undefined, hold);
+    const out = await applyTask(w, task, event(b.to), b.by, undefined, hold);
+    await ownerWaitStarts(w, task);
+    return out;
   }
   // Work given to a team's address goes to one of its members.
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
@@ -941,6 +967,8 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
   await ended();
   const out = await applyTask(w, task, event({ agent: routed.agent }, routed.blocked ? true : undefined), b.by, undefined, hold);
+  // The owner's open tasks under it now block an agent's work: that is when a wait on them begins.
+  for (const c of (await w.tx.query("select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_user_id is not null and status in ('open', 'waiting_owner') order by id", [w.ws, task])).rows) await ownerWaitStarts(w, TaskId.parse(c.id));
   if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
   if (routed.placed || routed.blocked) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, task, routed.agent, routed.blocked === true]);
   if (routed.blocked) await tellBlocked(w, task, routed.decision ?? "");
@@ -961,6 +989,16 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
 export const filedByModule = (param: string) =>
   `exists (select 1 from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
      where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})`;
+
+/** The module whose own subscriber filed `task` (a create_task effect whose input names it), or undefined. */
+export async function filerModule(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<string | undefined> {
+  const { rows } = await w.tx.query(
+    `select fi.body->>'module' as module from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = $2 and fi.key = fx.effect_key
+     where fx.workspace_id = $1 and fx.kind = 'create_task' and fx.ref_id = $2::text and fi.body->>'kind' = 'subscriber' limit 1`,
+    [w.ws, task],
+  );
+  return z.string().optional().parse(rows[0]?.module ?? undefined);
+}
 
 const EARLIER_MAX = 10;
 /** What a task's agents said on it (their comments and notices), with the authority and run each was said under, oldest first (the newest EARLIER_MAX). */
@@ -993,6 +1031,8 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   await applyTask(w, task, { kind: "close", as }, by);
   const freed = await releaseEdges(w, task);
   const told = await deliverClose(w, task, as, by, freed, said);
+  // What this close was holding up is looked at right after commit: a dependent left with nothing armed is reported, once.
+  await requestUnarmed(w, [...freed.map((f) => f.task), ...(await parentOf(w, task))]);
   for (const f of freed) {
     if (f.still || f.task === told || !f.agent) continue;
     const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
@@ -1000,6 +1040,14 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
   }
   if (effect) await recordEffect(w, effect.key, task);
+}
+
+const parentOf = async (w: Pick<W, "tx" | "ws">, task: TaskId): Promise<TaskId[]> =>
+  (await w.tx.query("select parent_id from core.tasks where workspace_id = $1 and id = $2 and parent_id is not null", [w.ws, task])).rows.map((r) => TaskId.parse(r.parent_id));
+
+/** Asks for the unarmed check of these tasks in the transaction that may have left them so; the scheduler drains it right after commit (`work/unarmed.ts`). */
+export async function requestUnarmed(w: Pick<W, "tx" | "ws">, tasks: TaskId[]): Promise<void> {
+  if (tasks.length) await w.tx.query("insert into core.unarmed_checks (workspace_id, task_id) select $1, unnest($2::uuid[]) on conflict do nothing", [w.ws, tasks]);
 }
 
 /**

@@ -10,7 +10,6 @@ import { raiseNoComputers } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
-import type { TaskWaits } from "../../src/loop/index.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
 // posts, who it tells, and what the task's own settings decide. Each box is scripted (loop-world.ts): its calls are made through
@@ -18,12 +17,11 @@ import type { TaskWaits } from "../../src/loop/index.ts";
 
 // A world is shared: a test names its own agents and tasks, and what it sets (the vendor's answers, the modules' waits) is read by the
 // world's ports at call time and put back before the next test.
-const ctx: { reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult; executor?: Executor; waits?: TaskWaits } = {};
+const ctx: { reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult; executor?: Executor } = {};
 const logs: string[] = [];
 const reset = async (l: LoopWorld, _kind?: unknown) => {
   delete ctx.reads;
   delete ctx.executor;
-  delete ctx.waits;
   logs.length = 0;
   l.clock.offsetMs = 0;
 };
@@ -35,7 +33,7 @@ const make = (kind: Kind) => {
   if (kind === "engineer") return loopWorld({ attempts: 1, reads: () => ({ kind: "ok", result: "fine" }) });
   if (kind === "first") return loopWorld();
   if (kind === "bare") return loopWorld({ noComputers: true });
-  return loopWorld({ reads: (c) => (ctx.reads ? ctx.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }), executor: { execute: async (c) => (ctx.executor ? ctx.executor.execute(c) : { outcome: "delivered", result: "ok" }) }, waits: async (task) => (ctx.waits ? ctx.waits(task) : false), logs });
+  return loopWorld({ reads: (c) => (ctx.reads ? ctx.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }), executor: { execute: async (c) => (ctx.executor ? ctx.executor.execute(c) : { outcome: "delivered", result: "ok" }) }, logs });
 };
 const fresh = sharedWorld(make, reset, { key: (kind: Kind) => kind });
 const shared = () => fresh("plain");
@@ -108,19 +106,6 @@ test("a call missing an argument its tool needs is refused by the tool's schema,
   expect(made[0]?.text).toMatch(/^error: schema: .*body/s);
   expect(made[1]?.isError).toBe(false);
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words", "done"]);
-});
-
-test("a final promising a follow-up is not sent back when a module holds a wait for the task", async () => {
-  const asked: string[] = [];
-  const w = await shared();
-  ctx.waits = async (task) => (asked.push(task), true);
-  const agent = await w.agent("a");
-  w.replyAs(agent, { events: calls(fnCall("r1", "core__task_get", "{}")) }, { events: answer("Merged, not live yet: I'll check again once it deploys.") });
-  const task = await w.task(agent);
-  await w.settled(task);
-  expect(asked).toEqual([task]);
-  expect(await w.specs(agent)).toHaveLength(1);
-  expect((await w.comments(task)).map((c) => c.body)).toEqual(["Merged, not live yet: I'll check again once it deploys."]);
 });
 
 test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {

@@ -6,6 +6,7 @@ import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, TodayRead, 
 import { recommended, teamStrip } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
+import { blocksAgentWork, unarmedSql } from "../../work/index.ts";
 
 const PER_CARD = 10;
 const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
@@ -31,7 +32,14 @@ const NEEDS = `with n as (
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
     union all
     select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null
-    from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'needs-response' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
+    from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and ('needs-response' = any(t.labels) or ${blocksAgentWork("t")}) and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    -- An agent's task of the owner's own that stopped with nothing armed: told here once, with no page (work/unarmed.ts).
+    select 'open', t.id::text, e.at, t.id, t.number, t.title, g.key, g.name, null, null
+    from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
+      join core.agents g on g.workspace_id = t.workspace_id and g.id = u.agent
+      join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' = 'owner'
+    where ${awake("'task:' || t.id")}
     union all
     select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why, null
     from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id

@@ -652,11 +652,9 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     loop: (x) => {
       // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
-      // The follow-up check asks for waits a module holds (`host.waits`, as the runtime wires it): the replay's modules are its
-      // recorded tools, so what answers is every wait armed so far in this case, by whichever attempt, never one the product re-arms.
       const built = loop.build({
         ...x,
-        host: { modules: () => [...(d.modules ?? [])], skills: () => d.skills, guides: () => new Map(), declared: () => new Map([[agentKey, d.named ?? new Set<string>()]]), waits: async () => current.held > 0 },
+        host: { modules: () => [...(d.modules ?? [])], skills: () => d.skills, guides: () => new Map(), declared: () => new Map([[agentKey, d.named ?? new Set<string>()]]) },
         deploy: async () => {
           const deploy = running();
           if (deploy) return deploy;

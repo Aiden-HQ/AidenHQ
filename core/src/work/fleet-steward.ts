@@ -1,6 +1,8 @@
 import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
+import { fleetStatus } from "./fleet.ts";
+import type { ModuleGate } from "./subscribe.ts";
 
 // The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
 // `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
@@ -259,6 +261,13 @@ const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('ope
   and t.updated_at < $2 and not (t.labels && $3::text[])
   and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)`;
 
+/** How many of the owner's tasks are eligible for `ownerRecheck` now (the routine's pre-check): a read that stamps nothing. */
+async function ownerRecheckDue(tx: Tx, ws: string, now: Date): Promise<number> {
+  const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS, now];
+  const { rows } = await tx.query(`select count(*) as n from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id where ${ELIGIBLE}`, params);
+  return Number(rows[0]?.n ?? 0);
+}
+
 /**
  * The next slice of the owner's open tasks to recheck: at most 20, each untouched for 48 hours, least recently checked first
  * (never checked first of all), then oldest, stamped as checked now (off the task, so a check is never a touch). Each carries
@@ -389,4 +398,15 @@ export async function unstampRecheck(tx: Tx, ws: string, numbers: number[], stam
     "delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.number = any($2) and c.checked_at = $3",
     [ws, numbers, new Date(stamped)],
   );
+}
+
+/**
+ * What the Steward's routines ask before they file a run (`only_if: { tool: core.fleet_due, nonempty: [...] }`): `lists` names each
+ * `fleet_status` list that holds rows the Steward settles, `owner_due` how many of the owner's tasks are eligible for the recheck. Both empty:
+ * no model run. The unarmed list is told to whoever asked already, so it never starts one.
+ */
+export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate } = {}): Promise<{ lists: string[]; owner_due: number }> {
+  const status = await fleetStatus(tx, ws, now, 0, o);
+  const lists = Object.entries(status).flatMap(([name, v]) => (name !== "unarmed" && name !== "owner_stale" && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
+  return { lists, owner_due: await ownerRecheckDue(tx, ws, now) };
 }
