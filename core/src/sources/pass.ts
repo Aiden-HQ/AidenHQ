@@ -291,12 +291,14 @@ type PassCtx = Pick<StepCtx, "runId" | "final" | "step" | "sleepUntil" | "heartb
 // A polling pass resumed by the engine: a scope starting, walking history or repairing a cursor, and the runs spawned before
 // live polls ran directly.
 export function sourceHandler(deps: SourcesDeps) {
-  return handler({ contract: 1, input: PassInput, run: (input, ctx) => runPass(deps, input, ctx) });
+  return handler({ contract: 1, input: PassInput, run: (input, ctx) => runPass(deps, input, ctx, false) });
 }
 
 // One polling pass: steps `page:<k>`, each reading the committed cursor, fetching outside any transaction and committing
 // the page. Live news first, then history with the rest of the 10-minute budget.
-async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx: PassCtx): Promise<unknown> {
+// A direct pass (`direct`) never sleeps in its slot and never walks a repair listing: it ends with the wait or the replaced
+// cursor committed, and the scheduler starts what follows (a repair listing as an engine run, which resumes after a crash).
+async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx: PassCtx, direct: boolean): Promise<unknown> {
   const src = deps.source(input.source);
   if (!src) return { stopped: "source not loaded" };
   const key = keyOf(src, input.account, input.scope);
@@ -355,7 +357,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
           break;
         }
         // Decided once and journaled, so a replay after the timer follows the same branch.
-        const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: deps.now().getTime() + pause - began.getTime() < PASS_MS, until: new Date(Date.now() + pause).toISOString() }));
+        const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: !direct && deps.now().getTime() + pause - began.getTime() < PASS_MS, until: new Date(Date.now() + pause).toISOString() }));
         if (!plan.sleep) {
           delayMs = pause;
           break;
@@ -364,6 +366,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       }
       const s = await deps.store.tx((tx) => loadScope(tx, input.ws, key, { lock: false }));
       if (!s || s.liveRun !== ctx.runId || walkOf(s, liveDone) === undefined) break;
+      if (direct && s.live?.kind === "token" && s.live.repair) break;
     }
     if (!stopped) {
       if (overrun()) {
@@ -578,17 +581,29 @@ const CLAIM_SECONDS = 120;
 const DIRECT_PASSES = 16;
 const passes = new WeakMap<SourcesDeps, Set<Promise<void>>>();
 
+// A renewal waits at most RENEW_LOCK_MS on the scope row (the pass itself may hold it), and one at a time, so renewals never
+// pile up on the shared pool; a missed one is retried by the next beat, well inside the claim.
+const RENEW_LOCK_MS = 2_000;
 function directCtx(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string): PassCtx {
+  let renewing: Promise<void> | undefined;
+  const renew = () =>
+    deps.store.tx(async (tx) => {
+      await tx.query(`set local lock_timeout = '${RENEW_LOCK_MS} ms'`);
+      await tx.query(
+        "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
+        [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
+      );
+    });
   return {
     runId: id,
     final: true,
     step: (_name, fn) => fn(),
     sleepUntil: (_name, at) => new Promise((resolve) => setTimeout(resolve, Math.max(0, at.getTime() - Date.now()))),
-    async heartbeat() {
-      await deps.store.pool.query(
-        `update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5`,
-        [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
-      );
+    heartbeat() {
+      renewing ??= renew().finally(() => {
+        renewing = undefined;
+      });
+      return renewing;
     },
   };
 }
@@ -597,7 +612,7 @@ function directCtx(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: stri
 function launch(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string) {
   const running = passes.get(deps) ?? new Set<Promise<void>>();
   passes.set(deps, running);
-  const p: Promise<void> = runPass(deps, input, directCtx(deps, input, id))
+  const p: Promise<void> = runPass(deps, input, directCtx(deps, input, id), true)
     .then(
       () => undefined,
       (err: unknown) => console.error(`sources: pass ${input.source}/${input.account}/${input.scope} failed: ${errText(err).slice(0, 300)}`),
@@ -606,8 +621,14 @@ function launch(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string)
   running.add(p);
 }
 
-/** Waits for the direct passes in flight, for a kernel that is closing (the scheduler starts no more once it has stopped). */
+const paused = new WeakSet<SourcesDeps>();
+/** Stops starting direct passes (a drain); `drainPasses` waits for those in flight. */
+export function pausePasses(deps: SourcesDeps): void {
+  paused.add(deps);
+}
+/** Waits for the direct passes in flight, for a kernel that is closing. */
 export async function drainPasses(deps: SourcesDeps): Promise<void> {
+  pausePasses(deps);
   await Promise.all([...(passes.get(deps) ?? [])]);
 }
 
@@ -621,13 +642,15 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   // scopes wait for the pause, and a paced one's start only up to its room (its bound less its passes in flight), oldest due
   // first: one account's backlog never fills the batch while another's scopes are due.
   const loaded = deps.loaded();
+  const running = passes.get(deps) ?? new Set<Promise<void>>();
+  passes.set(deps, running);
   const { rows } = await deps.store.pool.query(
     `with running as (
        select r.workspace_id, r.source, r.account, count(*) as n from core.source_scopes r
        join core.source_accounts p using (workspace_id, source, account)
        where p.max_passes is not null and r.live_run is not null group by 1, 2, 3),
      due as (
-       select s.workspace_id, s.source, s.account, s.scope, s.next_at, a.max_passes - coalesce(f.n, 0) as room,
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at, a.max_passes - coalesce(f.n, 0) as room, s.state = 'live' and s.live->'repair' is null as direct,
          row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
        from core.source_scopes s
        join core.source_accounts a using (workspace_id, source, account)
@@ -636,12 +659,13 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
        join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
        where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
          and (a.paused_until is null or a.paused_until <= $1))
-     select workspace_id, source, account, scope from due where room is null or n <= room order by next_at, scope limit 500`,
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection)],
+     -- Engine and direct passes take their own budgets, so a backlog of live polls never holds back a first sync or a walk.
+     (select workspace_id, source, account, scope from due where (room is null or n <= room) and not direct order by next_at, scope limit 500)
+     union all
+     (select workspace_id, source, account, scope from due where (room is null or n <= room) and direct order by next_at, scope limit $4)`,
+    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paused.has(deps) ? 0 : Math.max(0, DIRECT_PASSES - running.size)],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
-  const running = passes.get(deps) ?? new Set<Promise<void>>();
-  passes.set(deps, running);
   for (const r of rows.map((x) => Due.parse(x))) {
     if (!deps.source(r.source)) continue;
     const claimed = await deps.store.tx(async (tx) => {
@@ -659,7 +683,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
       const n = row.data.runs + 1;
       const input = { ws: r.workspace_id, source: r.source, account: r.account, scope: r.scope };
       if (row.data.direct) {
-        if (running.size >= DIRECT_PASSES) return undefined;
+        if (running.size >= DIRECT_PASSES || paused.has(deps)) return undefined;
         const id = `direct:${randomUUID()}`;
         await tx.query(
           "update core.source_scopes set live_run = $5, runs = $6, live_until = now() + make_interval(secs => $7) where workspace_id = $1 and source = $2 and account = $3 and scope = $4",
