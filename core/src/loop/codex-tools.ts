@@ -171,7 +171,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
         if (!rows[0]) return;
         const s = RunState.parse(rows[0].run_state ?? {});
-        const seen = s.released ?? [];
+        // Per generation: a relaunched box's calls are its own evidence.
+        const seen = (s.released ?? []).filter((c) => c.gen === caller.gen);
         if (seen.length >= RELEASED_MAX || seen.some((c) => c.tool === name && hashOf(c.args) === hashOf(args))) return;
         s.released = [...seen, { tool: name, args, gen: caller.gen }];
         await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
