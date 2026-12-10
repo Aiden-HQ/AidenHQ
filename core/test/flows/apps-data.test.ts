@@ -286,10 +286,25 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   const first = (await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[]; cursor: string; more: boolean };
   expect(first.rows.map((r) => r.text)).toEqual(["first", "second"]);
   expect(first.more).toBe(false);
+  const firstSeq = Number(first.cursor);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, reader)).toEqual({ view: "src_test.messages", cursor: first.cursor });
+  const readerCursor = () => a.mod("select seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_test.messages' and filter_key = ''");
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
+  // An equal or lower prefix ack stays legal and never moves the cursor back.
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(firstSeq - 1) }, reader)).toEqual({ view: "src_test.messages", cursor: String(firstSeq - 1) });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: unknown[] }).rows).toEqual([]);
   await message(a, "C1", "4", "third");
+  // A cursor above the last page served, but still within the view, is refused and moves nothing.
+  const newest = Number((await a.mod("select max(seq)::int as seq from src_test.messages"))[0]?.seq);
+  expect(newest).toBeGreaterThan(firstSeq);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, reader)).toMatchObject({ ok: false, error: expect.stringContaining("past what source_new served for src_test.messages (unfiltered)") });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[] }).rows.map((r) => r.text)).toEqual(["third"]);
+  // A served position left above the newest row by a seq reset (1000 while the view tops at 50) must not let an ack skip this epoch.
+  await a.mod("update <m>.served_cursors set seq = $1 where agent = 'reader-bot' and view = 'src_test.messages' and filter_key = ''", [newest + 1000]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, reader)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor") });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   // Another agent still starts at the beginning: acking moved only the reader's own cursor.
   expect(((await a.read("source_new", { view: "src_test.messages" }, owner)) as { rows: unknown[] }).rows).toHaveLength(3);
   expect(await a.mod("select agent, view, filter_key from <m>.cursors order by agent")).toEqual([{ agent: "reader-bot", view: "src_test.messages", filter_key: "" }]);
@@ -321,6 +336,17 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "999999999" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("past the newest row") });
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "later" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("must be the cursor source_new returned") });
   expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'tracker-bot'")).toEqual([{ n: 1 }]);
+  // No read has served this cursor: a warehouse_query read (or any ack source_new never returned) cannot advance it.
+  const fresh = a.as("app-maintainer", "apps-platform");
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, fresh)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor for src_test.messages (unfiltered)") });
+  expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'app-maintainer'")).toEqual([{ n: 0 }]);
+  // A resumed pre-ship pass can repeat the position it already acked, but must read again before advancing.
+  await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('app-maintainer', 'src_test.messages', '', $1)", [firstSeq]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: first.cursor });
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, fresh)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor") });
+  const resumed = (await a.read("source_new", { view: "src_test.messages", limit: 1 }, fresh)) as { rows: { text: string }[]; cursor: string };
+  expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
