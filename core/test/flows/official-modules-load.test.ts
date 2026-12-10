@@ -25,7 +25,7 @@ test("every official module loads with the whole set on", () => {
 
 test("a grant the owner saved never refuses the module whose skill needs the tool", async () => {
   const agent = AgentId.parse((await h.db.owner.pool.query("select id from core.agents where key = 'inbox-agent'")).rows[0]?.id);
-  // The owner's saved list for Intake's connection lacks intake_day0 (one that predates the tool), then the module loads again.
+  // The owner's saved list for Intake's connection lacks some of the tools its skill needs, then the module loads again.
   const subject = { kind: "grant" as const, agent, connection: "intake" };
   const cur = (await h.core.settings.read(h.ws, [subject]))[0];
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value: ["intake_items", "intake_decide"], base: cur?.rev ?? 0 }], "board");
