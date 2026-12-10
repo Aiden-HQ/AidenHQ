@@ -44,7 +44,7 @@ const Replay = z.strictObject({ op: z.literal("replay_events"), subscription: Su
 const Args = z.discriminatedUnion("op", [Stop, Restart, Pause, Resume, Replay]);
 type Args = z.infer<typeof Args>;
 // What the reviewer read: the op's sentence, and for a stop the runs live when it was filed (a run started since is not this write's).
-const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.array(z.string()).optional(), task: TaskId.optional() });
+const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.array(z.string()).optional(), task: TaskId.optional(), positions: z.array(z.string()).optional() });
 const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound }), Replay.extend({ bound: Bound })]);
 
 const DESCRIPTION =
@@ -130,7 +130,7 @@ async function poisoned(tx: Tx, ws: WorkspaceId, sub: string) {
   );
   return rows.rows.map((r) => PoisonRow.parse(r));
 }
-async function replayCheck(tx: Tx, ws: WorkspaceId, subject: string): Promise<{ sentence: string; subscription: string } | Refusal> {
+async function replayCheck(tx: Tx, ws: WorkspaceId, subject: string): Promise<{ sentence: string; subscription: string; positions: string[] } | Refusal> {
   const sub = subject.replace(/^subscription:/i, "").toLowerCase();
   const rows = await poisoned(tx, ws, sub);
   if (!rows) return refuse("unknown_subscription", "no module subscription with that id (a set-aside event of an agent's subscription is not replayed this way)");
@@ -138,7 +138,7 @@ async function replayCheck(tx: Tx, ws: WorkspaceId, subject: string): Promise<{ 
   if (!first) return refuse("nothing_to_do", "that subscription has no set-aside events left to replay");
   const n = Math.min(rows.length, REPLAY_MAX);
   const more = rows.length > REPLAY_MAX ? " (the oldest 200; the rest wait for the next op)" : "";
-  return { subscription: sub, sentence: `Deliver ${n} set-aside event${n === 1 ? "" : "s"} of ${first.module}.${first.handler} again${more}, as the Board's Replay does; an event that fails again stays set aside. What failed the newest: ${first.why}` };
+  return { subscription: sub, positions: rows.slice(0, REPLAY_MAX).map((r) => r.position.toString()), sentence: `Deliver ${n} set-aside event${n === 1 ? "" : "s"} of ${first.module}.${first.handler} again${more}, as the Board's Replay does; an event that fails again stays set aside. What failed the newest: ${first.why}` };
 }
 
 const AccountRow = z.object({ pause_end: z.date().nullable(), limit_end: z.date().nullable() });
@@ -198,7 +198,7 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
       }
       if (data.op === "replay_events") {
         const live = await d.store.tx((tx) => replayCheck(tx, ref.ws, data.subscription));
-        return "kind" in live ? live : { args: { ...data, subscription: live.subscription, bound: { agent: ref.agent, sentence: live.sentence } } };
+        return "kind" in live ? live : { args: { ...data, subscription: live.subscription, bound: { agent: ref.agent, sentence: live.sentence, positions: live.positions } } };
       }
       const target = data.target;
       const live = await d.store.tx((tx) => stopCheck(tx, ref.ws, target));
@@ -308,19 +308,30 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
         const who = await d.store.tx((tx) => claimant(tx, x.writeId));
         if ("failed" in who) return { outcome: "failed", error: who.failed };
         if (!d.replay) return { outcome: "failed", error: "not_wired: the kernel's consumer is not up yet: file it again" };
-        // Each event goes through the Board's own replay, re-read now: one already replayed or settled since is not listed again.
+        // Only the positions the reviewer's card named, each checked again right before it is delivered: still set aside (a Board
+        // replay or an earlier op may have settled it) and the filer still the settler holding its task and the tool.
         const by: Actor = { kind: "agent", agent: who.agent, attempt: who.attempt };
-        const rows = (await d.store.tx((tx) => poisoned(tx, who.ws, a.subscription))) ?? [];
         let delivered = 0;
         let refused: string | undefined;
-        for (const r of rows.slice(0, REPLAY_MAX)) {
-          const res = await d.replay(who.ws, a.subscription, r.position, by);
+        for (const pos of a.bound.positions ?? []) {
+          const ok = await d.store.tx(async (tx) => {
+            const still = await claimant(tx, x.writeId);
+            if ("failed" in still) return still.failed;
+            const open = await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null", [who.ws, `subscription:${a.subscription}`, pos]);
+            return open.rowCount ? undefined : "settled";
+          });
+          if (ok === "settled") continue;
+          if (ok) {
+            refused ??= ok;
+            break;
+          }
+          const res = await d.replay(who.ws, a.subscription, BigInt(pos), by);
           if (res) refused ??= `${res.code}: ${res.why}`;
           else delivered++;
         }
         if (!delivered && refused) return { outcome: "failed", error: `Nothing replayed: ${refused}` };
         await d.store.tx((tx) => done({ ...work, tx, ws: who.ws }, x.effectKey, { op: a.op, target: a.subscription, delivered }));
-        return { outcome: "delivered", result: { text: `Replayed ${delivered} set-aside event${delivered === 1 ? "" : "s"}${refused ? `; the rest stayed set aside (${refused})` : rows.length > REPLAY_MAX ? "; more remain: run the op again" : ""}.` } };
+        return { outcome: "delivered", result: { text: `Replayed ${delivered} set-aside event${delivered === 1 ? "" : "s"}${refused ? `; the rest stayed set aside (${refused})` : ""}.` } };
       }
       const who = await d.store.tx((tx) => claimant(tx, x.writeId));
       if ("failed" in who) return { outcome: "failed", error: who.failed };
@@ -337,7 +348,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
       const wrote = await d.store.pool.query("select args->>'op' as op from core.writes where workspace_id = $1 and effect_key = $2 and connection = 'core' and tool = $3", [x.ws, x.effectKey, FLEET_OPERATE]);
       if (!wrote.rowCount) return undefined;
       const { rowCount } = await d.store.pool.query("select 1 from events.log where workspace_id = $1 and source = 'core' and source_id = $2", [x.ws, `fleet_operate:${x.effectKey}`]);
-      return rowCount ? "delivered" : wrote.rows[0]?.op === "restart_service" ? "unknown" : "failed";
+      // A restart or a replay may have acted before the kernel recorded it (a replay commits the handler's effects on its own).
+      return rowCount ? "delivered" : wrote.rows[0]?.op === "restart_service" || wrote.rows[0]?.op === "replay_events" ? "unknown" : "failed";
     },
   };
   return { ports, executor };
