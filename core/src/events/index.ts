@@ -18,6 +18,9 @@ export const LoggedRow = z.object({
 });
 export type Logged = z.infer<typeof LoggedRow>;
 const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bigint() });
+declare const held: unique symbol;
+/** The workspace's head, locked by this transaction: an append that is handed it reads the position without locking again. */
+export type HeldHead = z.infer<typeof Head> & { readonly [held]: true };
 
 /**
  * What an agent, a module or the kernel tells the owner. `decision` needs their call, `alert` something wrong now and
@@ -88,31 +91,36 @@ export async function pagedSince(db: Pick<Tx, "query">, ws: WorkspaceId, subject
 }
 
 // Locking the head serialises appends per workspace, so positions follow commit order with no gaps a reader could skip.
-export async function lockHead(tx: Tx, ws: WorkspaceId) {
-  await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
+// Every workspace has its head row from creation (a trigger on `core.workspaces`), so this is one locking read.
+export async function lockHead(tx: Tx, ws: WorkspaceId): Promise<HeldHead> {
   const { rows } = await tx.query("select position, pruned_through from events.heads where workspace_id = $1 for update", [ws]);
-  return Head.parse(rows[0]);
+  if (!rows[0]) throw new Error(`workspace ${ws} has no event head`);
+  // as: only this function makes a HeldHead, right after taking the lock.
+  return Head.parse(rows[0]) as HeldHead;
 }
 
-export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
+export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent, o: { head?: HeldHead } = {}): Promise<{ position: bigint } | { duplicate: true }> {
   // An owner notice comes only through `recordNotice`, so a module's event (a source item, a module's own append) can
   // never tell the owner something.
   if (e.kind === NOTICE_EVENT) throw new Error(`${NOTICE_EVENT} is written only through recordNotice`);
-  return write(tx, ws, e);
+  return write(tx, ws, e, o.head);
 }
 
-async function write(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
-  const head = await lockHead(tx, ws);
-  const dup = await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, e.source, e.sourceId]);
-  if (dup.rowCount) return { duplicate: true };
-  const position = head.position + 1n;
-  await tx.query(
-    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now()))",
-    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null), e.at ?? null],
+async function write(tx: Tx, ws: WorkspaceId, e: NewEvent, head?: HeldHead): Promise<{ position: bigint } | { duplicate: true }> {
+  // The lock is its own statement before the insert, so the insert's duplicate check sees every append committed before it.
+  // The position is read from the row under that lock, so an item rolled back to its savepoint leaves no hole.
+  if (!head) await lockHead(tx, ws);
+  const { rows } = await tx.query(
+    `with ins as (
+       insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at)
+       select h.workspace_id, h.position + 1, $2::text, $3::text, $4::text, $5::jsonb, $6::uuid, $7::jsonb, coalesce($8::timestamptz, now()) from events.heads h where h.workspace_id = $1
+       on conflict (workspace_id, source, source_id) do nothing returning position
+     ), up as (update events.heads h set position = ins.position from ins where h.workspace_id = $1 returning h.position, h.workspace_id)
+     select position, pg_notify('events', workspace_id::text) from up`,
+    [ws, e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null), e.at ?? null],
   );
-  await tx.query("update events.heads set position = $2 where workspace_id = $1", [ws, position.toString()]);
-  await tx.query("select pg_notify('events', $1)", [ws]);
-  return { position };
+  if (!rows[0]) return { duplicate: true };
+  return { position: Head.shape.position.parse(rows[0].position) };
 }
 
 export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number; through?: bigint }): Promise<{ rows: Logged[]; gap: boolean; prunedThrough: bigint }> {
@@ -133,20 +141,28 @@ export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: 
   return { rows: rows.filter((r) => r.position !== null).map((r) => LoggedRow.parse(r)), gap: after < prunedThrough, prunedThrough };
 }
 
-// Prunes only a contiguous prefix (positions below the first row it keeps), so pruned_through is a safe resume point.
-export async function prune(store: Store, ws: WorkspaceId, before: Date): Promise<number> {
-  return store.tx(async (tx) => {
-    await lockHead(tx, ws);
-    const { rows } = await tx.query(
-      `with cut as (
-         select coalesce((select min(position) - 1 from events.log where workspace_id = $1 and at >= $2), (select position from events.heads where workspace_id = $1)) as p
-       ), gone as (delete from events.log where workspace_id = $1 and position <= (select p from cut) returning position)
-       update events.heads set pruned_through = greatest(pruned_through, coalesce((select max(position) from gone), 0))
-       where workspace_id = $1 returning (select count(*) from gone)::int as n`,
-      [ws, before],
-    );
-    return z.number().parse(rows[0]?.n);
-  });
+const PRUNE_BATCH = 5_000;
+// Prunes only a contiguous prefix (positions below the first row it keeps), so pruned_through is a safe resume point. Each
+// batch is its own short transaction under the head lock, so appends never wait behind a long delete.
+export async function prune(store: Store, ws: WorkspaceId, before: Date, batch = PRUNE_BATCH): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const n = await store.tx(async (tx) => {
+      const head = await lockHead(tx, ws);
+      const { rows } = await tx.query(
+        `with next as (
+           select position, at from events.log where workspace_id = $1 and position > $3 order by position limit $4
+         ), cut as (select coalesce((select min(position) - 1 from next where at >= $2), (select max(position) from next)) as p),
+         gone as (delete from events.log where workspace_id = $1 and position > $3 and position <= (select p from cut) returning position)
+         update events.heads set pruned_through = greatest(pruned_through, coalesce((select max(position) from gone), 0))
+         where workspace_id = $1 returning (select count(*) from gone)::int as n`,
+        [ws, before, head.pruned_through.toString(), batch],
+      );
+      return z.number().parse(rows[0]?.n);
+    });
+    total += n;
+    if (n < batch) return total;
+  }
 }
 
 /** The `host.alert` event (its source id is the alert's, so a repeat is a no-op): what monitoring files a task from. */

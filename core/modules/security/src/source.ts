@@ -74,8 +74,9 @@ function findingRow(r: Row): Row {
 }
 const zerowireRow = (r: Row): Row => ({ guid: r.guid, title: r.title ?? null, url: r.url ?? null, published: r.published ? iso(r.published) : null, summary: r.summary ?? null, cves: r.cves ?? [], exploitation: r.exploitation ?? null, zerowire_seq: r.seq });
 
+// The newest sequence ever handed out: a purged row's seq outlives the row, so the rows' own maximum can fall behind a cursor that is good.
 async function latest(q: HostApi["db"]["query"]): Promise<number> {
-  const { rows } = await q("select greatest((select coalesce(max(seq), 0) from findings), (select coalesce(max(seq), 0) from zerowire)) as top");
+  const { rows } = await q("select last_value as top from seq");
   return Number(rows[0]?.top ?? 0);
 }
 
@@ -96,6 +97,8 @@ async function since(q: HostApi["db"]["query"], after: number) {
        select 'finding' as _t, seq, to_jsonb(f) as j from findings f where seq > $1
        union all
        select 'zerowire' as _t, seq, to_jsonb(z) as j from zerowire z where seq > $1
+       union all
+       select 'purged' as _t, seq, to_jsonb(p) from purged p where seq > $1
      ) u order by seq limit ${PAGE + 1}`,
     [after],
   );
@@ -134,8 +137,12 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
       await ctx.db.query("update republish set cursor = $1 where id = 1 and cursor is null", [after]);
       rep.cursor = after;
     }
+    // A deletion the cursor has passed was committed to the mirror.
+    await ctx.db.query("delete from purged where seq <= $1", [after]);
     const { all, more } = await since(ctx.db.query, after);
     const items = all.map((r) => {
+      // A purged finding is deleted from the mirror (no row is sent, and nothing is announced).
+      if (r._t === "purged") return { at: REPUBLISH_AT, replace: { table: "finding", where: { target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }, keys: [] } };
       // Only a row the mirror already held (its old sequence is at or below the republish's starting cursor) and that
       // this migration moved is history.
       const held = rep !== null && rep.cursor !== null && r.republish_seq !== null && Number(r.republish_seq) <= rep.cursor && Number(r.seq) <= rep.high;

@@ -30,8 +30,10 @@ const DOCUMENT: Record<string, string> = { c: "commits", r: "releases", d: "depl
 
 const when = (v: unknown, orElse: string) => (typeof v === "string" && v ? v : orElse);
 
-export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {}): Promise<{ page: Page }> {
+export async function velocityFetch(scope: string, read: Read, tuning: Tuning = {}): Promise<{ page: Page }> {
   const { gh, from, mode, state, now } = read;
+  // GitHub answers a repo in any case; the rows name it one way (lowercase), whatever case the scope was declared in.
+  const repo = scope.toLowerCase();
   if (!("since" in from)) throw new Error("a velocity scope reads time cursors");
   const [owner = "", name = ""] = repo.split("/");
   const windowEnd = "until" in from ? sec(from.until) : undefined;
