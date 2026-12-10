@@ -13,6 +13,7 @@ const ACCEPT: [string, string][] = [
   ["Acme/API.js", "Acme/API.js"],
   ["acme/api/", "acme/api"],
   ["acme/api.git", "acme/api"],
+  ["https://github.com/acme/.github", "acme/.github"],
   ["https://github.com/0xpolygon/bpn-api/", "0xpolygon/bpn-api"],
   ["https://github.com/acme/api", "acme/api"],
   ["http://github.com/acme/api", "acme/api"],

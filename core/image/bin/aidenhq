@@ -20,11 +20,11 @@ case $cmd in -h|--help|help) printf '%s\n' "$USAGE"; exit 0;; publish|apply|clon
 ws=${AIDENHQ_WORKSPACE:-/workspace}
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
-REPO_RE='^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$'
 # Whole-argument checks: a newline, a space or anything else outside the set is no match (grep alone would match one line of a longer value).
 plain() { case $1 in ''|*[!A-Za-z0-9_./:%@-]*) return 1;; esac; }
 # The repository as owner/name from any form people paste (the SDK's one parser, run by bun: a github.com address with .git, a /tree or /pull/<n>
-# tail, git@ or ssh://, whitespace), into `repo`; another host or a malformed value is refused with an example.
+# tail, git@ or ssh://, whitespace), into `repo`; another host or a malformed value is refused with an example. The parser is the one authority
+# for what a repository is (it accepts a dot-prefixed name such as `.github`), so no shell grammar repeats it.
 # as_repo:begin
 REPO_NAME=${AIDENHQ_REPO_NAME:-/opt/aidenhq/repo-name.ts}
 [ -f "$REPO_NAME" ] || REPO_NAME=$(dirname "$0")/../../sdk/src/repo-name.ts
@@ -32,7 +32,7 @@ as_repo() {
   repo=$(AIDENHQ_REPO_INPUT=$1 bun -e 'const { repoName } = await import(process.argv[1]); const r = repoName(process.env.AIDENHQ_REPO_INPUT); if (r) console.log(r); else process.exit(3)' "$REPO_NAME" 2>/dev/null) || { say "$1 is not a repository: give owner/name, for example acme/api or https://github.com/acme/api"; exit 2; }
 }
 # as_repo:end
-valid_repo() { as_repo "$1"; { plain "$repo" && printf '%s' "$repo" | grep -Eq "$REPO_RE"; } || { say "$repo is not <org/repo>"; exit 2; }; }
+valid_repo() { as_repo "$1"; }
 full_sha() { case $1 in ''|*[!0-9a-f]*) return 1;; esac; [ ${#1} -eq 40 ]; }
 
 # The kernel's answer to a POST: its body, then the status on the last line.

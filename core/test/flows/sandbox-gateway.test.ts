@@ -1326,6 +1326,10 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   expect(out.code).toBe(1);
   expect(out.err).toContain("was refused (403)");
   expect((await aidenhq("clone", "not-a-repo")).code).toBe(2);
+  // A dot-prefixed repository name is the parser's to accept: the kernel refuses this one as outside the run's scope, never as a bad name.
+  const dotted = await aidenhq("clone", "https://github.com/acme/.github");
+  expect(dotted.code).toBe(1);
+  expect(dotted.err).toContain("the bundle of acme/.github was refused (403)");
 
   // A PR's head: `refs/pull/5/head` of the repo, fetched with the box's read token and put on ship-pr-5.
   await sh(up, "git", "checkout", "-q", "-b", "pr");
