@@ -965,7 +965,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (k.effect.kind !== "call") continue;
         const ev = events.find((x) => x.position === k.effect.position);
         if (!ev) continue;
-        k.result = await fileCall(s, k.effect, ev, keyOf(k.effect.position, k.n));
+        k.result = await fileCall(s, k.effect, ev, keyOf(k.effect.position, k.n)).catch((err: unknown) => {
+          outcome = "call_unfiled";
+          throw err;
+        });
       }
       return { effects: keyed };
     }
