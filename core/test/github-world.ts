@@ -28,8 +28,8 @@ export const CONN = "github";
 const delegate = (get: () => AppMint | undefined): AppMint => ({
   token: async (t, p, o) => get()?.token(t, p, o),
   forget: (t) => get()?.forget(t),
-  refused: (t, p) => get()?.refused?.(t, p),
-  lacks: (t, p) => get()?.lacks?.(t, p) ?? false,
+  refused: (t, p, o) => get()?.refused?.(t, p, o),
+  lacks: (t, p, o) => get()?.lacks?.(t, p, o) ?? false,
   identity: async () => get()?.identity?.(),
 });
 

@@ -178,6 +178,23 @@ test("a write GitHub refuses for a permission the token lacks names what is miss
   ]);
 }, 60_000);
 
+test("a cached permission refusal falls back for the operation that was refused, not every write with the same permission", async () => {
+  const installed = { "acme/api": { issues: "write", metadata: "read" } };
+  g = await world({ app: app({ installed }) });
+  answers(g, { installed, write: (r) => (path(r).endsWith("/assignees") && r.headers.authorization === APP ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 201, body: { id: 1 } }) });
+  // A pull request's assignee write declares issues alone, yet GitHub refuses an App short of pull requests: the refusal is kept for that write.
+  expect(await g.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write on acme/api") });
+  // An issue create declares the same permission but is a different operation: it still goes as the App, which can open it.
+  expect(await g.call("github_issue_create", { repo: "acme/api", title: "an issue", body: "text" })).toMatchObject({ kind: "ok" });
+  // The refused operation itself is filed as the owner next time.
+  expect(await g.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).map((r) => [path(r), r.headers.authorization])).toEqual([
+    ["/repos/acme/api/issues/7/assignees", APP],
+    ["/repos/acme/api/issues", APP],
+    ["/repos/acme/api/issues/7/assignees", OWNER],
+  ]);
+}, 60_000);
+
 test("an App-only connection's cached permission refusal still refuses the write when filed, sending nothing", async () => {
   const installed = { "acme/api": { checks: "write", metadata: "read" } };
   g = await world({ checker: checkerApp({ installed }) });

@@ -421,7 +421,7 @@ export function createToolHost(d: Deps): ToolHost {
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
       // GitHub already refused this App this permission on this target: the owner sends it instead, or an App-only
       // connection refuses, until the owner has had time to grant it.
-      if (mint.lacks?.(need.target, need.permissions)) return only ? refuse("app_lacks", lacks(need)) : { rendered: { requests, ...report } };
+      if (mint.lacks?.(need.target, need.permissions, need.operation)) return only ? refuse("app_lacks", lacks(need)) : { rendered: { requests, ...report } };
       let minted: { app: string } | undefined;
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });
