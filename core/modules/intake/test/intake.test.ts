@@ -174,6 +174,12 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   await seedItem(h, "slack:C12:1796305166.000500", { connection: "slack", resource: "C12", id: "C12:1796305166.000500", kind: "message", author: "U_DANA", at: T0, data: { day0: "ask" } }, "slack:C12:1796305166.000500");
   const day0 = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
   expect(day0.items.find((i) => i.item === "slack:C12:1796305166.000500")?.open_task).toBeUndefined();
+  // A reaction carries no thread and no sender; it is not a DM message and must not pick up a message task.
+  await sql(h, "insert into intake.markers (conv, task) values ('slack:C12:1796000000.000100', '33')");
+  const reaction = "slack:C12:1796000001.000100:reaction_added:1701000000";
+  await seedItem(h, reaction, { connection: "slack", resource: "C12", id: "C12:1796000001.000100:reaction_added:1701000000", kind: "reaction_added", author: "U_OWNER", at: T0 }, "slack:pin:C12:1796000001.000100");
+  const pins = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(pins.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
 }, 60_000);
 
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {
