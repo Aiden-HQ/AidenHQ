@@ -3819,5 +3819,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.0.0)"
+  "title": "AidenHQ module manifest (module API 2.1.0)"
 }
