@@ -2,8 +2,10 @@
 -- `owed_from`, one merged range to now that the scope's recovery walk (a history walk, `resync.owed`) reads back.
 
 -- `polled_at` overstated coverage (the last page's fetch time, moved on an unread page too): coverage starts again from the
--- newest finished pass the ingest log still proves, else from activation.
-alter table core.source_scopes rename column polled_at to covered_to;
+-- newest finished pass the ingest log still proves, else from activation. Expand only ([R:core.migrations-forward]): the old
+-- `polled_at`, `repaired_from` and `repairs` and the `needs_resync` state stay for the previous release, unwritten from here
+-- on; a later release drops them.
+alter table core.source_scopes add column covered_to timestamptz;
 update core.source_scopes s set covered_to = coalesce(
     (select max(i.started_at) from src_meta.ingest_run i
       where i.workspace_id = s.workspace_id and i.source = s.source and i.scope = s.account || '/' || s.scope
@@ -35,22 +37,17 @@ update core.source_scopes s set owed_from = least(coalesce(s.owed_from, s.covere
  where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
    and (a.disconnected_at is not null or a.paused_until > now()) and s.covered_to is not null;
 
-alter table core.source_scopes drop column repaired_from, drop column repairs;
-alter table core.source_scopes drop constraint source_scopes_state_check,
-  add constraint source_scopes_state_check check (state = any (array['starting', 'history', 'live', 'needs_authorization', 'retired']));
-
 -- A connect and every scope listing bump the account's epoch: a listing applies its omissions only if it did not move.
 alter table core.source_accounts add column epoch integer not null default 0;
 -- The connection a source belongs to, written at schema apply: the receipt prune's floor follows a connection's debt.
 alter table core.source_schemas add column connection text;
 
--- The agents' read of scope state names coverage and debt as the table does.
-drop view src_meta.scopes;
-create view src_meta.scopes as
- select workspace_id, source, account, scope, state, live as cursor, live_since, high_committed, covered_to, owed_from,
-        (history is not null) as history_pending, next_at, last_error, auth
+-- The agents' read of scope state names coverage and debt as the table does; `polled_at` stays, now reading coverage.
+create or replace view src_meta.scopes as
+ select workspace_id, source, account, scope, state, live as cursor, live_since, high_committed, covered_to as polled_at,
+        (history is not null) as history_pending, next_at, last_error, auth, covered_to, owed_from
    from core.source_scopes;
-comment on view src_meta.scopes is 'Each source scope''s cursor and state, one row per account and scope: covered_to is where its verified coverage starts, owed_from where the range it still owes (read back by a recovery walk) starts; auth is set while it waits on the owner to authorize.';
+comment on view src_meta.scopes is 'Each source scope''s cursor and state, one row per account and scope (polled_at is covered_to, kept for the previous release): covered_to is where its verified coverage starts, owed_from where the range it still owes (read back by a recovery walk) starts; auth is set while it waits on the owner to authorize.';
 grant select on table src_meta.scopes to aidenhq_app;
 
 -- Slack (lane S): every retained Slack receipt is translated to the team-namespaced key Slack emits from its namespace switch
