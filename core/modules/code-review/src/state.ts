@@ -128,14 +128,15 @@ export async function settlePost(tx: Tx, run: string, state: "posted" | "refused
 export const POST_CONFIRM_MS = 15 * 60_000;
 
 /**
- * The PR's posts that were handed to GitHub but whose outcome never arrived: settled to refused after the bound, so the gate stops
- * waiting on them. A post that may have landed is never re-sent at that head; heal only reviews a newer one. The count settled.
+ * The PR's posts that were handed to GitHub but whose outcome never arrived: settled to refused once the bound has passed since
+ * the post was claimed, so the gate stops waiting on them. A post that may have landed is never re-sent at that head; heal only
+ * reviews a newer one. The count settled.
  */
 export async function expirePost(tx: Tx, p: Ref, ageMs = POST_CONFIRM_MS): Promise<number> {
   const r = await tx.query(
     `update runs set posted = 'refused', why = $3 where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'
-       and status = 'done' and posted = 'pending' and receipt is not null and post_position is not null
-       and coalesce(ended_at, created_at) < now() - ($4::double precision * interval '1 millisecond')`,
+       and status = 'done' and posted = 'pending' and receipt is not null and post_position is not null and post_claimed_at is not null
+       and post_claimed_at < now() - ($4::double precision * interval '1 millisecond')`,
     [p.repo, p.number, UNCONFIRMED, ageMs],
   );
   return r.rowCount;
