@@ -136,7 +136,7 @@ function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotic
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: `Create a task for an agent (\`assignee\`: its key or name; \`me\` is yourself) or the owner (\`assignee: "owner"\`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with \`closed: true\` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and \`reopen: true\`. \`markers\` (such as source:<conversation>) let a later run find it with task_search. \`marker\` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of \`related_markers\`, the markers of other tasks for the same item), open or, with \`dedupe_closed: true\`, done or cancelled, that task comes back (\`deduplicated\`) instead of a new one, so nothing the owner closed is filed again. \`labels\` file it with those labels. \`priority\` (none, low, medium, high, urgent) only when it is known; left out, the task has none. From the Fleet Steward or work under a task it holds or filed, a task for the owner needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}; \`report: true\` instead files the report a schedule asked for (only in a run a schedule started). The task is filed as a child of this one; \`parent\` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.`,
+    text: `Create a task for an agent (\`assignee\`: its key or name; \`me\` is yourself) or the owner (\`assignee: "owner"\`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with \`closed: true\` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and \`reopen: true\`. \`markers\` (such as source:<conversation>) let a later run find it with task_search. \`marker\` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of \`related_markers\`, the markers of other tasks for the same item), open or, with \`dedupe_closed: true\`, done or cancelled, that task comes back (\`deduplicated\`) instead of a new one, so nothing the owner closed is filed again. \`labels\` file it with those labels. \`priority\` (none, low, medium, high, urgent) only when it is known; left out, the task has none. From the Fleet Steward or work under a task it holds or filed, a task for the owner needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}; \`owner_decision: true\` (only the Fleet Steward, for a task it files for the agent it reports to, when the owner's own standing decisions reserve the call and no \`owner\` class fits) marks the task so an \`ask\` with no class on it reaches the owner; \`report: true\` instead files the report a schedule asked for (only in a run a schedule started). The task is filed as a child of this one; \`parent\` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.`,
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -150,6 +150,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       priority: z.enum(PRIORITIES).optional(),
       parent: Num.optional(),
       owner: OwnerCall.optional(),
+      owner_decision: z.literal(true).optional(),
       report: z.boolean().optional(),
     }),
     run: async ({ e, a, store, ws, name }, p) => {
@@ -166,6 +167,16 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
+      // The owner-decision marker is the Steward's, for its own manager: a release authorization or another call the owner's
+      // standing decisions reserve, where none of the four `owner` classes fits.
+      if (p.owner_decision === true) {
+        const settler = z.object({ id: AgentId, reports_to: AgentId.nullable() }).optional().parse(
+          (await store.tx((tx) => tx.query("select id, reports_to from core.agents where workspace_id = $1 and settler and enabled order by id limit 1", [ws]))).rows[0],
+        );
+        if (!settler || settler.id !== a.agent) return error("not_settler", "`owner_decision` is the Fleet Steward's: only the workspace's enabled settler marks a task so an ask reaches the owner");
+        if (!("agent" in assignee) || assignee.agent !== settler.reports_to) return error("not_manager", "`owner_decision` files for the agent the settler reports to");
+        if (p.owner !== undefined) return error("owner_call_given", "`owner_decision` is for a call no `owner` class covers: leave `owner` out");
+      }
       // An agent's task starts its run at once, so its brief can't follow in a later edit: an empty one is refused, not filed.
       if ("agent" in assignee && !p.body?.trim()) return error("no_body", "an agent's task needs its brief in `body` (what to do and what done looks like): nothing was filed, so call task_create again with it");
       // The push gate, asked when the task is filed (security work only): a fix task for a repo whose security fix PRs are off would
@@ -203,7 +214,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const owned = "user" in assignee;
       const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
       const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
-      const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.owner_decision === true ? { ownerDecision: true } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       // Every filing goes through the one journaled step; a task that needs no owner gate carries a no-op check.
       const gateCheck = check ?? (async () => undefined);
@@ -426,14 +437,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   ask: coreTool({
     access: "write", fenced: false,
-    text: `A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward, the owner. \`question\` is the decision you need, with the context, the options and your recommendation. Offer \`questions\` with options (recommended first) when the answer is a choice: the owner taps one. ${OWNER_CALL_DOC}. The answer comes back to this run.`,
+    text: `A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward, the owner. \`question\` is the decision you need, with the context, the options and your recommendation. Offer \`questions\` with options (recommended first) when the answer is a choice: the owner taps one. ${OWNER_CALL_DOC}. On a task the Fleet Steward filed with \`owner_decision: true\`, an ask with no \`owner\` class reaches the owner with its options. The answer comes back to this run.`,
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
     schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional(), owner: OwnerCall.optional() }),
     run: async ({ a, ws, name, read }, p) => {
       const route = await read((tx) => questionRoute({ tx, ws }, a.task, p.owner));
       if ("kind" in route) return error(route.code, route.why);
       const subject = subjectOf(p.owner);
-      const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`, { ownerCall: route.ownerCall, ...(subject ? { subject } : {}) });
+      const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`, { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}), ...(subject ? { subject } : {}) });
       return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:
 ${fence(r.reply, "answer")}`);
     },
@@ -496,7 +507,7 @@ ${fence(r.reply, "answer")}`);
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its latest 5 runs (when each started and ended, whose, how it ended: done, failed with why, refused or superseded; a run that said nothing still ran), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, whether it carries the owner decision (the Steward marked it so an ask with no class reaches the owner), the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its latest 5 runs (when each started and ended, whose, how it ended: done, failed with why, refused or superseded; a run that said nothing still ran), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
     // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
     schema: z.object({
       task: Num.optional(),
@@ -509,7 +520,7 @@ ${fence(r.reply, "answer")}`);
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
-          `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
+          `select t.id, t.number, t.title, t.body, t.status, t.owner_decision, exists (select 1 from core.agents m where m.workspace_id = t.workspace_id and m.settler and m.enabled and m.reports_to = t.assignee_agent_id) as owner_decision_route, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
               where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
@@ -544,7 +555,7 @@ ${fence(r.reply, "answer")}`);
           return r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
         };
         return {
-          head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${
+          head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? (rows[0].owner_decision_route ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : "\nOwner decision: the Steward marked this task, but it is not assigned to the agent the Steward reports to, so an ask here goes back to the Steward.") : ""}${
             // The markers it carries (source:..., idempotency keys), as legacy's description showed them: where its item came from, and what task_search finds it by.
             markerLine(z.array(z.string()).parse(rows[0].markers))
           }${

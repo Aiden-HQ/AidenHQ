@@ -694,7 +694,9 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         const bad = await check(w);
         if (bad) return bad;
       }
-      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
+      // An owner-decision task stays with the manager the Steward named: a team address must not route it to a member
+      // the owner-decision route would not recognise as that manager.
+      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: b.ownerDecision !== true });
       if (after) await after(w, id);
       // Priority and labels commit with the task.
       if (!made && (priority || labels?.length)) {
@@ -719,7 +721,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           if (claim.fresh) {
             const asked = await comment(w, i.task, { body: question, by: actor });
             const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-            const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, noticeDirectOwner: false, ...(route ? { ownerCall: route.ownerCall } : {}) });
+            const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, noticeDirectOwner: false, ...(route ? { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}) } : {}) });
             rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
             await recordEffect(w, k.key, asked, rec);
           } else rec = AskRecord.parse(claim.result);
@@ -889,7 +891,7 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
 // one question with options, those options (a channel offers them as one-tap answers; the numbered list carries them as words).
 // A form of several questions goes as their words, answered on the Board or in the owner's own words.
 /** How an agent's question is routed: whether it is a checked owner call, and what its notice is about. */
-export type AskRoute = { ownerCall: boolean; subject?: string };
+export type AskRoute = { ownerCall: boolean; ownerDecision?: boolean; subject?: string };
 export function askNotice(question: string, wait: string): { kind: "decision"; text: string; dedupe_key: string; questions?: string[] } {
   const form = askForm(question);
   const asked = form.questions.filter((q) => q.question !== form.text);

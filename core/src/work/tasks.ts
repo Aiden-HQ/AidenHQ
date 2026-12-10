@@ -541,7 +541,7 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
 // is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent.
 // `needsRequest`: the Board or an agent's tool made it, so one with no body starts nothing and its asker is told (`greetEmpty`).
-export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent" };
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; ownerDecision?: boolean };
 
 // A filing (C4): the producer's own key for the work, on the task it filed. `role` 'owner' (the producer, which may close it) or
 // 'evidence' (attached to another producer's task). `closed`: a closed task carrying the key also counts, so nothing the owner
@@ -702,9 +702,9 @@ export async function createTask(
   const labels = [...new Set((b.labels ?? []).map((l) => l.trim()).filter(Boolean))].sort();
   for (const name of labels) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority, owner_decision)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
      returning id, number`,
     [
       w.ws,
@@ -727,6 +727,7 @@ export async function createTask(
       b.conversation?.url ?? null,
       labels,
       b.priority ?? "none",
+      b.ownerDecision === true,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
@@ -1489,10 +1490,11 @@ export async function tellRequester(
   // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
   // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
   // `ownerCall`: a question's (questionRoute): false sends one that is no owner call to the settler, never the owner.
+  // `ownerDecision`: the Steward marked the task so a question with no `owner` class on it is the owner's.
   // `answer`: a child's result (a failure included) goes to whoever asked, as a finished child's answer does (requesterOf `told`).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean; ownerCall?: boolean; answer?: boolean },
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean; ownerCall?: boolean; ownerDecision?: boolean; answer?: boolean },
 ): Promise<Requester> {
-  const r = await requesterOf(w, task, { told: !o.answer, ...(o.ownerCall === undefined ? {} : { ownerCall: o.ownerCall }) });
+  const r = await requesterOf(w, task, { told: !o.answer, ...(o.ownerCall === undefined ? {} : { ownerCall: o.ownerCall }), ...(o.ownerDecision === true ? { ownerDecision: true } : {}) });
   const input = { sender: o.by, authority: o.authority, body: o.body };
   switch (r.kind) {
     case "agent":

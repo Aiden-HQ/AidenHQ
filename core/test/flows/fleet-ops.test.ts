@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { agentReview, close, comment, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import { isLocalCore } from "../../src/loop/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
@@ -144,6 +144,72 @@ test("a question that is no owner call never reaches the owner: the manager's go
   await until("the question reaches the Steward", async () => (await l?.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [own]))?.length === 1);
   expect((await l.q("select waiting_on from core.tasks where id = $1", [filed]))[0].waiting_on.requester).toMatchObject({ kind: "agent", agent: steward });
   expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("an ask on a Steward-filed owner-decision task reaches the owner and its answer wakes the chief", async () => {
+  l = await loopWorld();
+  const chief = await l.agent("chief");
+  const steward = await l.agent("steward", true);
+  const amara = await l.agent("amara");
+  await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        call("f1", "core__task_create", { title: "Decide for the owner: authorize release", body: "Authorize the distro release?", assignee: { agent: "chief" }, owner_decision: true }),
+        call("f2", "core__task_create", { title: "Owner decision for another agent", body: "Body.", assignee: { agent: "amara" }, owner_decision: true }),
+        call("f3", "core__task_create", { title: "Owner decision with a class", body: "Body.", assignee: { agent: "chief" }, owner_decision: true, owner: { class: "access", connection: "slack" } }),
+      ),
+    },
+    { events: answer("Filed.") },
+  );
+  l.replyAs(amara, { events: calls(call("a1", "core__task_create", { title: "Owner decision from a non-settler", body: "Body.", assignee: { agent: "chief" }, owner_decision: true })) }, { events: answer("No.") });
+  l.replyAs(
+    chief,
+    { events: calls(call("t1", "core__task_get", {}), call("q1", "core__ask", { question: "Authorize the distro release now?", questions: [{ question: "Release now?", options: ["Authorize", "Hold"] }] })) },
+    { events: answer("Asked the owner.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  const amaraTask = await l.task(amara, { title: "Negative owner decision" });
+  await l.settled(run);
+  await l.settled(amaraTask);
+  // Only the Steward, for its manager, with no owner class: the marker is written, and the other filings are refused whole.
+  expect(texts(l, steward)[0]).toContain("created task");
+  expect(texts(l, steward)[1]).toContain("not_manager");
+  expect(texts(l, steward)[2]).toContain("owner_call_given");
+  expect(texts(l, amara)[0]).toContain("not_settler");
+  expect(await l.q("select title from core.tasks where title in ('Owner decision for another agent', 'Owner decision with a class', 'Owner decision from a non-settler')")).toEqual([]);
+
+  const decision = TaskId.parse(await until("the decision task", async () => (await l?.q("select id from core.tasks where title = 'Decide for the owner: authorize release'"))?.[0]?.id));
+  expect((await l.q("select owner_decision from core.tasks where id = $1", [decision]))[0].owner_decision).toBe(true);
+  await until("the chief reads the owner-decision marker", async () => ((texts(l!, chief)[0] ?? "").includes("Owner decision:") || undefined));
+  expect(texts(l, chief)[0]).toContain("Owner decision:");
+  await until("the chief's ask waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [decision]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  // The owner gets the question with its one-tap options, naming the task their answer lands on; the Steward gets no part.
+  const notices = await l.events("notice.owner");
+  expect(notices.length).toBe(1);
+  expect(notices[0].task_id).toBe(decision);
+  expect(notices[0].body).toMatchObject({ kind: "decision", questions: ["Authorize", "Hold"] });
+  expect(notices[0].body.text).toContain("Authorize the distro release now?");
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [decision]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [run])).toEqual([]);
+
+  // The owner's answer clears the wait and wakes the chief; on this marked task notify is still gated and handoff still goes to the Steward.
+  const before = (await l.specs(chief)).length;
+  l.replyAs(
+    chief,
+    { events: calls(call("n1", "core__notify", { kind: "decision", text: "Authorize the release now." })) },
+    { events: calls(call("h1", "core__task_handoff", { comment: "The owner needs to decide this." })) },
+    { events: answer("Done.") },
+  );
+  await l.tx((t) => comment(t, decision, { body: "Authorize", by: l!.owner }));
+  await until("the owner's answer wakes the chief", async () => ((await l?.specs(chief))?.length ?? 0) > before);
+  await until("the chief's resumed run makes its calls", async () => texts(l!, chief).length >= 4);
+  expect(texts(l, chief).at(-2)).toContain("not_owner_only");
+  expect(texts(l, chief).at(-1)).toContain("stays yours and waits for the answer");
+  await until("the handoff waits on the Steward", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [decision]))?.[0]?.waiting_on?.requester?.kind === "agent");
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [decision]))[0].waiting_on.requester).toMatchObject({ kind: "agent", agent: steward, task: run });
+  expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [run]))?.length).toBe(1);
 }, 30_000);
 
 test("an owner call reaches the owner only while live state backs it", async () => {
