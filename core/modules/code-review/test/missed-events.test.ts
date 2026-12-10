@@ -480,6 +480,11 @@ test("a command on a PR the module has no row for yet waits for the live read th
   await until("the row read live", async () => { await workPass(h); return (await rows(h, `select head from ${T}.prs where number = 7`)).length === 1 || undefined; }, 20_000);
   expect(await rows(h, `select 1 from ${T}.inbox`)).toHaveLength(1);
   expect(await rows(h, `select 1 from ${T}.runs`)).toEqual([]);
+  // The PR's own events, logged before that live read, arrive late: GitHub's head stands, and the feed's author word is taken.
+  // (The live read's pass position, made known: the live subscription's own pass may be the one that read it.)
+  await h.db.owner.pool.query(`update ${T}.prs set state_pos = 650000`);
+  await deliverPr(h, [{ ...event("pull_request.opened", pr(7, A, { author_kind: "owner", fork: true })), position: "640001" }, { ...event("pull_request.synchronize", pr(7, B, { author_kind: "owner", fork: true })), position: "640002" }]);
+  expect(await rows(h, `select head, association, author_pos::int as at from ${T}.prs`)).toEqual([{ head: A, association: "MEMBER", at: 640001 }]);
   await h.db.owner.pool.query(`update ${T}.inbox set ready_at = now()`);
   await until("the command handled", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.inbox`)).length === 0 || undefined; }, 20_000);
   expect(await rows(h, `select count(*)::int as n from ${T}.runs where number = 7 and head = '${A}' and kind = 'command'`)).toEqual([{ n: 1 }]);

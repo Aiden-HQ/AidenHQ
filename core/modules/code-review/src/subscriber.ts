@@ -153,6 +153,9 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   if (!live && fence !== null && fence !== undefined && BigInt(String(fence)) > BigInt(e.position)) {
     const words = intentOf(e);
     if (words) await tx.query("update prs set intent = coalesce(intent, $3) where repo = $1 and number = $2", [p.repo, p.number, words]);
+    // Its author judgement is still the feed's word, kept when newer than the row's (a live read has none of its own).
+    const judged = await tx.query("update prs set association = $3, own = $4, author_pos = $5::bigint where repo = $1 and number = $2 and (author_pos is null or author_pos < $5::bigint) and (association, own) is distinct from ($3, $4)", [p.repo, p.number, p.association, p.own, authorAt]);
+    if (judged.rowCount) await markDue(tx, p);
     return { retargeted: false, authorChanged: false };
   }
   // A PR reopened at the head its close cut short gets those reviews again.
@@ -670,6 +673,8 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       // A PR a snapshot showed drifted is read live first: what it missed is handled as the event it missed, which writes the
       // row and marks it due again, so the drain's next item reconciles it (carrying this mark's flags).
       const missed = d.drift === true ? await driftEvent(ctx, key, row, d, position) : undefined;
+      // A live read that found the row right still fences the events logged before it.
+      if (d.drift === true && !missed && row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, position]);
       if (missed) {
         const effects = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt });
         await tx.query("update due set intent = intent or $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [...key, d.intent === true || missed.event.kind === "pull_request.opened", d.retargeted === true]);
