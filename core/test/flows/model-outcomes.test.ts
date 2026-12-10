@@ -4,7 +4,7 @@ import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../
 import { Turn, createChatGPT, createModels, createOpenRouter, disposition, modelCall, ModelError, type CatalogStore, type Provider, type TurnRequest } from "../../src/models/index.ts";
 import { billedCall, modelStep, noteCall, reconcileSpend, releaseUnstarted, stampGeneration, type ModelAttempt } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
-import { billedTurn } from "../../src/loop/billing.ts";
+import { billedTurn } from "../../src/loop/index.ts";
 import { withDb } from "../harness.ts";
 import { answer, fakeServer, listed } from "../fake-openrouter.ts";
 
