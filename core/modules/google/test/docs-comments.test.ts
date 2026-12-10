@@ -130,9 +130,62 @@ test("a continuation whose next reply was deleted is refused, never resumed onto
   });
   const first = await read({});
   const token = first.next_page_token ?? "";
-  const anchor = token.slice(token.indexOf("|") + 1).split(":")[2] ?? "";
+  const anchor = token.slice(token.indexOf("|") + 1).split(":")[3] ?? "";
   const at = replies.findIndex((r) => r["id"] === anchor);
   expect(at).toBeGreaterThanOrEqual(0);
   replies.splice(at, 1);
   await expect(read({ page_token: token })).rejects.toThrow("the replies changed");
+});
+
+/** Follow every page to its end; `read` is the test's call into docs_comments. */
+async function walk(read: (args: Record<string, unknown>) => Promise<{ threads: Thread[]; next_page_token?: string; truncated: boolean }>, args: Record<string, unknown> = {}) {
+  const pages: { threads: Thread[]; next_page_token?: string; truncated: boolean }[] = [];
+  let token: string | undefined;
+  for (let n = 0; n < 50; n++) {
+    const page = await read({ ...args, ...(token ? { page_token: token } : {}) });
+    pages.push(page);
+    token = page.next_page_token;
+    if (!token) return pages;
+  }
+  throw new Error("docs_comments did not finish paging");
+}
+
+test("a comment and a reply that do not fit together page on, so neither is dropped", async () => {
+  const content = "Comment text. ".repeat(420).trim();
+  const replyText = "A reply beside it. ".repeat(110).trim();
+  const { read } = setup({
+    pages: { start: { comments: [{ id: "c1", content, createdTime: "2026-12-09T09:00:00Z", modifiedTime: "2026-12-09T10:00:00Z", replies: [replyOf("r1", replyText, "2026-12-09T10:00:00Z")] }] } },
+  });
+  const pages = await walk(read);
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.slice(0, -1).every((p) => p.truncated && p.next_page_token)).toBe(true);
+  expect(pages.at(-1)?.truncated).toBe(false);
+  expect(pages.map((p) => p.threads[0]?.content ?? "").join("")).toBe(content);
+  expect(pages.flatMap((p) => p.threads[0]?.replies ?? []).filter((r) => r.id === "r1").map((r) => r.content).join("")).toBe(replyText);
+});
+
+test("comment text, quoted text and anchor larger than a page each page to their end", async () => {
+  const content = "c".repeat(12_000);
+  const quoted = "q".repeat(9_000);
+  const anchor = "a".repeat(8_000);
+  const { read } = setup({
+    pages: { start: { comments: [{ id: "c1", content, quotedFileContent: { mimeType: "text/plain", value: quoted }, anchor, createdTime: "2026-12-09T09:00:00Z", modifiedTime: "2026-12-09T10:00:00Z", replies: [] }] } },
+  });
+  const pages = await walk(read);
+  expect(pages.at(-1)?.truncated).toBe(false);
+  expect(pages.map((p) => p.threads[0]?.content ?? "").join("")).toBe(content);
+  expect(pages.map((p) => p.threads[0]?.quoted_content?.value ?? "").join("")).toBe(quoted);
+  expect(pages.map((p) => p.threads[0]?.anchor ?? "").join("")).toBe(anchor);
+});
+
+test("a single reply larger than a page is paged by its own id", async () => {
+  const replyText = "r".repeat(20_000);
+  const { read } = setup({
+    pages: { start: { comments: [{ id: "c1", content: "Short", createdTime: "2026-12-09T09:00:00Z", modifiedTime: "2026-12-09T10:00:00Z", replies: [replyOf("r1", replyText, "2026-12-09T10:00:00Z")] }] } },
+  });
+  const pages = await walk(read);
+  expect(pages.at(-1)?.truncated).toBe(false);
+  const pieces = pages.flatMap((p) => p.threads[0]?.replies ?? []).filter((r) => r.id === "r1");
+  expect(pieces.length).toBeGreaterThan(1);
+  expect(pieces.map((r) => r.content).join("")).toBe(replyText);
 });
