@@ -59,12 +59,6 @@ test("a machine's wait past its bound is said on the PR and in ship_status, owne
 test("a machine's wait past its bound raises one incident, a replay raises nothing, observed progress resolves it, a restart reconciles; a person's wait never does", async () => {
   const h: ShipWorld = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
-  // The setting's own background pass makes every adoption due and rounds it: wait it out, so only this test's passes round.
-  const behind = async () => (await h.db.owner.pool.query("select 1 from core.subscriptions s where s.module = 'ship' and s.position < (select coalesce(max(l.position), 0) from events.log l where l.kind in ('settings.changed', 'ship.due')) limit 1")).rows.length > 0;
-  for (let i = 0; await behind(); i++) {
-    if (i >= 800) throw new Error("Ship's subscriptions did not catch up with the setting's change within 20 s");
-    await Bun.sleep(25);
-  }
   const mins = (code: WaitCode) => (WAITS[code].bound === null ? 30 * 24 * 60 : (WAITS[code].bound ?? 0) / 60_000 + 1);
   const all = codes.map((code, i) => ({ code, number: 700 + i }));
   for (const r of all) {

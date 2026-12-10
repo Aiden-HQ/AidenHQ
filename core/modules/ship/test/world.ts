@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "@aidenhq/core-sdk";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { holdModule, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
@@ -168,6 +168,9 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   h.host.registerHostFn("checks.result", z.unknown(), async () => checks.view, declared);
   h.host.registerHostFn("checks.kept", z.unknown(), async () => checks.kept, declared);
   h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared);
+  // Journeys hand Ship its events themselves: the kernel never delivers to it beside them (a saved setting's `settings.changed`
+  // included: Ship reads its settings at each round, and a journey that means the change's own round delivers it by hand).
+  await holdModule(h, "ship");
   return Object.assign(h, {
     async carry(c: Carry) {
       await h.db.owner.pool.query(`update "mod_approval_carry".answers set f = $1`, [JSON.stringify(c)]);
