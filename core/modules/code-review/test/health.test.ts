@@ -31,11 +31,14 @@ const ended = (status: string, pr: string, min: number, bare = true, why: string
 test("three failed-to-run reviews across two PRs are degraded with the newest reason; fewer, one PR, or a review that ran are not", () => {
   const bad = [ended("failed", "a/b#3", 30, true, "the review check failed: fatal: path '.gitattributes' does not exist"), ended("failed", "a/b#2", 20), ended("failed", "a/b#1", 10)];
   expect(stateOf(bad)).toEqual({ state: "degraded", detail: expect.stringContaining(`the last ${OUTAGE_RUNS} review checks failed to run across 3 PRs (since 2026-12-09T04:10:00.000Z); the latest: the review check failed: fatal: path '.gitattributes'`) });
-  expect(stateOf(bad.slice(0, 2)).state).toBe("ok");
-  expect(stateOf([ended("done", "a/b#4", 40), ...bad]).state).toBe("ok");
-  // A review that withheld findings ran (it has a receipt); a PR failing alone is that PR's trouble.
+  // Short of an outage but no review that ran: no evidence either way, so nothing is said.
+  expect(stateOf(bad.slice(0, 2)).state).toBe("unknown");
+  expect(stateOf([])).toEqual({ state: "unknown" });
+  // A review that ran is the evidence ok names.
+  expect(stateOf([ended("done", "a/b#4", 40), ...bad])).toEqual({ state: "ok", evidence: "the review of a/b#4 ran (ended 2026-12-09T04:40:00.000Z)" });
+  // A review that withheld findings ran (it has a receipt); a PR failing alone is that PR's trouble, not an outage.
   expect(stateOf([ended("failed", "a/b#3", 30, false), ended("failed", "a/b#2", 20), ended("failed", "a/b#1", 10)]).state).toBe("ok");
-  expect(stateOf([ended("failed", "a/b#1", 30), ended("failed", "a/b#1", 20), ended("failed", "a/b#1", 10)]).state).toBe("ok");
+  expect(stateOf([ended("failed", "a/b#1", 30), ended("failed", "a/b#1", 20), ended("failed", "a/b#1", 10)]).state).toBe("unknown");
   expect(stateOf([ended("failed", "a/b#9", 30, true, "x".repeat(900)), ended("failed", "a/b#2", 20), ended("failed", "a/b#1", 10)])).toMatchObject({ detail: expect.stringMatching(/^.{300}$/) });
 });
 

@@ -130,43 +130,53 @@ const LOST_MS = 10 * 60_000;
 
 /**
  * An agent's app that worked (it has a row) and now fails to prove, 10 minutes running (a revoked or rotated token): `module.health` carries it to the
- * fleet's settler (fleet_status `degraded_modules`), since the owner is never asked to connect an agent's own app. In memory: a restarted worker starts over
- * and says ok once, clearing what an earlier process left.
+ * fleet's settler (fleet_status `degraded_modules`), since the owner is never asked to connect an agent's own app. Ok is said only when the apps table shows
+ * every worked app connected, so a restarted worker clears what an earlier process left only on that evidence.
  */
 export class AppsHealth {
   private readonly since = new Map<string, number>();
   private told: string | undefined;
 
-  async clear(ctx: HostApi): Promise<void> {
+  /** The listen ended: its in-memory clocks go. Nothing is said: an ended listen is no evidence that an app recovered. */
+  clear(): void {
     this.since.clear();
-    await this.say(ctx, [], "");
+    this.told = undefined;
+    this.reported = [];
   }
+
+  // The apps last told stuck: ok needs each of them seen connected again.
+  private reported: string[] = [];
 
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : { state: "ok" });
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
       this.told = said;
+      this.reported = stuck;
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
     }
   }
 
   async report(ctx: HostApi, now = Date.now()): Promise<void> {
-    let rows: { agent?: unknown }[];
+    let rows: { agent?: unknown; state?: unknown }[];
     try {
       // Any app that was proven (it has a row) and is not connected: a socket that never opens or closes before `hello` leaves no
       // problem row, and an outage without one is still an outage.
-      rows = (await ctx.db.query("select agent from mod_slack.agent_apps where state = 'disconnected'")).rows;
+      rows = (await ctx.db.query("select agent, state from mod_slack.agent_apps")).rows;
     } catch (err) {
       return console.error(`slack: the agent apps' health could not be read: ${errText(err)}`);
     }
-    const lost = new Set(rows.map((r) => String(r.agent)));
+    const lost = new Set(rows.filter((r) => r.state === "disconnected").map((r) => String(r.agent)));
+    const present = new Set(rows.map((r) => String(r.agent)));
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
     const said = stuck.join(",");
-    // `ok` is said once; a degraded row is said again on every pass, since any listener ending clears the module-wide row.
-    if (stuck.length || said !== this.told) await this.say(ctx, stuck, said);
+    // `ok` is said once, and only when no worked app is disconnected (an app still inside its ten minutes is no evidence either way);
+    // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
+    // An app told stuck that is gone from the table was removed, not reconnected: that is no recovery to report.
+    if (stuck.length) await this.say(ctx, stuck, said);
+    else if (!lost.size && said !== this.told && this.reported.every((a) => present.has(a))) await this.say(ctx, stuck, said);
   }
 }
 
@@ -216,8 +226,7 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
   } finally {
     for (const r of running.values()) r.stop.abort();
     await Promise.all([...running.values()].map((r) => r.done));
-    // The listen ended by itself (Socket Mode turned off, or a shutdown): an outage told earlier is not this run's to keep, and a
-    // restart reports afresh. A listen cancelled with its lease is cleared by the source lease keeper before the call ends.
-    await health.clear(ctx);
+    // The listen ended by itself (Socket Mode turned off, or a shutdown): a restart reports afresh from the apps table.
+    health.clear();
   }
 }

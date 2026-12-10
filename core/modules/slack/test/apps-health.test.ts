@@ -3,10 +3,10 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { AppsHealth } from "../src/agents.ts";
 
 // An agent's own Slack app that worked and keeps failing to prove reaches the fleet's settler as the module's own degraded health.
-const world = (lost: { value: string[] }) => {
+const world = (lost: { value: string[]; connected?: string[] }) => {
   const told: unknown[] = [];
   const ctx = {
-    db: { query: async () => ({ rows: lost.value.map((agent) => ({ agent })) }) },
+    db: { query: async () => ({ rows: [...lost.value.map((agent) => ({ agent, state: "disconnected" })), ...(lost.connected ?? []).map((agent) => ({ agent, state: "connected" }))] }) },
     host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : undefined),
   } as unknown as HostApi;
   return { ctx, told };
@@ -14,11 +14,11 @@ const world = (lost: { value: string[] }) => {
 const MIN = 60_000;
 
 test("a worked app that keeps failing for ten minutes is degraded, said again each pass, and one that proves again clears it", async () => {
-  const lost = { value: [] as string[] };
+  const lost: { value: string[]; connected?: string[] } = { value: [] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
   await h.report(ctx, 0);
-  expect(told).toEqual([{ state: "ok" }]);
+  expect(told).toEqual([{ state: "ok", evidence: "every agent's own Slack app that worked is connected again" }]);
   lost.value = ["ada"];
   await h.report(ctx, 1 * MIN);
   await h.report(ctx, 9 * MIN);
@@ -30,35 +30,40 @@ test("a worked app that keeps failing for ten minutes is degraded, said again ea
   await h.report(ctx, 13 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("ada") });
   expect(told).toHaveLength(3);
+  // Removed from the table (the owner dropped the app) is not a reconnection: nothing is said.
   lost.value = [];
   await h.report(ctx, 14 * MIN);
-  expect(told.at(-1)).toEqual({ state: "ok" });
+  expect(told).toHaveLength(3);
+  lost.connected = ["ada"];
+  await h.report(ctx, 14 * MIN);
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
   await h.report(ctx, 15 * MIN);
   expect(told).toHaveLength(4);
 });
 
-test("a blip that proves again within ten minutes is never told", async () => {
+test("a blip that proves again within ten minutes is never told, and an app inside its ten minutes is no evidence of recovery", async () => {
   const lost = { value: ["ada"] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
   await h.report(ctx, 0);
+  expect(told).toEqual([]);
   lost.value = [];
   await h.report(ctx, 5 * MIN);
   lost.value = ["ada"];
   await h.report(ctx, 8 * MIN);
   await h.report(ctx, 15 * MIN);
-  expect(told).toEqual([{ state: "ok" }]);
+  expect(told).toEqual([{ state: "ok", evidence: "every agent's own Slack app that worked is connected again" }]);
 });
 
-test("ending the listen clears an outage told earlier, so a switched-off mode leaves none behind", async () => {
+test("ending the listen says nothing: it is no evidence an app recovered", async () => {
   const lost = { value: ["ada"] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
   await h.report(ctx, 0);
   await h.report(ctx, 11 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded" });
-  await h.clear(ctx);
-  expect(told.at(-1)).toEqual({ state: "ok" });
+  h.clear();
+  expect(told).toHaveLength(1);
 });
 
 test("an app whose socket never opens is reported even though it left no problem row", async () => {
@@ -67,7 +72,7 @@ test("an app whose socket never opens is reported even though it left no problem
   const told: unknown[] = [];
   const ctx = {
     db: {
-      query: async (sql: string) => ({ rows: (sql.includes("agent_app_problems") ? ["ada"] : ["ada", "bo"]).map((agent) => ({ agent })) }),
+      query: async (sql: string) => ({ rows: (sql.includes("agent_app_problems") ? ["ada"] : ["ada", "bo"]).map((agent) => ({ agent, state: "disconnected" })) }),
     },
     host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : undefined),
   } as unknown as HostApi;

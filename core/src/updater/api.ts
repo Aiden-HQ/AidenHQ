@@ -95,10 +95,12 @@ export function createApi(d: ApiDeps) {
     return { release, attempts: r.attempts, after: r.after };
   }
 
-  async function status() {
+  // `incidents`: the kernel reads incident entries (a cause, or a recovery). A kernel from before them, polling an updater that
+  // replaced itself mid-update, is never shown an entry it cannot parse: those wait for the kernel that asks.
+  async function status(incidents = false) {
     const s = await d.store.read();
     const now = s ? runningOf(s) : null;
-    const alerts: Alert[] = (await d.store.alerts()).filter((a) => !a.acked);
+    const alerts: Alert[] = (await d.store.alerts()).filter((a) => !a.acked && (incidents || (!a.cause && a.kind !== "resolved")));
     return {
       running: now?.release ?? null,
       running_kernel: now?.kernel ?? null,
@@ -211,12 +213,13 @@ export function createApi(d: ApiDeps) {
     /** Awaits the run a POST /update started (tests). */
     idle: async () => void (await running),
     async fetch(req: Request): Promise<Response> {
-      const { pathname } = new URL(req.url);
+      const { pathname, searchParams } = new URL(req.url);
+      const incidents = searchParams.get("incidents") === "1";
       try {
-        if (req.method === "GET" && pathname === "/status") return json(await status());
+        if (req.method === "GET" && pathname === "/status") return json(await status(incidents));
         if (req.method === "POST" && pathname === "/check") {
           await d.check();
-          return json(await status());
+          return json(await status(incidents));
         }
         if (req.method === "POST" && pathname === "/update") return await update(req);
         if (req.method === "PUT" && pathname === "/config") return await config(req);

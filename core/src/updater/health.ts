@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { RESERVED } from "./compose.ts";
 import { publicIPv4Problem } from "./caddy.ts";
-import type { StateStore } from "./state.ts";
+import { openEpisodes, type StateStore } from "./state.ts";
 import { checkPhases, inDarkPhase } from "./overdue.ts";
 
 const DISK_MS = 15 * 60_000;
@@ -16,8 +16,6 @@ const LIVE_DOWN_MS = 5 * 60_000;
 const DEADMAN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
 
-/** The kernel's model canary report (`GET /v1/canary`): the models whose endpoint refused the release's minimal request. */
-export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.object({ model: z.string(), route: z.enum(["responses", "chat/completions", "messages"]), status: z.number(), error: z.string() })) });
 
 export type HealthDeps = {
   store: StateStore;
@@ -41,8 +39,6 @@ export type HealthDeps = {
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
   /** The route recheck while an update's route incident is open (overdue.ts routeWatch). */
   route?(now: number): Promise<void>;
-  /** The kernel's model canary for the release it runs (a minimal request per configured model): the models whose endpoint refused it. Undefined until it has run or when it cannot be read. */
-  canary?(): Promise<z.infer<typeof CanaryReport> | undefined>;
 };
 
 export function createHealth(d: HealthDeps) {
@@ -62,6 +58,25 @@ export function createHealth(d: HealthDeps) {
     if (told.has(id)) return;
     told.add(id);
     await d.store.alert(id, text);
+  };
+  // The incidents this loop raised and has not seen recover, by cause, rebuilt from the spool after a restart, so a recovery seen
+  // by a new updater still resolves the episode the old one raised.
+  let open: Map<string, string> | undefined;
+  const opened = async () => (open ??= openEpisodes(await d.store.alerts()));
+  // An open cause is raised once: its episode is when it was first seen, kept until a recovery ends it.
+  const raise = async (cause: string, episode: string, text: string, severity?: "critical") => {
+    const o = await opened();
+    if (o.has(cause)) return;
+    await d.store.alert(`${cause}:${episode}`, text, "alert", { cause, episode, ...(severity ? { severity } : {}) });
+    o.set(cause, episode);
+  };
+  /** Positive evidence the cause recovered (`text` says what was seen): the open episode resolves. */
+  const recovered = async (cause: string, text: string) => {
+    const o = await opened();
+    const episode = o.get(cause);
+    if (episode === undefined) return;
+    await d.store.alert(`${cause}:${episode}:resolved`, text, "resolved", { cause, episode });
+    o.delete(cause);
   };
   const mb = (n: number) => `${Math.round(n / 1e6)} MB`;
   return {
@@ -85,8 +100,9 @@ export function createHealth(d: HealthDeps) {
             : Promise.resolve(null);
           usedBy = (await Promise.race([measuring, Bun.sleep(USAGE_MS).then(() => null)])) ?? null;
         } else usedBy = null;
-        const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
-        if (low && !told.has(id)) await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        // One incident while the data disk stays low (its episode when first seen low), resolved when free space is back above the reserve.
+        if (low) await raise("disk:data", String(t), `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        else await recovered("disk:data", `${mb(disk.free)} free, above the ${mb(disk.reserve)} the next update needs.`);
       }
       if (d.cache && t - cacheAt >= CACHE_MS) {
         cacheAt = t;
@@ -102,30 +118,28 @@ export function createHealth(d: HealthDeps) {
       await checkPhases(d.store, t).catch((e: unknown) => console.error("updater: checking the update's phases failed", e));
       const updating = inDarkPhase(await d.store.read().catch(() => null));
       await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route again failed", e));
-      if (updating) stopped.clear();
       if (updating || (await d.live())) downSince = null;
       else {
         downSince ??= t;
         if (t - downSince >= LIVE_DOWN_MS) await once(`live:${downSince}`, "The kernel has not answered for 5 minutes. Docker is restarting it; if it stays down, check `docker compose logs kernel`.");
       }
-      // A service stopped for 5 minutes is told once per episode (`service:<name>:<since>`: the kernel files it for the fleet's
-      // operator, a core service as critical). A listing that fails changes nothing: an unknown state is not a stopped one.
+      // A service stopped for 5 minutes is one incident per episode (cause `service:<name>`, episode its stop time; a core service is
+      // critical), resolved only when the listing shows it running again. A listing that fails changes nothing: an unknown state is
+      // neither a stopped one nor a recovery. A service gone from the listing (a module turned off) is not a recovery either.
       const list = updating ? undefined : await d.services?.().catch(() => undefined);
       if (list) {
         for (const name of [...stopped.keys()]) if (!list.some((x) => x.name === name && !x.running)) stopped.delete(name);
         for (const x of list) {
-          if (x.running || x.name === "kernel") continue;
+          if (x.name === "kernel") continue;
+          const cause = `service:${x.name}`;
+          if (x.running) {
+            await recovered(cause, `the ${x.name} service is running again.`);
+            continue;
+          }
           const since = stopped.get(x.name) ?? t;
           stopped.set(x.name, since);
-          if (t - since >= SERVICE_DOWN_MS) await once(`service:${x.core ? "core" : "module"}:${x.name}:${since}`, `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`);
+          if (t - since >= SERVICE_DOWN_MS) await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`, x.core ? "critical" : undefined);
         }
-      }
-      // A model the release broke is told once per release and model, naming the model and what its endpoint answered. An unread
-      // result changes nothing, as an unknown service state does. It is a health result like the others: the running release stays.
-      const canary = await d.canary?.().catch(() => undefined);
-      for (const p of canary?.problems ?? []) {
-        const release = canary?.release ?? "";
-        await once(`model:${release}:${p.route}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests on its ${p.route} route (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
       }
       const url = await d.deadman();
       if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {
@@ -137,9 +151,16 @@ export function createHealth(d: HealthDeps) {
   };
 }
 
-/** Runs `tick` every `ms`; a tick that throws is logged and the loop goes on. */
+/** Runs `tick` every `ms`, one at a time (a recovery is never written beside the raise it ends); a tick that throws is logged and the loop goes on. */
 export function startHealth(tick: () => Promise<void>, ms = 60_000): { stop(): void } {
-  const timer = setInterval(() => void tick().catch((e: unknown) => console.error("updater health tick failed", e)), ms);
+  let busy = false;
+  const timer = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void tick()
+      .catch((e: unknown) => console.error("updater health tick failed", e))
+      .finally(() => (busy = false));
+  }, ms);
   return { stop: () => clearInterval(timer) };
 }
 

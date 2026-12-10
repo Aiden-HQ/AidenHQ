@@ -17,18 +17,29 @@ function root(): string {
   return dir;
 }
 
-export type Fakes = { alerts: unknown[]; asked: string[] };
+// `healthy`: Prometheus scrapes every target, evaluates every rule group and reads fresh textfiles; false, a target is down.
+// `firing`: the label sets Prometheus itself fires now (`/api/v1/alerts`), whatever Alertmanager holds.
+export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; firing: Record<string, string>[] };
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
 export async function monitoringWorld(): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: [], asked: [] };
+  const fakes: Fakes = { alerts: [], asked: [], healthy: true, firing: [] };
   const server = Bun.serve({
     port: 0,
     fetch(req) {
       const url = new URL(req.url);
       fakes.asked.push(`${url.pathname}${url.search}`);
       if (url.pathname === "/api/v2/alerts") return Response.json(fakes.alerts);
-      if (url.pathname === "/api/v1/query") return Response.json({ status: "success", data: { resultType: "vector", result: [] } });
+      const now = new Date().toISOString();
+      if (url.pathname === "/api/v1/targets") return Response.json({ status: "success", data: { activeTargets: [{ labels: { job: "node" }, health: fakes.healthy ? "up" : "down", lastScrape: now }, { labels: { job: "cadvisor" }, health: "up", lastScrape: now }] } });
+      if (url.pathname === "/api/v1/alerts") return Response.json({ status: "success", data: { alerts: fakes.firing.map((labels) => ({ labels, state: "firing" })) } });
+      if (url.pathname === "/api/v1/rules") return Response.json({ status: "success", data: { groups: [{ name: "host", lastEvaluation: now, rules: [{ health: "ok" }] }] } });
+      if (url.pathname === "/api/v1/query") {
+        const q = url.searchParams.get("query") ?? "";
+        // The pipeline's own numbers: one Alertmanager, no send errors, two fresh textfiles; any other query has no series.
+        const value = q === "prometheus_notifications_alertmanagers_discovered" ? "1" : q.startsWith("sum(increase(prometheus_notifications_errors_total") ? "0" : q === "count(node_textfile_mtime_seconds)" ? "2" : q.startsWith("count(time() - node_textfile_mtime_seconds") ? "0" : undefined;
+        return Response.json({ status: "success", data: { resultType: "vector", result: value === undefined ? [] : [{ metric: {}, value: [Date.now() / 1000, value] }] } });
+      }
       return new Response("no", { status: 404 });
     },
   });
