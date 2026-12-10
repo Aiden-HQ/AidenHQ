@@ -255,7 +255,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     if (out && !out.gap) {
       // The instance repository is never on the list (it changes only through apply): naming it as addable would be a dead end.
       const instance = d.instanceRepo?.();
-      if (out.code === "out_of_scope" && !(instance && instance.toLowerCase() === repo.toLowerCase()))
+      // Only a caller the GitHub gate lets read records the need: while autonomy is off, and for a third-party module's or
+      // recipe-scoped run, it can name any repository and each name would otherwise leave a line and an owner notice. The
+      // refusal it gets is unchanged.
+      if (out.code === "out_of_scope" && !(instance && instance.toLowerCase() === repo.toLowerCase()) && !(await d.tokenRefusal(who.c)))
         await d.scopeNeed?.(repo, true).catch((err: unknown) => console.error("sandbox: the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }

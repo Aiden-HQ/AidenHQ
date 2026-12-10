@@ -765,6 +765,21 @@ test("a box's token ask for a repository outside the list is a line on the githu
   // The instance repository can never be added to the list: its refusal raises no line naming that setting.
   expect((await ask("acme/instance")).status).toBe(403);
   expect(await lines()).toHaveLength(1);
+  // A caller the GitHub gate refuses gets the same refusal and records nothing: a third-party module's run and a
+  // recipe-scoped one may name any repository, and each name would otherwise flood the connection and the owner.
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [w.ws]);
+    await tx.query("update core.agents set module = 'strange' where workspace_id = $1 and id = $2", [w.ws, w.agent]);
+  });
+  expect((await ask("other/unlisted")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("update core.agents set module = null where workspace_id = $1 and id = $2", [w.ws, w.agent]);
+    await tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]);
+  });
+  expect((await ask("other/scoped")).status).toBe(403);
+  expect((await lines()).map((l) => l.key)).toEqual(["repos:other/lib"]);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
   // The owner adds it to the list: the next ask works, and the line goes.
   scope = ["acme/app", "other/lib"];
   expect((await ask("other/lib")).status).toBe(200);

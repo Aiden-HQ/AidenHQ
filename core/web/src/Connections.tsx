@@ -120,8 +120,10 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   const addTools = (t: ConnectionTile) => (added.has(t.name) && t.view.state === "connected" && d?.added.find((x) => x.name === t.name)?.def.tools.length === 0 ? <Button size="sm" onClick={(e) => (e.stopPropagation(), setOpen(t.name))}>Add its tools</Button> : undefined);
   const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? addTools(t) : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
   const tileOf = (t: ConnectionTile, primary?: boolean) => {
-    // A need the connection raised (the GitHub App, a repository outside the list) shows on the tile itself; its hint is the tile's action.
-    const need = (t.lines ?? []).find((l) => l.state !== "ok");
+    // A need a connected connection raised (the GitHub App, a repository outside the list) shows on the tile itself; its hint is
+    // the tile's action. One that stopped working keeps its own explanation and action: a line left from when it worked must not
+    // hide why the owner is needed now.
+    const need = t.view.state === "connected" ? (t.lines ?? []).find((l) => l.state !== "ok") : undefined;
     return (
       <Tile
         key={t.name}
