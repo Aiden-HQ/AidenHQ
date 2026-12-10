@@ -584,12 +584,12 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
     const t = (await tx.query(
       // The failures since the PR's last posted mandatory review: one that landed starts the backoff over.
       `select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age,
-         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.mandatory and a.kind <> 'oneoff' and (a.status = 'failed' or a.posted = 'refused')) as ever
+         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.mandatory and a.kind <> 'oneoff' and (a.status in ('failed', 'skipped') or a.posted = 'refused')) as ever
        from runs r where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')
          and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
       [at.repo, at.number],
     )).rows[0];
-    // The PR's failure count names the run, so a replayed tick queues nothing twice and each new failure gets a new attempt.
+    // The PR's failure and skip count names the run, so a replayed tick queues nothing twice and each new failed or skipped attempt gets one.
     if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) await queueRuns(tx, at, await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
   }
   return (await queued()) > before;

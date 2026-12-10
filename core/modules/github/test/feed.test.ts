@@ -315,3 +315,25 @@ test("a comment carries the App bot's mark only on the install's own login", asy
   expect(Object.fromEntries(marks)).toEqual({ "acme-fleet[bot]": true, "other-app[bot]": false });
   expect((got.find((e) => e.kind === "pull_request_review_comment.created")?.data as { app_bot?: boolean }).app_bot).toBe(true);
 });
+
+test("a bot's comment waits for a pass that can read the App's identity", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  let login: () => Promise<string | undefined> = () => Promise.reject(new Error("GitHub 500"));
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: () => login() }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  clock.now += 60_000;
+  gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [{ id: 40, user: { login: "acme-fleet[bot]" }, author_association: "NONE", body: "aiden review", created_at: new Date(clock.now).toISOString(), html_url: "https://github.com/o/r/pull/1#issuecomment-40", issue_url: "https://api.github.com/repos/o/r/issues/1" }]);
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
+  // GitHub won't say which login the App is: the comment is not sent, unmarked, to be read again rather than lost.
+  expect(events(await scope.pass()).filter((e) => e.kind === "issue_comment.created")).toEqual([]);
+  login = async () => "Acme-Fleet[bot]";
+  clock.now += 60_000;
+  const said = events(await scope.pass()).filter((e) => e.kind === "issue_comment.created");
+  expect(said.map((e) => e.data)).toEqual([expect.objectContaining({ app_bot: true })]);
+  // Once it is sent, a later pass says nothing again.
+  clock.now += 60_000;
+  expect(events(await scope.pass()).filter((e) => e.kind === "issue_comment.created")).toEqual([]);
+});

@@ -701,12 +701,11 @@ test("a mandatory review that failed runs again by itself: at once, then after a
 });
 
 test("the tick retries an opening review a newer head skipped: the gate no longer waits for a comment", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  // The opening review at A posts, and B spends the one push round.
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_push: [] } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // The opening review at A posts; B owes no push review, so its opening review is the one a newer head can skip.
   const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
   await finish(h, open!, []);
-  const [push] = (await deliver(h, event("pull_request.synchronize", B))).map((e) => e.markers[0]!.replace("review:", ""));
-  await finish(h, push!, []);
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
   // Aiden review at B starts an opening retry; a push to C supersedes it before it finishes.
   const [retry] = (await deliver(h, comment("aiden review"))).map((e) => e.markers[0]!.replace("review:", ""));
   expect(retry).toBeDefined();
@@ -720,6 +719,17 @@ test("the tick retries an opening review a newer head skipped: the gate no longe
   const [healed] = await startedSome(h);
   expect((await rows(h, `select moment, head, kind from ${T}.runs where id = '${healed}'`))[0]).toEqual({ moment: "open", head: B, kind: "command" });
   await finish(h, healed!, []);
+  expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
+  // A later ask at this head is superseded too: the retry key a healed run spent must not hide the new skip.
+  expect((await deliver(h, comment("aiden review"))).length).toBeGreaterThan(0);
+  await deliver(h, event("pull_request.synchronize", C));
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.some((r) => r.code === "not_reviewed")).toBe(true);
+  await tick(h);
+  const again = await startedSome(h);
+  expect(again.length).toBeGreaterThan(0);
+  expect(again).not.toContain(healed);
+  for (const run of again) await finish(h, run, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
 });
 

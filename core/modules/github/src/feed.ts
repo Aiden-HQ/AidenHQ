@@ -199,13 +199,16 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     return who !== "" && (await canWrite(who));
   }
   // An App identity GitHub won't give is unknown, not a failed pass: a bot is judged again at the next one.
-  let app: Promise<string | undefined> | undefined;
+  let app: Promise<string | undefined | "unknown"> | undefined;
   // The install's own App bot: only that exact login is the fleet's identity, never another bot or an agent's pasted footer.
-  async function isAppBot(who: string): Promise<boolean> {
-    return bot(who) && who.toLowerCase() === (await (app ??= appLogin().catch(() => undefined)))?.toLowerCase();
+  // `unknown` when GitHub won't say now: its comment waits for a pass that can tell instead of being sent unmarked.
+  async function appBotOf(who: string): Promise<boolean | "unknown"> {
+    if (!bot(who)) return false;
+    const login = await (app ??= appLogin().then((l) => l, () => "unknown" as const));
+    return login === "unknown" ? "unknown" : who.toLowerCase() === login?.toLowerCase();
   }
   async function kindOf(who: string, association: string, body: unknown): Promise<Kind> {
-    if (hasFooter(str(body)) || (await isAppBot(who))) return "agent";
+    if (hasFooter(str(body)) || (await appBotOf(who)) === true) return "agent";
     return (await isMember(who, association)) ? "owner" : "outside";
   }
 
@@ -288,6 +291,10 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     if (r.cut) loss ??= `over ${PAGES_MAX} pages of ${what} since the last pass: older ones may not have been announced`;
     return r.items;
   };
+  /** The next pass re-reads this list: an item it could not judge is not left behind a page's ETag. */
+  const reread = (path: string) => {
+    for (const key of Object.keys(rs.pages)) if (key.startsWith(`${path}&`)) delete rs.pages[key];
+  };
 
   // 2. Issues opened (the list holds PRs too; they come from the snapshot above). The state is GitHub's now: one closed before it was listed is not new work.
   for (const i of await creations("issues", `/repos/${repo}/issues?state=all&sort=created&direction=desc`)) {
@@ -346,21 +353,28 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
 
   // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
-  for (const c of await creations("comments", `/repos/${repo}/issues/comments?sort=created&direction=desc`)) {
-    if (!fresh(`comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
+  const conversation = `/repos/${repo}/issues/comments?sort=created&direction=desc`;
+  const inline = `/repos/${repo}/pulls/comments?sort=created&direction=desc`;
+  for (const c of await creations("comments", conversation)) {
     const author = str(dig(c, "user", "login")) || "ghost";
+    const appBot = await appBotOf(author);
+    // GitHub won't say which login the App is: a bot's comment is read again next pass, never sent misjudged.
+    if (appBot === "unknown") { reread(conversation); continue; }
+    if (!fresh(`comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
     const url = str(dig(c, "html_url"));
     emit({
       id: `comment:${str(dig(c, "id"))}`, kind: "issue_comment.created", author, bot: bot(author), url, ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(await isAppBot(author) ? { app_bot: true } : {}), created_at: str(dig(c, "created_at")) },
+      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}), created_at: str(dig(c, "created_at")) },
     });
   }
-  for (const c of await creations("review comments", `/repos/${repo}/pulls/comments?sort=created&direction=desc`)) {
-    if (!fresh(`review_comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
+  for (const c of await creations("review comments", inline)) {
     const author = str(dig(c, "user", "login")) || "ghost";
+    const appBot = await appBotOf(author);
+    if (appBot === "unknown") { reread(inline); continue; }
+    if (!fresh(`review_comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
     emit({
       id: `review_comment:${str(dig(c, "id"))}`, kind: "pull_request_review_comment.created", author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(await isAppBot(author) ? { app_bot: true } : {}) },
+      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}) },
     });
   }
 
