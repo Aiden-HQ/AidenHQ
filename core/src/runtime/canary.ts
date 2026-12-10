@@ -1,43 +1,21 @@
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import { AgentModels, ROLES, type Models, type ProviderId } from "../models/index.ts";
+import type { Models, ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
 import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
-import { openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
+import { CANARY, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 
 // The post-update model canary's wiring (`sandbox/canary.ts` sends the requests): which models to probe, when, and how what it finds
 // becomes the fleet's incidents.
 
-const Row = z.object({ model: z.string(), models: z.unknown() });
-
 /**
- * Every distinct model this install has configured, with the provider whose gateway path calls it: each role's pick, each enabled
- * agent's own pick and declared model (on the provider in use; the Claude plan's agents call Anthropic themselves and are left out),
- * and the models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route and on Responses where that
- * route differs. A pick the provider no longer lists is not asked here: the loop runs its role's model instead.
+ * The models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route and on Responses where that route
+ * differs: the routes no agent box takes. The agents' own routes are proved by a real run (`box-proof.ts`).
  */
-export async function configuredModels(d: { store: Store; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider">; review?(): Promise<ReviewTarget[]> }): Promise<CanaryTarget[]> {
-  const provider = d.models.provider();
+export async function configuredModels(d: { review?(): Promise<ReviewTarget[]> }): Promise<CanaryTarget[]> {
   const out: CanaryTarget[] = [];
-  const add = (pick: () => string | undefined) => {
-    try {
-      const model = pick();
-      if (model && provider !== "claude") out.push({ model, provider });
-    } catch {
-      // unlisted or unreadable: left to the call that would use it
-    }
-  };
-  for (const role of ROLES) add(() => d.models.resolve(`role:${role}`).model);
-  const { rows } = await d.store.pool.query("select model, models from core.agents where workspace_id = $1 and enabled", [d.ws]);
-  for (const r of rows.map((x) => Row.parse(x))) {
-    add(() => d.models.resolveAgent(AgentModels.parse(r.models ?? {}), "default").model);
-    const id = r.model.trim().replace(/^openrouter\//, "");
-    // A model id is OpenRouter's; a role is whatever the provider in use picks for it.
-    if (id.startsWith("role:")) add(() => d.models.resolve(id).model);
-    else if (id && provider === "openrouter") add(() => d.models.resolveAgent({ openrouter: { model: id, effort: "" } }, "default").model);
-  }
   for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) {
     out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
     // Engineer self-review and CodeGenie's finding rechecks call review models over Responses whatever the engine's finder route.
@@ -52,7 +30,6 @@ export async function catalogsLoaded(models: Pick<Models, "catalog">, providers:
   while (Date.now() < end && providers.some((p) => models.catalog(p) === "cold")) await Bun.sleep(o.pollMs ?? 500);
 }
 
-const CANARY = "core:canary";
 const RECHECK_MS = 60 * 60_000;
 const causeOf = (t: { provider: string; route: string; model: string }) => `model:${t.provider}:${t.route}:${t.model}`;
 const Facts = z.object({ model: z.string(), provider: z.enum(["openrouter", "chatgpt", "claude"]), route: z.enum(["responses", "chat/completions", "messages"]) });
@@ -108,7 +85,7 @@ export async function settleCanary(run: IncidentPort, ws: WorkspaceId, r: Canary
 
 /** The targets of the open canary incidents, probed again hourly until each answers (or its agent closes it). */
 export async function openCanaryTargets(run: IncidentPort, ws: WorkspaceId): Promise<CanaryTarget[]> {
-  const open = await run(ws, (w) => openIncidents(w, CANARY));
+  const open = (await run(ws, (w) => openIncidents(w, CANARY))).filter((i) => i.cause.startsWith("model:"));
   return open.flatMap((i) => {
     const f = Facts.safeParse(i.facts);
     return f.success ? [{ model: f.data.model, provider: f.data.provider, route: f.data.route }] : [];

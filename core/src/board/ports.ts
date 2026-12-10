@@ -54,7 +54,17 @@ type UpdatesPort = {
 };
 /** The loaded modules' skills, for the every-agent list on Settings. */
 type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
-export type BoardPorts = { skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
+/**
+ * The release proof (runtime/box-proof.ts) as graduation asks it: `ask` files or joins one proof per route this release's agents take,
+ * `results` reads every proof of the release, newest first (graduation judges the exact ones `ask` returned). `release` is the running one; `notConfigured`: the provider in use was never connected.
+ */
+export type BoxProofPort = {
+  release: string;
+  ask(): Promise<{ notConfigured: boolean; proofs: BoxProofRow[] }>;
+  results(): Promise<BoxProofRow[]>;
+};
+export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined };
+export type BoardPorts = { boxProof?: BoxProofPort; skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };
