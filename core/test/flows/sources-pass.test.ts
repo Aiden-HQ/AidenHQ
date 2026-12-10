@@ -467,12 +467,15 @@ test("an account's wait: the vendor's Retry-After, else a backoff per limit in a
   // The next limit after the pause doubles the wait and halves again.
   const second = accountLimit(first, { now: at(40_000), retryAfterMs: undefined, slow: true, running: 15 });
   expect(second).toEqual({ pausedUntil: at(100_000), limitedUntil: at(100_000), limits: 2, maxPasses: 7 });
-  // The vendor's own wait wins, and a pause asked on a good page neither counts nor narrows.
+  // The vendor's own wait wins, and a pause asked on a good page neither counts nor narrows, but its end is kept.
   expect(accountLimit(second, { now: at(200_000), retryAfterMs: 5 * MIN, slow: true, running: 7 })).toEqual({ pausedUntil: at(200_000 + 5 * MIN), limitedUntil: at(200_000 + 5 * MIN), limits: 3, maxPasses: 3 });
   const polite = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: 2 * HOUR, slow: false, running: 4 });
-  expect(polite).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: null, limits: 0, maxPasses: null });
-  // A real limit inside a pause asked on a good page is still the first limit: it counts and narrows.
-  expect(accountLimit(polite, { now: at(1000), retryAfterMs: undefined, slow: true, running: 4 })).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(31_000), limits: 1, maxPasses: 2 });
+  expect(polite).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(2 * HOUR), limits: 0, maxPasses: null });
+  // A real limit inside a pause asked on a good page is still the first limit: it counts and narrows, and the vendor's
+  // longer window stands rather than being shortened to this limit's backoff.
+  expect(accountLimit(polite, { now: at(1000), retryAfterMs: undefined, slow: true, running: 4 })).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(2 * HOUR), limits: 1, maxPasses: 2 });
+  // A vendor answer shorter than the window already running never shortens it.
+  expect(accountLimit(polite, { now: at(1000), retryAfterMs: 30_000, slow: false, running: 4 })).toEqual(polite);
 });
 
 test("a module holding its own scope back (yieldMs) delays that scope only, never the account's others", () =>

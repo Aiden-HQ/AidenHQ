@@ -49,7 +49,7 @@ const LIMIT_BACKOFF_MS = 30_000;
 /** Once an account's bound on passes in flight grows past this, it is lifted. */
 export const OPEN_PASSES = 32;
 
-// `limitedUntil`: the end of the pause the last counted limit set (a pause asked on a good page leaves it).
+// `limitedUntil`: the end of the vendor's pause, whichever answer asked for it (a refused read or a good page's Retry-After).
 type AccountPace = { pausedUntil: Date | null; limitedUntil: Date | null; limits: number; maxPasses: number | null };
 
 // A vendor's rate limit (or a pause it asked for on a good page, `slow` false) on an account: when its passes may start again
@@ -58,7 +58,9 @@ type AccountPace = { pausedUntil: Date | null; limitedUntil: Date | null; limits
 // burst of answers to one limit is one decrease. The vendor's Retry-After is honoured; without one, the wait backs off.
 export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: number | undefined; slow: boolean; running: number }): AccountPace {
   const fresh = !a.limitedUntil || a.limitedUntil <= o.now;
-  const counts = o.slow && fresh;
+  // A good page's Retry-After sets the same wait without being a counted limit, so `limits === 0` still lets the first real
+  // limit inside it count and narrow the bound.
+  const counts = o.slow && (a.limits === 0 || fresh);
   const limits = counts ? a.limits + 1 : a.limits;
   // Without the vendor's word, only the limit that counts sets a wait; one met inside the pause leaves it as it is.
   const wait = o.retryAfterMs ?? (counts ? Math.min(LIMIT_BACKOFF_MS * 2 ** Math.max(0, limits - 1), HOUR) : 0);
@@ -66,8 +68,8 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
   const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
   // Never above half the open bound, so reopening always takes good pages.
   const maxPasses = counts ? Math.max(1, Math.min(Math.floor(Math.min(a.maxPasses ?? o.running, o.running) / 2), OPEN_PASSES / 2)) : a.maxPasses;
-  // A limit met inside the counted pause that extends the wait extends that same window: it is still one limit.
-  const limitedUntil = counts ? until : o.slow && a.limitedUntil && until > a.limitedUntil ? until : a.limitedUntil;
+  // The latest vendor window stands: a limit met inside it extends it when longer, and a shorter answer never shortens it.
+  const limitedUntil = a.limitedUntil && a.limitedUntil > until ? a.limitedUntil : until;
   return { pausedUntil, limitedUntil, limits, maxPasses };
 }
 
