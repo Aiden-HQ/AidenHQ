@@ -581,7 +581,14 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // is an answer (`refused`, `open` when it served without sign-in), never a route.
   add("apps.route", z.strictObject({ name: NAME, gen: z.number().int().positive(), restarts: z.number().int().min(0) }), async (call, a) => {
     const decl = await live(call, a.name);
-    const raw = (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2", [d.ws, a.name])).rows[0]?.decl;
+    const row = (await d.store.pool.query("select decl, address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, a.name])).rows[0];
+    const raw = row?.decl;
+    // Asked again after its answer was lost: routed already, the same answer.
+    if (row?.gen === a.gen && typeof row.address === "string") {
+      // Its credential's promotion too, should the first call have ended between the two (it changes nothing when done).
+      await host.apps.activate(a.name, a.gen);
+      return { routed: a.gen, address: row.address, identity: "" };
+    }
     const proven = (s: AppStatus | null) => !!s && s.gen === a.gen && s.state === "running" && !!s.address && (decl.health?.url ? s.healthy : s.restarts === a.restarts);
     const s = await d.port.status(a.name);
     if (!proven(s)) return { refused: s?.gen === a.gen && s.state === "running" ? `generation ${a.gen} stopped answering healthy` : `app ${a.name} is not running generation ${a.gen}`, open: false };
@@ -592,7 +599,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     if (!proven(again) || again?.address !== s?.address) return { refused: `generation ${a.gen} changed while its identity was checked`, open: false };
     const routed = await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, a.name, s?.address, a.gen]);
     if (!routed.rowCount) return { refused: `a newer generation of ${a.name} is routed`, open: false };
-    await host.apps.activate(a.name, a.gen);
+    try {
+      await host.apps.activate(a.name, a.gen);
+    } catch (e) {
+      // Its credential didn't take over: the route goes back to the generation that still holds the app's credential.
+      await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and gen = $5", [d.ws, a.name, row?.address ?? null, row?.gen ?? null, a.gen]);
+      return { refused: `generation ${a.gen}'s credential could not be activated: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400), open: false };
+    }
     // The generation it replaced was kept for a restore: no longer needed.
     await d.port.release(a.name, a.gen).catch((e: unknown) => console.error(`apps: removing ${a.name}'s replaced generation failed`, e));
     return { routed: a.gen, address: s?.address, identity: gate.findings.map((f) => f.what).join("; ") };
@@ -603,7 +616,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     await live(call, a.name);
     await host.apps.discard(a.name, a.from);
     const s = await d.port.restore(a.name, a.gen, a.from);
-    if (s.address) await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4", [d.ws, a.name, s.address, a.gen]);
+    // Back at its own address, also when the failed one was routed already (its route's answer was lost).
+    if (s.address) await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and gen in ($4, $5)", [d.ws, a.name, s.address, a.gen, a.from]);
     return s;
   });
   // Any agent may look at an app it was granted a viewing tool for (the kernel checked that grant); an app's own call only

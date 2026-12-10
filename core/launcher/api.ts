@@ -561,7 +561,8 @@ export function controlServer(cfg: Config, runtime: string) {
       for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
     } catch (e) {
       held?.release();
-      throw e;
+      // Some of the replaced generation may have stopped already: what ran runs again, with its own restart policies.
+      return restore(id, back, policies, e);
     }
     const out = freshOut(id, gen, spec.kind);
     if (spec.kind === "job") {
@@ -664,8 +665,14 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function restartPolicies(list: Box[]): Promise<Map<string, string>> {
     if (!list.length) return new Map();
-    const r = await docker(["inspect", "-f", "{{.Name}} {{.HostConfig.RestartPolicy.Name}}", ...list.map((b) => b.name)]);
-    return new Map(r.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]?.replace(/^\//, "") ?? "", l.split(" ")[1] || "no"]));
+    // With its retry limit (`on-failure:3`), which a bare name would lose.
+    const r = await docker(["inspect", "-f", "{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...list.map((b) => b.name)]);
+    return new Map(
+      r.stdout.split("\n").filter(Boolean).map((l) => {
+        const [name = "", policy = "", max = "0"] = l.split(" ");
+        return [name.replace(/^\//, ""), policy === "on-failure" && Number(max) > 0 ? `on-failure:${max}` : policy || "no"];
+      }),
+    );
   }
   // Starts what the replaced generation ran again (its other services first, as they started), with their restart policies;
   // answers what did not come back.

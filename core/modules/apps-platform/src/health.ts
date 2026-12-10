@@ -58,7 +58,7 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
   const looks = Look.parse(await ctx.host("apps.health", {}));
   for (const l of looks) {
     // What this look saw, whatever is judged below: the Apps page reads it (no launcher call on the page's path).
-    const prev = (await ctx.db.query("select gen, restarts, door_ok, door_fails, door_url from health_seen where app = $1", [l.name])).rows[0];
+    const prev = (await ctx.db.query("select gen, restarts, state, healthy, door_ok, door_why, door_fails, door_url from health_seen where app = $1", [l.name])).rows[0];
     // Looks in a row that found this address not opening.
     const doorFails = l.door === undefined || l.door.ok ? 0 : (prev?.door_url === (l.url ?? null) ? Number(prev?.door_fails ?? 0) : 0) + 1;
     await ctx.db.query(
@@ -67,6 +67,10 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
          door_ok = excluded.door_ok, door_why = excluded.door_why, door_fails = excluded.door_fails, door_url = excluded.door_url`,
       [l.name, l.status?.gen ?? 0, l.status?.restarts ?? 0, l.fault !== undefined ? "unknown" : (l.status?.state ?? "missing"), !!l.status && judge(l.status, l.liveness).ok, l.door?.ok ?? null, l.door?.ok === false ? (l.door.why ?? "it doesn't open") : null, doorFails, l.door ? (l.url ?? null) : null],
     );
+    // What the Apps page shows of it changed: it reads it again.
+    const shown = (r: Record<string, unknown> | undefined) => JSON.stringify(r ? [Number(r.gen), String(r.state), r.healthy === true, r.door_ok ?? null, r.door_why ?? null, r.door_url ?? null] : null);
+    const after = (await ctx.db.query("select gen, state, healthy, door_ok, door_why, door_url from health_seen where app = $1", [l.name])).rows[0];
+    if (shown(prev) !== shown(after)) out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: "changed", seen: position }, ref: `changed:${l.name}:${position}` });
     const { rows } = await ctx.db.query(
       `select gen, state, extract(epoch from at) * 1000 as at, exists (select 1 from deploys g where g.app = d.app and g.state = 'healthy') as good,
               (select max(gen) from deploys g where g.app = d.app and g.state = 'healthy') as served,

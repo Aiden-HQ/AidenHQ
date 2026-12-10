@@ -8,7 +8,7 @@ import { type RawRoute } from "./route.ts";
 
 const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates", "apps"] as const;
 type BoardEvent = (typeof BOARD_EVENTS)[number];
-const APP_STATUS = new Set(["app.deploying", "app.deployed", "app.incident", "app.recovered", "app.settled"]);
+const APP_STATUS = new Set(["app.deploying", "app.deployed", "app.incident", "app.recovered", "app.changed"]);
 
 /** The loop's live-text bus, of which the Board only listens. */
 export type StreamBus = Pick<LoopStream, "subscribe">;

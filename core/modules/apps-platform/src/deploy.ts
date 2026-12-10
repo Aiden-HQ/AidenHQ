@@ -239,8 +239,10 @@ async function judge(ctx: HostApi, name: string, gen: number, o: { liveness: boo
   }
   if (!proven(s)) return settleFailed(ctx, name, gen, `not healthy after ${o.graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
   let routed: unknown;
+  const route = () => ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
   try {
-    routed = await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
+    // A lost answer is asked once more: a route that already happened answers routed.
+    routed = await route().catch(route);
   } catch (err) {
     return settleFailed(ctx, name, gen, `healthy, but not routed: ${message(err)}`);
   }
@@ -428,7 +430,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number, cut: O
     clearInterval(renew);
     // Only this call's claim: a successor that took it over keeps its own. The Apps page reads the settled state again.
     const { rowCount } = await ctx.db.query("delete from ops where app = $1 and holder = $2", [name, holder]);
-    if (rowCount) await ctx.events.append({ kind: "app.settled", sourceId: `settled:${name}:${holder}`, body: { app: name } });
+    if (rowCount) await ctx.events.append({ kind: "app.changed", sourceId: `released:${name}:${holder}`, body: { app: name } });
   }
 }
 
@@ -624,8 +626,9 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     // branch deploys as usual, app_deploy redeploys it).
     if (watch) await ctx.db.query("update deploys set state = 'rolled_back', detail = $3 where app = $1 and image = $2 and run is not distinct from $4::jsonb and state = 'healthy'", [name, current.image, `rolled back by the post-deploy watch to ${at(before.sha)}`, runJson(current.run)]);
     const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", shorter, endsAt, run: before.run });
-    // A rollback the launcher refused before it started replaced nothing: the judged generation still serves, recorded as it was.
-    if (watch && !r.started) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and run is not distinct from $3::jsonb and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image, runJson(current.run)]);
+    // A rollback that replaced nothing (refused before it started) or whose failure brought the judged generation back: that one
+    // serves again, recorded as it was.
+    if (watch && !r.healthy && (!r.started || (r.restored && !r.forward))) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and run is not distinct from $3::jsonb and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image, runJson(current.run)]);
     if (!r.healthy) {
       await failedIncident(ctx, name, r, "rollback_failed", !!ctx.call.ref && !byWatch);
       return failedAnswer(name, r);

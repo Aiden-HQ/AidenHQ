@@ -46,8 +46,14 @@ export async function appIncident(input: unknown, ctx: HostApi): Promise<unknown
       z.object({ app: z.string().min(1).max(64), kind: z.literal("build_failed"), detail: z.string().min(1).max(200), gen: z.undefined().optional() }),
       // A healthy look at generation `gen`: the outage is over (and, `healthy`: that generation is the newest, so a failed deploy's wait too).
       z.object({ app: z.string().min(1).max(64), kind: z.literal("recovered"), gen: z.number().int(), healthy: z.boolean() }),
+      // A look saw the app differently than the last one (state, health, address check): the Apps page reads it again.
+      z.object({ app: z.string().min(1).max(64), kind: z.literal("changed"), seen: z.string().min(1).max(80) }),
     ])
     .parse(input);
+  if (a.kind === "changed") {
+    await ctx.events.append({ kind: "app.changed", sourceId: `look:${a.app}:${a.seen}`, body: { app: a.app } });
+    return { ok: true };
+  }
   if (a.kind === "recovered") {
     const closed = await close(ctx, a.app, ["unhealthy", "exited", ...(a.healthy ? ["deploy_failed", "rollback_failed"] : [])], a.gen);
     if (closed) await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${a.app}:${closed}`, body: { app: a.app, gen: a.gen } });

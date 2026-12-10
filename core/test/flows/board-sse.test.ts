@@ -286,7 +286,7 @@ test("an app's committed status change reaches an open stream as apps: the Apps 
   const s = tap(hub.stream(a.r, ws, yes));
   try {
     await s.joined();
-    for (const [i, kind] of ["app.deploying", "app.deployed", "app.incident", "app.recovered", "app.settled", "app.unrelated"].entries()) await emit(kind, `a${i}`);
+    for (const [i, kind] of ["app.deploying", "app.deployed", "app.incident", "app.recovered", "app.changed", "app.unrelated"].entries()) await emit(kind, `a${i}`);
     const got = await until("frames", async () => (s.frames().length >= 5 ? s.frames() : undefined));
     expect(got.map((f) => f.event)).toEqual(["apps", "apps", "apps", "apps", "apps"]);
   } finally {

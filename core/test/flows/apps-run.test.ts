@@ -551,9 +551,10 @@ test("the health tick opens one incident per outage, closes it when the app answ
   const tick = async () => {
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
     if (!("ok" in r)) throw new Error(JSON.stringify(r));
-    const owed = z.array(z.object({ kind: z.literal("call"), tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(r.value);
+    const all = z.array(z.object({ kind: z.literal("call"), tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(r.value);
+    for (const c of all) await a.write(c.tool, c.args);
+    const owed = all.filter(work);
     expect(owed.every((c) => typeof c.args.gen === "number")).toBe(true);
-    for (const c of owed) await a.write(c.tool, c.args);
     return owed;
   };
   let n = 0;
@@ -630,7 +631,9 @@ async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
     const rows = (await filings()).filter((w) => !seen.has(String(w.id)));
     for (const w of rows) seen.add(String(w.id));
     // The pass's ask token is its own secret: shown here only as present.
-    return [...calls.map((c) => ({ tool: c.tool, args: c.args })), ...rows.map((w) => ({ tool: String(w.tool), args: w.args as Record<string, unknown> }))].map((c) =>
+    // A look's note that the Apps page should read again is not the pass's work.
+    const work = calls.filter((c) => c.args?.kind !== "changed");
+    return [...work.map((c) => ({ tool: c.tool, args: c.args })), ...rows.map((w) => ({ tool: String(w.tool), args: w.args as Record<string, unknown> }))].map((c) =>
       c.tool === "app_deploy" && typeof c.args?.auto === "string" ? { ...c, args: { ...c.args, auto: "token" } } : c,
     );
   };
@@ -652,6 +655,8 @@ const raised = (a: Awaited<ReturnType<typeof runWorld>>) =>
      where t.workspace_id = $1 and m.marker like 'incident:apps-platform|%' order by t.number`,
     [a.ws],
   ).then((rs) => rs.map((r) => ({ title: String(r.title), status: String(r.status), body: String(r.body) })));
+// A look's own note that the Apps page should read again (`app_incident` kind changed) is not what a test of the pass counts.
+const work = (c: { args?: Record<string, unknown> }) => c.args?.kind !== "changed";
 const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params).then((r) => r.rows);
 
 test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried three times, then raised once and left until a new commit", async () => {
@@ -922,7 +927,7 @@ test("an outage seen before a redeploy, or one whose event was never published, 
   await a.write("app_restart", { name: "dash" });
   await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "90", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-  expect("ok" in r && r.value).toEqual([]);
+  expect("ok" in r && Array.isArray(r.value) && r.value.filter(work)).toEqual([]);
   expect((await incidents()).map((i) => i.closed)).toEqual([true]);
 }, 60_000);
 
@@ -933,7 +938,7 @@ test("a platform fault with no incident open opens none: every app reads unknown
   a.fake.down.on = true;
   for (let i = 1; i <= 2; i++) {
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(i), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-    expect("ok" in r && r.value).toEqual([]);
+    expect("ok" in r && Array.isArray(r.value) && r.value.filter(work)).toEqual([]);
   }
   expect((await a.db.owner.pool.query('select 1 from "mod_apps_platform".incidents')).rowCount).toBe(0);
   expect(await a.events("app.incident")).toHaveLength(0);
@@ -950,7 +955,7 @@ test("a health tick delivered again answers with the calls it first owed, not a 
   const first = await raw();
   if (!("ok" in first)) throw new Error(JSON.stringify(first));
   const owed = z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(first.value);
-  expect(owed).toHaveLength(1);
+  expect(owed.filter(work)).toHaveLength(1);
   for (const c of owed) await a.write(c.tool, c.args);
   // Its incident is open and published now, which would leave a fresh look with nothing to say.
   const second = await raw();
@@ -991,7 +996,7 @@ test("after a refused deploy the generation still in service is the one judged",
   await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   a.fake.now.set("dash", { ...serving, healthy: false });
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "5", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-  expect("ok" in r && Array.isArray(r.value) ? r.value.length : -1).toBe(1);
+  expect("ok" in r && Array.isArray(r.value) ? r.value.filter(work).length : -1).toBe(1);
 }, 60_000);
 
 test("a stateful app's deploy by an agent is the reviewed one: the hook pins the commit and the change, a migration is labelled; its rollback is the owner's", async () => {
