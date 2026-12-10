@@ -102,7 +102,7 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   under it. Find the failing call in `detail` and route the fix to the Engineer (module code) or a product bug; its task closes
   itself once the module reports a pass that works. Ship's "PR merge refused
   by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
-  hourly and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
+  on a backoff (at most hourly, sooner when the default branch moves) and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
   connection row stays connected through its secret map, so the owner is never asked to connect it, and the agent's own
   credential on its module page fixes it.
 - `feed_lag` (a module subscription falling behind: `reader` is `module:<module>:<handler>`, with its `connection`,

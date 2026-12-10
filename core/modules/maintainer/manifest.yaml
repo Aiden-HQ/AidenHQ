@@ -33,6 +33,7 @@ pages:
     icon: shield
     order: 20
     connection: maintainer
+    static: true
     view: ui://maintainer/page
     tools: [maintainer_config, maintainer_configure]
     settings: [maintainer_repos]

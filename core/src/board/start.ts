@@ -294,10 +294,14 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
+  // Home's Today card: its slot is kept by the board's own pass, never by a request.
+  const today = m ? todayPort(store, m) : undefined;
+  today?.start();
   // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
   const pages: PagesPort = m
     ? {
         pages: () => declaredPages(m.registry.modules.values()),
+        digestOf: (module) => m.registry.modules.get(module)?.digest,
         invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
         read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
         registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
@@ -330,7 +334,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ports: {
         search,
         // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
-        ...(m ? { today: todayPort(store, m) } : {}),
+        ...(today ? { today } : {}),
         // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
         status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {
@@ -506,6 +510,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
+      today?.stop();
       await hub.close();
       await indexer.close();
     },

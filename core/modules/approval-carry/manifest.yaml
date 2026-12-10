@@ -49,6 +49,7 @@ pages:
     icon: reviews
     order: 6
     connection: approval_carry
+    static: true
     view: ui://approval-carry/page
     tools: [approval_carry_overview, approval_carry_dismiss, approval_carry_configure]
     settings: [approval_carry]

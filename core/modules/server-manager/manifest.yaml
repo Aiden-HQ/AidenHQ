@@ -137,6 +137,7 @@ pages:
     icon: shield
     order: 40
     connection: server_manager
+    static: true
     view: ui://server-manager/page
     # The owner's own tools: the page reads config, status and checks, asks for a run and re-pins host keys; the keys are the Sign-ins panel's.
     tools:
