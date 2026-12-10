@@ -184,22 +184,31 @@ export async function taskSpentUsd(tx: Tx, ws: WorkspaceId, task: string): Promi
  * pruned and imported spend), aggregated over the ledger in one pass before ranking.
  */
 export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; limit: number }): Promise<{ task: string; spent: number }[]> {
+  // Three narrow aggregates instead of one `COUNTED` over every row: settled spend reads two columns, and only the few
+  // reservations (`spend_reserved`) evaluate the running-call expression. A task's `since` is one instant (the owner's day
+  // start, cut once in `d`), so every row test is a range on `at`.
   const { rows } = await tx.query(
-    `with o as (
+    `with d as (select date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 as start),
+     o as (
        select t.id, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-         then date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 end as since
-       from core.tasks t
+         then d.start end as since
+       from core.tasks t cross join d
        where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
-     live as (
-       select o.id, coalesce(sum(${COUNTED}) filter (where o.since is null or s.at >= o.since), 0) as usd
-       from o join core.attempts a on a.workspace_id = $1 and a.task_id = o.id join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id
-       group by o.id),
+     settled as (
+       select a.task_id, sum(case when s.status = 'estimated' then 0 else s.cost_usd end) as usd
+       from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id join o on o.id = a.task_id
+       where s.workspace_id = $1 and s.status <> 'reserved' and s.at >= coalesce(o.since, '-infinity'::timestamptz) group by a.task_id),
+     running as (
+       select a.task_id, sum(${COUNTED}) as usd
+       from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id join o on o.id = a.task_id
+       where s.workspace_id = $1 and s.status = 'reserved' and s.at >= coalesce(o.since, '-infinity'::timestamptz) group by a.task_id),
+     imported as (select i.task_id, sum(i.usd) as usd from core.spend_imported i where i.workspace_id = $1 and i.task_id is not null group by i.task_id),
      before as (
-       select o.id, coalesce(max(p.usd), 0) + coalesce((select sum(i.usd) from core.spend_imported i where i.workspace_id = $1 and i.task_id = o.id), 0) as usd
-       from o left join core.task_spend_pruned p on p.workspace_id = $1 and p.task_id = o.id where o.since is null group by o.id)
-     select o.id as task, (coalesce(live.usd, 0) + coalesce(before.usd, 0))::float8 as spent
-     from o left join live on live.id = o.id left join before on before.id = o.id
-     where coalesce(live.usd, 0) + coalesce(before.usd, 0) > 0 order by spent desc, o.id limit $2`,
+       select o.id, coalesce(p.usd, 0) + coalesce(i.usd, 0) as usd
+       from o left join core.task_spend_pruned p on p.workspace_id = $1 and p.task_id = o.id left join imported i on i.task_id = o.id where o.since is null)
+     select o.id as task, (coalesce(st.usd, 0) + coalesce(r.usd, 0) + coalesce(before.usd, 0))::float8 as spent
+     from o left join settled st on st.task_id = o.id left join running r on r.task_id = o.id left join before on before.id = o.id
+     where coalesce(st.usd, 0) + coalesce(r.usd, 0) + coalesce(before.usd, 0) > 0 order by spent desc, o.id limit $2`,
     [ws, o.limit, o.now, o.timezone],
   );
   return rows.map((r) => z.object({ task: z.string(), spent: z.number() }).parse(r));

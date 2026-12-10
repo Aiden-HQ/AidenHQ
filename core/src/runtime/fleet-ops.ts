@@ -7,10 +7,10 @@
 // failed update goes back to the previous release by itself, and a healthy release is never downgraded (the core is forward-only).
 import { z } from "zod";
 import { AgentId, AttemptId, TaskId, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { emit, notice, stop, type W, type WorkDeps } from "../work/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
+import { claimedWrite } from "./claimed-write.ts";
 
 export const FLEET_OPERATE = "fleet_operate";
 /** The modules' own services, each by its compose name, through the updater: an updater from before these verbs answers `null`, and a
@@ -104,22 +104,13 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; ho
     },
   };
 
-  const WriteRow = z.object({ workspace_id: z.string(), agent_id: AgentId.nullable(), attempt_id: z.string().nullable(), claimed_by: z.string().nullable() });
-  const Claimant = z.object({ agent_id: AgentId, task_id: TaskId, fence: z.number(), authority: z.enum(["owner", "external"]) });
   // Checked again in the transaction that acts: the filer is still the settler, still holds its task and still holds the tool.
   async function claimant(tx: Tx, writeId: string): Promise<{ ws: WorkspaceId; agent: AgentId; attempt: AttemptId; name: string } | { failed: string }> {
-    const row = WriteRow.parse((await tx.query("select workspace_id, agent_id, attempt_id, claimed_by from core.writes where id = $1", [writeId])).rows[0]);
-    const ws = z.uuid().brand<"WorkspaceId">().parse(row.workspace_id);
-    const attempt = row.claimed_by ?? row.attempt_id;
-    const c = Claimant.safeParse(attempt ? (await tx.query("select agent_id, task_id, fence, authority from core.attempts where workspace_id = $1 and id = $2", [ws, attempt])).rows[0] : undefined);
-    if (!attempt || !c.success) return { failed: "stale_authority: no attempt claims this write" };
-    const ref: AttemptRef = { ws, agent: c.data.agent_id, task: c.data.task_id, attempt: AttemptId.parse(attempt), fence: c.data.fence, authority: c.data.authority };
-    if (!(await holds(tx, ref))) return { failed: "stale_authority: the attempt no longer holds its task" };
-    const g = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = $3 for share", [ws, ref.agent, FLEET_OPERATE]);
-    if (!g.rowCount) return { failed: `not_granted: the agent no longer holds core.${FLEET_OPERATE}` };
-    const name = await settlerName(tx, ws, ref.agent);
+    const who = await claimedWrite(tx, writeId, FLEET_OPERATE);
+    if ("failed" in who) return who;
+    const name = await settlerName(tx, who.ws, who.agent);
     if (!name) return { failed: `${NOT_SETTLER.code}: ${NOT_SETTLER.why}` };
-    return { ws, agent: ref.agent, attempt: ref.attempt, name };
+    return { ...who, name };
   }
   // The op's proof: an event under the write's effect key, in the transaction that acted (a restart's, right after the updater answered).
   const done = (w: W, effectKey: string, body: Record<string, unknown>) => emit(w, "fleet.operated", { body, sourceId: `fleet_operate:${effectKey}` });

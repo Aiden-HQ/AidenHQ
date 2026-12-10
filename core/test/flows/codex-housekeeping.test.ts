@@ -388,6 +388,29 @@ test("a box committed while retention holds the launcher lock is reached when re
   await until("the new box is looked at", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/sbx-new")));
 });
 
+test("retention drains every volume that is due, a batch at a time, not one batch an hour", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  await tracked(x, 1);
+  const [wi] = await x.q("select agent_id from core.work_items where id = 'wi-new'");
+  const agent = AgentId.parse(wi?.agent_id);
+  const N = 60;
+  await x.db.owner.tx(async (t) => {
+    for (let i = 0; i < N; i++) {
+      const task = await x.task(agent, { title: `old ${i}` });
+      await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 days' where workspace_id = $1 and id = $2", [x.ws, task]);
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-old-${i}`, agent, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen, removed_at) values ($1, $2, 'session', $3, $4, $5, 'collected', '{}', now() - interval '2 days', now() - interval '2 days', now() - interval '2 days', $6, 1, now())",
+        [x.ws, `sbx-old-${i}`, `wi-old-${i}`, agent, task, `vol-old-${i}`],
+      );
+    }
+  });
+  const gone = async () => Number((await x.q("select count(*)::int as n from core.sandboxes where volume is null and id like 'sbx-old-%'"))[0]?.n);
+  await x.core.sandbox?.retain();
+  await until("every due volume is reclaimed", async () => (await gone()) === N);
+});
+
 test("a pass in flight takes a box that commits during it before its next tracked row", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
