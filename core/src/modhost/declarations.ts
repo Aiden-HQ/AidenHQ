@@ -130,6 +130,11 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     if (taken.rows[0]) refuse(`contribution ${c.id} to ${c.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
   }
   await recheckPointEntries(tx, ws, m);
+  const adopted = adoptedContributions(m, admitted, contributions);
+  for (const a of adopted) {
+    const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4 and contributor <> $5", [ws, a.point, a.id, a.contributor, m.name]);
+    if (taken.rows[0]) refuse(`module ${a.contributor}'s contribution ${a.id} to ${a.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
+  }
   const skills = skillsOf(all, m);
   // Skills other modules add to an agent by key (a local `library` module's `agent_skills`), alongside the agent's own module's list.
   const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
@@ -196,6 +201,11 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, m.name]);
   for (const c of contributions) {
     await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, c.point, m.name, c.id, JSON.stringify(c.entry)]);
+  }
+  // What admitted modules contribute to this module's points (their `<module>.<point>?` ones skipped while it was absent).
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and starts_with(point, $2 || '.') and contributor = any($3)", [ws, m.name, [...new Set(adopted.map((a) => a.contributor))]]);
+  for (const a of adopted) {
+    await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, a.point, a.contributor, a.id, JSON.stringify(a.entry)]);
   }
 
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
@@ -275,6 +285,11 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
   }
   if (man.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
+}
+
+// A contribution whose point owner ended unadmitted (refused or absent) leaves no row. Publish validated what stays.
+export async function settleContributions({ tx, ws, admitted }: Load) {
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
 }
 
 // Each routine's `needs` resolves again now admission is final: one published before its optional provider was refused must not wait on it.
@@ -515,6 +530,30 @@ function contributionsOf(m: LoadedModule, admitted: ReadonlyMap<string, LoadedMo
       const bad = entryProblem(schema, e);
       if (bad) refuse(`module ${m.name}'s contribution ${e.id} to ${bare(raw)} is refused: ${bad}`);
       out.push({ point: bare(raw), id: e.id, entry: e });
+    }
+  }
+  return out;
+}
+
+// The contributions already-admitted modules make to this module's points, checked by its schemas, so an owner that
+// publishes after its contributors still carries them. A refusal refuses this (the owner's) revision, naming both modules.
+function adoptedContributions(owner: LoadedModule, admitted: ReadonlyMap<string, LoadedModule>, own: readonly Contribution[]): (Contribution & { contributor: string })[] {
+  const out: (Contribution & { contributor: string })[] = [];
+  const by = new Map<string, string>(own.map((c) => [`${c.point}\0${c.id}`, owner.name]));
+  for (const x of [...admitted.values()].filter((a) => a.name !== owner.name).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const [raw, entries] of Object.entries(x.manifest.contributes ?? {})) {
+      const [ownerName = "", point = ""] = bare(raw).split(".");
+      if (ownerName !== owner.name) continue;
+      const schema = pointSchema(owner, point);
+      for (const e of entries) {
+        const key = `${bare(raw)}\0${e.id}`;
+        const other = by.get(key);
+        if (other) refuse(`module ${x.name}'s contribution ${e.id} to ${bare(raw)} is already module ${other}'s: give it another id`);
+        by.set(key, x.name);
+        const bad = entryProblem(schema, e);
+        if (bad) refuse(`point ${bare(raw)}'s schema refuses module ${x.name}'s contribution ${e.id}: ${bad}`);
+        out.push({ point: bare(raw), id: e.id, entry: e, contributor: x.name });
+      }
     }
   }
   return out;

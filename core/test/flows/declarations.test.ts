@@ -60,6 +60,44 @@ async function ownerSave(x: HostWorld, subject: Subject, value: unknown) {
   if ("kind" in r) throw new Error(r.why);
 }
 
+// The peer contributes to the kit's point only while the kit is on (`kit.notes?`).
+function optionalPeer(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-peer-"));
+  cpSync(join(decl, "peer"), dir, { recursive: true });
+  const f = join(dir, "manifest.yaml");
+  writeFileSync(f, readFileSync(f, "utf8").replace("  kit.notes:", "  kit.notes?:"));
+  return dir;
+}
+
+describe("an optional contribution follows its point owner's admission", () => {
+  test("it is adopted when the owner publishes after the contributor, and the owner's schema still decides", async () => {
+    const x = await world({ local: root({ kit, peer: optionalPeer() }) });
+    h = x;
+    const bound = { bound: { connection: "kit", account: "default" } };
+    const read = async () => ((await x.host.workers.invoke("kit", "tool:kit.kit_points", {}, 10_000, bound)) as { value: { contributor: string; id: string }[] }).value.map((r) => `${r.contributor}/${r.id}`);
+    // Owner first (the loader prefers it): present.
+    expect(await read()).toEqual(["kit/hello", "peer/world"]);
+    // The contributor published while the owner was absent: its row is missing, until the owner publishes.
+    await x.q("delete from core.module_contributions where contributor = 'peer'");
+    expect(await read()).toEqual(["kit/hello"]);
+    const m = mod(x, "kit");
+    expect(await x.host.publish({ ...m })).toEqual({ ok: true });
+    expect(await read()).toEqual(["kit/hello", "peer/world"]);
+    // A schema that refuses the adopted entry refuses the owner's revision, naming both modules.
+    await x.q("delete from core.module_contributions where contributor = 'peer'");
+    const schemaDir = mkdtempSync(join(tmpdir(), "ahq-kit-"));
+    cpSync(kit, schemaDir, { recursive: true });
+    writeFileSync(join(schemaDir, "points/notes.json"), JSON.stringify({ type: "object", properties: { text: { type: "string", maxLength: 18 } } }));
+    expect(await x.host.publish({ ...m, dir: schemaDir })).toEqual({ refused: expect.stringMatching(/kit\.notes.*schema refuses module peer's contribution world/) });
+    expect(await x.q("select 1 from core.module_contributions where contributor = 'peer'")).toEqual([]);
+    // An owner that ends unadmitted leaves no contribution to it.
+    await x.q("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, 'kit.notes', 'peer', 'world', '{}')", [x.ws]);
+    await ownerSave(x, { kind: "module", module: "kit" }, { on: false });
+    await x.host.converge();
+    expect(await x.q("select 1 from core.module_contributions where point like 'kit.%'")).toEqual([]);
+  }, 120_000);
+});
+
 // Tests that only add to one world share it (each says what it leaves); the rest boot their own.
 describe("on a world with the kit and its peer", () => {
   let h: HostWorld;
