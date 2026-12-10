@@ -5,7 +5,8 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { until } from "../../../test/until.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -15,8 +16,21 @@ const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
+const SMALL = [
+  { filename: "src/a.ts", additions: 3, deletions: 0 },
+  { filename: "src/b.ts", additions: 3, deletions: 0 },
+  { filename: "src/c.ts", additions: 2, deletions: 0 },
+];
 const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
+const PUSH = { engine: "codex", model: "m/push", effort: "low", mandatory: true };
+const NONE = { on_open: [], on_push: [], push_rounds: 0 };
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
+/** The rules by author kind: an outsider is sensitive, a member trivial (or the `trivial` config a journey names), all else standard. */
+const AUTHOR_TIERS = (trivial: Record<string, unknown>) => ({ repos: [{ repo: REPO, rules: [
+  { when: { author: "outsider" }, tier: "sensitive" },
+  { when: { author: "member" }, tier: "trivial" },
+  { tier: "standard" },
+], by_tier: { trivial, standard: NONE, sensitive: { on_open: [GATE], on_push: [PUSH], push_rounds: 1 } } }] });
 
 // Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
 let pos = 13_000_000;
@@ -163,3 +177,63 @@ test("a finding posted only in the review body is answered by a PR comment namin
   expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status" }));
 });
 
+test("a classification computed from an older author kind never overwrites the newer tier at the same head", async () => {
+  const rules = (outsider: Record<string, unknown>) => ({ repos: [{ repo: REPO, rules: [
+    { when: outsider, tier: "sensitive" },
+    { when: { author: "member" }, tier: "trivial" },
+    { tier: "standard" },
+  ], by_tier: { trivial: NONE, standard: NONE, sensitive: NONE } }] });
+  h = await fresh({ code_review: rules({ author: "outsider" }) }, SMALL);
+  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+  // New rules leave the stored tier under an older stamp, so the tick starts classifying the head again from the outsider row.
+  const rev = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.rev ?? 0;
+  const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: rules({ author: "outsider", lines_min: 0 }), base: rev }], "board");
+  expect("code" in saved).toBe(false);
+  const hold = 918_273;
+  const before = (await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0].n;
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{hold}', $1::jsonb)", [String(hold)]);
+  const lock = await h.db.owner.pool.connect();
+  let stale: unknown;
+  try {
+    await lock.query("select pg_advisory_lock($1)", [hold]);
+    stale = tick(h);
+    // The tick's classification read the files and is held before its write.
+    await until("the tick's classification to read the files", async () => ((await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0].n > before || undefined));
+    await h.db.owner.pool.query("update mod_github.answers set f = f - 'hold'");
+    // The later-starting classification carries the new author kind and finishes while the older one is still held.
+    await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
+    expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "trivial" }]);
+  } finally {
+    await lock.query("select pg_advisory_unlock($1)", [hold]).catch(() => undefined);
+    lock.release();
+  }
+  await stale;
+  // The stale write found the state it read gone: the newer tier and its stamp stand.
+  expect(await rows(h, `select tier, tier_config like '%:member' as stamped from ${T}.prs`)).toEqual([{ tier: "trivial", stamped: true }]);
+});
+
+test("a push review a tier change retired comes back as the same required run, and its failure gates again", async () => {
+  h = await fresh({ code_review: AUTHOR_TIERS(NONE) }, FILES);
+  // An outsider's PR is sensitive: its opening review posts clean, so the head passes on it alone.
+  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
+  const [opened] = await newRuns(h);
+  const opening = opened!.markers[0]!.replace("review:", "");
+  await finishCheck(h, opening, { findings: [] });
+  await postOutcome(h, opening);
+  expect((await gate(h, 7, A)).verdict).toBe("pass");
+  // Its one push round runs and fails.
+  await deliver(h, event("pull_request.synchronize", pr(7, B, { author_kind: "outside" })));
+  const [pushed] = await newRuns(h);
+  const push = pushed!.markers[0]!.replace("review:", "");
+  await finishCheck(h, push, { findings: [] }, { verdict: "fail" });
+  expect((await gate(h, 7, B)).reasons.map((r) => r.code)).toEqual(["failed"]);
+  // The same head is re-judged a member: trivial names no push review, so the failed run stops gating.
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "agent" })));
+  expect(await rows(h, `select id, mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ id: push, mandatory: false }]);
+  // Back to the outsider: the exact attempt is required again, and its failure holds the head rather than the spent round passing it.
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "outside" })));
+  expect(await rows(h, `select id, mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ id: push, mandatory: true }]);
+  expect((await gate(h, 7, B)).reasons.map((r) => r.code)).toEqual(["failed"]);
+  expect(await rows(h, `select 1 from ${T}.runs where number = 7 and not mandatory and status <> 'skipped' limit 1`)).toEqual([]);
+});

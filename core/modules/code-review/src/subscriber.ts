@@ -57,8 +57,9 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
 
 /**
  * The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base.
- * The update names the head it classified: a push that landed while the files were read is never overwritten with the older head's
- * tier (the push event classifies its own). Whether this head is now classified (false: a newer head took it meanwhile).
+ * The update names the head it classified and the state it read: a push that landed while the files were read is never
+ * overwritten with the older head's tier, and a classification computed from the pre-change author kind or rules never
+ * overwrites the newer one at the same head. Whether this head is now classified (false: a newer head or state took it).
  */
 async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<boolean> {
   const author = authorKind(p.author, p.association, p.own, p.fork);
@@ -67,9 +68,14 @@ async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargete
   if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) return true;
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author, base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
-  const updated = await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp]);
+  const updated = await tx.query(
+    "update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6 and tier_head is not distinct from $8 and tier_config is not distinct from $9",
+    [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp, row?.tier_head ?? null, row?.tier_config ?? null],
+  );
   if (!updated.rowCount) return false;
   await retireObsolete(ctx, tx, entry, p, c.tier);
+  // A draft or a manual fork is not reviewed by itself: what its tier retired is not started here either.
+  if (!(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual")) await restoreNamed(tx, entry, p, c.tier);
   return true;
 }
 
@@ -88,6 +94,29 @@ async function retireObsolete(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, tier: s
     await tx.query("update runs set mandatory = false where id = $1 and mandatory", [text(r.id)]);
     await skipRun(tx, text(r.id), "superseded: the tier changed");
   }
+}
+
+/**
+ * The head's retired runs the new tier names again: a failed one gates again, and one the old tier stopped runs again
+ * instead of staying stranded. A tier change and change back (a re-judged author, a retarget, a settings change) must never
+ * leave a failed push review hidden behind the spent round. The exact attempt is restored, so a later `aiden review`
+ * failure is not passed by an older automatic review of the same combo.
+ */
+async function restoreNamed(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }, tier: string): Promise<boolean> {
+  const found = entry ? tierOf(entry, tier) : undefined;
+  if (!found) return false;
+  const { rows } = await tx.query("select id, moment, engine, model, effort, status from runs where repo = $1 and number = $2 and head = $3 and not mandatory and kind <> 'oneoff' and status in ('failed', 'skipped')", [at.repo, at.number, at.head]);
+  let restored = false;
+  for (const r of rows) {
+    const moment: Moment = r.moment === "push" ? "push" : "open";
+    const named = (moment === "push" ? found.cfg.on_push : found.cfg.on_open).some((c) => c.mandatory && c.engine === r.engine && c.model === r.model && c.effort === r.effort);
+    if (!named) continue;
+    const changed = r.status === "skipped"
+      ? await tx.query("update runs set status = 'queued', mandatory = true, why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where id = $1 and status = 'skipped'", [text(r.id)])
+      : await tx.query("update runs set mandatory = true where id = $1 and status <> 'skipped' and not mandatory", [text(r.id)]);
+    restored = restored || Boolean(changed.rowCount);
+  }
+  return restored;
 }
 
 /**
@@ -272,11 +301,13 @@ async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment:
 async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string): Promise<void> {
   for (const o of owedRuns) {
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
-    await tx.query(
+    const revived = await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
-       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
+       on conflict (id) do update set status = 'queued', mandatory = excluded.mandatory, why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
+    // A run retired from its tier keeps its failed or posted record; a tier that names it again makes it required again.
+    if (!revived.rowCount) await tx.query("update runs set mandatory = $2 where id = $1 and status <> 'skipped' and mandatory is distinct from $2", [id, o.combo.mandatory]);
   }
 }
 
