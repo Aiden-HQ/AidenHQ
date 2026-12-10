@@ -1,7 +1,7 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { engineUpkeep } from "../engine/index.ts";
-import { append, prune } from "../events/index.ts";
+import { append, prune, pruneKeys } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -429,6 +429,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
+      // Receipts outlive the log: an announcement re-read within 30 days is still known.
+      await pruneKeys(store, ws, new Date(now - 30 * DAY));
       // Flow's churn keeps the window its read needs (30 days of maturing and 30 of rewrites) and a margin.
       await store.pool.query("delete from core.flow_churn where workspace_id = $1 and merged_at < $2", [ws, new Date(now - 120 * DAY)]);
       // The tool ranking reads the 30 days before a run's day (the loop's tail.ts RANK_DAYS); older counts go.
