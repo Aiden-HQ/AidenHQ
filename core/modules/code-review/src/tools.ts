@@ -1,11 +1,11 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
-import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
+import { answer, dismiss, FINDING_ID } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
@@ -16,11 +16,10 @@ import { factsFor } from "./state.ts";
 async function config(ctx: HostApi) {
   return loadConfig(ctx);
 }
+// `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
 function ref(a: unknown): { repo: string; number: number } {
-  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
-  const number = isMap(a) ? a.number : undefined;
-  if (!SLUG.test(repo) || typeof number !== "number" || !Number.isInteger(number)) throw new Refused("give repo (owner/name) and number");
-  return { repo, number };
+  const at = repoNumberArgs(isMap(a) ? a : {});
+  return { repo: at.repo.toLowerCase(), number: at.number };
 }
 const findingId = (a: unknown) => {
   const id = isMap(a) ? text(a.id) : "";
@@ -47,10 +46,10 @@ export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
 
 /** The reviews the gate runs on a change, for an Engineer's self-review: the tier of the change from its merge base (renames detected) and the mandatory combos of that tier. A repo nobody lists gets the defaults. */
 export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
-  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const repo = (isMap(a) ? repoName(a.repo) : undefined)?.toLowerCase() ?? "";
   const base = isMap(a) ? text(a.base) : "";
   const given = isMap(a) && Array.isArray(a.files) ? a.files : undefined;
-  if (!SLUG.test(repo) || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused("repo is owner/name, base a branch and files a list");
+  if (!repo || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused(`repo is a GitHub repository (for example ${REPO_EXAMPLE}), base a branch and files a list`);
   const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
   const cfg = await config(ctx);
   const entry = entryOf(cfg, repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
@@ -95,9 +94,9 @@ const MAX_PATH_PAGES = 250;
  * fits the repo's files and whether an audit can run it (code_review_audit refuses the whole ask when one ticked option can't).
  */
 export const codeReviewRepoOptions = async (a: unknown, ctx: HostApi) => {
-  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const repo = (isMap(a) ? repoName(a.repo) : undefined)?.toLowerCase() ?? "";
   const ref = isMap(a) && typeof a.commit === "string" && a.commit ? a.commit : undefined;
-  if (!SLUG.test(repo)) throw new Refused("a repository is owner/name");
+  if (!repo) throw new Refused(`a repository is a GitHub repository, for example ${REPO_EXAMPLE}`);
   if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) throw new Refused("a commit is the full 40-character sha");
   // The repo's file paths come a page at a time (github repo_head), every page at the first one's commit.
   const paths: string[] = [];

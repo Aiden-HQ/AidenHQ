@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { z } from "@aidenhq/core-sdk";
+import { RepoInput, z } from "@aidenhq/core-sdk";
 import { checkText, publishable } from "./codehost.ts";
 import { Refused, request, splitRepo, type GitHub } from "./client.ts";
 import { publicTerms } from "./product.ts";
@@ -14,7 +14,7 @@ import { read, write, type Read, type Write } from "./tool.ts";
 // default branch that moved since refuses it. Its own check is its gate (`tools.gated`): a module files it with no agent and no review.
 
 const SHA = /^[0-9a-f]{40}$/;
-const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const sha = z.string().regex(SHA, "a full commit sha");
 const branchName = z.string().regex(/^[\w./-]{1,255}$/, "a branch name");
 const SETUP_PREFIX = "aidenhq/setup-";

@@ -1,7 +1,7 @@
 // Ship's tools on its worker connection `ship`. The owner's Fleet page reads (`ship_config`, `ship_status`) and proposes
 // (`ship_configure` with no attempt: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
-import { z, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap, REPO_NAME, RepoInput, repoName } from "@aidenhq/core-sdk";
 import { isWaitCode, waitOf } from "./round.ts";
 import { readConfig } from "./subscriber.ts";
 import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, validate } from "./settings.ts";
@@ -9,7 +9,7 @@ import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, vali
 type Dict = Record<string, unknown>;
 
 const Input = z.strictObject({
-  repo: z.string().regex(REPO_NAME).or(z.literal("defaults")).optional(),
+  repo: z.literal("defaults").or(RepoInput).optional(),
   change: z.unknown().optional(),
   paused: z.boolean().optional(),
   // Several repos' changes (and the kill switch) together: the Fleet page's pending edits.
@@ -81,7 +81,7 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
   const ownerOnly = (what: string) => new Error(`${what} is the owner's: ask them to do it from the Fleet page`);
   const repoPaused = a.edits ? a.edits.paused : a.paused;
   if (a.remove === true || a.add === true) {
-    if (a.repo === undefined || a.repo === "defaults") throw new Error("add and remove take a repo (owner/name)");
+    if (a.repo === undefined || a.repo === "defaults") throw new Error("add and remove take a repo (owner/name or its GitHub address)");
     if (a.remove && a.add) throw new Error("add and remove are separate changes");
     if (a.edits || repoPaused !== undefined) throw new Error("adding or removing a repo is its own change: pause separately");
     if (!byOwner) throw ownerOnly(a.remove ? "removing a repo" : "adding a repo");
@@ -103,13 +103,13 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
     changes.ship = value;
     return { changes, summary, loosened: [], problems: validate(value) };
   }
-  const repos: [string, unknown][] = a.edits ? Object.entries(a.edits.repos ?? {}) : a.repo !== undefined ? [[a.repo, a.change]] : [];
+  const repos: [string, unknown][] = a.edits ? Object.entries(a.edits.repos ?? {}).map(([k, v]) => [k === "defaults" ? k : (repoName(k) ?? k), v]) : a.repo !== undefined ? [[a.repo, a.change]] : [];
   if (!repos.length && repoPaused === undefined) throw new Error("say what to change: a repo and its change, or paused");
   if (a.edits && (a.repo !== undefined || a.paused !== undefined)) throw new Error("use edits (its own paused too) or repo, change and paused, not both");
   if (repos.length) {
     let value: unknown = raw;
     for (const [r, change] of repos) {
-      if (r !== "defaults" && !REPO_NAME.test(r)) throw new Error(`${r.slice(0, 100)} isn't owner/name`);
+      if (r !== "defaults" && !REPO_NAME.test(r)) throw new Error(`${r.slice(0, 100)} isn't owner/name, for example acme/api`);
       // Dropping a repo's entry takes it off Ship: the owner's, like Remove.
       if (!byOwner && change === null && r !== "defaults" && removable(r, fleet, entryKey(value, r) !== undefined)) throw ownerOnly("removing a repo");
       value = applyChange(value, r, change);

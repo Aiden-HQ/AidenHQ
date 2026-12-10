@@ -3,12 +3,11 @@
 // else one cheap review). Each run is the `code-review` check, posted to the PR like any review and never gating. The asker's task
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
-import { text, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, numberedRef, REPO_EXAMPLE, REPO_NAME, repoName } from "@aidenhq/core-sdk";
 import { combos, label, entryOf, PRESETS, rowAuthorKind, tierOf, tierStamp, type Combo } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { askPass } from "./runs.ts";
 
-const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\d{1,9})\/?(?:[?#].*)?$/;
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
 
@@ -38,9 +37,9 @@ function agentMayRun(list: Combo[], watched: Combo[]): void {
 
 export async function oneoff(input: unknown, ctx: HostApi) {
   const a = isMap(input) ? input : {};
-  const m = PR_URL.exec(text(a.pr_url).trim());
-  if (!m) throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123)");
-  const repo = (m[1] ?? "").toLowerCase(), number = Number(m[2]);
+  const m = numberedRef(a.pr_url);
+  if (!m || m.kind === "issue") throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123) or owner/repo#123");
+  const repo = m.repo.toLowerCase(), number = m.number;
   if (a.focus !== undefined && (typeof a.focus !== "string" || a.focus.length > 300)) throw new Error("focus is a short text (at most 300 characters)");
   if (a.head !== undefined && (typeof a.head !== "string" || !/^[0-9a-f]{40}$/.test(a.head))) throw new Error("head is a full commit sha");
   const focus = typeof a.focus === "string" ? a.focus.trim() : "";
@@ -101,11 +100,11 @@ export async function oneoff(input: unknown, ctx: HostApi) {
  * left out, every repo; `number` one PR, 0 the whole-repo reviews (audits), none the PRs'; `days` how far back (default all) and `limit` how many (30, at most 500).
  */
 export async function runsOf(input: unknown, ctx: HostApi) {
-  const repo = isMap(input) && input.repo !== undefined ? text(input.repo).toLowerCase() : "";
+  const repo = isMap(input) && input.repo !== undefined ? (repoName(input.repo)?.toLowerCase() ?? text(input.repo)) : "";
   const number = isMap(input) && typeof input.number === "number" ? input.number : undefined;
   const days = isMap(input) && typeof input.days === "number" && input.days > 0 ? Math.min(400, Math.floor(input.days)) : null;
   const limit = isMap(input) && typeof input.limit === "number" && input.limit > 0 ? Math.min(500, Math.floor(input.limit)) : 30;
-  if (repo && !REPO_NAME.test(repo)) throw new Error("repo is owner/name");
+  if (repo && !REPO_NAME.test(repo)) throw new Error(`repo is a GitHub repository, for example ${REPO_EXAMPLE}`);
   const { rows } = await ctx.db.query(
     `select r.id, r.repo, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.focus, r.audit, r.created_at, r.ended_at,
        (r.review->>'cost_usd')::float8 as cost_usd, p.author, p.open as pr_open, p.merged as pr_merged, p.tier, split_part(coalesce(p.intent, ''), E'\n', 1) as title,

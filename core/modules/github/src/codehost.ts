@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
+import { closedIssues, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
 import { AUTHORITIES, DECISION_LABEL } from "./maintained.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
@@ -27,9 +27,9 @@ const CHECK_PAGE_BYTES = 7_000;
 const TREE_KEEP_MS = 60_000;
 let treeRead: { key: string; at: number; paths: string[]; truncated: boolean } | undefined;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
-const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
-const plainRepo = z.string().regex(REPO_NAME).describe("owner/repo");
+const plainRepo = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");

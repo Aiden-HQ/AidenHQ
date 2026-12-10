@@ -9,7 +9,6 @@ type Tx = { query: HostApi["db"]["query"] };
 const ANSWER = /^\s*(fixed|disputed|by design|won['’]?t fix)\b[\s:,.;\-–—]*([\s\S]*)$/i;
 const LEADING_WORD = /^(?:\s*(?:fixed|disputed|by design|won['’]?t fix)(?:\s*:|\s+[-–—])\s*)+/i;
 const REASON = /\p{L}{2,}/u;
-export const SLUG = /^[\w.-]+\/[\w.-]+$/;
 export const FINDING_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** An answer's word as it is stored and shown: lower case, no apostrophe, `won't fix`. */

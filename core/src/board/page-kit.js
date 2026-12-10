@@ -317,3 +317,22 @@ const start = async (name, load) => {
   notify("ui/notifications/initialized", {});
   load(init.hostContext);
 };
+// repoName:begin (the copy of the SDK's repoName, core/sdk/src/repo-ref.ts: one table test runs both)
+const repoName = (input) => {
+  if (typeof input !== "string") return undefined;
+  const s = input.trim();
+  if (!s || /\s/.test(s)) return undefined;
+  const url = s.match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])(.+)$/i);
+  if (!url && /[:@]/.test(s.replace(/#\d+$/, ""))) return undefined;
+  const parts = (url?.[1] ?? s).replace(/[?#].*$/, "").split("/");
+  while (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+  const [owner, rawName, ...rest] = parts;
+  const name = rawName?.replace(/\.git$/, "");
+  const PART = /^[\w.-]{1,100}$/;
+  const PAGES = ["tree", "blob", "pull", "pulls", "issues", "commit", "commits", "compare", "actions", "releases", "tags", "branches", "wiki", "settings", "blame", "raw", "labels", "milestones", "projects", "security", "pulse", "graphs", "discussions"];
+  if (owner === undefined || name === undefined || !PART.test(owner) || !PART.test(name)) return undefined;
+  if (rest.length > 0 && (!url || !PAGES.includes(rest[0] ?? ""))) return undefined;
+  return `${owner}/${name}`;
+};
+const REPO_EXAMPLE = "acme/api or https://github.com/acme/api";
+// repoName:end
