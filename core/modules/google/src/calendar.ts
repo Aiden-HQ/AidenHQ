@@ -206,7 +206,24 @@ const summary = (views: PersonView[]): AttendeeFreebusy => {
   return all.every((x) => x === "used") ? "used" : all.includes("not_granted") ? "not_granted" : "not_visible";
 };
 
-async function findTimesView(c: Ctx, args: FindTimesArgs, now = Date.now()) {
+// A find_times reply (slots and their cursor) stays under the ~8,000-character tool reply budget ([R:design.small-replies]):
+// one_per_day over a long window offers a slot for every day, more than the model reads in one result.
+const FIND_TIMES_REPLY_CHARS = 7_000;
+
+/** One page of ranked slots after `cursor` (a previous page's `next_cursor`, the last slot's start): as many whole slots as fit, with `next_cursor` while more remain. */
+function pageSlots<Slot extends { start: string }>(slots: Slot[], rest: Record<string, unknown>, cursor?: string) {
+  const at = cursor === undefined ? 0 : slots.findIndex((s) => s.start === cursor) + 1;
+  if (cursor !== undefined && at === 0) throw new Error("cursor is not one this reply gave: call again without it");
+  const page: Slot[] = [];
+  for (const s of slots.slice(at)) {
+    if (page.length && JSON.stringify({ ...rest, slots: [...page, s], next_cursor: s.start }).length > FIND_TIMES_REPLY_CHARS) break;
+    page.push(s);
+  }
+  const shown = at + page.length;
+  return { slots: page, ...(shown < slots.length ? { next_cursor: slots[shown - 1]!.start } : {}) };
+}
+
+async function findTimesView(c: Ctx, args: FindTimesArgs & { cursor?: string | undefined }, now = Date.now()) {
   const [from, to] = windowOf(args);
   const horizon = to + ((args.weeks ?? 1) - 1) * 7 * DAY_MS;
   const { events, timeZone } = await rawEvents(c.g, new Date(from - LOOKBACK_MS).toISOString(), new Date(horizon + DAY_MS).toISOString());
@@ -216,7 +233,8 @@ async function findTimesView(c: Ctx, args: FindTimesArgs, now = Date.now()) {
   const isOptional = (v: PersonView) => optional.some((o) => o.toLowerCase() === v.email.toLowerCase());
   const people = views.flatMap((v) => inputOf(v, !isOptional(v), name));
   const attendees: AttendeeStatus[] = views.map((v) => ({ email: v.email, freebusy: v.freebusy, timezone_known: !!v.timezone, ...(v.hours ? { hours: { core: v.hours.core, source: v.hours.source } } : {}), ...(isOptional(v) ? { optional: true as const } : {}) }));
-  return { slots: findTimes(args, events, people, now, timeZone), attendee_freebusy: summary(views), attendees };
+  const base = { attendee_freebusy: summary(views), attendees };
+  return { ...base, ...pageSlots(findTimes(args, events, people, now, timeZone), base, args.cursor) };
 }
 
 async function freeBusyView(c: Ctx, a: { people: string[]; window_start: string; window_end: string; people_local?: LocalIn }, now = Date.now()) {
@@ -316,7 +334,7 @@ export const calendarReads: Record<string, Read> = {
   calendar_find_times: read(
     "Candidate meeting times, ranked. Every constraint is a signal you may weigh against the situation, not a rule: ask again with other settings when the first answer is too thin. A slot needs the owner and `required` people free (their calendars: see below); `optional` people only raise optional_free. Owner hours: owner_hours strict (working_hours only), stretch (default: up to stretch_hours, default 2, beyond them) or any. Times are on the owner's wall clock in the zone the owner is in that day (flights, stays and working locations that carry their own time zone, organised or accepted by the owner, move it). Also: buffer_min, min_notice_hours, max_per_day (none when omitted), days (weekdays), one_per_day (only each day's best slot: what to give someone who asks when the owner is free), preferred (owner-local ranges ranked higher), movable_event_ids (the owner's events whose time counts as free), weeks N (the same weekday and time must be free in each of the next N weeks). Ranking: everyone required in core hours, then fewer people outside their hours, then fewer in stretch (people with a known zone only, never excluded for hours), then preferred, then tier (best, ok, last_resort: outside the call windows), then back-to-back with a meeting, then more optional people free, then earliest. Each slot has its own timezone, `people` ({email, status free|busy|unknown, tier core|stretch|outside|unknown}) and optional_free. " +
       PEOPLE +
-      " `attendees` gives each person's freebusy state, whether their zone was known and the hours used; attendee_freebusy is the summary (used only if everyone was read).",
+      " `attendees` gives each person's freebusy state, whether their zone was known and the hours used; attendee_freebusy is the summary (used only if everyone was read). While the reply has `next_cursor`, call again with the same arguments and that cursor as `cursor` to read on: a long answer pages, so every `one_per_day` day is reachable.",
     z.object({
       duration_min: z.number().int().min(5).max(480),
       window_start: iso("First possible start"),
@@ -339,6 +357,7 @@ export const calendarReads: Record<string, Read> = {
       default_stretch: z.tuple([hhmmText, hhmmText]).optional().describe("Stretch hours of such a person; default 06:00-22:00"),
       stretch_hours: z.number().min(0).max(12).optional().describe("How far beyond their hours a person with known hours stretches, and the owner beyond working_hours; default 2"),
       timezone: z.string().max(64).describe("The owner's home IANA zone, e.g. Asia/Dubai"),
+      cursor: z.string().min(1).max(100).optional().describe("Where to continue: the previous reply's next_cursor, with the same arguments"),
       account,
     }),
     (a, c) => findTimesView(c, a),

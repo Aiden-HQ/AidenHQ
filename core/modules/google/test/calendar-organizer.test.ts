@@ -56,3 +56,24 @@ test("one_per_day keeps only each day's best slot", () => {
   // The overall best slot is the best of its own day, and no day gets a second one.
   expect(one[0]?.start).toBe(many[0]!.start);
 });
+
+test("a one_per_day answer pages, so every day of a long window is reachable", async () => {
+  const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const from = addDays(new Date(Date.now() + 4 * 3_600_000).toISOString().slice(0, 10), 2);
+  const args = { required: ["a@example.com", "b@example.com", "c@example.com", "d@example.com"], duration_min: 30, window_start: `${from}T00:00:00+04:00`, window_end: `${addDays(from, 62)}T00:00:00+04:00`, working_hours: Object.fromEntries(days.map((d) => [d, [["09:00", "17:00"]]])) as never, one_per_day: true, timezone: "Asia/Dubai" };
+  const dates = new Set<string>();
+  let cursor: string | undefined;
+  let pages = 0;
+  do {
+    const reply = (await calendarReads.calendar_find_times!.run({ ...args, ...(cursor ? { cursor } : {}) }, ctx)) as { slots: { start: string }[]; next_cursor?: string };
+    expect(JSON.stringify(reply).length).toBeLessThanOrEqual(8_000);
+    expect(reply.slots.length).toBeGreaterThan(0);
+    for (const slot of reply.slots) dates.add(slot.start.slice(0, 10));
+    cursor = reply.next_cursor;
+    pages++;
+  } while (cursor && pages < 20);
+  expect(pages).toBeGreaterThan(1);
+  expect(cursor).toBeUndefined();
+  expect([...dates].sort()).toEqual(Array.from({ length: 62 }, (_, i) => addDays(from, i)));
+});
