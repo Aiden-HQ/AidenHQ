@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { startHttp } from "../../src/http/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { createOpenRouter, type CatalogModel } from "../../src/models/index.ts";
-import { configuredModels } from "../../src/runtime/index.ts";
+import { configuredModels, mountBusy, mountDrain } from "../../src/runtime/index.ts";
 import { runCanary } from "../../src/code/index.ts";
 import type { GatewayDeps } from "../../src/sandbox/index.ts";
 import { fakeServer } from "../fake-openrouter.ts";
@@ -234,3 +235,20 @@ test("configured models carry each code-review target's engine and its engine's 
   expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "codex", route: "responses" });
 });
 
+test("the busy count and the drain are the updater's alone: nothing running reads 0, and a drain pauses the kernel", async () => {
+  const key = "k".repeat(40);
+  const http = startHttp({ port: 0 });
+  cleanup.push(() => http.stop());
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  let paused = 0;
+  mountBusy(http, { probeKey: key, store: db.store, ws });
+  mountDrain(http, { probeKey: key, pause: () => void paused++ });
+  const call = (path: string, method: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${http.port}${path}`, { method, headers });
+  expect((await call("/v1/busy", "GET")).status).toBe(404);
+  expect((await call("/v1/drain", "POST")).status).toBe(404);
+  expect(paused).toBe(0);
+  const busy = await call("/v1/busy", "GET", { "x-aidenhq-probe": key });
+  expect(await busy.json()).toEqual({ busy: 0, attempts: 0, sandboxes: 0 });
+  expect((await call("/v1/drain", "POST", { "x-aidenhq-probe": key })).status).toBe(200);
+  expect(paused).toBe(1);
+});

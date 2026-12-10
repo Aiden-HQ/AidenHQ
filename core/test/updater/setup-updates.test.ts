@@ -1,5 +1,5 @@
 // A fresh core host updates itself as a legacy host does: unattended-upgrades for security, a daily timer for linux*
-// from the -updates pocket and the prune of superseded kernels, and never a reboot of its own. Files land in temp roots; the
+// from the -updates pocket and the prune of superseded kernels, and never a reboot of its own (the updater's idle reboot is reboot.ts). Files land in temp roots; the
 // carried script runs against stub apt tools, so no root and no package change is needed.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";

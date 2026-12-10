@@ -15,6 +15,7 @@ export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
+export { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, flagSince, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
 export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaimDocker, readReclaim, renderReclaim, stoppedFor, type Inspected, type ReclaimDeps, type ReclaimOutcome, type ReclaimState } from "./reclaim.ts";
 export { GRAFANA_TOKEN_MS, ensureGrafanaToken, startGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
