@@ -882,7 +882,7 @@ test("retention keeps a scope's retirement record, so its reason and bulk intent
     expect((await s.dispositions()).map((d) => [d.outcome, d.detail])).toEqual([["retired", { bulk: true }]]);
   }), 30_000);
 
-test("retention keeps 14 days of the ingest log and each scope's newest row and newest pass", () =>
+test("retention keeps 14 days of the ingest log and each scope's newest row, pass and retirement", () =>
   run({}, async (s) => {
     const ago = (d: number) => new Date(s.now().getTime() - d * DAY);
     await s.w.db.owner.tx(async (tx) => {
@@ -901,10 +901,12 @@ test("retention keeps 14 days of the ingest log and each scope's newest row and 
       await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error) values ($1, 'test', 'acct/down', $2, $2, 'HTTP 502')", [s.w.ws, ago(16)]);
       await row("acct/down", ago(20), ago(20), null);
       await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error) values ($1, 'test', 'acct/down', $2, $2, 'HTTP 502')", [s.w.ws, ago(1)]);
+      // A retirement after the kept pass stays: it is that pass's cutoff.
+      await row("acct/down", ago(18), ago(18), "retired");
     });
     await sourcesRetention({ store: s.w.core.store, now: s.now }, 1);
-    const left = await s.w.q("select scope, finished_at is null as open, error from src_meta.ingest_run where source = 'test' order by scope, started_at");
-    expect(left.map((r) => [r.scope, r.open, r.error])).toEqual([["acct/dead", true, null], ["acct/down", false, null], ["acct/down", false, "HTTP 502"], ["acct/old", false, null], ["acct/quiet", false, null], ["acct/stuck", false, null]]);
+    const left = await s.w.q("select scope, finished_at is null as open, error, status from src_meta.ingest_run where source = 'test' order by scope, started_at");
+    expect(left.map((r) => [r.scope, r.open, r.error ?? r.status])).toEqual([["acct/dead", true, "running"], ["acct/down", false, null], ["acct/down", false, "retired"], ["acct/down", false, "HTTP 502"], ["acct/old", false, null], ["acct/quiet", false, null], ["acct/stuck", false, null]]);
   }), 30_000);
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>

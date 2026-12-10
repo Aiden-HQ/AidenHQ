@@ -651,7 +651,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
 // Hourly upkeep beside the due pass. Dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
 // still needs it) and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
 // again, which is what the board and the owner's resync read).
-// The ingest log keeps 14 days, bar each scope's newest row and newest pass; a start marker whose pass never ended ages from
+// The ingest log keeps 14 days, bar each scope's newest row, newest pass and newest retirement; a start marker whose pass never ended ages from
 // its start and goes once any later row of its scope exists. Deleted in batches, so one hour's backlog never holds a long transaction.
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
   await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
@@ -666,6 +666,10 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
            and not (i.status is null and i.error is null and i.finished is true
                     and not exists (select 1 from src_meta.ingest_run p where p.workspace_id = i.workspace_id and p.source = i.source and p.scope = i.scope
                                       and p.status is null and p.error is null and p.finished is true and p.finished_at > i.finished_at))
+           -- So does its newest retirement, the cutoff that keeps a pass from before it out of the incomplete check.
+           and not (i.status is not distinct from 'retired'
+                    and not exists (select 1 from src_meta.ingest_run r where r.workspace_id = i.workspace_id and r.source = i.source and r.scope = i.scope
+                                      and r.status = 'retired' and r.finished_at > i.finished_at))
          limit $2))`,
       [cutoff, batch],
     );
