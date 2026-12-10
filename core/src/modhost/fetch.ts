@@ -328,10 +328,10 @@ export async function fetchThirdParty(f: FetchOpts, root: string, name: string, 
 }
 
 // What a marketplace lists is a function of its pin (repository, folder, commit), so a request never reads git for it twice: the answer is kept
-// by the pin and a moved pin is a new key. A read that failed is kept five minutes, so a dead remote is not asked by every request; a
-// concurrent request joins the read in flight.
+// by the pin and a moved pin is a new key. A read that failed is kept a minute (as a value), so a dead remote is not asked by every request;
+// a concurrent request joins the read in flight.
 const KEPT = 64;
-const FAILED_MS = 5 * 60_000;
+const FAILED_MS = 60_000;
 class Kept<T> {
   private readonly held = new Map<string, { value: Promise<T>; expires: number }>();
   get(key: string, make: () => Promise<T>, ttl?: (v: T) => number | undefined): Promise<T> {
@@ -355,12 +355,28 @@ class Kept<T> {
     return value;
   }
 }
-const indexes = new Kept<{ name: string; source: unknown }[]>();
-const browsed = new Kept<{ listings: Listing[]; problems: string[] }>();
+type Entries = { name: string; source: unknown }[];
+// An index read is kept with its outcome: a failure is a value (kept five minutes), and `entriesOf` throws it again for its callers.
+const indexes = new Kept<{ entries: Entries } | { problem: string }>();
+const listed = new Kept<{ listing: Listing } | { problem: string }>();
 const pinKey = (f: FetchOpts, m: Marketplace) => `${f.cacheDir}\0${m.name}\0${m.at.url}\0${m.at.path}\0${m.at.sha}`;
 
 /** A marketplace's index at its pin: only its marketplace.json is read, so one bad module never hides the others. */
-const entriesOf = (f: FetchOpts, m: Marketplace, deadline?: number) => indexes.get(pinKey(f, m), () => readEntries(f, m, deadline));
+async function entriesOf(f: FetchOpts, m: Marketplace, deadline?: number): Promise<Entries> {
+  const got = await indexes.get(
+    pinKey(f, m),
+    async () => {
+      try {
+        return { entries: await readEntries(f, m, deadline) };
+      } catch (e) {
+        return { problem: errText(e) };
+      }
+    },
+    (v) => ("problem" in v ? FAILED_MS : undefined),
+  );
+  if ("problem" in got) throw new Error(got.problem);
+  return got.entries;
+}
 async function readEntries(f: FetchOpts, m: Marketplace, deadline?: number): Promise<{ name: string; source: unknown }[]> {
   const repo = await repoAt(m.at, f, deadline);
   const file = posix.join(m.at.path, "marketplace.json");
@@ -386,19 +402,13 @@ export type Listing = { name: string; marketplace: string; title: string; descri
 // The whole browse step across marketplaces, so a dead remote never holds a request.
 const BROWSE_MS = 90_000;
 
-/** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out; kept by the pins. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
+/** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out. Each index and each listing is kept by its pin, a failure a minute. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
 export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
-  // Kept by the pins and by what is installed (`skip`: an installed module's manifest is never fetched for the list).
-  const key = `${marketplaces.map((m) => pinKey(f, m)).join("\0")}\0${[...skip].sort().join(",")}`;
-  return browsed.get(key, () => browseAll(f, marketplaces, skip), (v) => (v.problems.length ? FAILED_MS : undefined));
-}
-
-async function browseAll(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
   const deadline = Date.now() + BROWSE_MS;
   const listings: Listing[] = [];
   const problems: string[] = [];
   for (const m of marketplaces) {
-    let entries: { name: string; source: unknown }[];
+    let entries: Entries;
     try {
       entries = await entriesOf(f, m, deadline);
     } catch (e) {
@@ -406,21 +416,30 @@ async function browseAll(f: FetchOpts, marketplaces: Marketplace[], skip: Set<st
       continue;
     }
     for (const e of entries) {
+      // An installed module's manifest is never fetched for the list.
       if (skip.has(e.name)) continue;
       if (Date.now() > deadline) {
         problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
         break;
       }
-      try {
-        const w = sourceOf(e.source, `marketplace ${m.name}: ${e.name}`, m.at);
-        const dir = await cachedTree(w, f, deadline);
-        const bad = named(dir, e.name);
-        if (bad) throw new Error(bad);
-        const man = manifestOf(dir) ?? {};
-        listings.push({ name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) });
-      } catch (err) {
-        problems.push(`marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}`);
-      }
+      const one = await listed.get(
+        `${pinKey(f, m)}\0${e.name}`,
+        async () => {
+          try {
+            const w = sourceOf(e.source, `marketplace ${m.name}: ${e.name}`, m.at);
+            const dir = await cachedTree(w, f, deadline);
+            const bad = named(dir, e.name);
+            if (bad) throw new Error(bad);
+            const man = manifestOf(dir) ?? {};
+            return { listing: { name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) } };
+          } catch (err) {
+            return { problem: `marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}` };
+          }
+        },
+        (v) => ("problem" in v ? FAILED_MS : undefined),
+      );
+      if ("listing" in one) listings.push(one.listing);
+      else problems.push(one.problem);
     }
   }
   return { listings, problems };
