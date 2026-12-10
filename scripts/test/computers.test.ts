@@ -29,9 +29,10 @@ test("the launcher learns the one image's tag and the connections it may reach; 
   // Agent jobs' computers (`max`) and check jobs' own (`checks`, a constant 32): the kernel admits each kind against its own, the launcher keeps both.
   assert.equal(r.computersMax, defaultComputersMax());
   assert.deepEqual([computersConfig(r.paperclip, product, r.computersMax, r.checkComputersMax).max, r.checkComputersMax], [r.computersMax, 32]);
-  // Unset, the pool follows the host's RAM (one box per 1.5 GB, 4 to 64); a setting wins.
+  // Unset, the pool follows the smaller of one box per 1.5 GB of RAM and the host's usable vCPUs (4 to 64); a setting wins.
   const GB = 2 ** 30;
-  assert.deepEqual([1, 8, 16, 32, 64, 128].map((g) => defaultComputersMax(g * GB)), [4, 5, 10, 21, 42, 64]);
+  assert.deepEqual([1, 8, 16, 32, 64, 128].map((g) => defaultComputersMax(g * GB, 64)), [4, 5, 10, 21, 42, 64]);
+  assert.deepEqual([8, 16, 23, 64].map((g) => defaultComputersMax(g * GB, 8)), [5, 8, 8, 8]);
   assert.equal(compile(product, inst({}, { computers_max: 7 })).computersMax, 7);
   // A profile is compiled into the grants entry the kernel freezes into each job (crew unless the agent says otherwise).
   assert.equal(grantEntry("assistant", r.paperclip.agents.assistant, r.paperclip.routines).profile, "crew");
