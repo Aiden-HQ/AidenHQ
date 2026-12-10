@@ -4,15 +4,19 @@ import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Logged } from "../events/index.ts";
 import { episodeKey } from "./attempt.ts";
+import { unarmedSql } from "./unarmed-sql.ts";
 import { Selector } from "./selector.ts";
 import { moduleSelects } from "./subscribe.ts";
 import { claimOnce, emit, filerModule, lockNumbering, recordEffect, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
-import { UNARMED_EVENT, unarmedSql } from "./unarmed-sql.ts";
 
 // Work that stays open with nothing armed to move it is a dead end. One predicate (`UNARMED`) decides, whoever asks: the run end and
 // a dependency's close (each requests a check in its own transaction; `drain` runs it right after commit) and the hourly safety net
 // (every task the predicate finds with no report). One report per episode, under the key a parked failure already uses (`episodeKey`
 // of the task's newest work item), so whichever observer comes first reports and the rest find the claim.
+
+/** The event a module filing the task is told through (core/src/work/subscribe.ts delivers it only to that module). */
+export const UNARMED_EVENT = "task.unarmed";
+
 const UNARMED = unarmedSql("$1", "$2", false);
 
 const Candidate = z.object({ task: TaskId, number: z.coerce.number(), agent: AgentId, item: z.string() });

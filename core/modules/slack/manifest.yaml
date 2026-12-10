@@ -85,7 +85,7 @@ connections:
             when: slack_app_id
             # The advanced app's bot scopes (src/app-manifests.ts).
             params:
-              scope: "chat:write,chat:write.public,chat:write.customize,users:read,reactions:write,app_mentions:read,im:history,im:read,im:write,channels:history,groups:history,channels:read,groups:read,mpim:read"
+              scope: "chat:write,chat:write.public,chat:write.customize,users:read,reactions:write,app_mentions:read,im:history,im:read,im:write,channels:history,groups:history,channels:read,groups:read,mpim:read,mpim:history"
             save:
               /access_token: slack_live_bot_token
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`account` picks one; a search with none runs in every workspace, naming each result's, and a `cursor` continues one: pass it with that result's `account`). Search Glean first to find where to look."
@@ -791,7 +791,7 @@ contributes:
       connection: slack
       prefix: slack
       conv: "{resource}:{thread}"
-      read: { tool: slack_read_thread, args: { channel_id: "{resource_id}", ts: "{thread}" } }
+      read: { tool: slack_read_thread, args: { channel_id: "{resource_id}", message_ts: "{thread}" } }
       draft: slack_send_message_draft
   intake.sources?:
     - connection: slack

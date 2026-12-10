@@ -33,7 +33,7 @@ async function world(): Promise<HostWorld> {
 const tool = (x: HostWorld, name: string, input: unknown, ref?: unknown) =>
   x.host.workers.invoke("slack", `tool:slack_live.${name}`, input, 20_000, { bound: { connection: "slack_live", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
 
-test("slack_owner lists each connected workspace with the owner's user there and the prefix its event ids carry", async () => {
+test("slack_owner lists each connected workspace with the owner's user there; an event is identified by its channel and ts inside its team, so the prefixes are empty", async () => {
   h = await world();
   const sql = (q: string, p: unknown[] = []) => h!.db.owner.pool.query(q, p);
   // Nothing signed in and no bot: no owner and no workspace.
@@ -42,11 +42,10 @@ test("slack_owner lists each connected workspace with the owner's user there and
   await sql("insert into core.source_accounts (workspace_id, source, account, live_since, disconnected_at) values ($1, 'slack', 'a-home', now(), null), ($1, 'slack', 'a-other', now(), null), ($1, 'slack', 'a-gone', now(), now())", [h.ws]);
   await sql("insert into mod_slack.teams (account, team, user_id) values ('a-home', 'T1', 'UOWNER'), ('a-other', 'T2', 'UOTHER'), ('a-gone', 'T3', 'UGONE')");
   // No bot yet: every connected workspace is an extra one, its ids namespaced by team, and the owner is the account signed in; a disconnected account is no workspace.
-  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "T1:", resource_prefix: "T1:" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:", resource_prefix: "T2:" }] } });
-  // With the bot in T1, that workspace's conversations carry no prefix.
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "", resource_prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "", resource_prefix: "" }] } });
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
-  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "T1:", resource_prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:", resource_prefix: "T2:" }] } });
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "", resource_prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "", resource_prefix: "" }] } });
   // Signed in only to another workspace: the bot's own workspace has no owner id there, never that other workspace's.
   await sql("delete from mod_slack.teams where account = 'a-home'");
-  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOTHER", workspaces: [{ team_id: "T1", user_id: null, prefix: "T1:", resource_prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:", resource_prefix: "T2:" }] } });
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOTHER", workspaces: [{ team_id: "T1", user_id: null, prefix: "", resource_prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "", resource_prefix: "" }] } });
 });

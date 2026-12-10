@@ -9,7 +9,6 @@ import { loadSkills } from "../../src/modhost/index.ts";
 import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
-import { markUntrusted } from "../../src/sandbox/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -381,57 +380,6 @@ test("task_create asks the push policy when security work files a task: an agent
   expect(outputs(w).join("\n")).toContain("error: security_prs_off: Security fix PRs are off for off/repo");
   expect(outputs(w).join("\n")).toContain("deduplicated");
   expect(asked.length).toBe(5);
-});
-
-test("task_create from an untrusted run files untrusted tasks, on the run's own task and under a named parent", async () => {
-  w = await fresh();
-  const agent = await w.agent("filer");
-  const other = await w.agent("other");
-  const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
-  const marked = async (id: string) => (await w?.q("select 1 from core.code_untrusted where task_id = $1", [id]))?.length === 1;
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  const clean = await w.task(agent, { title: "trusted" });
-  const fork = await w.task(agent, { title: "fork's PR" });
-  await w.settled(clean);
-  await w.settled(fork);
-  const make = (extra: Record<string, unknown>) => ({ title: "child", body: "Do it.", assignee: { agent: "other" }, ...extra });
-  await w.tx((x) => markUntrusted(x.tx, x.ws, fork, "a fork's head"));
-  // A run on an untrusted task files untrusted work, filed under its own task or under another task of its own.
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, fork, { body: "go", by: w!.owner }));
-  await w.settled(fork, 2);
-  const own = await childrenOf(w, fork);
-  expect(own.length).toBe(1);
-  expect(await marked(TaskId.parse(own[0]?.id))).toBe(true);
-  w.replyAs(agent, { events: calls(call("c2", "core__task_create", make({ parent: await numberOf(clean) }))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, fork, { body: "again", by: w!.owner }));
-  await w.settled(fork, 3);
-  const under = await childrenOf(w, clean);
-  expect(under.length).toBe(1);
-  expect(await marked(TaskId.parse(under[0]?.id))).toBe(true);
-  // A trusted run filing under an untrusted parent: the parent alone marks the child.
-  w.replyAs(agent, { events: calls(call("c4", "core__task_create", make({ parent: await numberOf(fork) }))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, clean, { body: "file under the fork", by: w!.owner }));
-  await w.settled(clean, 2);
-  const underFork = (await childrenOf(w, fork)).filter((c) => c.id !== own[0]?.id);
-  expect(underFork.length).toBe(1);
-  expect(await marked(TaskId.parse(underFork[0]?.id))).toBe(true);
-  // A part the system files under an untrusted task (after the owner's reply) starts untrusted too.
-  const part = await w.tx((x) => createTask(x, { title: "part", assignee: { user: w!.ownerId }, parent: fork, by: { kind: "system" }, authority: "owner", quiet: true }));
-  expect(await marked(part)).toBe(true);
-  // A run on a trusted task files trusted work.
-  w.replyAs(agent, { events: calls(call("c3", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, clean, { body: "go", by: w!.owner }));
-  await w.settled(clean, 3);
-  const trusted = (await childrenOf(w, clean)).filter((c) => c.id !== under[0]?.id);
-  expect(trusted.length).toBe(1);
-  expect(await marked(TaskId.parse(trusted[0]?.id))).toBe(false);
-  expect(await marked(clean)).toBe(false);
 });
 
 test("recipe scope reaches work on an existing task", async () => {

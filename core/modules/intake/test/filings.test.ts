@@ -127,7 +127,11 @@ test("an upgrade carries Intake's conversation tasks into core filings; a fresh 
   // Fresh: the carry-forward finds nothing and writes nothing.
   await x.db.owner.pool.query(migration);
   expect(await x.q("select count(*)::int as n from core.task_markers where filer is not null")).toEqual([{ n: 0 }]);
-  // An install that ran Intake before filings: its markers name tasks the inbox agent filed, by number.
+  // An install that ran Intake before filings (its own conversation tables, since dropped, as they were then): its markers
+  // name tasks the inbox agent filed, by number.
+  await x.db.owner.pool.query(`create table mod_intake.markers (conv text primary key, task text not null, key text, author text, account text, name text, open boolean not null default true, at timestamptz not null default now());
+    create table mod_intake.tasks (number text primary key, id uuid not null);
+    create table mod_intake.routed (marker text primary key, agent text not null, at timestamptz not null default now())`);
   const agent = AgentId.parse((await x.q("select id from core.agents where key = 'inbox-agent'"))[0]?.id);
   const legacy = AttemptId.parse("legacy");
   const id = await x.tx((w) => createTask(w, { title: "Reply to Dana", assignee: { user: x.ownerId }, by: { kind: "agent", agent, attempt: legacy }, authority: "external", markers: ["source:gmail:t1"] }));

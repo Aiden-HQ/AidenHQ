@@ -1,10 +1,6 @@
-// Work that stays open with nothing armed to move it is a dead end. One predicate (`unarmedSql`) decides, whoever asks: the
-// unarmed check (`unarmed.ts`), and a close a module asks for only while the task is still unarmed (a `close_marked` effect
-// carrying `unarmed_only`: core/src/work/subscribe.ts, under the task lock). It lives apart from `unarmed.ts` because that
-// file's reporting imports `subscribe.ts`, and `subscribe.ts` reads this predicate: no cycle.
+import { episodeKey } from "./attempt.ts";
 
-/** The event a module filing the task is told through (core/src/work/subscribe.ts delivers it only to that module). */
-export const UNARMED_EVENT = "task.unarmed";
+// The one predicate for work left open with nothing armed (see unarmed.ts); its own file so the subscriber can recheck it under a lock.
 
 const OPEN = "('open', 'waiting_owner')";
 // A dependency (blocker or child) is a reachable exit while it is open, is not itself waiting on this task, and is not held by a disabled agent.

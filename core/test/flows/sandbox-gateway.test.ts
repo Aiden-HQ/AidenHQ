@@ -408,6 +408,25 @@ test("an error answer is typed: a refusal costs nothing and a 5xx that named a g
   ]);
 });
 
+// A review recipe no longer waits out a retryable outcome itself: the gateway is the one place it is waited out.
+test("a review's model call rides out rate limits and transient errors with no attempt cap, and ends only on a non-retryable error", { timeout: 60_000 }, async () => {
+  const w = await world();
+  const limit = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) };
+  w.or.reply(limit, { status: 503, body: JSON.stringify({ error: { message: "upstream unavailable", code: 503 } }) }, sse({ type: "response.created", response: { id: "gen-ok" } }, { type: "response.completed", response: { id: "gen-ok", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  const ok = await w.post("/api/v1/responses", { model: MODEL, input: "review", stream: true });
+  expect(ok.status).toBe(200);
+  await ok.text();
+  expect(w.or.requests).toHaveLength(3);
+  // A sign-in or request error is final: one upstream call, answered typed, never waited on.
+  for (const [status, type] of [[401, "auth"], [400, "request"]] as const) {
+    w.or.reply({ status, body: JSON.stringify({ error: { message: "refused", code: status } }) });
+    const r = await w.post("/api/v1/responses", { model: MODEL, input: "review" });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { error: { type: string } }).error.type).toBe(type);
+  }
+  expect(w.or.requests).toHaveLength(5);
+});
+
 test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
   const w = await world();
   const credits = { error: { code: 402, message: "Insufficient credits" } };

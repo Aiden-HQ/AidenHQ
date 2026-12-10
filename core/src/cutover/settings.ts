@@ -648,6 +648,8 @@ export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.i
 export const ROUTINES_RETIRED: Record<string, string> = {
   "routing-review": "dropped deliberately in the core rebuild",
   "fork-switchback": "the new core runs no forks: it runs the official code",
+  "meeting-scan": "Meetings learns of Meet documents from the Drive log, and recovery re-announces what it missed",
+  "maintainer-triage": "the Maintainer's daily sweep runs in code (its daily tick)",
   "meeting-actions": "Meetings' code files each publication's actions as tasks",
   "open-loops-sweep": "Open Loops' dispatcher schedules each loop in code",
   "follow-up-chaser": "deleted: Open Loops owns every chase",

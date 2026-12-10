@@ -1,5 +1,7 @@
 import { RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
+import { Repos } from "./shared.ts";
+import { activeFix, unapprovedBuild } from "./work.ts";
 
 // The Maintainer's settings tools. The repo list is the github module's setting `maintainer_repos`: `maintainer_config` reads
 // it through the github tool, `maintainer_configure` proposes one change as a typed settings change the owner saves from the
@@ -76,4 +78,24 @@ export async function maintainerConfigure(input: unknown, ctx: HostApi): Promise
   if (!change.add?.length && [change.remove ?? []].flat().length === 0 && Object.values(change.edits?.repos ?? {}).every((f) => Object.keys(f).length === 0)) return { changes: [], _aidenhq: { settings_change: [] } };
   const { value, summary } = applyChange((await listed(ctx)).set.map(entryOf), change);
   return { changes: summary, _aidenhq: { settings_change: [{ kind: "setting", key: "maintainer_repos", value: { repos: value } }] } };
+}
+
+const Brief = z.strictObject({ repo: z.string().trim().min(3), number: z.number().int().positive(), brief: z.string().trim().min(40).max(20_000), refs: z.boolean().optional() });
+
+/**
+ * Hands an issue's fix to an Engineer, once: an `agent-build` that no longer holds is refused, the fix already in flight (an open fix task, or an open PR from the repo saying it
+ * closes the issue) is answered instead. Otherwise the brief is queued and the code files the Engineer's task, checking again as
+ * it files, so two briefs make one task; a task that ended or a PR closed unmerged no longer counts, so a new brief is filed.
+ */
+export async function maintainerBriefFix(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = Brief.parse(input);
+  const r = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos.find((x) => x.repo.toLowerCase() === a.repo.toLowerCase());
+  if (!r) throw new Error(`${a.repo} is not a maintained repo`);
+  const ref = `${r.repo}#${a.number}`;
+  const unapproved = await unapprovedBuild(ctx, r, a.number);
+  if (unapproved) throw new Error(`${unapproved}. Nothing is filed.`);
+  const active = await activeFix(ctx, r.repo, a.number);
+  if (active) return { filed: false, ref, fix_task_open: active.task, open_prs: active.prs.map((n) => `${r.repo}#${n}`), next: "The fix is already in flight: nothing new is filed. Its merge closes the issue and is followed in code." };
+  await ctx.events.append({ kind: "maintainer.brief", sourceId: `brief:${ref}:${ctx.call.id}`, body: { resource: r.repo, data: { repo: r.repo, number: a.number, brief: a.brief, ...(a.refs ? { refs: true } : {}) } } });
+  return { filed: true, ref, key: `maintainer-fix:${ref}`, next: "The Engineer's task is filed from this brief. Its merge, a cancelled or failed attempt and a pull request closed unmerged are followed in code: your task is done." };
 }

@@ -2,13 +2,13 @@
 // events. Each settles in code (rules.ts), writes Intake's own rows in mod_intake, and returns the effects the kernel
 // applies with its checkpoint, each naming the event that caused it so the work carries that event's own authority:
 //   comment  a note on the open owner task of a conversation (who wrote and where, never the words);
-//   enqueue  work for inbox-agent on its standing task: judge the waiting items, or take a source's day 0;
+//   enqueue  work for inbox-agent on its standing task: judge the items the dispatcher claimed for it;
 //   call     the Gmail label clear when a labelled thread's task closes, as inbox-agent.
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, ownFilings, type Base } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
@@ -28,8 +28,8 @@ const PASS_EFFECTS = 200;
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending"; released?: true };
 type Out =
-  | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> }
-  | { kind: "create_task"; agent?: string; owner?: true; title: string; body: string; markers?: string[]; key?: string; dedupe_closed?: true; labels?: string[]; evidence?: Record<string, unknown>; of?: string[] }
+  | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown>; of?: string[] }
+  | { kind: "create_task"; agent?: string; owner?: true; title: string; body: string; markers?: string[]; key?: string; dedupe_closed?: true; attach?: string; labels?: string[]; evidence?: Record<string, unknown>; of?: string[] }
   | { kind: "comment"; task: string; body: string; open_only?: true }
   | { kind: "close_keyed"; key: string; as?: "done" | "cancelled"; body: string }
   | { kind: "emit"; event: string; body: Record<string, never> }
@@ -44,7 +44,9 @@ export type Effect = { position: string } & Out;
 export type Op =
   | { op: "create"; key: string; position: string; owner?: true; agent?: string; title: string; body: string; labels?: string[]; markers: string[]; evidence: Record<string, unknown> }
   | { op: "close"; key: string; why: string }
-  | { op: "note"; task: string; body: string };
+  | { op: "note"; task: string; body: string }
+  // A second origin of an obligation already filed (`onto`, its key): the core records this origin as evidence on that task.
+  | { op: "attach"; key: string; onto: string; position: string; title: string; evidence: Record<string, unknown> };
 
 export const JUDGE = { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." };
 
@@ -53,6 +55,8 @@ const hex32 = (s: string) => createHash("sha256").update(s).digest("hex").slice(
 export const routeKey = (source: string) => `intake:route:${hex32(`source:${source}`)}`;
 /** The filing key of a task the agent's judgment decided for one item. */
 export const itemKey = (item: string) => `intake:item:${hex32(item)}`;
+/** The filing key of the `n`th thing one item says the owner is waiting on (an ask the owner made, or a promise made to them). */
+export const obKey = (item: string, n: number) => `intake:ob:${hex32(item)}:${n}`;
 
 function isDelivered(v: unknown): v is Delivered {
   return isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
@@ -64,8 +68,12 @@ export function itemOf(e: Delivered): Ev | undefined {
   // The kernel's connection and kind win over anything the body carries.
   const ev = asEv({ ...e.body, connection: e.connection ?? e.source, kind: e.kind });
   if (!ev) return undefined;
-  // When the source gives no time of its own, the log's is the message's (answered asks compare them).
-  if (ev.at === undefined && typeof e.at === "string") ev.at = e.at;
+  // The message's time is when it happened at the vendor (a recovered Day 0 message is older than its log entry); answered
+  // asks compare them. Without one, the log's.
+  if (ev.at === undefined) {
+    const at = typeof e.body.occurred_at === "string" ? e.body.occurred_at : e.at;
+    if (typeof at === "string") ev.at = at;
+  }
   const actor = isMap(e.actor) ? e.actor : {};
   if (actor.attestedOwner === true || actor.kind === "owner") ev.from_owner = true;
   // A summons held or pending for a teammate is never a candidate for the owner's rules.
@@ -83,8 +91,8 @@ export async function contextFor(host: HostApi["host"], b: Base, ev: Ev): Promis
 // again when the label comes back.
 async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Record<string, unknown> | null; owner: boolean; position?: string }): Promise<void> {
   await q(
-    `insert into items (id, conv, ev, hint, low, owner, position) values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (id) do update set ev = excluded.ev, hint = excluded.hint, owner = excluded.owner, position = excluded.position, state = 'queued', claim = null, claim_at = null, at = now() where items.state = 'dropped'`,
+    `insert into items (id, conv, ev, hint, low, owner, position, next_at) values ($1, $2, $3, $4, $5, $6, $7, now())
+     on conflict (id) do update set ev = excluded.ev, hint = excluded.hint, owner = excluded.owner, position = excluded.position, state = 'queued', claim = null, claim_until = null, reader = null, next_at = now(), fails = 0, at = now() where items.state = 'dropped'`,
     [it.id, conv(it.ev, it.c), JSON.stringify(it.ev), it.hint ? JSON.stringify(it.hint) : null, lowValue(it.ev), it.owner, it.position ?? null],
   );
 }
@@ -103,7 +111,12 @@ export async function owe(q: Query, row: { id: string; conv: string; ev: Ev; out
 export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<string, unknown> {
   const pin = ev.kind.startsWith("reaction_");
   const k = pin ? undefined : keysOf(ev, c)[0];
+  // Where it came from, as the vendor gives each part (never Intake's conversation key, which is lossy): a consumer reads
+  // these fields and parses nothing.
+  const account = ev.account ?? (ev.connection === "google_workspace" || ev.connection === "microsoft_365" ? ev.resource : undefined);
+  const origin = { connection: ev.connection, ...(account ? { account } : {}), resource: ev.resource, ...(ev.thread ? { thread: ev.thread } : {}), message: ev.id, ...(ev.url ? { url: ev.url } : {}), ...(ev.at ? { at: ev.at } : {}) };
   return {
+    origin,
     conv: cv,
     ...(k ? { key: k.key, ...(k.name ? { name: k.name } : {}) } : {}),
     ...(!pin && ev.author ? { author: ev.author } : {}),
@@ -113,11 +126,11 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
 
 /**
  * The chat marker of a chat message with no thread (each such message is its own conversation, so a later "any update?" in
- * the same chat finds the open task through it): none for mail, a reaction, or a day-0 line.
+ * the same chat finds the open task through it): none for mail or a reaction.
  */
 function chatMarker(ev: Ev): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
-  if (threaded || ev.connection === "google_workspace" || ev.kind.startsWith("reaction_") || ev.data?.day0 !== undefined) return undefined;
+  if (threaded || ev.connection === "google_workspace" || ev.kind.startsWith("reaction_")) return undefined;
   return `chat:${ev.connection}:${ev.resource}`;
 }
 
@@ -140,18 +153,17 @@ export function findingMarkers(ev: Ev, convs: string[]): string[] {
 
 /**
  * Writes one settled item's rows and returns what it owes outside Intake now (a note); `queued` says the agent has something
- * to judge, `owed` that a filing waits for the dispatcher. Code files and closes what the rules decided; inside a tool call
- * (no effects) a note goes to judgment instead.
+ * to judge, `owed` that a filing waits for the dispatcher. Code files and closes what the rules decided.
  */
-export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; effects: boolean; owner: boolean; position?: string }): Promise<{ out: Out[]; queued: boolean; owed: boolean }> {
+async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boolean; position: string }): Promise<{ out: Out[]; queued: boolean; owed: boolean }> {
   const { ev, s, c, owner } = it;
   const out: Out[] = [];
   let queued = false;
   let owed = false;
   const cv = conv(ev, c);
   await q("insert into processed (object, action, rule, missed) values ($1, $2, $3, $4) on conflict (object) do nothing", [objectOf(ev), s.action === "note" && s.judge ? "note+judge" : s.action, s.rule ?? null, s.missed ? JSON.stringify(s.missed) : null]);
-  if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [`${ev.connection}:${ev.id}`, cv, JSON.stringify(ev)]);
-  let judge = s.action === "judge" || s.judge === true;
+  if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [itemId(ev), cv, JSON.stringify(ev)]);
+  const judge = s.action === "judge" || s.judge === true;
   if (s.action === "route") {
     // Rules decided the task (a teammate's, or the owner's: the Aiden label, the task emoji, an owner rule): code files it
     // under the route's own key, one per route source, with no message words in it.
@@ -163,8 +175,8 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
     const key = pending && it.position ? `${routeKey(source)}:${it.position}` : routeKey(source);
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, pinnedThread(ev)] : [cv];
     const t = taskText(ev, s, c);
-    await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position ?? null }, [
-      { op: "create", key, position: it.position ?? "", ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) },
+    await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position }, [
+      { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) },
     ]);
     owed = true;
   }
@@ -172,10 +184,8 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
     const who = ev.author_name ?? ev.author ?? "someone";
     // Who wrote and where, never the words: a note lands before anyone judges it, only on a task still open; a closed one is
     // told back (`comment.outcome`) and the item is judged then.
-    if (it.effects) {
-      out.push({ kind: "comment", task: s.task, body: `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.`, open_only: true });
-      if (!judge) await q("insert into items (id, conv, ev, state, outcome, decided_at, position) values ($1, $2, $3, 'decided', 'note', now(), $4) on conflict (id) do nothing", [`${ev.connection}:${ev.id}`, cv, JSON.stringify(ev), it.position ?? null]);
-    } else judge = true;
+    out.push({ kind: "comment", task: s.task, body: `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.`, open_only: true });
+    if (!judge) await q("insert into items (id, conv, ev, state, outcome, decided_at, position) values ($1, $2, $3, 'decided', 'note', now(), $4) on conflict (id) do nothing", [itemId(ev), cv, JSON.stringify(ev), it.position]);
   }
   // Labelled again while its close is owed: the label back supersedes the close.
   if (s.action === "leave" && s.keys?.length) await dropCloses(q, s.keys);
@@ -184,11 +194,11 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
     // Before its task was filed: the close follows the create still owed on the route's own item, in order.
     if (s.source && !s.task) {
       if ((await q("select 1 from items where id = $1", [`route:${s.source}`])).rowCount) await owe(q, { id: `route:${s.source}`, conv: cv, ev, outcome: "owner" }, ops);
-    } else await owe(q, { id: `close:${objectOf(ev)}`, conv: cv, ev, outcome: "closed", position: it.position ?? null }, ops);
+    } else await owe(q, { id: `close:${objectOf(ev)}`, conv: cv, ev, outcome: "closed", position: it.position }, ops);
     owed ||= ops.length > 0;
   }
   if (judge) {
-    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : s.closedTask ? { action: "judge", closed_task: s.closedTask } : null, owner, ...(it.position ? { position: it.position } : {}) });
+    await queueItem(q, { id: itemId(ev), ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : s.closedTask ? { action: "judge", closed_task: s.closedTask } : null, owner, position: it.position });
     queued = true;
   }
   return { out, queued, owed };
@@ -207,15 +217,7 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   const ev = itemOf(e);
   if (!ev || ev.connection === "intake") return [];
   const out: Out[] = [];
-  // Asked for on the source's first event, and again on a later one while it is not taken (the first ask may have been
-  // refused, say while the routine was paused), at most hourly. Its row is locked before any `processed` row, as
-  // intake_day0 takes them.
-  const first = await q(
-    "insert into day0 (connection, first) values ($1, now()) on conflict (connection) do update set asked = now() where day0.done is null and day0.asked < now() - interval '1 hour' returning connection",
-    [ev.connection],
-  );
-  if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
-  // A summoned conversation's line is its teammate's: Intake marks it `held` (so day 0 passes it over) and acts on nothing.
+  // A summoned conversation's line is its teammate's: Intake marks it `held` and acts on nothing.
   // If the summons is released without a task, the kernel hands the line back once, flagged `released`, and that copy
   // takes the held mark's place and is triaged like any other.
   const object = objectOf(ev);
@@ -225,6 +227,16 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   }
   if (e.released === true) await q("delete from processed where object = $1 and action = 'held'", [object]);
   if ((await q("select 1 from processed where object = $1", [object])).rowCount) return out;
+  // A message's later revision or its deletion retires what still waits on its earlier ones: an edit is judged in their place,
+  // a deletion leaves nothing to judge.
+  // The message is its `object`, or, where the source names none (Telegram, WhatsApp), the id its revisions keep.
+  if (ev.revision || ev.deleted) {
+    await q("update items set state = 'dropped', claim = null, claim_until = null, reader = null, next_at = null where state = 'queued' and id <> $1 and ev->>'connection' = $2 and coalesce(ev->>'object', ev->>'id') = $3", [itemId(ev), ev.connection, ev.object ?? ev.id]);
+  }
+  if (ev.deleted) {
+    await q("insert into processed (object, action) values ($1, 'deleted') on conflict do nothing", [object]);
+    return out;
+  }
   const c = await contextFor(host, b, ev);
   // The kernel gives an event the owner's authority only when it attests its sender as the owner.
   const owner = isMap(e.actor) && e.actor.attestedOwner === true;
@@ -232,10 +244,10 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   // A rule's route of a chat line whose chat already has an open task for the same sender would file the same ask twice: the
   // task wins, and the item is judged with it named.
   if (s.action === "route" && !c.marker(conv(ev, c)) && (await chatTask(host, ev))) s = { action: "judge", why: `${s.why} Its chat already has an open task.`, ...(s.rule ? { rule: s.rule } : {}) };
-  const r = await settleItem(q, { ev, s, c, effects: true, owner, position: e.position });
+  const r = await settleItem(q, { ev, s, c, owner, position: e.position });
   out.push(...r.out);
-  if (r.queued) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE });
-  if (r.owed) out.push({ kind: "emit", event: DUE, body: {} });
+  // The dispatcher asks the agent for what waits (judgment) and files what is owed: one wake for both.
+  if (r.queued || r.owed) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
 }
 
@@ -302,10 +314,40 @@ async function taskConnections(host: HostApi["host"], events: Delivered[]): Prom
   return [...out].filter(Boolean);
 }
 
-const OPS = new Set(["create", "close", "note"]);
+const OPS = new Set(["create", "close", "note", "attach"]);
 const isOp = (v: unknown): v is Op => isMap(v) && typeof v.op === "string" && OPS.has(v.op);
 // The first look after an ask comes at once (the effect it returned has committed by then), the later ones back off.
 const backoffMin = (fails: number) => (fails === 0 ? 0 : Math.min(2 ** (fails - 1), 60));
+
+// The judgment lease: a claim's ask waits this long (doubling with each ask that left items undecided) before it is asked again.
+const leaseMin = (fails: number) => Math.min(2 ** fails, 60);
+// The most items one ask names (the kernel verifies at most 100 source positions an effect is for).
+const CLAIM_ITEMS = 100;
+
+/**
+ * Judgment dispatch (C3): the queued items that are due and unclaimed, claimed for one ask of inbox-agent. One claim holds one
+ * authority class: items whose sender the kernel attested as the owner (the ask names their source events, so the run
+ * carries the owner's authority), or all the others (the ask runs external). The claim lasts its lease: an item the run left
+ * undecided, an ask the kernel refused (the routine paused) or a run that died is due again when it ends, asked afresh.
+ */
+async function judge(q: Query, wake: string): Promise<{ out: Out[]; more: boolean }> {
+  const { rows } = await q(
+    `select id, position, owner, fails from items
+     where state = 'queued' and next_at <= now() and (claim is null or claim_until < now())
+     order by next_at, seq limit ${CLAIM_ITEMS * 2} for update skip locked`,
+  );
+  const ownerClass = (r: (typeof rows)[number]) => r.owner === true && typeof r.position === "string";
+  const first = rows[0];
+  if (!first) return { out: [], more: false };
+  const cls = ownerClass(first);
+  const taken = rows.filter((r) => ownerClass(r) === cls).slice(0, CLAIM_ITEMS);
+  for (const r of taken) {
+    const lease = leaseMin(Number(r.fails) || 0);
+    await q("update items set claim = $2, claim_until = now() + make_interval(mins => $3), next_at = now() + make_interval(mins => $3), fails = fails + 1 where id = $1", [r.id, wake, lease]);
+  }
+  const of = cls ? taken.map((r) => String(r.position)) : [];
+  return { out: [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE, ...(of.length ? { of } : {}) }], more: rows.length > taken.length };
+}
 
 /**
  * The dispatcher (C3): every item that owes filing operations and is due, oldest first. Each item's operations go in order,
@@ -316,7 +358,9 @@ const backoffMin = (fails: number) => (fails === 0 ? 0 : Math.min(2 ** (fails - 
 async function work(q: Query, host: HostApi["host"], position: string): Promise<Out[]> {
   const out: Out[] = [];
   let again = false;
-  const { rows } = await q("select id, filings, fails from items where next_at <= now() order by next_at, seq limit 100 for update skip locked");
+  const j = await judge(q, position);
+  out.push(...j.out);
+  const { rows } = await q("select id, filings, fails from items where state <> 'queued' and next_at <= now() order by next_at, seq limit 100 for update skip locked");
   for (const r of rows) {
     if (out.length >= PASS_EFFECTS) break;
     let ops = Array.isArray(r.filings) ? r.filings.filter(isOp) : [];
@@ -331,14 +375,18 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
         ops = ops.slice(1);
         continue;
       }
-      const carrying = found.filter((t) => ownFilings(t).some((f) => f.key === o.key));
-      const done = o.op === "create" ? carrying.length > 0 : !carrying.some(isOpen);
+      // A create files Intake's own filing; an attach records Intake's origin as evidence on the obligation it joins.
+      const carrying = found.filter((t) => t.filings.some((f) => f.key === o.key && f.filer === "intake" && (o.op === "attach" || f.role === "owner")));
+      // An attach the core refused (its obligation closed meanwhile) is done too: nothing is left to attach to.
+      const done = o.op === "close" ? !carrying.some(isOpen) : carrying.length > 0 || (o.op === "attach" && !(await find(host, { keys: [o.onto] })).some(isOpen));
       if (done) {
         ops = ops.slice(1);
         continue;
       }
       if (o.op === "create") {
         out.push({ kind: "create_task", ...(o.owner ? { owner: true as const } : { agent: o.agent ?? AGENT }), title: o.title, body: o.body, markers: o.markers, key: o.key, dedupe_closed: true, evidence: o.evidence, ...(o.labels?.length ? { labels: o.labels } : {}), ...(o.position ? { of: [o.position] } : {}) });
+      } else if (o.op === "attach") {
+        out.push({ kind: "create_task", owner: true, title: o.title, body: "", key: o.key, attach: o.onto, evidence: o.evidence, ...(o.position ? { of: [o.position] } : {}) });
       } else out.push({ kind: "close_keyed", key: o.key, body: o.why });
       break;
     }
@@ -350,7 +398,7 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
     else await q("update items set filings = '[]', fails = 0, next_at = null where id = $1", [r.id]);
   }
   // More due than one pass returns, or an ask to read back at once: the next pass is asked for now rather than at the next tick.
-  if (again || (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where next_at <= now() limit 1")).rowCount)) out.push({ kind: "emit", event: DUE, body: {} });
+  if (again || j.more || (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where state <> 'queued' and next_at <= now() limit 1")).rowCount)) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
 }
 
@@ -361,8 +409,8 @@ async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promi
   // The agent reads the closed task by its number (`closed_task`), as for any message in a conversation whose task closed.
   const [closed] = typeof b.task === "string" ? await find(host, { task: b.task }) : [];
   const hint = { action: "judge", ...(closed ? { closed_task: closed.number } : {}) };
-  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_at = null where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $1::text || ':' || $3::text)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
-  return rowCount ? [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE }] : [];
+  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_until = null, reader = null, next_at = now(), fails = 0 where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $1::text || ':' || $3::text)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
+  return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
 }
 
 const KINDS = new Set(["enqueue", "create_task", "comment", "close_keyed", "emit", "call"]);

@@ -5,6 +5,7 @@
 // shutdown): never retried blind.
 import type { Outcome } from "@aidenhq/core-sdk/adapter";
 import { renderTelegram } from "./format.js";
+import type { AgentSends } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
@@ -70,12 +71,12 @@ const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "
 /** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
 export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The temporary ids of the sends in flight: ingest stores their final messages without waking anyone. */ agentSends?: Set<string>; timeoutMs?: number }) {
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The agent's own sends, persisted: ingest stores their final messages without waking anyone. */ sends?: AgentSends; timeoutMs?: number }) {
   const saved = new Map<number, string>();
   const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
     /** Never throws for a definite refusal; anything unexpected escapes to the guard, which records `unknown`. */
-    async dispatch(action: Action, a: WriteArgs): Promise<Outcome> {
+    async dispatch(action: Action, a: WriteArgs, effectKey = ""): Promise<Outcome> {
       const td = d.td();
       if (!td) return failed(NOT_CONNECTED);
       const chatId = Number(a.chat_id);
@@ -114,6 +115,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       // the chat Telegram resolved (not the spelling given) and the account. A draft counts too: Telegram syncs it to the account's other devices.
       const slow = d.pacer?.take(String(chat.id), d.me() ? `telegram:${d.me()!.user_id}` : "");
       if (slow) return failed(slow);
+      let intent: number | undefined;
       try {
         switch (action) {
           case "react":
@@ -145,6 +147,8 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
             drafts.set(chatId, text!.text);
             return { outcome: "delivered", result: {} };
         }
+        // The intent is durable before Telegram is called, so an echo after a crash is never taken for the owner's words.
+        intent = d.sends?.begin(chatId, effectKey, text!.text);
         const temp = await td.invoke<Td.message>({
           _: "sendMessage",
           chat_id: chatId,
@@ -153,13 +157,16 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           input_message_content: content(text!),
         });
         if (typeof temp?.id !== "number") return { outcome: "unknown", why: "Telegram returned no message for the send" };
-        d.agentSends?.add(`${chatId}:${temp.id}`);
+        if (intent !== undefined) d.sends?.sent(intent, temp.id);
         const done = await d.confirmations.wait(chatId, temp.id, Date.now() + (d.timeoutMs ?? POLL_TIMEOUT_MS));
         if (!done) return { outcome: "unknown", why: UNKNOWN };
         if (!("error" in done)) return { outcome: "delivered", result: { message_id: done.id } };
-        return done.code >= 500 ? { outcome: "unknown", why: `Telegram reported ${done.error}. Check the chat in Telegram before asking again.` } : failed(`Telegram refused the message: ${done.error}`);
+        if (done.code >= 500) return { outcome: "unknown", why: `Telegram reported ${done.error}. Check the chat in Telegram before asking again.` };
+        if (intent !== undefined) d.sends?.failed(intent);
+        return failed(`Telegram refused the message: ${done.error}`);
       } catch (e) {
-        // A TDLib error is Telegram's definite answer; anything else (a dropped client) leaves the outcome open.
+        // A TDLib error is Telegram's definite answer (nothing was sent when it is a 4xx); anything else (a dropped client) leaves the outcome open.
+        if (e instanceof TdError && e.code < 500 && intent !== undefined) d.sends?.failed(intent);
         return e instanceof TdError ? refused(e, "Telegram refused") : { outcome: "unknown", why: DROPPED };
       }
     },

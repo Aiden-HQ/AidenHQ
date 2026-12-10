@@ -36,16 +36,22 @@ export function asEv(v: unknown): Ev | undefined {
   const connection = s(v.connection), resource = s(v.resource), id = s(v.id), kind = s(v.kind);
   if (!connection || resource === undefined || !id || !kind) return undefined;
   const ev: Ev = { connection, resource, id, kind };
-  for (const k of ["at", "object", "author", "author_name", "text", "url", "thread"] as const) {
+  for (const k of ["at", "account", "object", "author", "author_name", "text", "url", "thread"] as const) {
     const x = s(v[k]);
     if (x !== undefined) ev[k] = x;
   }
   const labels = strs(v.labels);
   if (labels) ev.labels = labels;
+  const parties = strs(v.parties);
+  if (parties) ev.parties = parties;
   if (typeof v.bot === "boolean") ev.bot = v.bot;
   if (v.truncated === true) ev.truncated = true;
   if (v.from_owner === true) ev.from_owner = true;
   if (v.held === true) ev.held = true;
+  if (v.day0 === true) ev.day0 = true;
+  if (v.deleted === true) ev.deleted = true;
+  const revision = s(v.revision);
+  if (revision !== undefined) ev.revision = revision;
   if (isMap(v.data)) ev.data = v.data;
   return ev;
 }
@@ -82,7 +88,7 @@ const asFound = (v: unknown): Found[] =>
     : [];
 
 /** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string }): Promise<Found[]> {
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];
@@ -124,7 +130,7 @@ async function directory(host: HostApi["host"], connections: string[]): Promise<
 }
 
 /** Why a teammate can't take an item from a connection now, or undefined when it can: one directory read per call. */
-export async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
+async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
   const team = await directory(host, connections);
   return (agent, connection) => {
     const m = team.find((x) => x.key === agent);

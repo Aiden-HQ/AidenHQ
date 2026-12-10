@@ -8,8 +8,8 @@ import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
-import { lowest } from "../policy/index.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
+import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -67,10 +67,10 @@ export const Effect = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
   // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
-  // and so is one waiting on a delivery whose outcome is unknown. `unarmed_only`: the module is closing a task it was told was
-  // unarmed (`task.unarmed`), so the predicate is read again under the task lock: work, input or a wait that arrived after that
-  // report leaves the task open (`unarmedSql`, its own rows: a module's wait can only be armed by a run or input that keeps it).
-  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), unarmed_only: z.literal(true).optional() }),
+  // and so is one waiting on a delivery whose outcome is unknown. `unarmed_item` (the `item` of the `task.unarmed` event being
+  // answered): each task closes only while that item is still its newest work item and still unarmed, checked under the task's
+  // lock; otherwise it stays open (no event, no error: input arrived since, and its run's start reaches the module).
+  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), unarmed_item: z.string().min(1).max(500).optional() }),
   // Ends the open task carrying the filing `key`, when this module filed it (role 'owner') or its manifest's `closes_labelled`
   // names one of the task's labels; `body` is a notice that wakes no one. A delivery wait still unknown keeps it, as above.
   z.strictObject({ kind: z.literal("close_keyed"), position, key: FilingKey, as: z.enum(["done", "cancelled"]).default("cancelled"), body: z.string().min(1).max(100_000) }),
@@ -145,9 +145,10 @@ const MISSED_PAGES = 5;
 // (`deploy.settled`: release, product commit, previous, time, repository), and a problem the kernel's own check found after
 // an update (`upgrade.problem`: a public-safe report, src/lifecycle/problems.ts).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.reboot", "deploy.settled", "upgrade.problem"]);
-// A run starting or ending on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
-// can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
-const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed"]);
+// A run starting or ending on a task, or a filing added to an open task (its keys, filers and roles: a second origin of the same
+// obligation): reaches a module subscription only when its selector names the kind (a module that owns the work can end a task
+// whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
+const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed", "task.filed"]);
 // `task.unarmed` (a task left with nothing armed, work/unarmed.ts) is addressed: only the module its body names, the one that filed the task, takes it.
 const ADDRESSED = "task.unarmed";
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
@@ -1000,7 +1001,8 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   ids.delete("");
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [...ids].sort()]);
   // An adoption takes the numbering lock inside the batch: take it now, before any effect appends (a task, then the numbering, then the head).
-  if (effects.some(({ effect: e }) => e.kind === "create_task" && e.attach !== undefined)) await lockNumbering(w.tx, w.ws);
+  // A guarded close reads whether a child exists, which only the numbering lock orders against a child's creation.
+  if (effects.some(({ effect: e }) => (e.kind === "create_task" && e.attach !== undefined) || (e.kind === "close_marked" && e.unarmed_item !== undefined))) await lockNumbering(w.tx, w.ws);
   const locked = Prelocked.taken(new Set(ids));
   return { locked, keyed };
 }
@@ -1186,10 +1188,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         for (const row of open.rows) {
           const task = TaskId.parse(row.id);
           assertLocked(locked, task, "close_marked");
-          // The module's unarmed report is an observation, not a reservation: read the predicate again under the lock (an
-          // attempt start or an input takes the same task row), so a run or input that arrived after the report keeps the task.
-          // `claimed`: the report that told the module is the episode's own `failed:` claim, so that clause is not the question.
-          if (e.unarmed_only && !(await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u limit 1`, [w.ws, task])).rowCount) continue;
+          if (e.unarmed_item !== undefined) {
+            // The head lock first: it waits out any input another transaction is enqueueing to this task, so the recheck reads it.
+            await lockHead(w.tx, w.ws);
+            if ((await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
+          }
           await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
           await close(w, task, "cancelled", { kind: "system" }, { key: `${k}:close:${task}`, item });
         }

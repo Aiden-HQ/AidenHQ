@@ -14,6 +14,8 @@ import { str } from "@aidenhq/core-sdk";
 export type Ev = {
   at?: string;
   connection: string;
+  // The connected account the event came through, as the source names it.
+  account?: string;
   resource: string;
   id: string;
   kind: string;
@@ -29,6 +31,13 @@ export type Ev = {
   data?: Record<string, unknown>;
   from_owner?: boolean;
   held?: true;
+  // The vendor ids of the other parties the source names (recipients, the DM peer, mentioned users): routing facts in code.
+  parties?: string[];
+  // A message of the source's history before its account was connected (its Day 0 look back).
+  day0?: true;
+  // The vendor's revision of `object` (an edit), and a deletion of it: both are that message's, never a new object.
+  revision?: string;
+  deleted?: true;
 };
 type SelectorValue = string | number | boolean | null;
 export type Match = {
@@ -95,8 +104,6 @@ const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
 const reactedTs = (ev: Ev) => slackTs(ev.id);
 /** The thread marker of the message a Slack reaction is on. */
 export const pinnedThread = (ev: Ev) => safe(`slack:${ev.resource}:${reactedTs(ev)}`);
-/** A reaction names the owner who reacted, not the message's sender: it teaches nothing about anyone. */
-export const isPin = (ev: Ev) => ev.kind.startsWith("reaction_");
 
 /**
  * The conversation an item belongs to, as task markers name it: `gmail:<thread>`, `slack:<channel>:<thread or ts>`,
@@ -248,7 +255,11 @@ export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title
 }
 
 // A label change is its own item (every change on one thread shares the thread's object); anything else is its object.
-export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}`;
+// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it; an event that names
+// no object (a pin) is its own.
+export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
+/** An item's id: its event's, with its revision (a vendor's edit keeps the message's id). */
+export const itemId = (ev: Ev) => `${ev.connection}:${ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}`;
 
 /**
  * A message's own time when its source carries it: a Slack event id ends in the message's `ts`, Outlook carries

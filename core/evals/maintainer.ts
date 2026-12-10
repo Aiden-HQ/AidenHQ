@@ -19,6 +19,8 @@ import { batches, share, storeLines, windowDays } from "./store-lines.ts";
 // replay's clock, not the events'. The maintained repos default to legacy's list, every repo on the defaults (fixes on, triage
 // `new`, agent-fix). Counts only on stdout.
 
+// The work passes' own event positions, past any recorded feed position.
+const PASS_POSITION = 9_000_000_000_000;
 const KINDS = new Set(["issues.opened", "issues.labeled", "issues.unlabeled", "issues.closed", "issues.reopened", "issue_comment.created"]);
 const REPOS = ["aiden-hq/aidenhq", "aiden-hq/aidenhq-distro", "0xpolygon/omsx", "0xpolygon/bpn-api"];
 // The core's task titles (subscriber.ts), as `<kind> <repo>#<n>`: legacy's tasks carry the same titles.
@@ -48,6 +50,8 @@ export default {
     github_maintained_repos: () => ({ set: repos, repos, defaults: {} }),
     github_label_events: (a) => ({ repo: a.repo, number: a.number, events: (state().labels[String(a.repo).toLowerCase() + "#" + a.number] ?? []).includes(a.label) ? [{ label: a.label, action: "labeled", trusted: true }] : [] }),
     github_decision_comment: (a) => ({ trusted: state().members.includes(a.comment) }),
+    // No fix in flight is recorded: the replay's open tasks are the module's own filings.
+    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", labels: state().labels[String(a.repo).toLowerCase() + "#" + a.number] ?? [], updated_at: "", last: null, ...(a.prs ? { open_prs: [] } : {}) }),
   } },
   hooks: { validate: () => ({ ok: true }) },
 };`;
@@ -84,6 +88,7 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
   o.log?.(`delivering ${events.length} issue events on ${refs.size} issues`);
   // Each task filed, as its kind and issue (a build relabelled after an edit is filed again, and counts again).
   const filed: string[] = [];
+  let passes = 0;
   try {
     for (const batch of batches(events)) {
       // The issue's labels as of the batch: what it opened with and every label change up to it.
@@ -97,7 +102,10 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
       writeFileSync(stateFile, JSON.stringify({ labels, members: batch.filter((e) => e.member && e.comment).map((e) => e.comment) }));
       const r = await h.host.workers.invoke("maintainer", "subscriber:maintainer.on_github", { events: batch.map((e) => ({ position: e.position, kind: e.kind, body: e.body })) }, 60_000, {});
       if (!("ok" in r)) throw new Error(`delivery ${batch[0]?.position}: ${r.why}`);
-      for (const x of Array.isArray(r.value) ? r.value : []) {
+      // The handlers record what needs GitHub; the work pass, run on its own event as the kernel would, reads it and files.
+      const p = await h.host.workers.invoke("maintainer", "subscriber:maintainer.on_own", { events: [{ position: String(PASS_POSITION + passes++), kind: "maintainer.due", body: {} }] }, 60_000, {});
+      if (!("ok" in p)) throw new Error(`work pass after ${batch[0]?.position}: ${p.why}`);
+      for (const x of [...(Array.isArray(r.value) ? r.value : []), ...(Array.isArray(p.value) ? p.value : [])]) {
         const k = isMap(x) && typeof x.title === "string" ? kindOf(x.title) : undefined;
         if (k) filed.push(k);
       }

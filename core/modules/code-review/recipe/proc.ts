@@ -124,29 +124,3 @@ export function rolloutError(rollouts: string[]) {
   }
   return found;
 }
-
-/** An upstream rate limit (the provider's own 429, not our spend cap) in what an engine said; `after`: the wait it asked for, in ms. */
-export function upstreamLimit(said: string): { after?: number } | undefined {
-  if (!RATE_LIMITED.test(said) || SPEND_REFUSAL.test(said)) return undefined;
-  const m = /retry[- ]?(?:after|in)?[:= ]+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|m|min|minutes?|s|secs?|seconds?)?\b/i.exec(said);
-  if (!m) return {};
-  const n = Number(m[1]), u = (m[2] ?? "s").toLowerCase();
-  return { after: n * (u.startsWith("ms") || u.startsWith("milli") ? 1 : u.startsWith("m") ? 60_000 : 1000) };
-}
-
-/** Waiting out an upstream limit: the wait before retry number `n` (from 0): what the provider asked for, else 15 s doubling, with jitter, the own backoff never over 4 minutes (a wait the provider asked for is kept whole, or the limit stands when the deadline can't hold it). `pause` is the seam tests replace. */
-export const LIMIT_CAP_MS = 240_000;
-export const pause = { sleep: (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)), random: Math.random };
-export const limitWait = (n: number, after?: number) => after !== undefined ? after + pause.random() * 2000 : Math.min(LIMIT_CAP_MS, 15_000 * 2 ** n * (0.5 + pause.random() * 0.5));
-
-/** Runs `attempt` until it isn't stopped by an upstream rate limit, waiting between tries while `deadline` (ms since epoch) leaves room to wait and run again. Such a wait never counts against the caller's own failure retries. `limited` says whether an attempt's result was stopped that way. */
-export async function untilNotLimited<T>(attempt: () => Promise<T>, limited: (r: T) => { after?: number } | undefined, deadline: number): Promise<T> {
-  for (let n = 0; ; n++) {
-    const r = await attempt();
-    const l = limited(r);
-    if (!l) return r;
-    const wait = limitWait(n, l.after);
-    if (Date.now() + wait + 30_000 > deadline) return r; // no room left to wait and run again: the limit is the failure
-    await pause.sleep(wait);
-  }
-}
