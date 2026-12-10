@@ -409,11 +409,16 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     if (!got) {
       // A page after the first can't be taken over by another reader (its cursor is the first reader's).
       if (!first) throw new SlackError("conversations.history", "channel_not_found");
-      // A scope an earlier pass or push served is a real loss; one never served was never readable, so it is skipped.
+      // An earlier pass or push (or a stored message) proves the conversation was served; one never served was never readable.
       const served = state.served !== undefined || strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
       if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
-      // None of our readers sees it now: what it holds cannot be served, said with the stretch asked for.
-      return { lost: { from: iso(since), to: iso(from.until === undefined ? now : Date.parse(from.until)), why: "no sign-in, bot or agent app of this instance can read the conversation" } };
+      // A served conversation no reader can see now is one open accessibility gap, not a new loss on every pass: the first
+      // reach records it and later reaches read nothing until a reader can, each keeping the cursor where it was.
+      if (state.inaccessible !== undefined) return { unreadable: true as const };
+      return {
+        lost: { from: iso(since), to: iso(from.until === undefined ? now : Date.parse(from.until)), why: "no sign-in, bot or agent app of this instance can read the conversation" },
+        state: { set: { inaccessible: [iso(now)] } },
+      };
     }
     reader = got.reader;
     r = got.got;
@@ -525,7 +530,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true, ...(gone ? { events: [gone] } : {}), requiredBy: ["intake"] });
     }
   }
-  const del = KEYS.map((k) => key(k));
+  // A readable pass ends the accessibility gap, so a later one records a new range.
+  const del = [...KEYS.map((k) => key(k)), "inaccessible"];
   // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted); the weekly read of the older threads.
   const set: Record<string, Json> = { type: [type], reader: [reader], ...(walk === "live" && !week ? { polled: [readFrom], ...(coldDue ? { cold: [String(now)] } : {}) } : {}) };
   return { items, done: true as const, cursor: undefined, state: { del, set }, newest, retryAfterMs: undefined };
@@ -639,7 +645,8 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const p = await channelPage(env, channel, from, state, week);
     // Nothing was read: keep the live cursor and coverage where they were, so a conversation that becomes readable is backfilled from before the skip.
     if ("unreadable" in p) return { page: { items: [], done: true, unread: true as const } };
-    if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], ...(from.until === undefined ? { next: liveCursor(nowIso) } : {}) } };
+    // A lost range keeps the cursor and coverage too: the skipped window is read when a reader can serve it again.
+    if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], unread: true as const, state: p.state } };
     if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state, ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }) } };
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
     return { page: { items: p.items, done: true, ...(from.until !== undefined ? {} : { next: liveCursor(high) }), state: p.state } };

@@ -444,6 +444,35 @@ test("dead cursor injected at page 2 repairs", () =>
     expect(new Set(events.map((e) => e.source_id)).size).toBe(events.length);
   }));
 
+test("a served conversation that becomes unreadable records one gap, never one per pass, and a readable pass covers the skip", () =>
+  committed(async (s) => {
+    // A scope served before, with its cursor well behind now, so the skipped window is longer than a read's overlap.
+    const seen = ISO(NOW - 80 * 60_000);
+    await s.q("update core.source_scopes set live = $1, module_state = $2 where scope = 'D1'", [JSON.stringify({ kind: "time", high: seen }), JSON.stringify({ type: ["im"], polled: [String(NOW - 60_000)] })]);
+    const env = homeEnv(tapeEnv());
+    const failing: Env = { ...env, api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
+    const gaps = async () => (await s.q("select count(*)::int as n from core.dispositions where outcome = 'window_expired' and resolved_at is null"))[0];
+    expect(await s.pass(failing)).toEqual(["page"]);
+    expect(await gaps()).toEqual({ n: 1 });
+    // The unreadable window never moves the live cursor.
+    expect((await s.q("select live from core.source_scopes where scope = 'D1'"))[0]?.live).toEqual({ kind: "time", high: seen });
+    expect(await s.pass(failing)).toEqual(["page"]);
+    expect(await gaps()).toEqual({ n: 1 });
+    // Readable again: a message three hours old still reaches the warehouse, so the read began from the kept cursor rather
+    // than from a cursor moved to now (whose two-hour overlap would start after it).
+    const ts = `${(NOW - 3 * 3_600_000) / 1000}.000100`;
+    const at = Number(ts.split(".")[0]) * 1000;
+    const readable: Env = {
+      ...env,
+      api: async (m, p = {}) =>
+        m === "conversations.history"
+          ? { ok: true, messages: Math.round(Number(p.oldest ?? 0) * 1000) <= at ? [{ type: "message", user: "U2", text: "while unreadable", ts }] : [], response_metadata: { next_cursor: "" } }
+          : env.api(m, p),
+    };
+    expect(await s.pass(readable)).toEqual(["page"]);
+    expect((await s.rows()).map((r) => r.ts)).toContain(ts);
+  }));
+
 // A message in a group DM (`G9`): only the conversation's own description says it is one.
 const GROUP_DM = { ok: true, messages: [{ type: "message", user: "UOTHER", text: "lunch?", ts: "1701000500.000100" }], response_metadata: { next_cursor: "" } };
 const groupEnv = (type: "mpim" | "private"): Env & Tape => {
@@ -538,6 +567,47 @@ test("a conversation no reader of ours has ever served is skipped, one served be
   // A page that is not a whole one is an error, not a shorter history.
   const page = (r: Obj): Env => ({ ...tapeEnv(), api: async () => r });
   for (const bad of [{ ok: true }, { ok: true, messages: [], has_more: true }, { ok: true, messages: [], is_limited: true }]) await expect(fetchScope(page(bad), "C7", from("C7"), { type: ["public"] })).rejects.toThrow();
+});
+
+test("a served conversation no reader can see is one open accessibility gap, and a readable pass clears it", async () => {
+  const env = homeEnv(tapeEnv());
+  const failing: Env = { ...env, api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
+  const served = { type: ["im"], polled: [String(NOW - 60_000)] };
+  const first = await fetchScope(failing, "D1", from("D1"), served);
+  if (!("page" in first)) throw new Error("no page");
+  // The first reach records the range, keeps the cursor and coverage where they were, and marks the gap.
+  expect(first.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW) }], state: { set: { inaccessible: [ISO(NOW)] } } });
+  expect(first.page.next).toBeUndefined();
+  // The next reach records nothing new: the gap is already open.
+  const carried = { ...served, ...(first.page.state?.set ?? {}) };
+  expect(await fetchScope(failing, "D1", from("D1"), carried)).toEqual({ page: { items: [], done: true, unread: true } });
+  // A readable pass reads the conversation again and ends the gap, so a later loss records a new range.
+  let state: Record<string, unknown> = carried;
+  let page: string | undefined;
+  let items = 0;
+  for (;;) {
+    const readable = await fetchScope(env, "D1", from("D1", page), state);
+    if (!("page" in readable)) throw new Error("no page");
+    items += readable.page.items.length;
+    state = { ...Object.fromEntries(Object.entries(state).filter(([k]) => !(readable.page.state?.del ?? []).includes(k))), ...readable.page.state?.set };
+    if (readable.page.done) {
+      expect(readable.page.state?.del).toContain("inaccessible");
+      break;
+    }
+    page = readable.page.next?.page;
+  }
+  expect(items).toBeGreaterThan(0);
+});
+
+test("a served scope's history walk still records its lost range once, and not again on a retry", async () => {
+  const failing: Env = { ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
+  const served = { type: ["im"] };
+  const range = { ...from("D1"), until: ISO(NOW) };
+  const first = await fetchScope(failing, "D1", range, served);
+  if (!("page" in first)) throw new Error("no page");
+  expect(first.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why: expect.stringContaining("can read the conversation") }], state: { set: { inaccessible: [ISO(NOW)] } } });
+  const carried = { ...served, ...(first.page.state?.set ?? {}) };
+  expect(await fetchScope(failing, "D1", range, carried)).toEqual({ page: { items: [], done: true, unread: true } });
 });
 
 test("a push to an agent's app is durable evidence its event-only conversation was served", async () => {
