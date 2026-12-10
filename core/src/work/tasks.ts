@@ -1220,6 +1220,10 @@ export async function attachFiling(w: W, onto: string, file: Filing & { role: "o
   if (prior) return prior.id;
   const target = await filed(w, { key: onto, closed: false });
   if (!target) return refuse("not_found", `no open task carries the filing ${onto}`);
+  // One row per marker on a task: the same string there already (another producer's filing, or a plain marker) is a collision.
+  if ((await w.tx.query("select 1 from core.task_markers where workspace_id = $1 and marker = $2 and task_id = $3", [w.ws, file.key, target.id])).rowCount) {
+    return refuse("conflict", `task #${target.number} already carries ${file.key}`);
+  }
   await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, $4, $5, $6)", [w.ws, file.key, target.id, file.filer, file.role, file.evidence ? JSON.stringify(file.evidence) : null]);
   await emit(w, "task.filed", { actor: by, task: target.id, body: { number: target.number, ...(await filingFacts(w, target.id)) } });
   return target.id;
