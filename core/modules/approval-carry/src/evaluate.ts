@@ -319,38 +319,44 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
   return owed ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
+type DueRow = { repo: string; number: number; head: string; base_ref: string; reviews: string; tries: number; rerun: boolean };
+const Due = z.object({ repo: z.string(), number: z.coerce.number(), head: z.string(), base_ref: z.string(), reviews: z.string(), tries: z.coerce.number(), rerun: z.boolean() });
+
+/** The oldest due PR (deterministic order, so a pass whose judging failed finds the same row again to back it off). */
+export async function oldestDue(q: HostApi["db"]["query"]): Promise<DueRow | undefined> {
+  const row = (await q("select repo, number, head, base_ref, reviews, tries, rerun from due where next_at <= now() order by next_at, repo, number limit 1")).rows[0];
+  return row ? Due.parse(row) : undefined;
+}
+
+/** One due PR waits longer: 5 minutes doubling to 6 hours (no attempt cap); a recovered result just shown is retried at once. */
+export async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<void> {
+  const recovered = !r.rerun;
+  const wait = recovered ? 0 : Math.min(BACKOFF_MS * 2 ** r.tries, BACKOFF_MAX_MS);
+  await q("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head, wait / 1000, recovered ? 0 : 1]);
+}
+
+/** Whether another due PR is due now: one more `approval_carry.due`. */
+export async function moreDue(q: HostApi["db"]["query"], position: string): Promise<Emit[]> {
+  return (await q("select 1 from due where next_at <= now() limit 1")).rows.length ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+
 /**
- * `approval_carry.due`: the oldest due PR judged by its full binding, in the caller's transaction with the effects it owes
- * (`deliverEach`), so a stored verdict never outlives a lost check post. One whose verdict is still pending or in an outage,
- * or whose judging failed, waits longer each time; any other is done, its facts kept in `seen`. More due now: one more
- * `approval_carry.due`.
+ * `approval_carry.due`: the oldest due PR judged by its full binding, in the caller's transaction with the effects it owes, so a
+ * stored verdict never outlives a lost check post. A verdict still pending or in an outage waits longer; any other is done, its
+ * facts kept in `seen`. A judging that throws (GitHub, or a database error that aborts the transaction) is the caller's to back
+ * off after the rollback (`backOff`).
  */
 export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
-  const out: (CallEffect | Emit)[] = [];
-  const rows = (await ctx.db.query("select repo, number, head, base_ref, reviews, tries, rerun from due where next_at <= now() order by next_at, repo, number limit 1 for update skip locked")).rows;
-  for (const r of rows) {
-    const repo = text(r.repo), number = Number(r.number), head = text(r.head), tries = Number(r.tries);
-    let settledNow = false;
-    try {
-      out.push(...(await evaluate(ctx, repo, number, position, r.rerun !== false)));
-      const v = (await ctx.db.query("select head, reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
-      settledNow = v !== undefined && v.reason !== "pending" && v.reason !== "outage";
-    } catch (err) {
-      console.error(`approval-carry: judging ${repo}#${number} failed; it is tried again after a backoff`, err);
-    }
-    if (settledNow) {
-      await ctx.db.query("insert into seen (repo, number, head, base_ref, reviews) values ($1, $2, $3, $4, $5) on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, reviews = excluded.reviews", [repo, number, head, text(r.base_ref), text(r.reviews)]);
-      await ctx.db.query("delete from due where repo = $1 and number = $2 and head = $3", [repo, number, head]);
-    } else {
-      const wait = Math.min(BACKOFF_MS * 2 ** tries, BACKOFF_MAX_MS);
-      // A recovered result was just shown: the next attempt starts a run again, at once (its own backoff then follows).
-      const recovered = r.rerun === false;
-      await ctx.db.query("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [repo, number, head, recovered ? 0 : wait / 1000, recovered ? 0 : 1]);
-    }
-  }
-  const more = (await ctx.db.query("select 1 from due where next_at <= now() limit 1")).rows.length > 0;
-  if (more) out.push({ position, kind: "emit", event: DUE, body: {} });
-  return out;
+  const q = ctx.db.query;
+  const r = await oldestDue(q);
+  if (!r) return [];
+  const out: (CallEffect | Emit)[] = await evaluate(ctx, r.repo, r.number, position, r.rerun);
+  const v = (await q("select reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [r.repo, r.number])).rows[0];
+  if (v !== undefined && v.reason !== "pending" && v.reason !== "outage") {
+    await q("insert into seen (repo, number, head, base_ref, reviews) values ($1, $2, $3, $4, $5) on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, reviews = excluded.reviews", [r.repo, r.number, r.head, r.base_ref, r.reviews]);
+    await q("delete from due where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head]);
+  } else await backOff(q, r);
+  return [...out, ...(await moreDue(q, position))];
 }
 
 /**

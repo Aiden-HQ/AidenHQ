@@ -181,6 +181,26 @@ test("a judge result whose finish event was missed is shown first on the next sn
   expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
 });
 
+test("a database error judging one PR undoes only its own work: it backs off and the due pass judges the next", async () => {
+  const x = await open("enforce", A);
+  await x.pr({ head: A }, 8);
+  await x.reviews([{ id: 2, commit: A }], 8);
+  // Storing PR 7's verdict fails in the database (as a statement timeout or a deadlock would).
+  await x.db.owner.pool.query(`alter table "mod_approval_carry".verdicts add constraint fail_seven check (number <> 7) not valid`);
+  try {
+  expect(await snapshot(x, A, { prs: [7, 8] })).toEqual([expect.objectContaining(due)]);
+  // PR 7 first: its judging rolls back, its backoff is still written, and the pass asks for the next.
+  expect(await drain(x)).toEqual([expect.objectContaining(due)]);
+  expect(await dueRows(x)).toEqual([[7, A, 1, false], [8, A, 0, true]]);
+  // The next pass judges PR 8.
+  expect(await drain(x)).toEqual([expect.objectContaining({ tool: "checker_check_run", args: expect.objectContaining({ sha: A, conclusion: "success" }) })]);
+  expect(await dueRows(x)).toEqual([[7, A, 1, false]]);
+  } finally {
+    // The world is shared by the file: the constraint goes with this test.
+    await x.db.owner.pool.query(`alter table "mod_approval_carry".verdicts drop constraint fail_seven`);
+  }
+});
+
 test("opening the board page judges nothing again", async () => {
   const x = await open();
   await push(x);

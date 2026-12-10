@@ -5,9 +5,9 @@
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 //   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
-import { deliverEach, deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
-import { bindingOf, changedRepos, drain, evaluate, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
+import { backOff, bindingOf, changedRepos, drain, evaluate, moreDue, oldestDue, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
@@ -119,6 +119,32 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
     return [];
   });
 
-// One transaction per event (the verdict, the due row and the effects it owes commit together).
-export const onDue = (input: unknown, ctx: HostApi) =>
-  deliverEach(ctx, events(input), (effects) => Stored.parse(effects), (e, tx) => (e.kind === "approval_carry.due" ? drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position) : Promise.resolve([])));
+// One transaction per event: the verdict, the due row and the effects it owes commit together. A judging that fails rolls all
+// of that back; the PR is then backed off on its own and the event records only the ask for the next pass, so one failing PR
+// never holds the others (nor poisons the event).
+export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
+  const out: Effect[] = [];
+  for (const e of events(input)) {
+    const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+    if (prior) {
+      out.push(...Stored.parse(prior.effects));
+      continue;
+    }
+    let mine: Effect[];
+    try {
+      mine = await ctx.db.tx(async (tx) => {
+        const owed = e.kind === "approval_carry.due" ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position) : [];
+        await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(owed)]);
+        return owed;
+      });
+    } catch (err) {
+      const failed = await oldestDue(ctx.db.query);
+      console.error(`approval-carry: judging ${failed ? `${failed.repo}#${failed.number}` : "a due PR"} failed; it is tried again after a backoff`, err);
+      if (failed) await backOff(ctx.db.query, failed);
+      mine = await moreDue(ctx.db.query, e.position);
+      await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [e.position, JSON.stringify(mine)]);
+    }
+    out.push(...mine);
+  }
+  return out;
+}
