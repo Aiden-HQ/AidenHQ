@@ -196,8 +196,32 @@ export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void>
   const kept = keptPorts(e);
   const web = (ops.published?.() ?? trustedOf(ops.enabled?.())).map((t) => t.port);
   const marked = existsSync(paths.opt) ? readdirSync(paths.opt).flatMap((f) => /^ufw-(\d+)-added$/.exec(f)?.[1] ?? []).map(Number) : [];
-  for (const port of new Set([443, DOOR_PORT, ...kept, ...TRUSTED_WEB.map((t) => t.port), ...marked]))
-    await firewallPort(ops, paths, e, port, status, active, port === 443 || (port === DOOR_PORT ? ops.door() : kept.includes(port) || web.includes(port)));
+  const wanted = (port: number) => port === 443 || (port === DOOR_PORT ? ops.door() : kept.includes(port) || web.includes(port));
+  const ports = [...new Set([443, DOOR_PORT, ...kept, ...TRUSTED_WEB.map((t) => t.port), ...marked])];
+  for (const port of ports) await firewallPort(ops, paths, e, port, status, active, wanted(port));
+  await legacyPublicTable(ops, e.mode === "public" ? ports.filter(wanted).sort((a, b) => a - b) : []);
+}
+
+const MARK = "aidenhq-updater";
+/**
+ * A host moved from legacy keeps legacy's public firewall (ops/vm/public-fw.sh): its forward chain drops everything new arriving on
+ * the public interface, and a Docker-published port arrives through DNAT and that chain. An accept in any other chain cannot undo
+ * its drop, so the ports the core publishes get one marked rule there, matched on the port the client reached. The unit renders
+ * the table afresh at boot, before the updater starts, and the updater's start syncs again.
+ */
+async function legacyPublicTable(ops: ExposureOps, ports: number[]): Promise<void> {
+  const list = await ops.run(["nft", "-a", "list", "chain", "inet", "aidenhq_public", "forward"]);
+  // No nft or no such table: not a host legacy's firewall is on.
+  if (list.code !== 0 || !/\bchain forward\b/.test(list.out)) return;
+  const want = ports.length ? `${MARK} ${ports.join(",")}` : null;
+  const ours = [...list.out.matchAll(new RegExp(`comment "(${MARK}[^"]*)" # handle (\\d+)`, "g"))];
+  if (ours.length === (want ? 1 : 0) && (!want || ours[0]?.[1] === want)) return;
+  const batch = [
+    ...ours.map((m) => `delete rule inet aidenhq_public forward handle ${m[2]}`),
+    ...(want ? [`insert rule inet aidenhq_public forward meta l4proto tcp ct status dnat ct original proto-dst { ${ports.join(", ")} } accept comment "${want}"`] : []),
+  ];
+  // One nft invocation is one transaction: the old rule never goes without the new one.
+  await must(ops, ["nft", batch.join("; ")], "letting the published ports through the public firewall");
 }
 
 async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: number, status: { code: number; out: string }, active: boolean, wanted: boolean): Promise<void> {
