@@ -174,6 +174,8 @@ devPgTest("a dump keeps the roles its database names beside it: a lost login com
   await psql(`create role "${role}" login password 'pw-${role}'`, "postgres");
   await psql(`grant connect on database ${db} to "${role}"`, "postgres");
   await psql(`alter role "${role}" set statement_timeout = '42s'`, "postgres");
+  // A comment spans lines, which a line filter cannot cut: the roles file carries none.
+  await psql(`comment on role "${role}" is 'two\nlines'`, "postgres");
   await psql(`create role "${member}" nologin`, "postgres");
   await psql(`grant "${role}" to "${member}"`, "postgres");
   // A role named only by a setting in this database.
@@ -188,6 +190,7 @@ devPgTest("a dump keeps the roles its database names beside it: a lost login com
     expect(statSync(join(dumps, "pre-upgrade.roles.sql")).mode & 0o777).toBe(0o600);
     expect(roles).not.toMatch(/^(CREATE|ALTER) ROLE postgres/m);
     expect(roles).toContain(`CREATE ROLE ${tuned};`);
+    expect(roles).not.toContain("COMMENT");
     const lost = async () => {
       await psql(`revoke connect on database ${db} from "${role}"`, "postgres");
       await psql(`drop role "${member}"`, "postgres");
