@@ -643,7 +643,7 @@ export async function createTask(
   await lockNumbering(w.tx, w.ws);
   // Under the workspace's numbering lock, which every new task takes, so two filings of one key cannot both pass.
   if (b.file) {
-    const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true });
+    const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
     if (prior) {
       if (b.effect) await recordEffect(w, b.effect.key, prior.id);
       return prior.id;
@@ -1197,12 +1197,13 @@ export async function stopRecurring(w: W, task: TaskId, by: Actor): Promise<bool
  * The task already carrying `key` as a filing, under the numbering lock (the caller holds it): open, or in any status with
  * `closed`. Plain markers never match: only a filing row proves the key.
  */
-export async function filed(w: Pick<W, "tx" | "ws">, d: { key: string; closed: boolean }): Promise<{ id: TaskId; number: number; status: string } | undefined> {
+// `filer`: only that producer's own filing counts (a key another module wrote never stands in for this one's).
+export async function filed(w: Pick<W, "tx" | "ws">, d: { key: string; closed: boolean; filer?: string }): Promise<{ id: TaskId; number: number; status: string } | undefined> {
   const { rows } = await w.tx.query(
     `select t.id, t.number, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($3::boolean or t.status not in ('done', 'cancelled'))
+     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($4::text is null or m.filer = $4) and ($3::boolean or t.status not in ('done', 'cancelled'))
      order by t.number desc limit 1`,
-    [w.ws, d.key, d.closed],
+    [w.ws, d.key, d.closed, d.filer ?? null],
   );
   const r = rows[0];
   return r ? { id: TaskId.parse(r.id), number: z.coerce.number().parse(r.number), status: z.string().parse(r.status) } : undefined;
@@ -1215,7 +1216,7 @@ export async function filed(w: Pick<W, "tx" | "ws">, d: { key: string; closed: b
  */
 export async function attachFiling(w: W, onto: string, file: Filing & { role: "owner" | "evidence" }, by: Actor): Promise<TaskId | Refusal> {
   await lockNumbering(w.tx, w.ws);
-  const prior = await filed(w, { key: file.key, closed: true });
+  const prior = await filed(w, { key: file.key, closed: true, filer: file.filer });
   if (prior) return prior.id;
   const target = await filed(w, { key: onto, closed: false });
   if (!target) return refuse("not_found", `no open task carries the filing ${onto}`);

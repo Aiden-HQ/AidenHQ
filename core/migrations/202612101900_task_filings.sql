@@ -69,7 +69,7 @@ begin
         join linked l on l.conv = i.hint->'convs'->>0
         where i.id like 'route:%' and i.state = 'decided' and i.hint->>'action' = 'route'
           and exists (select 1 from core.task_markers cm where cm.workspace_id = l.workspace_id and cm.task_id = l.task_id and cm.marker = i.hint->>'marker')
-          and (l.created_by->>'kind' = 'system'
+          and ((l.created_by->>'kind' = 'system' and exists (select 1 from core.inputs fi where fi.workspace_id = l.workspace_id and fi.task_id = l.task_id and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = 'intake'))
             or (l.created_by->>'kind' = 'agent' and exists (select 1 from core.agents a where a.workspace_id = l.workspace_id and a.id::text = l.created_by->>'agent' and a.key = 'inbox-agent')))
       )
       insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence)
@@ -87,7 +87,7 @@ begin
       join core.module_schemas s on s.module = 'intake' and s.schema = 'mod_intake'
       join mod_intake.tasks mt on mt.number = m.task
       join core.tasks t on t.workspace_id = s.workspace_id and t.id = mt.id
-      where t.created_by->>'kind' = 'system'
+      where (t.created_by->>'kind' = 'system' and exists (select 1 from core.inputs fi where fi.workspace_id = t.workspace_id and fi.task_id = t.id and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = 'intake'))
          or (t.created_by->>'kind' = 'agent' and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id::text = t.created_by->>'agent' and a.key = 'inbox-agent'))
       on conflict do nothing
     $q$;

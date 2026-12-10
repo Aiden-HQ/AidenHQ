@@ -127,7 +127,8 @@ export async function chatTask(host: HostApi["host"], ev: Ev): Promise<{ task: s
   if (!marker) return undefined;
   const open = (await find(host, { markers: [marker] })).filter(isOpen);
   const mine = (t: (typeof open)[number]) => ownFilings(t).some((f) => f.evidence?.author === ev.author);
-  const t = open.find(mine) ?? open.find((x) => !ownFilings(x).some((f) => typeof f.evidence?.author === "string"));
+  // The owner answering in the chat answers its newest open ask, whoever asked it (newest first).
+  const t = fromOwner(ev) ? open[0] : (open.find(mine) ?? open.find((x) => !ownFilings(x).some((f) => typeof f.evidence?.author === "string")));
   return t ? { task: t.task, number: t.number } : undefined;
 }
 
@@ -330,7 +331,7 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
         ops = ops.slice(1);
         continue;
       }
-      const carrying = found.filter((t) => t.filings.some((f) => f.key === o.key));
+      const carrying = found.filter((t) => ownFilings(t).some((f) => f.key === o.key));
       const done = o.op === "create" ? carrying.length > 0 : !carrying.some(isOpen);
       if (done) {
         ops = ops.slice(1);

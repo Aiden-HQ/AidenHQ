@@ -24,7 +24,7 @@ update items set
     'body', coalesce(hint->>'body', ''),
     'labels', hint->'labels',
     'markers', coalesce((select jsonb_agg('source:' || c) from jsonb_array_elements_text(hint->'convs') c), jsonb_build_array('source:' || conv)),
-    'evidence', jsonb_build_object('conv', conv)
+    'evidence', jsonb_strip_nulls(jsonb_build_object('conv', conv, 'author', ev->>'author', 'account', case when ev->>'connection' = 'google_workspace' then ev->>'resource' end))
   )))
 where state = 'queued' and hint->>'action' = 'route';
 

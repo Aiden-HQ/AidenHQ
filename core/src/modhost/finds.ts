@@ -57,7 +57,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
     // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a
     // conversation), by `task` id, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with
     // its status, assignee (an agent's key, or "owner"), labels and filings; a filing's evidence (origin, counterparty, due) is
-    // told only to an official or local module.
+    // told only to an official or local module, and a third-party module finds only tasks it filed.
     "tasks.find": {
       args: Find,
       declared: () => true,
@@ -66,13 +66,16 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
         const evidence = call.module.tier !== "third-party";
         // A counterparty search matches on evidence, so it is evidence too.
         if (a.counterparty !== undefined && !evidence) throw new Error("tasks.find: a counterparty search is for official and local modules");
+        // A third-party module sees only the tasks it filed, and only its own filings on them.
+        const only = evidence ? null : call.module.name;
         const after = a.after === undefined ? null : a.after;
         const { rows } = await d.store.pool.query(
           `select t.id, t.number, t.status, t.labels, t.created_at, g.key as agent, t.assignee_user_id is not null as owner,
              coalesce((select jsonb_agg(jsonb_build_object('key', m.marker, 'filer', m.filer, 'role', m.role, 'evidence', case when $8 then m.evidence end) order by m.marker)
-               from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null), '[]'::jsonb) as filings
+               from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and ($9::text is null or m.filer = $9)), '[]'::jsonb) as filings
            from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
            where t.workspace_id = $1 and ($7::bigint is null or t.number < $7)
+             and ($9::text is null or exists (select 1 from core.task_markers o where o.workspace_id = t.workspace_id and o.task_id = t.id and o.filer = $9))
              and case
                when $2::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2) and m.filer is not null)
                when $3::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($3))
@@ -81,7 +84,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
                else t.status in ('open', 'waiting_owner') and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and m.evidence->'counterparty'->>'address' = $6)
              end
            order by t.number desc limit ${PAGE + 1}`,
-          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, evidence],
+          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, evidence, only],
         );
         const page = rows.slice(0, PAGE).map((r): FoundTask => ({
           task: String(r.id),
