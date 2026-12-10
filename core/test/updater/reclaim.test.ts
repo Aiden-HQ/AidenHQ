@@ -3,12 +3,12 @@ import { inspected, renderReclaim, reclaimDocker, stoppedFor, type ReclaimDeps }
 import type { Result } from "../../src/updater/index.ts";
 
 type Box = { id: string; running?: boolean; finishedAt?: string; labels?: Record<string, string>; goneAfterFirstRead?: boolean };
-type Image = { id: string; digest: string; labels?: Record<string, string> };
+type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string };
 const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
-function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean; keep?: string[]; images?: Image[] } = {}) {
+function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean; keep?: string[] | null; images?: Image[] } = {}) {
   const calls: string[][] = [];
   const seen = new Set<string>();
   const fail = (what: string) => (o.fail ?? []).includes(what);
@@ -40,7 +40,7 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
       if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).map((i) => JSON.stringify({ ID: i.id, Digest: i.digest })).join("\n"), err: "" };
       if (argv.includes("inspect")) {
         const img = o.images?.find((x) => x.id === argv.at(-1));
-        return img ? { code: 0, out: JSON.stringify(img.labels ?? {}), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
+        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100) }), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
       }
       if (argv.includes("rm")) return { code: 0, out: "", err: "" };
     }
@@ -52,7 +52,9 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
     }
     return { code: 0, out: "", err: "" };
   };
-  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}), ...(o.keep ? { keep: o.keep } : {}) };
+  // The release manifests' digests, as wire.ts reads them; `null` is a manifest that could not be read.
+  const keep = o.keep === null ? undefined : (o.keep ?? ["sha256:current"]);
+  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}), ...(keep ? { keep } : {}) };
   return { calls, run: () => reclaimDocker(deps), order: () => calls.map((c) => c.join(" ")) };
 }
 
@@ -103,13 +105,23 @@ test("a one-off restarted between the reads is kept; one whose state cannot be r
   expect(bad.last_success).toBeNull();
 });
 
-test("images unused for 48 h go, keeping aidenhq.keep, and no volume is ever pruned", async () => {
-  const w = world([], { deleted: ["sha256:aaa", "sha256:bbb"] });
+test("unused images over 48 h old go, keeping the current and previous releases' and aidenhq.keep ones, and no volume is ever pruned", async () => {
+  const w = world([], {
+    keep: ["sha256:current", "sha256:previous"],
+    images: [
+      { id: "img-current", digest: "sha256:current" },
+      // The previous release's images were built long before the upgrade: a rollback still needs them.
+      { id: "img-previous", digest: "sha256:previous", created: ago(24 * 30) },
+      { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
+      { id: "img-young", digest: "sha256:young", created: ago(2) },
+      { id: "img-old", digest: "sha256:old", created: ago(49) },
+      { id: "img-old2", digest: "sha256:old2", created: ago(24 * 9) },
+    ],
+  });
   const out = await w.run();
-  const image = w.order().find((c) => c.includes("image prune"));
-  // `label!=<key>` matches images without the label at all, so `=true` and `=1` images both stay.
-  expect(image).toBe("timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep");
+  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-old", "docker image rm img-old2"]);
   expect(out.removed_images).toBe(2);
+  expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
   expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
   expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
 });
@@ -143,8 +155,8 @@ test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and r
   expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
 });
 
-test("a tight sweep with no manifest keep set keeps every image and tells it", async () => {
-  const w = world([], { tight: true, images: [{ id: "img-unused", digest: "sha256:unused" }] });
+test("a sweep with no manifest keep set keeps every image and tells it", async () => {
+  const w = world([], { tight: true, keep: null, images: [{ id: "img-unused", digest: "sha256:unused" }] });
   const out = await w.run();
   expect(w.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
   expect(out.removed_images).toBe(0);

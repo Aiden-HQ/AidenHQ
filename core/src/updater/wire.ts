@@ -332,7 +332,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: reserveBytes(d.total), total: d.total };
+      return { free: d.free, reserve: reserveBytes(d.total), total: d.total, fs: paths.data };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.
@@ -376,22 +376,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     // The one-off containers and old images legacy's unit reclaimed every four hours, or with no age window while the disk
     // alert's condition holds; the build cache stays `cache`'s step above. Under the lock as `prune` is: an upgrade's freshly
-    // pulled image is not yet in a container, and its `until` filter reads the image's build time, so a busy lock skips the
-    // round rather than race the upgrade. Written beside state.json for the reclaim textfile.
+    // pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls. Written
+    // beside state.json for the reclaim textfile.
     reclaim: async (tight?: boolean) => {
-      // A tight sweep removes images; when the manifest cannot be read the keep set is unknown, and every image stays
-      // rather than the rollback targets going.
-      let keep: string[] | undefined;
-      if (tight) {
+      await withLock(dir, async () => {
+        // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
+        // than the rollback targets going (reclaimDocker reports it).
+        let keep: string[] | undefined;
         try {
           keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
-          if (!keep) console.error("updater: no release manifest, so the tight reclaim kept every image");
         } catch (e) {
-          console.error("updater: reading the release images for the tight reclaim failed, so every image was kept:", errText(e));
-          keep = undefined;
+          console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
         }
-      }
-      await withLock(dir, async () => {
         const out = await reclaimDocker({ run: exec, now: Date.now, ...(tight ? { tight: true } : {}), ...(keep ? { keep } : {}) });
         const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
         writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);

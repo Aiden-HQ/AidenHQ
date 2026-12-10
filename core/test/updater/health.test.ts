@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { composeServices, createHealth, diskUsage, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
-function setup(o: { total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: (tight?: boolean) => Promise<void>; cache?: (tight?: boolean) => Promise<void> } = {}) {
+function setup(o: { freeNow?: () => number; total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: (tight?: boolean) => Promise<void>; cache?: (tight?: boolean) => Promise<void> } = {}) {
   const log: string[] = [];
   const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
   const clock = { t: 1_000_000 };
@@ -10,7 +10,7 @@ function setup(o: { total?: number; usage?: () => Promise<string>; free?: number
   const free = [...(o.free ?? [100e9])];
   const deps: HealthDeps = {
     store, now: () => clock.t,
-    disk: async () => ({ free: free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9, total: o.total ?? 100e9 }),
+    disk: async () => ({ free: o.freeNow ? o.freeNow() : free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9, total: o.total ?? 100e9 }),
     prune: async () => void calls.push("prune"),
     live: async () => o.live?.() ?? true,
     ready: async () => o.ready ?? true,
@@ -61,6 +61,22 @@ test("free disk below the reserve prunes first, and alerts only if still low", a
   await still.health.tick();
   expect(still.calls).toEqual(["prune"]);
   expect(await still.alerts()).toEqual(["disk"]);
+});
+
+test("a low disk alerts once per filesystem episode, not every hour, and again only after it recovered", async () => {
+  // Low for 2.5 hours, room again, then low again: two episodes.
+  const disk = { free: 5e9 };
+  const w = setup({ freeNow: () => disk.free });
+  for (let i = 0; i < 10; i++) await w.at(15);
+  const ids = async () => (await w.store.alerts()).map((a) => a.id);
+  expect(await ids()).toHaveLength(1);
+  expect((await ids())[0]?.startsWith("disk:data:")).toBe(true);
+  disk.free = 50e9;
+  await w.at(15);
+  expect(await ids()).toHaveLength(1);
+  disk.free = 5e9;
+  await w.at(15);
+  expect(await ids()).toHaveLength(2);
 });
 
 test("/live failing for 5 minutes alerts once, and an answer in between starts over", async () => {

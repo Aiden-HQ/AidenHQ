@@ -29,7 +29,8 @@ export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.
 export type HealthDeps = {
   store: StateStore;
   now(): number;
-  disk(): Promise<{ free: number; reserve: number; total?: number }>;
+  /** The data folder's filesystem: `fs` names it (its mount), so each filesystem's low-disk episode is its own alert. */
+  disk(): Promise<{ free: number; reserve: number; total?: number; fs?: string }>;
   /** Where the used disk goes, by product area (`diskUsage`), so a disk alert names the area that grew. */
   usage?(): Promise<string>;
   /** Frees unused images and build cache outside the running and previous releases. */
@@ -92,6 +93,8 @@ export function createHealth(d: HealthDeps) {
   let sweeping = false;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
+  // When each filesystem went below the reserve: one alert per episode, told again only after it recovered and ran low again.
+  const lowSince = new Map<string, number>();
   const diskSamples: { at: number; free: number; total: number }[] = [];
   const stopped = new Map<string, number>();
   const told = new Set<string>();
@@ -152,8 +155,10 @@ export function createHealth(d: HealthDeps) {
             : Promise.resolve(null);
           usedBy = (await Promise.race([measuring, Bun.sleep(USAGE_MS).then(() => null)])) ?? null;
         } else usedBy = null;
-        const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
-        if (low && !told.has(id)) await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        const fs = disk.fs ?? "data";
+        if (!low) lowSince.delete(fs);
+        else if (!lowSince.has(fs)) lowSince.set(fs, t);
+        if (low) await once(`disk:${fs}:${lowSince.get(fs)}`, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
       }
       if (d.cache && !sweeping && t - cacheAt >= CACHE_MS) {
         cacheAt = t;

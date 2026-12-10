@@ -525,6 +525,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // Retention under the same gate and lock as every other launcher call.
   let sweeping: Promise<void> | undefined;
   let trimming: Promise<void> | undefined;
+  let reclaiming: Promise<void> | undefined;
   let cappedAt = 0;
   async function retain() {
     if (!open || closed) return;
@@ -534,7 +535,6 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
-        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
         // A pass that found the lock held while retention ran did nothing: this one takes what it skipped.
@@ -542,6 +542,14 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     } finally {
       lock.release();
+    }
+    // Apart from the launcher lock, and every due volume at once: each removal is rechecked under its own volume's lock, which a
+    // launch on that volume takes too, so launches and stops never wait on the backlog and the backlog never outgrows the
+    // hour (about 600 volumes are created a day on a busy install). One reclaim at a time.
+    if (!reclaiming) {
+      reclaiming = reclaimVolumes(store, d.launcher, d.now(), null, () => closed)
+        .catch((e: unknown) => console.error("sandbox: volumes could not be reclaimed", e))
+        .finally(() => (reclaiming = undefined));
     }
     // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
     if (!trimming) {
@@ -578,6 +586,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       await (await listening).close();
       await loop.close();
       await sweeping;
+      await reclaiming;
     },
   };
 }
@@ -610,7 +619,8 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
-export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
+// `stop` ends a long pass between volumes (the kernel is shutting down).
+export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch: number | null = 500, stop: () => boolean = () => false): Promise<void> {
   type Ages = { idleDays: number; closedDays: number };
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
   // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
@@ -648,7 +658,10 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     }
   };
   const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
-  for (const r of (await due(store.pool, days)).rows) await reclaim(r, days);
+  for (const r of (await due(store.pool, days)).rows) {
+    if (stop()) return;
+    await reclaim(r, days);
+  }
 
   try {
     const left = async () => {
@@ -660,6 +673,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     const pressed = { idleDays: 0, closedDays: 0 };
     // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
     for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
+      if (stop()) return;
       if (!(await reclaim(r, pressed))) continue;
       const d = await left();
       if (d.free >= d.reserve * 1.5) return;
