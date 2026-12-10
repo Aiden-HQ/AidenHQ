@@ -32,7 +32,6 @@ const event = (kind: string, head: string, over: Record<string, unknown> = {}) =
 type Effect = { kind: string; markers: string[] };
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<Effect[]> {
   const tasks = ((await deliverPr(x, events)) as Effect[]).filter((e) => e.kind === "create_task");
-  await settle(x);
   return [...tasks, ...(await newRuns(x))];
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
@@ -40,6 +39,8 @@ type Verdict = { verdict: string; reasons: { code: string }[]; open_important: n
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
 const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => finishCheck(x, run, { findings, fixed });
 const posted = (x: HostWorld, run: string) => postOutcome(x, run);
+/** The newest status the kernel wrote to GitHub at A, and whether it was delivered. */
+const lastStatus = (x: HostWorld) => rows(x, `select args->>'state' as state, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${A}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`);
 /** The states of the head statuses among what passes filed, in order. */
 const statuses = (filed: unknown[]) => (filed as { tool?: string; args?: { state?: string } }[]).filter((e) => e.tool === "github_commit_status").map((e) => e.args?.state);
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
@@ -61,7 +62,7 @@ test("the owner's dismissal turns the head's status to success", async () => {
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "f1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "f1" } });
   // The dismissal's own event reaches the module through the kernel, which writes the status it files to GitHub.
   await drain(h);
-  expect((await rows(h, "select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1"))).toEqual([{ state: "success" }]);
+  expect(await lastStatus(h)).toEqual([{ state: "success", sent: "delivered" }]);
 });
 
 // Only the mandatory recheck lifts a blocker.
@@ -107,7 +108,7 @@ test("a refused post holds the head with not_posted and a failing status", async
   await postOutcomeLogged(h, runOf(t), "refused", "GitHub refused the review");
   expect(await rows(h, `select posted, why from ${T}.runs`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
-  expect(await rows(h, "select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).toEqual([{ state: "failure" }]);
+  expect(await lastStatus(h)).toEqual([{ state: "failure", sent: "delivered" }]);
 });
 
 // Findings gate once posted, never before.

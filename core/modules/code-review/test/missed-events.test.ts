@@ -48,12 +48,10 @@ const gitHubHas = (x: HostWorld, prs: ReturnType<typeof pr>[]) => setLive(x, Obj
 /** GitHub as the snapshot shows it, then the snapshot: the module's passes until nothing is due now. */
 async function shows(x: HostWorld, prs: ReturnType<typeof pr>[]): Promise<unknown[]> {
   await gitHubHas(x, prs);
-  return [...(await deliverState(x, [snapshot(prs)])), ...(await settle(x))];
+  return deliverState(x, [snapshot(prs)]);
 }
-/** A batch of events and the work pass it asks for, then passes until nothing is owed now. Returns every effect they filed. */
-async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<unknown[]> {
-  return [...(await deliverPr(x, events)), ...(await settle(x))];
-}
+/** A batch of events and the work passes it asks for. Returns every effect they filed. */
+const deliver = (x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<unknown[]> => deliverPr(x, events);
 /** Saves the owner's code_review setting: its `settings.changed`, once the kernel delivers it, marks every open PR due. */
 async function saveRules(x: HostWorld, value: unknown): Promise<void> {
   const current = (await x.core.settings.read(x.ws, [{ kind: "setting", key: "code_review" }]))[0];

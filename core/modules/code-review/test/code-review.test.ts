@@ -49,7 +49,6 @@ const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; b
 // The work a delivery files and the review runs it started as checks; its head's status call is the other effect.
 const deliver = async (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => {
   const filed = (await deliverAll(x, ...events)).filter((e) => e.kind === "create_task");
-  await settle(x);
   return [...filed, ...(await newRuns(x))];
 };
 /** A tool only queues and asks for the work pass: the kernel delivers it, and the pass lays the run's check. */
@@ -1140,7 +1139,7 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   // A state change announces the head, and the module's own subscriber turns it into the next status, through the event log.
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   await drain(h);
-  expect((await h.db.owner.pool.query("select args->>'state' as state, args->>'description' as description from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).rows).toEqual([{ state: "success", description: "code review passed" }]);
+  expect((await h.db.owner.pool.query(`select args->>'state' as state, args->>'description' as description, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${A}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`)).rows).toEqual([{ state: "success", description: "code review passed", sent: "delivered" }]);
   // A tier no combo gates still answers the repo's required check: success, as not required.
   const advisory = { repos: [{ repo: REPO, by_tier: { standard: { on_open: [{ engine: "codex", model: "m/x", effort: "low" }], on_push: [] } } }] };
   h = await fresh({ code_review: advisory }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
