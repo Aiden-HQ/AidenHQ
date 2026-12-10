@@ -70,12 +70,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     );
     return rowCount === 1;
   };
-  // A live session is remembered for a few seconds per cookie, so a burst of requests (the board's pings, its page loads)
-  // reads the database once. Every revocation clears it here and, through `pg_notify`, in every other process (the owner's
-  // `aidenhq reset` runs its own `Identity`); an account changed outside the app is still seen within SESSION_TTL_MS.
+  // A session is cached for seconds per cookie (one read for a burst of board requests); a revocation clears it here and, announced by pg_notify, in every other process, while a direct SQL change is seen within SESSION_TTL_MS.
   const known = new Map<string, { until: number; session: BoardSession }>();
-  // A revocation bumps the epoch; a read that was in flight across one is served once but never remembered, so it cannot
-  // put a revoked session back into the cache.
+  // A revocation bumps the epoch, so a read in flight across one is served once but never cached and cannot revive a revoked session.
   let epoch = 0;
   const forget = () => {
     epoch++;
@@ -84,7 +81,16 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   // Announce a revocation to every process, this one's listener included. In a transaction the notice fires at commit.
   const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => console.error("identity: could not announce a revocation", e));
   const announceIn = (tx: Tx) => tx.query("select pg_notify('identity', '')");
-  void store.listen("identity", { notify: forget, reconnected: forget }).catch((e: unknown) => console.error("identity: could not listen for revocations", e));
+  // A listener that failed to start is retried with backoff, so a revocation still reaches this process; the TTL bounds the gap meanwhile.
+  const listening = async (delay = 1000): Promise<void> => {
+    try {
+      await store.listen("identity", { notify: forget, reconnected: forget });
+    } catch (e) {
+      console.error("identity: could not listen for revocations", e);
+      if (!store.pool.ended) setTimeout(() => void listening(Math.min(delay * 2, 30_000)), delay).unref();
+    }
+  };
+  void listening();
   const signOut = async (cookie: string) => {
     forget();
     const out = await auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);

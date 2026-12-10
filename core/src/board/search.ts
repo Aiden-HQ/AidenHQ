@@ -141,15 +141,14 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
 
 const vec = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
 
-// The only writer of a row: rebuilds it from the task's current state; a rebuild that changes nothing writes nothing. An unchanged embedded text keeps its vector. With
-// summaries on, the row's stored summary joins the document (it is replaced once the task's own text has changed and the
-// summary pass has written a new one); off, a rebuild drops it.
+// The only writer of a row: rebuilds it from the task's current state, writes only a real change, keeps an unchanged embedding, and keeps a summary only while it was written for the current text.
 export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: string, summaries = false): Promise<void> {
   const loaded = await loadDocInput(tx, ws, task);
   if (!loaded) return;
-  const prev = await tx.query("select summary, tags from core.task_search where workspace_id = $1 and task_id = $2 for update", [ws, task]);
-  const old = z.object({ summary: z.string().nullable(), tags: z.array(z.string()).nullable() }).safeParse(prev.rows[0]);
-  const extra: Extra = summaries && old.success && old.data.summary ? { summary: old.data.summary, tags: old.data.tags ?? [] } : null;
+  const prev = await tx.query("select summary, tags, summary_of from core.task_search where workspace_id = $1 and task_id = $2 for update", [ws, task]);
+  const old = z.object({ summary: z.string().nullable(), tags: z.array(z.string()).nullable(), summary_of: z.string().nullable() }).safeParse(prev.rows[0]);
+  const base = baseHash(loaded.input);
+  const extra: Extra = summaries && old.success && old.data.summary && old.data.summary_of === base ? { summary: old.data.summary, tags: old.data.tags ?? [] } : null;
   const doc = buildDoc(loaded.input, extra);
   const hash = contentHash(doc, model);
   await tx.query(
@@ -157,8 +156,8 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: st
      values ($1, $2, $3, setweight(to_tsvector('simple', $4), 'A') || to_tsvector('simple', $5) || to_tsvector('simple', $6), $7, $8)
      on conflict (workspace_id, task_id) do update set
        doc = excluded.doc, tsv = excluded.tsv, content_hash = excluded.content_hash, base_hash = excluded.base_hash, updated_at = now(),
-       summary = case when $9::boolean then core.task_search.summary end, tags = case when $9::boolean then core.task_search.tags end,
-       summary_of = case when $9::boolean then core.task_search.summary_of end,
+       summary = case when $9::boolean and core.task_search.summary_of = excluded.base_hash then core.task_search.summary end, tags = case when $9::boolean and core.task_search.summary_of = excluded.base_hash then core.task_search.tags end,
+       summary_of = case when $9::boolean and core.task_search.summary_of = excluded.base_hash then core.task_search.summary_of end,
        summary_tries = case when core.task_search.base_hash = excluded.base_hash then core.task_search.summary_tries else 0 end,
        summary_after = case when core.task_search.base_hash = excluded.base_hash then core.task_search.summary_after end,
        embed_tries = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_tries else 0 end,
@@ -169,7 +168,7 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: st
      where core.task_search.doc is distinct from excluded.doc or core.task_search.tsv is distinct from excluded.tsv
        or core.task_search.content_hash is distinct from excluded.content_hash or core.task_search.base_hash is distinct from excluded.base_hash
        or (not $9::boolean and (core.task_search.summary is not null or core.task_search.tags is not null or core.task_search.summary_of is not null))`,
-    [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status }), hash, baseHash(loaded.input), summaries],
+    [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status }), hash, base, summaries],
   );
 }
 
@@ -238,11 +237,7 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
   return { summary: body.summary.slice(0, 600), tags: (body.tags ?? []).map((t) => t.trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 8) };
 }
 
-// Writes the summary of each row whose text changed (setting `search_summaries`), then rebuilds the row so the summary joins
-// its document and its embedding. A failed or refused try leaves the row as it was and tries again after a backoff. A row
-// the pass has not seen yet (no base hash: it was indexed before summaries existed) is read here and counts as unsummarised.
-// Only tasks that are open or closed within SUMMARY_DAYS are candidates, chosen before the limit so no row heads the queue
-// for good. A row that fell behind its task is rebuilt and summarised in the same pass, which moves it down the queue.
+// Summarises eligible rows whose text changed, then rebuilds the row so the summary joins its document; a failed try backs off, and a row behind its task is rebuilt first so no row heads the queue for good.
 async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, ws: WorkspaceId, cleaned: Set<WorkspaceId>): Promise<"refused" | undefined> {
   if (!s.on()) {
     if (cleaned.has(ws)) return;

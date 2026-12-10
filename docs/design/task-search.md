@@ -136,8 +136,10 @@ Warehouse module setting `search_summaries` (`on` or `off`, default `off`). On, 
 rebuilt and asks `~deepseek/deepseek-flash-latest` (ZDR, through the gateway, the source writers' key) for a 2–3 sentence
 summary and 5–8 tags, the task text fenced as data (reasoning off and room for the JSON: a cut-off answer,
 `finish_reason: length`, is a failed summary that comes back). Only tasks still open (or waiting on the owner) and tasks
-closed in the last 30 days are summarised; turning the setting off drops each stored summary at the next rebuild. They join
-the document, so both keyword and meaning search use them.
+closed in the last 30 days are summarised. A summary is used only while it was written for the task's current text: a row
+rebuilt after its words changed drops an older one, and a task outside that window gets no new one. Turning the setting off
+drops stored summaries as the pass rebuilds the rows that hold them. They join the document, so both keyword and meaning
+search use them.
 
 ## Warehouse
 

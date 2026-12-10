@@ -3,6 +3,7 @@ import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "..
 import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
 import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
 import { indexTask } from "../../src/board/index.ts";
+import { AttemptId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -344,7 +345,7 @@ test("a summary written for a changed task joins its document, is found by its w
   expect(m.asked[1]).toContain("Match the invoices");
   expect((await w.q("select summary, tags from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["finance", "ledger"] });
   expect((await s.find("zeppelin")).rows.map((x) => x.id)).toEqual([t]);
-  // The task's own words unchanged: nothing is summarised again. A change of words keeps the old summary until a new one lands.
+  // The task's own words unchanged: nothing is summarised again. A change of words drops the old summary and the pass writes a new one.
   await s.indexer.pass();
   expect(m.asked).toHaveLength(2);
   await w.tx((x) => comment(x, t, { body: "paid in full", by: w.owner }));
@@ -472,6 +473,27 @@ test("the summary pass moves past rows that fell behind their task, and covers o
   const summarised = (await w.q("select task_id from core.task_search where summary is not null")).map((r) => r.task_id).sort();
   expect(summarised).toEqual([...stale, recent].sort());
   expect(m.asked.join()).toContain("second words");
+});
+
+test("a rebuild drops a summary written for older words, even when the task is outside the summary window", async () => {
+  const state = { on: true, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const other = await w.agent("auditor");
+  const t = await s.task("Invoice reconciliation", "Match the invoices to the bank statement.");
+  await s.indexer.pass();
+  expect((await w.q("select summary from core.task_search where task_id = $1", [t]))[0]?.summary).toBe("Reconciled the quarterly zeppelin ledger.");
+  await w.tx((x) => close(x, t, "done", w.owner));
+  await w.q("update core.tasks set closed_at = now() - interval '40 days' where id = $1", [t]);
+  const asked = m.asked.length;
+  // An agent's comment does not reopen a closed task, so it stays outside the summary window while its text changes.
+  await w.tx((x) => comment(x, t, { body: "paid in full", by: { kind: "agent", agent: other, attempt: AttemptId.parse(crypto.randomUUID()) } }));
+  await s.indexer.pass();
+  // Outside the window the pass asks nothing, so the rebuild itself must drop the summary written for the old words.
+  expect(m.asked).toHaveLength(asked);
+  expect((await w.q("select summary, tags, summary_of from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: null, tags: null, summary_of: null });
+  expect((await s.find("zeppelin")).rows).toEqual([]);
+  expect((await s.find("paid")).rows.map((x) => x.id)).toEqual([t]);
 });
 
 test("a task's close time is set on close, cleared on reopen and kept by an import", async () => {
