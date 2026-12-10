@@ -265,7 +265,7 @@ const CONFIRM = "60 minutes";
 export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
   const rows = (await ctx.db.query(
-    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
      where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${CONFIRM}')
      order by r.ended_at limit 50`,
   )).rows;
@@ -318,7 +318,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       continue;
     }
     const sent = await ctx.db.tx(async (tx) => {
-      const tries = Number((await tx.query("select post_tries from runs where id = $1 and posted = 'pending' for update", [run.id])).rows[0]?.post_tries ?? -1);
+      // Still owed as selected (another pass may have claimed it meanwhile): unclaimed, or its claim past the bound, at the same send.
+      const tries = Number((await tx.query(`select post_tries from runs where id = $1 and posted = 'pending' and post_tries = $2 and (post_position is null or post_claimed_at < now() - interval '${CONFIRM}') for update`, [run.id, Number(r.post_tries)])).rows[0]?.post_tries ?? -1);
       if (tries < 0) return [];
       const calls = (await postOf(ctx, run.id, position, tries + 1, tx)).filter((c) => (c.tool === "github_pr_review" ? !have?.reviews.has(`${run.id}@${run.head}`) : !have?.comments.has(c.ref ?? "")));
       // A reply holds a bounded number of effects: a post that doesn't fit waits for the next pass, unclaimed.
