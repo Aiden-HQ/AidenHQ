@@ -80,6 +80,8 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
       await host.bootstrap(running);
       await host.up(running);
       await host.ready(180_000);
+      // What a pause or a node move stopped of the apps runs again.
+      for (const f of await host.resumeApps()) console.error("host: an app did not start again:", f);
       refused = null;
       return s;
     }

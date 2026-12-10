@@ -9,7 +9,7 @@ import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL
 import { BASELINE_MIGRATION } from "../kinds/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
-import { COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
+import { WANT_ANNOTATION, COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
 import { annotated, owned, placed, rewriteImage } from "./pods.ts";
 import { HOSTED_PATHS, KERNEL_ENV_SECRET, renderServices, type Rendered } from "./services.ts";
 import type { Placement } from "../../launcher/runtime.ts";
@@ -51,6 +51,7 @@ type KubeHostOpts = {
 };
 
 const RELEASE = { [OWNER_LABEL]: OWNER, [PART_LABEL]: "release" };
+const APPS = { [OWNER_LABEL]: OWNER, [PART_LABEL]: "app" };
 const HOSTED: ReadonlySet<string> = new Set(HOSTED_RESERVED);
 const DUMP = "pre-upgrade.dump";
 const ROLES = "pre-upgrade.roles.sql";
@@ -176,7 +177,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       placement: o.placement,
       gen,
       registry: o.registry,
-      env: { kernel: { AIDENHQ_BOARD_ORIGIN: o.origin, AIDENHQ_UPDATER_URL: `http://host:${UPDATER_PORT}`, AIDENHQ_UPDATER_KEY_FILE: UPDATER_KEY_FILE, ...(release.images.computer ? { AIDENHQ_LAUNCHER_URL: `http://host:${LAUNCHER_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://host:${BOX_PORT}` } : {}) } },
+      // The gate tells apps and the canary's browser apart by NetworkPolicy here (the chart's), and reaches apps at their Service names.
+      env: { gate: { GATE_POOL: "policy" }, kernel: { AIDENHQ_BOARD_ORIGIN: o.origin, AIDENHQ_UPDATER_URL: `http://host:${UPDATER_PORT}`, AIDENHQ_UPDATER_KEY_FILE: UPDATER_KEY_FILE, ...(release.images.computer ? { AIDENHQ_LAUNCHER_URL: `http://host:${LAUNCHER_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://host:${BOX_PORT}` } : {}) } },
       mounts: { kernel: [{ secret: HOST_KEYS_SECRET, key: "updater", path: UPDATER_KEY_FILE }] },
       read: (f) => readFileSync(join(files, f.slice(FILES_DIR.length)), "utf8"),
       ...(keep ? { keep } : {}),
@@ -286,18 +288,28 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await scale("kernel", 0);
       await rollout(["kernel"]);
     },
-    // Every writer gone, not only asked to go: a terminating pod still writes until its container exits.
+    // Every writer gone, not only asked to go: a terminating pod still writes until its container exits. Apps stop too (they write
+    // to Postgres); each keeps its wanted state, so resumeApps starts exactly the ones that ran.
     async quiesce(x = {}) {
       const all = (await deployments()).filter((n) => n !== "postgres");
       for (const n of all) await scale(n, 0);
+      for (const d of await k.list("deployments", APPS)) await scale(d.metadata.name, 0);
       if (x.all) for (const p of await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" })) await k.delete("pods", p.metadata.name, { graceSeconds: 10 });
       await waitFor("the stopped pods to exit", wait, async () => {
-        const left = [...(await k.list("pods", RELEASE)), ...(x.all ? await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" }) : [])];
+        const left = [...(await k.list("pods", RELEASE)), ...(await k.list("pods", APPS)), ...(x.all ? await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" }) : [])];
         return left.every((p) => p.metadata.labels?.[COMPONENT_LABEL] === "postgres");
       });
     },
-    // No app runs on this host yet (apps arrive with their own lane).
-    resumeApps: async () => [],
+    // Every app generation wanted up runs again, placed on this host's node (a node move left it pinned to the old one).
+    async resumeApps() {
+      const failed: string[] = [];
+      for (const d of await k.list("deployments", APPS)) {
+        if ((d.metadata.annotations?.[WANT_ANNOTATION] ?? "up") !== "up" || (d.spec?.replicas ?? 1) > 0) continue;
+        const t = d.spec?.template ?? {};
+        await k.replace("deployments", { ...d, spec: { ...d.spec, replicas: 1, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } }).catch((e: unknown) => void failed.push(`${d.metadata.name}: ${e instanceof Error ? e.message : String(e)}`));
+      }
+      return failed;
+    },
     async dbReady(ms) {
       return waitFor("postgres to accept connections", ms, async () => o.sql("select 1").then(() => true, () => false)).then(() => true, () => false);
     },

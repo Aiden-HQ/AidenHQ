@@ -1,7 +1,8 @@
 {{- if .Values.networkPolicies.enabled }}
 {{- /*
 Every edge of one person's namespace (tenant service accounts may not write NetworkPolicies; the chart owns them). Pods by
-`app.kubernetes.io/component` (host, kernel, gate, postgres, oneshot, a module service's name) and boxes by `aidenhq.ai/role=job`.
+`app.kubernetes.io/component` (host, kernel, gate, postgres, oneshot, a module service's name) and the host's other pods by
+`aidenhq.ai/role`: `job` (boxes), `app` (an app's generation), `canary` (a page canary's browser), `runner` (a CI runner).
 The platform's own clusterwide policies add to these (a platform may switch these off and bring its own).
 */}}
 {{- $gw := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.gateway.namespace)) }}
@@ -14,8 +15,18 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
+---
+# DNS for every pod but a page canary's browser (it names the gate by its address alone: no name it looks up leaves the box).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-dns
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchExpressions: [{ key: aidenhq.ai/role, operator: NotIn, values: [canary] }] }
+  policyTypes: [Egress]
   egress:
-    # DNS for every pod.
     - to:
         - namespaceSelector: {}
           podSelector: { matchLabels: { k8s-app: kube-dns } }
@@ -42,7 +53,8 @@ spec:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicies.monitoringNamespace }} } }
       ports: [{ protocol: TCP, port: 9464 }]
 ---
-# The gate: visitors on 3130 from the Gateway only; 3131 from the apps; 3132 from a canary's job.
+# The gate: visitors on 3130 from the Gateway only; 3131 from the apps; 3132 from a canary's browser. The gate itself runs with
+# GATE_POOL=policy: these are its only check of who calls which door.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -57,7 +69,7 @@ spec:
       ports: [{ protocol: TCP, port: 3130 }]
     - from: [{ podSelector: { matchExpressions: [{ key: aidenhq.ai/app, operator: Exists }] } }]
       ports: [{ protocol: TCP, port: 3131 }]
-    - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: job, aidenhq.ai/net: canary } } }]
+    - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: canary } } }]
       ports: [{ protocol: TCP, port: 3132 }]
 ---
 # The host: its updater API (8300) from the kernel and the provisioner's namespace; the launcher (8201) from the kernel; the box
@@ -92,6 +104,57 @@ spec:
   ingress:
     - from: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [host, kernel, gate, oneshot] }] } }]
       ports: [{ protocol: TCP, port: 5432 }]
+    # Apps reach the install's Postgres (their own databases), as on a server's app networks.
+    - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: app } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+---
+# An app's pods: reached by the gate (visitors) and the host (the kernel's requests and the health look), never by another pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-apps
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { aidenhq.ai/role: app } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [host, gate] }] }
+  # The gate's app door, Postgres and the internet; never another app, the kernel or the host.
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: gate } } }]
+      ports: [{ protocol: TCP, port: 3131 }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: postgres } } }]
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: {{ toJson .Values.networkPolicies.internalCidrs }} } }]
+---
+# A page canary's browser: the gate's test door and nothing else (no internet: no name it looks up leaves the box).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-canary
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { aidenhq.ai/role: canary } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: gate } } }]
+      ports: [{ protocol: TCP, port: 3132 }]
+---
+# A CI runner: the internet only (GitHub and the registries its jobs use), never the install.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-runners
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { aidenhq.ai/role: runner } }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: {{ toJson .Values.networkPolicies.internalCidrs }} } }]
 ---
 # Module services: reached by the kernel and the gate (any port they serve).
 apiVersion: networking.k8s.io/v1
@@ -150,6 +213,8 @@ spec:
   policyTypes: [Egress]
   egress:
     - ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 6443 }]
+    # The platform's build broker (app and repo images), in the platform namespace.
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicies.platformNamespace }} } } }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

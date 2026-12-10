@@ -9,3 +9,7 @@ export { kubeRuntime } from "./runtime.ts";
 export { podName, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
 export { HOSTED_PATHS, renderServices } from "./services.ts";
 export { STORE_FORMAT, configMapStore, type KubeStore } from "./store.ts";
+export { appFolder, appObject, kubeApps } from "./apps.ts";
+export { BrokerRefused, broker, kubeAppBuilds, kubeRepoBuilds, type Broker } from "./builds.ts";
+export { gateHosts, hostProblem, syncRoutes } from "./routes.ts";
+export { registryDigest } from "./registry.ts";

@@ -16,6 +16,8 @@ export type FakeApi = KubeClient & {
   onExec: (pod: string, cmd: string[]) => ExecReply;
   podLogs: Map<string, string>;
   setPod(name: string, phase: string, exitCode?: number): void;
+  /** When set, a Deployment's replicas are pods (`<name>-0`, its template's labels), made and removed as it scales. */
+  deploymentPods: boolean;
   /** The object as stored, read as plain JSON (a test reads any field), or throws. */
   must(kind: Kind, name: string): ReturnType<typeof JSON.parse>;
 };
@@ -40,6 +42,16 @@ export function fakeApi(namespace = "aidenhq-test"): FakeApi {
     }
     return o;
   };
+  // A Deployment's pod, as the controller would keep it.
+  const podsOf = (d: Obj) => {
+    if (!api.deploymentPods) return;
+    const pod = `${d.metadata.name}-0`;
+    if ((d.spec?.replicas ?? 1) < 1) return void objects.delete(key("pods", pod));
+    const t = d.spec?.template ?? {};
+    const live = objects.get(key("pods", pod));
+    if (live && JSON.stringify(live.spec) === JSON.stringify(t.spec)) return;
+    objects.set(key("pods", pod), status("pods", { apiVersion: "v1", kind: "Pod", metadata: { name: pod, namespace, labels: { ...t.metadata?.labels }, annotations: { ...t.metadata?.annotations }, resourceVersion: String(++rv), creationTimestamp: new Date().toISOString() }, spec: clone(t.spec ?? {}) }));
+  };
   const matches = (o: Obj, s?: Record<string, string>) => !s || Object.entries(s).every(([k, v]) => o.metadata.labels?.[k] === v);
   const api: FakeApi = {
     namespace,
@@ -49,6 +61,7 @@ export function fakeApi(namespace = "aidenhq-test"): FakeApi {
     rollout: () => true,
     onExec: () => ({ code: 0 }),
     podLogs: new Map(),
+    deploymentPods: false,
     async get(kind, name) {
       const o = objects.get(key(kind, name));
       return o ? clone(o) : null;
@@ -61,6 +74,7 @@ export function fakeApi(namespace = "aidenhq-test"): FakeApi {
       writes.push(`create ${kind}/${o.metadata.name}`);
       const stored = status(kind, { ...clone(o), metadata: { ...clone(o.metadata), namespace, resourceVersion: String(++rv), creationTimestamp: new Date().toISOString() } });
       objects.set(key(kind, o.metadata.name), stored);
+      if (kind === "deployments") podsOf(stored);
       return clone(stored);
     },
     async replace(kind, o) {
@@ -70,9 +84,11 @@ export function fakeApi(namespace = "aidenhq-test"): FakeApi {
       writes.push(`replace ${kind}/${o.metadata.name}`);
       const stored = status(kind, { ...clone(o), metadata: { ...clone(o.metadata), namespace, resourceVersion: String(++rv), ...(live.metadata.creationTimestamp ? { creationTimestamp: live.metadata.creationTimestamp } : {}) } });
       objects.set(key(kind, o.metadata.name), stored);
+      if (kind === "deployments") podsOf(stored);
       return clone(stored);
     },
     async delete(kind, name) {
+      if (kind === "deployments" && api.deploymentPods) objects.delete(key("pods", `${name}-0`));
       if (!objects.delete(key(kind, name))) return;
       writes.push(`delete ${kind}/${name}`);
     },

@@ -34,8 +34,11 @@ installId: ""
 paused: false
 
 gateway:
-  parentRefs: []                # the platform Gateway the board route attaches to
+  parentRefs: []                # the platform Gateway the board route and every app route attach to
   namespace: ""                 # the Gateway's namespace: the only source of board and app traffic
+
+builds:
+  brokerUrl: ""                 # the platform's build broker (app images, repo images); empty: nothing is built on this install
 
 networkPolicies:
   enabled: true

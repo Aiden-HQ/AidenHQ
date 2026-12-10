@@ -2,9 +2,11 @@
 // built from the launcher's structured inputs. A bind is a subPath of the person's `data` claim at the same layout as on a
 // server; a named volume is a folder under `volumes/`; nothing else of the node is reachable.
 import { posix } from "node:path";
-import { BOX_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
+import { BOX_ROLE, CANARY_ROLE, RUNNER_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
 import { podName, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { Obj } from "./client.ts";
+import { START_FILE } from "../../launcher/runner.ts";
+import { LABEL } from "../../launcher/protocol.ts";
 
 type PodOpts = { placement: Placement; gen: number; registry: string; /** A stop's grace, fixed at creation (a running pod's cannot change). */ graceS?: number };
 
@@ -27,10 +29,10 @@ export function annotated(d: Obj, annotations: Record<string, string>): Obj {
   return { ...d, spec: { ...d.spec, template: { ...t, metadata: { ...t.metadata, annotations: { ...t.metadata?.annotations, ...annotations } } } } };
 }
 
-/** The labels every host-created object carries. */
-export const owned = (name: string, part: "release" | "box" | "oneshot", gen: number, extra: Record<string, string> = {}): Record<string, string> => ({
+/** The labels every host-created object carries. An app's objects and the routes carry their own role, never a component. */
+export const owned = (name: string, part: "release" | "box" | "oneshot" | "app" | "route", gen: number, extra: Record<string, string> = {}): Record<string, string> => ({
   [OWNER_LABEL]: OWNER, [GEN_LABEL]: String(gen), [PART_LABEL]: part, [NAME_LABEL]: dnsLabel(name),
-  ...(part === "box" ? { [ROLE_LABEL]: BOX_ROLE } : { [COMPONENT_LABEL]: part === "release" ? dnsLabel(name) : "oneshot" }),
+  ...(part === "box" ? { [ROLE_LABEL]: BOX_ROLE } : part === "release" || part === "oneshot" ? { [COMPONENT_LABEL]: part === "release" ? dnsLabel(name) : "oneshot" } : {}),
   ...extra,
 });
 
@@ -52,6 +54,11 @@ export function rewriteImage(ref: string, registry: string): string {
   return `${registry.replace(/\/$/, "")}/${repo}${ref.slice(at)}`;
 }
 
+/** A box's or an app's image: the release's own (ghcr.io/aiden-hq) moved to the registry prefix; any other (an app's public
+ * image, an image the build broker pushed) is pulled as it is named. */
+export const boxImage = (ref: string, registry: string): string => (ref.startsWith(OFFICIAL) ? rewriteImage(ref, registry) : ref);
+const OFFICIAL = "ghcr.io/aiden-hq/";
+
 const user = (u: string | null) => {
   if (!u) return {};
   const [uid, gid] = u.split(":").map(Number);
@@ -60,50 +67,91 @@ const user = (u: string | null) => {
 
 const KINDS_HERE = new Set(["session", "check", "job", "claude"]);
 
-/** The pod of one box. `build`, `app` and `runner` are not on this host yet. */
+/** The box's role and network labels: a page canary's browser (its own network on a server) reaches only the gate's test door;
+ * every other box is a job. */
+function roleOf(network: string): Record<string, string> {
+  if (network.startsWith("aidenhq-canary-")) return { [ROLE_LABEL]: CANARY_ROLE, [NET_LABEL]: "canary" };
+  return { [ROLE_LABEL]: BOX_ROLE, [NET_LABEL]: dnsLabel(network) };
+}
+
+/** The data-claim mounts of a launch: its binds as subPaths (a server's resolver file and `skip` left out) and its named volumes. */
+function dataMounts(i: LaunchInputs, skip: (target: string) => boolean = () => false): Record<string, unknown>[] {
+  return [
+    // Pod DNS is the kubelet's: a server's resolver file is not mounted.
+    ...i.binds.filter((b) => b.target !== "/etc/resolv.conf" && !skip(b.target)).map((b) => ({ name: "data", mountPath: b.target, subPath: subPathOf(b.source), readOnly: b.readOnly })),
+    ...i.volumes.map((v) => ({ name: "data", mountPath: v.target, subPath: volumeSubPath(v.name), readOnly: v.readOnly })),
+  ];
+}
+
+/** One launch's container (named `name`) and the in-memory volumes it needs beside the data claim. */
+export function containerOf(i: LaunchInputs, o: { name: string; registry: string; envSecret?: string; mounts: Record<string, unknown>[] }): { container: Record<string, unknown>; volumes: Record<string, unknown>[] } {
+  const mounts = [...o.mounts, ...i.tmpfs.map((t, n) => ({ name: `tmp-${n}`, mountPath: t.split(":")[0] ?? t })), ...(i.resources.shm ? [{ name: "shm", mountPath: "/dev/shm" }] : [])];
+  const caps = { drop: i.capDrop.length ? i.capDrop : ["ALL"], ...(i.capAdd.length ? { add: i.capAdd } : {}) };
+  return {
+    container: {
+      name: o.name,
+      image: boxImage(i.image, o.registry),
+      ...(i.entrypoint ? { command: i.entrypoint } : {}),
+      ...(i.command.length ? { args: i.command } : {}),
+      ...(i.workdir ? { workingDir: i.workdir } : {}),
+      env: Object.entries(i.env).map(([n, value]) => ({ name: n, value })),
+      ...(o.envSecret ? { envFrom: [{ secretRef: { name: o.envSecret } }] } : {}),
+      volumeMounts: mounts,
+      resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { cpu: String(i.resources.cpus), memory: `${i.resources.memoryMb}Mi` } },
+      securityContext: { ...user(i.user), readOnlyRootFilesystem: i.readOnly, allowPrivilegeEscalation: !i.securityOpts.includes("no-new-privileges"), capabilities: caps },
+    },
+    volumes: [...i.tmpfs.map((_, n) => ({ name: `tmp-${n}`, emptyDir: { medium: "Memory" } })), ...(i.resources.shm ? [{ name: "shm", emptyDir: { medium: "Memory", sizeLimit: "1Gi" } }] : [])],
+  };
+}
+
+/** The launch's labels Kubernetes accepts (a comma list is kept as an annotation only). */
+export const keptLabels = (labels: Record<string, string>) => Object.fromEntries(Object.entries(labels).flatMap(([k, v]) => (labelValue(v) !== null ? [[k, v]] : [])));
+
+/** The pod of one box. `build` and `app` are the host's own (the build broker, Deployments); a runner is runnerPod. */
 export function podFor(i: LaunchInputs, o: PodOpts & { envSecret?: string }): Obj {
   const kind = i.labels["aidenhq.kind"] ?? "";
-  if (!KINDS_HERE.has(kind)) throw new Error(`${kind || "this kind of"} box is not on this host yet`);
+  if (!KINDS_HERE.has(kind)) throw new Error(`${kind || "this kind of"} box is not started as a pod`);
   const name = podName(i.name);
-  const mounts = [
-    // Pod DNS is the kubelet's: a server's resolver file is not mounted.
-    ...i.binds.filter((b) => b.target !== "/etc/resolv.conf").map((b) => ({ name: "data", mountPath: b.target, subPath: subPathOf(b.source), readOnly: b.readOnly })),
-    ...i.volumes.map((v) => ({ name: "data", mountPath: v.target, subPath: volumeSubPath(v.name), readOnly: v.readOnly })),
-    ...i.tmpfs.map((t, n) => ({ name: `tmp-${n}`, mountPath: t.split(":")[0] ?? t })),
-    ...(i.resources.shm ? [{ name: "shm", mountPath: "/dev/shm" }] : []),
-  ];
-  // A label value Kubernetes refuses (a comma list) is kept as an annotation only.
-  const labels = Object.fromEntries(Object.entries(i.labels).flatMap(([k, v]) => (labelValue(v) !== null ? [[k, v]] : [])));
-  const caps = { drop: i.capDrop.length ? i.capDrop : ["ALL"], ...(i.capAdd.length ? { add: i.capAdd } : {}) };
-  const container = {
-    name: "box",
-    image: rewriteImage(i.image, o.registry),
-    ...(i.entrypoint ? { command: i.entrypoint } : {}),
-    ...(i.command.length ? { args: i.command } : {}),
-    ...(i.workdir ? { workingDir: i.workdir } : {}),
-    env: Object.entries(i.env).map(([n, value]) => ({ name: n, value })),
-    ...(o.envSecret ? { envFrom: [{ secretRef: { name: o.envSecret } }] } : {}),
-    volumeMounts: mounts,
-    resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { cpu: String(i.resources.cpus), memory: `${i.resources.memoryMb}Mi` } },
-    securityContext: { ...user(i.user), readOnlyRootFilesystem: i.readOnly, allowPrivilegeEscalation: !i.securityOpts.includes("no-new-privileges"), capabilities: caps },
-  };
+  const { container, volumes } = containerOf(i, { name: "box", registry: o.registry, mounts: dataMounts(i), ...(o.envSecret ? { envSecret: o.envSecret } : {}) });
   // `name:address` entries the box resolves without DNS.
   const hostAliases = i.hosts.map((h) => ({ hostnames: [h.slice(0, h.lastIndexOf(":"))], ip: h.slice(h.lastIndexOf(":") + 1) }));
   return {
     apiVersion: "v1",
     kind: "Pod",
-    metadata: { name, labels: { ...labels, ...owned(name, "box", o.gen, { [NET_LABEL]: dnsLabel(i.network) }) }, annotations: { ...i.labels, [RUN_ANNOTATION]: i.name } },
+    metadata: { name, labels: { ...keptLabels(i.labels), ...owned(name, "box", o.gen, roleOf(i.network)) }, annotations: { ...i.labels, [RUN_ANNOTATION]: i.name } },
     spec: placed(
       {
         restartPolicy: "Never",
         ...(o.graceS ? { terminationGracePeriodSeconds: o.graceS } : {}),
         containers: [container],
         ...(hostAliases.length ? { hostAliases } : {}),
-        volumes: [
-          { name: "data", persistentVolumeClaim: { claimName: DATA_CLAIM } },
-          ...i.tmpfs.map((_, n) => ({ name: `tmp-${n}`, emptyDir: { medium: "Memory" } })),
-          ...(i.resources.shm ? [{ name: "shm", emptyDir: { medium: "Memory", sizeLimit: "1Gi" } }] : []),
-        ],
+        volumes: [{ name: "data", persistentVolumeClaim: { claimName: DATA_CLAIM } }, ...volumes],
+      },
+      o.placement,
+    ),
+  };
+}
+
+/**
+ * A CI runner's pod (core/modules/ci/runner): the release's runner image, as a server's runner container (no capability, no
+ * mount of the install, no token, 8 GiB, 4 CPUs). Its start file reaches it alone: an init container copies it from the run's own
+ * Secret into an in-memory folder at /opt/aidenhq/start, where the entrypoint reads and deletes it before it registers.
+ */
+export function runnerPod(o: { name: string; run: string; id: string; gen: number; image: string; config: string; secret: string; placement: Placement; registry: string; hostGen: number }): Obj {
+  const image = boxImage(o.image, o.registry);
+  const labels = { [LABEL.sandbox]: o.id, [LABEL.gen]: String(o.gen), [LABEL.kind]: "runner" };
+  const annotations = { ...labels, "aidenhq.config": o.config, "aidenhq.image": o.image, [RUN_ANNOTATION]: o.run };
+  const locked = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: o.name, labels: { ...keptLabels(labels), ...owned(o.name, "box", o.hostGen, { [ROLE_LABEL]: RUNNER_ROLE }) }, annotations },
+    spec: placed(
+      {
+        restartPolicy: "Never",
+        initContainers: [{ name: "start", image, command: ["cp", "/run/start-file/runner", START_FILE], volumeMounts: [{ name: "start-file", mountPath: "/run/start-file", readOnly: true }, { name: "start", mountPath: "/opt/aidenhq/start" }], resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "64Mi" } }, securityContext: locked }],
+        containers: [{ name: "runner", image, command: ["/opt/aidenhq/start.sh"], volumeMounts: [{ name: "start", mountPath: "/opt/aidenhq/start" }], resources: { requests: { cpu: "100m", memory: "256Mi" }, limits: { cpu: "4", memory: "8Gi" } }, securityContext: locked }],
+        volumes: [{ name: "start-file", secret: { secretName: o.secret, defaultMode: 0o444 } }, { name: "start", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }],
       },
       o.placement,
     ),

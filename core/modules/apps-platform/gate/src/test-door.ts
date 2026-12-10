@@ -1,7 +1,8 @@
 // The test door (:3132; ported from the legacy gate's test-listener.ts): the one door app_page_canary's headless browser
 // reaches, signed in as the owner's test user (setting test_user). It is deliberately not the visitor door:
 // - Only a peer in the canary range (the top /20 of the app pool: the launcher's per-run internal canary networks, where the
-//   gate is the only other member) is served. No app is ever in that range, and the visitor and app doors refuse it.
+//   gate is the only other member) is served. No app is ever in that range, and the visitor and app doors refuse it. On
+//   Kubernetes (`GATE_POOL=policy`) the chart's NetworkPolicy admits only the canary's browser pods instead.
 // - Nothing is served without a live test session: no front-door header, no gate session, no anonymous request (401).
 // - The cookie is host-only (`__Host-`) on `<app>.canary.localhost`, one per app: a session for one app presented under
 //   another app's host is refused (404), and no app ever sees or sets it.
@@ -63,7 +64,8 @@ export function createTestDoor(d: TestDoorDeps): Server & { recheck(): Promise<v
   const log = d.log ?? ((o) => console.log(JSON.stringify(o)));
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
     void res.writeHead(status, { "content-type": "text/plain", "cache-control": "no-store", "referrer-policy": "no-referrer", ...headers }).end(`${msg}\n`);
-  const peerOk = (req: IncomingMessage) => (d.canaryPeer ?? ((ip: string) => inCanary(ip, d.pool)))(req.socket.remoteAddress ?? "");
+  // With `policy` (Kubernetes) the NetworkPolicy admits only the canary's browser to this door.
+  const peerOk = (req: IncomingMessage) => (d.canaryPeer ?? ((ip: string) => d.pool === "policy" || inCanary(ip, d.pool)))(req.socket.remoteAddress ?? "");
   const cookieOf = (req: IncomingMessage) => {
     const found = cookies(req).filter((c) => cookieName(c) === CANARY_COOKIE);
     return found.length === 1 ? (found[0] ?? "").slice(CANARY_COOKIE.length + 1).trim() : "";

@@ -3,7 +3,7 @@
 // objects: a `docker run` line, or a pod.
 import { createHash } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
-import type { AppHealthcheck, AppStats, Limits } from "./protocol.ts";
+import type { AppBuildOptions, AppBuildView, AppHealthcheck, AppRun, AppSpec, AppStats, AppStatus, Limits, RunnerSpec } from "./protocol.ts";
 
 export type { AppStats } from "./protocol.ts";
 
@@ -88,6 +88,59 @@ export interface Runtime {
   images(): Promise<string[]>;
   // The image is here to start from, pulled first when `pull` (a runtime that pulls at start leaves this out).
   ensureImage?(ref: string, o: { pull: boolean; timeoutMs: number }): Promise<void>;
+  // A hosted runtime's own ways for what a server does with Docker itself (absent: the launcher's Docker code runs).
+  apps?: HostedApps;
+  appBuilds?: AppBuilder;
+  runners?: HostedRunners;
+  builds?: HostedBuilds;
+  // The `name:address` entries a page canary's browser resolves the gate by (a server makes it a network of its own).
+  canaryHosts?(): Promise<string[]>;
+}
+
+/** Apps on a hosted runtime: each generation its own workload and address. Their boxes are in `list` (kind `app`). */
+export interface HostedApps {
+  // `i` is the main service's launch (kinds.ts launchInputs). Idempotent per generation; the serving one is stopped and kept.
+  start(id: string, gen: number, spec: AppSpec, i: LaunchInputs): Promise<void>;
+  status(b: Box): Promise<AppStatus>;
+  // Where the generation answers (`name:port`) and where its health path is; undefined while it is not running.
+  address(b: Box): Promise<{ address: string; health: string } | undefined>;
+  restore(id: string, gen: number, from: number): Promise<void>;
+  run(b: Box, script: string, timeoutMs: number): Promise<AppRun>;
+  // An app's own data, gone with its last generation.
+  purge(id: string): Promise<void>;
+}
+
+/** App images built elsewhere (a build service), with the launcher's own context folder and the view the kernel reads. */
+export interface AppBuilder {
+  dir(id: string): string;
+  context(id: string): string;
+  status(app: string, id: string): Promise<AppBuildView>;
+  start(app: string, id: string, o: AppBuildOptions): AppBuildView;
+  prune(app: string, keep: string[]): Promise<string[]>;
+  // While true a new build is refused (a hosted instance that is paused or upgrading).
+  held?: (() => Promise<boolean>) | undefined;
+}
+
+/** CI runners on a hosted runtime: the release's runner image, its start file given to it alone. */
+interface HostedRunners {
+  start(id: string, gen: number, spec: RunnerSpec, image: string): Promise<void>;
+  busy(name: string): Promise<boolean>;
+}
+
+/** The `build` kind on a hosted runtime: the run's context (`in/`) built by a build service; the result's tag is the pushed image. */
+interface HostedBuilds {
+  start(id: string, gen: number, o: { context: string; tag: string; base?: string; timeoutMs: number }): Promise<void>;
+}
+
+/** A refusal the control API answers as is. */
+export class Problem extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message = code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
 }
 
 /** Where a hosted install's boxes run: the ComputeClass, the pod runtime class, the tolerations it needs and the person's node. */

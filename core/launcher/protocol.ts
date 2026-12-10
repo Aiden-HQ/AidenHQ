@@ -557,7 +557,8 @@ export const AppBuildOptions = z.strictObject({
 export type AppBuildOptions = z.infer<typeof AppBuildOptions>;
 export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name");
 export const AppBuildView = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("ready"), image: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),
+  // The local image id on a server; on a hosted install the pullable reference the build service pushed (`repo@sha256:…`).
+  z.object({ state: z.literal("ready"), image: PinnedImage }).strict(),
   z.object({ state: z.literal("building"), since: z.number() }).strict(),
   // `deterministic`: the build ran and one of its steps exited non-zero (the commit's own failure); a timeout, a build that could
   // not run or named no image may pass on another try.

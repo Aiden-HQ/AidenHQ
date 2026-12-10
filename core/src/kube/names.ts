@@ -16,6 +16,16 @@ export const ROLE_LABEL = "aidenhq.ai/role";
 export const BOX_ROLE = "job";
 /** A box's Docker network on a server, as a label the chart's policies select on. */
 export const NET_LABEL = "aidenhq.ai/net";
+/** The roles the chart's policies tell apart (besides BOX_ROLE): an app's pods, a page canary's browser, a CI runner. */
+export const APP_ROLE = "app";
+export const CANARY_ROLE = "canary";
+export const RUNNER_ROLE = "runner";
+/** On an app's pods: its run id (the gate's app door admits these). */
+export const APP_LABEL = "aidenhq.ai/app";
+/** An app generation's wanted state (`up`, `down`): what a pause or a node move stopped comes back only when it was up. */
+export const WANT_ANNOTATION = "aidenhq.ai/want";
+/** Every app generation's Service and Deployment name starts here: the gate reaches an app only at such a name. */
+export const APP_PREFIX = "app--";
 /** A box's launcher id, kept whole (a pod name is a DNS label). */
 export const RUN_ANNOTATION = "aidenhq.ai/run";
 

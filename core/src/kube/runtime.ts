@@ -1,15 +1,20 @@
-// The launcher's Runtime on Kubernetes: each `session`, `check`, `job` and `claude` box is a pod on the person's node under
-// gVisor, its binds subPaths of the `data` claim. The run-scoped credential file becomes the pod's own Secret, deleted with it. A
-// pod that stays Pending past PENDING_MS is deleted and reported ended with no exit code (a recoverable failure), so an
-// unschedulable box never holds a computer slot.
+// The launcher's Runtime on Kubernetes: each `session`, `check`, `job`, `claude` and `runner` box is a pod on the person's node
+// under gVisor, its binds subPaths of the `data` claim. The run-scoped credential file becomes the pod's own Secret, deleted with
+// it. A pod that stays Pending past PENDING_MS is deleted and reported ended with no exit code (a recoverable failure), so an
+// unschedulable box never holds a computer slot. Apps are Deployments (apps.ts); builds go to the platform's build broker
+// (builds.ts).
 import { chownSync, mkdirSync, readFileSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { LABEL } from "../../launcher/protocol.ts";
+import { containerName, LABEL } from "../../launcher/protocol.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { DATA_ROOT, OWNER, OWNER_LABEL, PART_LABEL, PENDING_MS, RUN_ANNOTATION, labelValue } from "./names.ts";
-import { podFor, volumeSubPath } from "./pods.ts";
+import { podFor, runnerPod, volumeSubPath } from "./pods.ts";
 import { podName, RuntimeFailed, type AppStats, type Box, type Ended, type ExecStream, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
+import { startFile } from "../../launcher/runner.ts";
+import { kubeApps } from "./apps.ts";
+import { kubeAppBuilds, kubeRepoBuilds, type Broker } from "./builds.ts";
+import { registryDigest } from "./registry.ts";
 
 type KubeRuntimeOpts = {
   placement: Placement;
@@ -25,6 +30,12 @@ type KubeRuntimeOpts = {
   /** How often `ended()` reads the box pods. */
   pollMs?: number;
   now?: () => number;
+  /** The platform's build broker; absent, app images and the `build` kind are refused. */
+  broker?: Broker;
+  /** The registry lookups (tests answer them themselves). */
+  fetch?: typeof fetch;
+  /** An app's health look (tests answer it themselves). */
+  probe?: (url: string) => Promise<boolean>;
 };
 
 const envSecretOf = (pod: string) => `${pod}-env`;
@@ -66,6 +77,14 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
   const root = o.dataRoot ?? DATA_ROOT;
   const now = o.now ?? Date.now;
   const reported = new Set<string>();
+  const apps = kubeApps(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.probe ? { probe: o.probe } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
+  const state = join(root, "launcher");
+  const noBroker = { submit: async () => Promise.reject(new Error("this install has no build broker (the chart's builds.brokerUrl): images are not built here")), get: async () => Promise.reject(new Error("no build broker")) } satisfies Broker;
+  const broker = o.broker ?? noBroker;
+  const repoBuilds = kubeRepoBuilds({ state, broker, registry: o.registry, now, ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
+  const appBuilds = kubeAppBuilds({ state, broker, ...(o.held ? { held: o.held } : {}), now, ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
+  // A box's pod: its own name, else (an app's box) its generation's pod.
+  const podOfName = async (name: string) => ((await k.get("pods", podName(name))) ? podName(name) : await apps.podOf(name));
 
   // A named volume's folder exists, owned by the box's user, before the pod starts (the kubelet would make it root's).
   const prepare = (i: LaunchInputs) => {
@@ -95,17 +114,22 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     },
     async list(sandbox) {
       const sel = sandbox && labelValue(sandbox) !== null ? { ...boxes, [LABEL.sandbox]: sandbox } : boxes;
-      return (await k.list("pods", sel)).filter((p) => !sandbox || p.metadata.annotations?.[LABEL.sandbox] === sandbox).map(boxOf);
+      const pods = (await k.list("pods", sel)).filter((p) => !sandbox || p.metadata.annotations?.[LABEL.sandbox] === sandbox).map(boxOf);
+      return [...pods, ...(await apps.boxes(sandbox)), ...repoBuilds.boxes(sandbox)];
     },
     async remove(name) {
+      if (repoBuilds.has(name)) return repoBuilds.remove(name);
+      if (await apps.deployment(name)) return apps.remove(name);
       const pod = podName(name);
       await k.delete("pods", pod, { graceSeconds: 0 });
       await k.delete("secrets", envSecretOf(pod));
+      await k.delete("secrets", `${pod}-start`);
       reported.delete(pod);
     },
     // Ends the box but keeps its pod (its exit, finish time and logs are read after): the kubelet stops it at its deadline, with the
     // grace the pod was created with (`graceS`).
     async stop(name) {
+      if (await apps.deployment(name)) return apps.stop(name);
       const p = await k.get("pods", podName(name));
       if (!p || p.status?.phase === "Succeeded" || p.status?.phase === "Failed") return;
       const started = Date.parse(p.status?.containerStatuses?.[0]?.state?.running?.startedAt ?? p.metadata.creationTimestamp ?? new Date(now()).toISOString());
@@ -114,7 +138,9 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     },
     async exec(name, cmd, x): Promise<ExecStream> {
       const env = Object.entries(x.env ?? {}).map(([a, b]) => `${a}=${b}`);
-      const io = await k.exec(podName(name), env.length ? ["env", ...env, ...cmd] : cmd, { ...(x.stdin ? { stdin: true } : {}), ...(x.tty ? { tty: true } : {}) });
+      const pod = await podOfName(name);
+      if (!pod) throw new RuntimeFailed(`${name} has no pod`);
+      const io = await k.exec(pod, env.length ? ["env", ...env, ...cmd] : cmd, { ...(x.stdin ? { stdin: true } : {}), ...(x.tty ? { tty: true } : {}) });
       return {
         stdin: io.stdin ? Writable.fromWeb(io.stdin) : new Writable({ write: (_c, _e, cb) => cb() }),
         // as: a web stream of bytes, which Node's typings name by its own ReadableStream type
@@ -125,16 +151,24 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
         kill: () => io.close(),
       };
     },
-    logs: (name, x) => k.logs(podName(name), { follow: x.follow, ...(x.since !== undefined ? { sinceSeconds: Math.max(1, Math.floor((now() - x.since) / 1000)) } : {}), ...(x.tail !== undefined ? { tailLines: x.tail } : {}) }),
+    async *logs(name, x) {
+      if (repoBuilds.has(name)) return yield repoBuilds.log(name);
+      const pod = await podOfName(name);
+      if (!pod) return;
+      yield* k.logs(pod, { follow: x.follow, ...(x.since !== undefined ? { sinceSeconds: Math.max(1, Math.floor((now() - x.since) / 1000)) } : {}), ...(x.tail !== undefined ? { tailLines: x.tail } : {}) });
+    },
     // No metrics API in the namespace: Platform's Alloy scrapes the boxes' usage.
     stats: async (): Promise<Record<string, AppStats>> => ({}),
-    async resolveDigest(ref) {
-      const at = ref.indexOf("@sha256:");
-      if (at < 0) throw new Error(`${ref} is not pinned by digest: hosted runs only digests`);
-      return ref.slice(at + 1);
-    },
+    // A tag (a compose service's pulled image) resolved at its registry; a pinned reference is its own.
+    resolveDigest: (ref) => registryDigest(ref, o.fetch),
     async *ended(signal) {
       while (!signal?.aborted) {
+        // A build that ended is a box that ended (its result names the pushed image).
+        for (const b of repoBuilds.boxes()) {
+          if (b.state !== "exited" || reported.has(`build:${b.name}`)) continue;
+          reported.add(`build:${b.name}`);
+          yield { name: b.name, id: b.id, gen: b.gen, kind: b.kind, exitCode: b.exitCode };
+        }
         for (const p of await k.list("pods", boxes)) {
           const pod = p.metadata.name;
           if (reported.has(pod)) continue;
@@ -148,6 +182,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
             // Unschedulable (a full node, a missing image): the run fails as recoverable, and the slot is free again.
             await k.delete("pods", pod, { graceSeconds: 0 });
             await k.delete("secrets", envSecretOf(pod));
+            await k.delete("secrets", `${pod}-start`);
             reported.add(pod);
             yield { ...ended, exitCode: null };
           }
@@ -162,5 +197,46 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     },
     // Nothing is warmed on a node the host does not own: the kubelet pulls each image from the registry at start.
     images: async () => [],
+    apps,
+    appBuilds,
+    builds: {
+      async start(id, gen, x) {
+        if (!o.broker) throw new RuntimeFailed("this install has no build broker (the chart's builds.brokerUrl): repo images are not built here");
+        if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): builds start once it resumes");
+        await repoBuilds.start(id, gen, x);
+      },
+    },
+    runners: {
+      async start(id, gen, spec, image) {
+        if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no runner starts until it resumes");
+        const run = containerName(id, gen);
+        const name = podName(run);
+        const secret = `${name}-start`;
+        await k.delete("secrets", secret);
+        await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: secret, labels: { [OWNER_LABEL]: OWNER } }, type: "Opaque", stringData: { runner: startFile(spec) } });
+        // A pod that is never made leaves no start file behind.
+        await k.create("pods", runnerPod({ name, run, id, gen, image, config: spec.config, secret, placement: o.placement, registry: o.registry, hostGen: o.gen?.() ?? 0 })).catch(async (e: unknown) => {
+          await k.delete("secrets", secret);
+          throw e;
+        });
+      },
+      // Busy while it runs a job (Runner.Worker); a runner the API can't read is busy, so a job is never cancelled on a guess.
+      async busy(name) {
+        try {
+          const io = await k.exec(podName(name), ["ps", "-eo", "args"], { container: "runner" });
+          let out = "";
+          for await (const c of io.stdout) out += new TextDecoder().decode(c);
+          return (await io.exit) !== 0 || /Runner\.Worker/.test(out);
+        } catch {
+          return true;
+        }
+      },
+    },
+    // The gate's Service address: a page canary's browser names the gate by it, never by DNS it may not use.
+    async canaryHosts() {
+      const ip = (await k.get("services", "gate"))?.spec?.clusterIP;
+      if (!ip || ip === "None") throw new RuntimeFailed("the gate has no Service address yet");
+      return [`gate:${ip}`];
+    },
   };
 }
