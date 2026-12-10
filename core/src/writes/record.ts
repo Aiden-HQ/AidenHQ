@@ -386,11 +386,13 @@ export function createWrites(d: WriteDeps) {
     if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
     const prior = await tx.query(
-      `select o.write_id from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+      `select o.write_id, w.digest from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
        where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
          and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
       [ws, op.item, op.call, n, op.epoch],
     );
+    // The same call now preparing differently (another default account) is not the write made earlier: nothing is reused, nothing sent.
+    if (prior.rows[0] && prior.rows[0].digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
     const out: { kind: "write"; id: WriteId } | Refusal = prior.rows[0] ? { kind: "write", id: WriteId.parse(prior.rows[0].write_id) } : await record(tx, ws, owner, key, r, rules);
     if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, write_id) values ($1, $2, $3, $4, $5, $6, $7)", [ws, op.item, op.epoch, op.call, n, key, out.id]);
     return out;
@@ -745,7 +747,9 @@ export function createWrites(d: WriteDeps) {
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
       const route = f.route ?? (f.review === "destructive" ? "review" : "run");
-      if (route !== "run" || f.review === "destructive") {
+      // A write an earlier generation already took past its decision (sent, delivered, unknown) answers as it stands: its decision is history.
+      const past = z.boolean().parse(await a.step(`${name}:past`, async () => !["intent", "awaiting_decision"].includes((await store.tx((tx) => loadWrite(tx, a.ws, f.id))).state)));
+      if (!past && (route !== "run" || f.review === "destructive")) {
         const gate = await review(name, f.id, detach, route === "review_then_owner");
         if (gate.kind === "refused") return gate;
         if (gate.kind === "decision") {
