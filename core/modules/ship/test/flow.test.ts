@@ -45,11 +45,11 @@ const mergeState = (number: number, ci: string) => ({
 const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } };
 
 // `comments`: each PR's conversation comments as GitHub lists them; `reviews` counts the AI reviewer's calls.
-async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]> } = {}) {
+async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]>; leaseSeconds?: number } = {}) {
   const reviews = { n: 0 };
   // The comments posted through the fake GitHub, read back as the connection's own.
   const posted: Record<number, Record<string, unknown>[]> = {};
-  g = await githubWorld({ moduleTicks: true, publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++ });
+  g = await githubWorld({ moduleTicks: true, publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++, ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}) });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
@@ -257,40 +257,44 @@ test("a fix task whose run finishes with nothing armed is told to Ship by the ke
 // The race the guard closes: the owner's words wake the fix after the kernel's report, and Ship's round runs before it has read the new
 // run's start. Its close carries the reported episode (`unarmed_item`), so the core keeps the task at work.
 test("a fix woken after the kernel's report is not closed by Ship's round on that stale report", async () => {
-  const w = await shipWorld(() => "FAILURE");
-  // Each Engineer run is held until the test lets it end (inside the test runtime's 30 s claim bound).
+  // Each Engineer run is held until the test lets it end, under a claim lease longer than the scenario.
+  const w = await shipWorld(() => "FAILURE", { leaseSeconds: 600 });
   const gates: { resolve: () => void }[] = [];
   const engineer = String((await w.h.q("select id from core.agents where key = 'engineer'"))[0]?.id);
   w.h.bodies.set(engineer, async () => {
     const g = Promise.withResolvers<void>();
     gates.push(g);
-    await Promise.race([g.promise, new Promise((r) => setTimeout(r, 25_000))]);
+    await g.promise;
     return {};
   });
-  await feed(w, "pull_request.labeled", { number: 12, label: "ship", actor: "maya", head: HEAD });
-  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
-  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
-  await feed(w, "check_run.completed", { head: HEAD, prs: [12] });
-  const fix = await until("the fix task", async () => (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#12:%'"))[0]?.id, 60_000);
-  await until("its first run", async () => (gates.length === 1 ? true : undefined), 60_000);
-  // Paused, Ship records the kernel's report but runs no round: room for the owner's words to wake the task first.
-  await w.setting("ship_paused", true);
-  gates[0]?.resolve();
-  const reported = String(await until("the kernel's report heard", async () => (await w.h.db.owner.pool.query("select unarmed_item from mod_ship.fixes where task = $1 and unarmed_item is not null", [fix])).rows[0]?.unarmed_item, 60_000));
-  await w.h.tx((x) => comment(x, fix, { body: "one more thing on this fix", by: w.h.owner }));
-  await until("the new run", async () => (gates.length === 2 ? true : undefined), 60_000);
-  // Ship's round runs on the report as if it had not read that run's start yet.
-  await until("the start heard", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where task = $1 and working", [fix])).rows.length ? true : undefined), 30_000);
-  await w.h.db.owner.pool.query("update mod_ship.fixes set unarmed = true, unarmed_item = $2, working = false where task = $1", [fix, reported]);
-  await w.setting("ship_paused", false);
-  await until("the guarded close asked", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.deliveries where effects @> $1::jsonb", [JSON.stringify([{ kind: "close_marked", unarmed_item: reported }])])).rows.length ? true : undefined), 30_000);
-  // Its effects are applied with the subscription's move past the pass that asked it.
-  const head = String((await w.h.q("select max(position) as p from events.log"))[0]?.p);
-  await until("the close applied", async () => ((await w.h.q("select 1 from core.subscriptions where module = 'ship' and filter->>'connection' = 'ship' and position >= $1", [head])).length ? true : undefined), 30_000);
-  // The core skipped the close: the task and its run are still at work.
-  expect((await w.h.q("select status from core.tasks where id = $1", [fix]))[0]?.status).toBe("open");
-  expect(await w.h.q("select state from core.attempts where task_id = $1 and state = 'running'", [fix])).toEqual([{ state: "running" }]);
-  for (const g of gates) g.resolve();
+  try {
+    await feed(w, "pull_request.labeled", { number: 12, label: "ship", actor: "maya", head: HEAD });
+    await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+    await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+    await feed(w, "check_run.completed", { head: HEAD, prs: [12] });
+    const fix = await until("the fix task", async () => (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#12:%'"))[0]?.id, 60_000);
+    await until("its first run", async () => (gates.length === 1 ? true : undefined), 60_000);
+    // Paused, Ship records the kernel's report but runs no round: room for the owner's words to wake the task first.
+    await w.setting("ship_paused", true);
+    gates[0]?.resolve();
+    const reported = String(await until("the kernel's report heard", async () => (await w.h.db.owner.pool.query("select unarmed_item from mod_ship.fixes where task = $1 and unarmed_item is not null", [fix])).rows[0]?.unarmed_item, 60_000));
+    await w.h.tx((x) => comment(x, fix, { body: "one more thing on this fix", by: w.h.owner }));
+    await until("the new run", async () => (gates.length === 2 ? true : undefined), 60_000);
+    // Ship's round runs on the report as if it had not read that run's start yet.
+    await until("the start heard", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where task = $1 and working", [fix])).rows.length ? true : undefined), 30_000);
+    await w.h.db.owner.pool.query("update mod_ship.fixes set unarmed = true, unarmed_item = $2, working = false where task = $1", [fix, reported]);
+    await w.setting("ship_paused", false);
+    // A pass keeps each PR's effects under `<event position>|<repo>#<n>`.
+    const at = String(await until("the guarded close asked", async () => (await w.h.db.owner.pool.query("select position from mod_ship.deliveries where effects @> $1::jsonb", [JSON.stringify([{ kind: "close_marked", unarmed_item: reported }])])).rows[0]?.position, 30_000)).split("|")[0];
+    // Its effects are applied with the subscription's move past the pass that asked it, and that pass was not set aside as poison.
+    await until("the close applied", async () => ((await w.h.q("select 1 from core.subscriptions where module = 'ship' and filter->>'connection' = 'ship' and position >= $1", [at])).length ? true : undefined), 30_000);
+    expect(await w.h.q("select why from core.dispositions where subject_kind = 'subscription' and outcome = 'poison' and position = $1", [at])).toEqual([]);
+    // The core skipped the close: the task and its run are still at work.
+    expect((await w.h.q("select status from core.tasks where id = $1", [fix]))[0]?.status).toBe("open");
+    expect(await w.h.q("select state from core.attempts where task_id = $1 and state = 'running'", [fix])).toEqual([{ state: "running" }]);
+  } finally {
+    for (const g of gates) g.resolve();
+  }
 }, 240_000);
 
 test("a fix task left open and idle at an older head no longer holds the PR: it ends and a red newer head gets its own fix", async () => {
