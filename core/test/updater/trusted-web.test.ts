@@ -89,8 +89,7 @@ test("a tailscale serve rule on 8444 that only proxies legacy's Grafana is remov
 });
 
 // The host renders for the running release: what it publishes follows the tailnet's serve rules and the app front door.
-function tailnetHost(serve: string, front?: { address: string; port: number }) {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-tw-host-"));
+function tailnetHost(serve: string, front?: { address: string; port: number }, dir = mkdtempSync(join(tmpdir(), "ahq-tw-host-"))) {
   const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
   mkdirSync(paths.secrets, { recursive: true });
   const calls: string[] = [];
@@ -99,7 +98,7 @@ function tailnetHost(serve: string, front?: { address: string; port: number }) {
   const state = async () => ({ exposure: modes.tailscale!, launcher: false, foreignEnabled: ["monitoring"], ...(front ? { front } : {}) });
   const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(withMonitoring)}\n`);
-  return { h, calls, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8"), compose: () => doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")) };
+  return { h, dir, calls, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8"), compose: () => doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")) };
 }
 const serving = JSON.stringify({ TCP: { "8444": { HTTPS: true } }, Web: { "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:3131" } } } } });
 
@@ -127,7 +126,7 @@ test("an app already shared at Grafana's tunnel name keeps it: Grafana is not pu
   const free = cloudflareHost([]);
   await free.h.rerender({ mode: "cloudflare", domain: "example.test", apps: [] }, ["monitoring"]);
   expect(free.caddyfile()).toContain("@monitoring host grafana.example.test");
-  expect(free.h.published()?.map((t) => t.port)).toEqual([8444]);
+  expect(free.h.published().map((t) => t.port)).toEqual([8444]);
   // An old exposure file (before the kernel has pushed the host list): nothing is published rather than guessed.
   const unknown = cloudflareHost();
   await unknown.h.rerender({ mode: "cloudflare", domain: "example.test" }, ["monitoring"]);
@@ -141,7 +140,7 @@ test("the host removes the old serve rule before Caddy binds 8444, never fails o
   expect(mine.calls).toContain("tailscale serve --https=8444 off");
   expect(mine.caddyfile()).toContain("https://host.tailnet.ts.net:8444 {");
   expect(mine.compose().services.caddy?.ports).toContain("100.64.0.7:8444:8444");
-  expect(mine.h.published()?.map((t) => t.port)).toEqual([8444]);
+  expect(mine.h.published().map((t) => t.port)).toEqual([8444]);
 
   const foreign = tailnetHost(JSON.stringify({ TCP: { "8444": { HTTPS: true } }, Web: { "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } } }));
   await foreign.h.rerender(modes.tailscale!, ["monitoring"]);
@@ -150,6 +149,9 @@ test("the host removes the old serve rule before Caddy binds 8444, never fails o
   expect(foreign.compose().services.caddy?.ports?.some((p) => p.includes("8444"))).toBe(false);
   expect(foreign.told[0]).toContain("held by another tailscale serve rule");
   expect(foreign.h.published()).toEqual([]);
+  // A restarted updater has rendered nothing: what it publishes is what the compose file on disk publishes.
+  expect(tailnetHost("{}", undefined, mine.dir).h.published().map((t) => t.port)).toEqual([8444]);
+  expect(tailnetHost("{}", undefined, foreign.dir).h.published()).toEqual([]);
 
   const front = tailnetHost("{}", { address: "100.64.0.7", port: 8444 });
   await front.h.rerender(modes.tailscale!, ["monitoring"], {}, []);
@@ -163,8 +165,4 @@ test("the firewall follows what the render published, not what is enabled", asyn
   const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [], vault: async () => undefined };
   await syncFirewall(ops, modes.public!);
   expect(calls).not.toContain("ufw allow 8444/tcp");
-  // An updater that just started has rendered nothing: it goes by what is enabled, so its start never closes a live port.
-  const fresh = tailnetHost("{}");
-  await syncFirewall({ ...ops, published: () => fresh.h.published() }, modes.public!);
-  expect(calls).toContain("ufw allow 8444/tcp");
 });

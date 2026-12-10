@@ -13,7 +13,7 @@ import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from
 import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { TRUSTED_WEB, appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
@@ -390,10 +390,10 @@ export function readSecretsCutover(path: string): SecretsCutoverState | null {
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published; undefined before this process rendered. */ published(): TrustedWeb[] | undefined } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
-  // Unknown until this process renders: the firewall then goes by the enabled modules.
+  // Until this process renders, what the compose file on disk publishes (an updater restart renders nothing).
   let published: TrustedWeb[] | undefined;
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -432,6 +432,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
+  const CaddyPorts = z.object({ services: z.object({ caddy: z.object({ ports: z.array(z.string()).optional() }).loose().optional() }).loose() }).loose();
+  const publishedOnDisk = (): TrustedWeb[] => {
+    const ports = existsSync(composeFile) ? (CaddyPorts.safeParse(Bun.YAML.parse(readFileSync(composeFile, "utf8"))).data?.services.caddy?.ports ?? []) : [];
+    return TRUSTED_WEB.filter((t) => ports.some((p) => p.endsWith(`:${t.port}`)));
+  };
   const project = o.project ?? PROJECT;
   const compose = o.compose ?? ["docker", "compose", "-p", project, "-f", composeFile];
   const network = `${project}_internal`;
@@ -768,7 +773,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   };
 
   return {
-    published: () => published,
+    published: () => published ?? publishedOnDisk(),
     installProfiles: loadProfiles,
     networkUp,
     // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts);
