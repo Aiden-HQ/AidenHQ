@@ -367,7 +367,16 @@ export async function startCore(
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
   let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, now, replay: (ws, sub, position, ...rest) => replaySubscription(ws, sub, position, ...rest), ...(deps.fleetHost ? { host: deps.fleetHost } : {}), owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined) });
+  const fleet = fleetOps({
+    store,
+    work: () => fleetWork,
+    now,
+    replay: (ws, sub, position, ...rest) => replaySubscription(ws, sub, position, ...rest),
+    ...(deps.fleetHost ? { host: deps.fleetHost } : {}),
+    owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined),
+    sources: () => sourcesDeps,
+    resync: async (ws, source, account, scope, claim) => (sourcesDeps ? resync(sourcesDeps, ws, source, account, scope, undefined, { claim, scopeAware: true }) : refuse("not_wired", "the source runner is not up yet: file it again")),
+  });
   const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
@@ -1035,7 +1044,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
-    resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
+    resync: (ws: WorkspaceId, source: string, account: string, scope: string, o?: { claim?: (tx: Tx) => Promise<void | Refusal>; scopeAware?: boolean }) => resync(d, ws, source, account, scope, undefined, o),
     replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
     gap: (ws: WorkspaceId, source: string, account: string, scopes: string[] | undefined, from?: Date) => owe(d, ws, source, account, scopes, from ? { from } : {}),
     due: () => dueSources(d),
