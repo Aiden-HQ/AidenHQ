@@ -12,8 +12,14 @@ const push = (position: string) => ({ position, kind: "push", body: { resource: 
 /** A host whose database answers every query with no rows; `host` records each function it is asked for and answers from `answers`. */
 function fake(answers: Record<string, unknown> = {}, stored: Record<string, unknown[]> = {}): { ctx: HostApi; calls: string[] } {
   const calls: string[] = [];
+  const owed: Record<string, unknown>[] = [];
   // `stored`: the effects a delivery already recorded, by position, as a redelivery finds them.
   const query = async (sql: string, args: unknown[] = []) => {
+    if (sql.startsWith("insert into preview_owed")) {
+      owed.push({ position: args[0], seq: args[1], effect: JSON.parse(String(args[2])) });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("delete from preview_owed")) return { rows: owed.splice(0), rowCount: owed.length };
     const effects = sql.startsWith("select effects from preview_deliveries") ? stored[String(args[0])] : undefined;
     return effects ? { rows: [{ effects }], rowCount: 1 } : { rows: [], rowCount: 0 };
   };
@@ -50,10 +56,12 @@ test("the due ask runs the preview pass; a health tick alone does not", async ()
   expect(calls).toEqual(["apps.previewable", "apps.previews"]);
 });
 
-test("a redelivered batch keeps every note its first delivery stored, and asks for the pass once", async () => {
+test("a redelivered batch returns no note an earlier delivery stored: the pass sends each once", async () => {
   const note = (position: string, pr: number) => ({ position, kind: "call", connection: "github", tool: "github_pr_note", args: { repo: "Example-Org/dash", number: pr }, ref: `preview:dash-pr-${pr}:a` });
-  const { ctx } = fake({ "apps.auto_deploying": [] }, { "3": [note("3", 1), note("3", 2)] });
+  const { ctx } = fake({ "apps.auto_deploying": [], "apps.previewable": { apps: [] }, "apps.previews": { previews: [] } }, { "3": [note("3", 1), note("3", 2)] });
   const opened = { position: "4", kind: "pull_request.opened", body: { resource: "Example-Org/dash", data: { number: 4, head: SHA, base_ref: "main", fork: false } } };
   const out = await worker.ops?.subscriber?.("apps-platform.on_github", { events: [push("2"), { position: "3", kind: "pull_request.opened", body: {} }, opened] }, ctx);
-  expect(out).toEqual([note("3", 1), note("3", 2), { position: "4", kind: "emit", event: "apps-platform.due", body: {} }]);
+  expect(out).toEqual([{ position: "4", kind: "emit", event: "apps-platform.due", body: {} }]);
+  const pass = await worker.ops?.subscriber?.("apps-platform.on_previews", { events: [{ position: "10", kind: "apps-platform.due", body: null }] }, ctx);
+  expect(pass).toEqual([{ ...note("10", 1), of: ["3"] }, { ...note("10", 2), of: ["3"] }]);
 });

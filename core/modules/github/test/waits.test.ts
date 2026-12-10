@@ -328,3 +328,27 @@ test("a commit already on the default branch arms the deployed wait without a fe
   expect((await w.h.db.owner.pool.query('select ready from "mod_github".task_deploy_waits where ref = $1', [AHEAD])).rows).toEqual([{ ready: false }]);
   expect(feedReads().length).toBeGreaterThan(0);
 }, 120_000);
+
+// A problem the kernel's check found after an update (`upgrade.problem`): the event handler only records it (database work
+// only, no call effect), and the work pass (`github.due`, or the tick) returns the `github_product_issue` call, once.
+test("an upgrade problem is recorded by the event delivery and filed by the work pass, once", async () => {
+  g = await sharedGithub()("w4cf350", {});
+  const w = g;
+  const problem = { position: "9001", kind: "upgrade.problem", at: new Date().toISOString(), body: { fingerprint: "product-bug:upgrade-module-x", module: "x", title: "Upgrade: x", text: "x is refused", reproduction: "r", log: "l", product: "a".repeat(40) } };
+  const onDeploy = async (events: unknown[]) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_deploy", { events }, 20_000, { dbOnly: true });
+    if (!("ok" in r)) throw new Error(`on_deploy: ${r.why}`);
+    return r.value as { kind: string; position: string }[];
+  };
+  const heard = await onDeploy([problem]);
+  expect(heard.map((e) => e.kind)).toEqual(["emit"]);
+  expect(await onDeploy([problem])).toEqual([]);
+  const pass = async (position: string) => (await deliver(w, [{ position, kind: "github.due", body: {} }])) as unknown as { kind: string; tool?: string; ref?: string; position: string }[];
+  const first = await pass("9002");
+  expect(first).toEqual([expect.objectContaining({ kind: "call", tool: "github_product_issue", ref: "product-bug:upgrade-module-x", position: "9002" })]);
+  // The same batch run again returns the same call (one key); a later pass owes nothing, and the problem delivered again is not owed again.
+  expect((await pass("9002")).map((e) => e.kind)).toEqual(["call"]);
+  expect(await pass("9003")).toEqual([]);
+  expect(await onDeploy([problem])).toEqual([]);
+  expect(await pass("9004")).toEqual([]);
+}, 60_000);

@@ -41,13 +41,13 @@ const SHIP_COMMAND = /^\/ship\s*$/;
 
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
-  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined }
+  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined }
   | { position: string; kind: "comment"; task: string; body: string }
   | { position: string; kind: "close_marked"; markers: string[]; body: string; unarmed_item?: string | undefined }
   | { position: string; kind: "emit"; event: string; body: Record<string, never> };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
-  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
+  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional(), of: z.array(z.string()).optional() }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
   z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string(), unarmed_item: z.string().optional() }),
   // A pass's ask for the next one (a full page), kept with the pass so a replay asks it too.
@@ -1081,6 +1081,7 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
  *  not paused: the event path never waits on it. */
 async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
   if (!position || cfg.paused) return [];
+  if ((await q("select 1 from owed_calls limit 1")).rows.length) return [{ position, kind: "emit", event: DUE, body: {} }];
   const { rows } = await q("select distinct repo from pending where ready_at <= now() union select distinct repo from adoptions where next_at <= now() and state <> 'closed'");
   return rows.some((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
@@ -1111,10 +1112,19 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
     return wake(ctx.db.query, last, cfg);
   }
   if (handler === "on_github" || handler === "on_task") {
-    // The event handlers are database work only: one transaction.
+    // The event handlers are database work only: one transaction. A call an event owes (or one a delivery stored before this) is recorded for the work pass, never returned.
     const out = await ctx.db.tx(async ({ query: q }) => {
       const mine: Effect[] = [];
-      for (const e of events) mine.push(...(await deliverOnce(q, e.position, stored, () => (handler === "on_github" ? onGithub(q, e.raw, cfg) : onTask(q, e.raw)))));
+      for (const e of events) {
+        const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
+        const all = prior ? Stored.parse(prior.effects) : await (handler === "on_github" ? onGithub(q, e.raw, cfg) : onTask(q, e.raw));
+        const rest = all.filter((x) => x.kind !== "call");
+        const calls = all.filter((x) => x.kind === "call");
+        for (const [i, c] of calls.entries()) await q("insert into owed_calls (position, seq, effect) values ($1, $2, $3) on conflict do nothing", [e.position, i, JSON.stringify(c)]);
+        if (!prior) await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(rest)]);
+        else if (calls.length) await q("update deliveries set effects = $2 where position = $1", [e.position, JSON.stringify(rest)]);
+        mine.push(...rest);
+      }
       return mine;
     });
     return [...out, ...(await wake(ctx.db.query, last, cfg))];
@@ -1137,7 +1147,15 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
       const mine = prior ? stored(prior.effects) : await onPass(ctx, e.raw, cfg);
       // A full page asks for the next pass directly.
       if (!prior && pass.more && !pass.failed) mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
-      if (!prior) await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
+      // The calls the event path owes go out with the pass and are stored with its effects: their rows go in the transaction that keeps them.
+      const owed = prior || cfg.paused ? [] : (await ctx.db.query("select position, seq, effect from owed_calls order by position::bigint, seq limit 100")).rows;
+      mine.push(...owed.flatMap((r) => Stored.parse([r.effect]).map((c) => ({ ...c, position: e.position, of: [String(r.position)] }))));
+      if (!prior) {
+        await ctx.db.tx(async ({ query: q }) => {
+          await q("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
+          for (const r of owed) await q("delete from owed_calls where position = $1 and seq = $2", [r.position, r.seq]);
+        });
+      }
       out.push(...mine);
     }
   }

@@ -19,7 +19,7 @@ import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
-import { onProblems } from "./upgrade.ts";
+import { DUE, onProblems, problemCalls } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
 import { appSetup } from "./app-setup.ts";
@@ -84,7 +84,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts) and an upgrade problem is filed (upgrade.ts).
       subscriber: async (rest, input, ctx) => {
         // `on_deploy` hears the kernel's own events: a settled deploy, and a problem its check after an update found (upgrade.ts).
-        if (rest === "github.on_deploy" || rest === "on_deploy") return [...(await onDeploy(input, ctx)), ...onProblems(input)];
+        if (rest === "github.on_deploy" || rest === "on_deploy") return [...(await onDeploy(input, ctx)), ...(await onProblems(input, ctx))];
         if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
         const events = z.object({ events: z.array(z.unknown()) }).parse(input).events;
         // The merges among them are only queued for churn here; the tick counts them (churn-pass.ts), off the waits' path.
@@ -93,8 +93,12 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         // A tick counts a few merges within a short budget (churn-pass.ts), after the waits' own work; a queue behind a busy feed would never drain if ticks were skipped.
         const tick = events.map((e) => z.object({ kind: z.literal("github.tick"), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
         if (tick) await churnTick(ctx);
+        // The work pass: `github.due` (a recorded upgrade problem, upgrade.ts) or the tick, whichever comes first in the batch.
+        const pass = events.map((e) => z.object({ kind: z.enum([DUE, "github.tick"]), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
         // Runs `pr_rerun` cancelled for a job stuck queued are re-run as calls of the module's own (upkeep.ts `rerunTick`).
-        return [...out, ...(tick ? await rerunTick(ctxOf(ctx), tick.position) : [])];
+        // The problems go first: a re-run's output changes when the batch runs again, and an effect's key counts its position's effects before it.
+        const problems = pass ? await problemCalls(ctx, pass.position) : [];
+        return [...out, ...problems, ...(tick ? await rerunTick(ctxOf(ctx), tick.position) : [])];
       },
       codehost: (rest, input, ctx) => {
         if (rest === "published") return recordPublication(input, ctx);

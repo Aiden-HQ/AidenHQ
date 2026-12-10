@@ -430,3 +430,19 @@ test("the owner's Approve button decides the decision it sat under, once, as the
   await callback(data, shown);
   await settle(x, "the repeat is told", async () => (await x.q("select 1 from events.log where kind = 'notice.owner' and body->>'text' like 'Not approved:%already approved%'")).length === 1);
 }, 240_000);
+
+test("owner_chat is database work only: a tap and a voice note are mapped with no host call and no call effect", async () => {
+  h = await botWorld();
+  const x = h;
+  const owner = { kind: "connector", attestedOwner: true };
+  const events = [
+    { position: "1", kind: "callback", actor: owner, body: { data: { callback: "o:0", label: "Yes", reply_to: { task: "T-1" } } } },
+    { position: "2", kind: "message", actor: owner, body: { text: "", data: { heard: "call Dana" } } },
+  ];
+  // `dbOnly` refuses any host call outside the database functions, so an answer at all proves there was none.
+  const r = await x.host.workers.invoke("channel-telegram", "subscriber:channel-telegram.owner_chat", { events }, 20_000, { dbOnly: true });
+  if (!("ok" in r)) throw new Error(`owner_chat: ${r.why}`);
+  const effects = z.array(z.object({ kind: z.string() })).parse(r.value);
+  expect(effects.map((e) => e.kind)).toEqual(["reply", "say", "reply"]);
+  expect(effects.some((e) => e.kind === "call")).toBe(false);
+}, 60_000);

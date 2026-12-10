@@ -25,7 +25,7 @@ async function setup() {
   const executor: Executor = { execute: async (c) => (vendor.sendMs && (await Bun.sleep(vendor.sendMs)), sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
-  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> } } = { handle: async () => [], calls: { tools: {} } };
+  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; dbOnly: boolean } = { handle: async () => [], calls: { tools: {} }, dbOnly: true };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
@@ -33,6 +33,7 @@ async function setup() {
     consumer: {
       subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
+      dbOnly: () => ref.dbOnly,
     },
   });
   type Post = { id: string; text?: string; owner?: boolean; connection?: string; thread?: string; resource?: string; url?: string; account?: string; day0?: boolean };
@@ -405,6 +406,8 @@ test("module effects commit with the checkpoint", () =>
 
 test("a subscriber's call is authorized like an agent's", () =>
   run(async (s) => {
+    // A module still on the 2.0 contract files the calls its event delivery returns.
+    s.ref.dbOnly = false;
     const bot = await s.w.agent("sub-bot", false, "watcher");
     await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
     await s.w.q("insert into core.tools (workspace_id, connection, tool, access, needs_owner) values ($1, $2, 'ownerpost', 'write', true)", [s.w.ws, CONN]);
@@ -441,6 +444,8 @@ test("a subscriber's call is authorized like an agent's", () =>
 
 test("a call that names a ref comes back to its module as one call.outcome receipt", () =>
   run(async (s) => {
+    // A module still on the 2.0 contract files the calls its event delivery returns.
+    s.ref.dbOnly = false;
     const bot = await s.w.agent("sub-bot", false, "watcher");
     await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
     await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
@@ -467,6 +472,8 @@ test("a call that names a ref comes back to its module as one call.outcome recei
 
 test("a named call still being sent holds its batch with no try counted, and its outcome comes once the write settles", () =>
   run(async (s) => {
+    // A module still on the 2.0 contract files the calls its event delivery returns.
+    s.ref.dbOnly = false;
     const bot = await s.w.agent("sub-bot", false, "watcher");
     await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write')", [s.w.ws, CONN]);
     await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
@@ -642,23 +649,52 @@ test("an event delivery that breaks its contract opens the module's incident onc
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [open?.id])).toHaveLength(0);
   }));
 
-test("an event delivery whose calls take it past its budget is delivered as is and opens the module's incident", () =>
+test("an event delivery on module API 2.1 may not return a call: it is refused as db_only, nothing is filed, and the module's incident opens; the same call from its work pass is filed", () =>
   run(async (s) => {
     const bot = await s.w.agent("sub-bot", false, "watcher");
     await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write')", [s.w.ws, CONN]);
     await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
     s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post"] } };
-    const sub = await s.sub();
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "on_due", filter: { connection: "watcher", resource: "*", kind: ["watcher.due"] } }]));
+    const [sub, own] = await Promise.all(["on_chat", "on_due"].map(async (h) => z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher' and handler = $1", [h]))[0]?.id)));
+    if (!sub || !own) throw new Error("no subscriptions");
     s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: {} }));
-    s.vendor.sendMs = 5_100;
     await s.post({ id: "v1" });
     await drained(s, sub);
-    expect(s.sent).toHaveLength(1);
-    expect(await s.subRow(sub)).toMatchObject({ tries: 0, state: "active" });
-    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    expect(s.sent).toHaveLength(0);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(1);
     const [open] = await incidentOf(s, "watcher");
-    expect(open?.body).toContain("on_chat returned calls whose filing took its event delivery past its 5 s budget");
-    expect(open?.body).toContain("nothing is retried or set aside");
+    expect(open?.body).toContain("made a host call or returned a call an event handler may not make");
+    expect(open?.body).toContain("run in that work pass");
+    // The work pass (the module's own event) files it.
+    await s.emitOwn("w1");
+    await drained(s, own);
+    expect(s.sent).toHaveLength(1);
+  }));
+
+test("a work pass's call acts for the source events it names (of), not for the system event that woke it", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access, needs_owner) values ($1, $2, 'post', 'write', true)", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post"] } };
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "on_due", filter: { connection: "watcher", resource: "*", kind: ["watcher.due"] } }]));
+    const [sub, own] = await Promise.all(["on_chat", "on_due"].map(async (h) => z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher' and handler = $1", [h]))[0]?.id)));
+    if (!sub || !own) throw new Error("no subscriptions");
+    s.ref.handle = async () => [];
+    await s.post({ id: "o1", owner: true });
+    await drained(s, sub);
+    const at = String(await s.position("o1"));
+    let of: string[] | undefined;
+    s.ref.handle = async (events, handler) => (handler === "on_due" ? events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: {}, ...(of ? { of } : {}) })) : []);
+    // Without `of` the system event's authority is external: an owner-only tool is refused.
+    await s.emitOwn("w1");
+    await drained(s, own);
+    expect(s.sent).toHaveLength(0);
+    of = [at];
+    await s.emitOwn("w2");
+    await drained(s, own);
+    expect(s.sent).toHaveLength(1);
   }));
 
 test("an event delivery cannot hold its cursor with a reset: it counts as a failure", () =>

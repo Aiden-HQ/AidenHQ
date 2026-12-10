@@ -124,9 +124,18 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
   h = await fresh();
   const t = await coreTask(h, { markers: ["source:gmail:t5", "source:gmail:label:t5"], key: "intake:conv:t5", evidence: { conv: "gmail:t5", key: "google_workspace|author|dana@acme.com", account: "owner@example.com", name: "Dana" } });
   const cancelled = logged("core", "task.cancelled", { number: t.number }, { taskId: t.id, actor: { kind: "owner", user: randomUUID() } });
-  expect(await batch(h, [cancelled], "on_task")).toEqual([
-    { position: cancelled.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" } },
-  ]);
+  // The event delivery owes the clear and returns no call; the work pass makes it, acting with the closing event's authority.
+  expect(await batch(h, [cancelled], "on_task")).toEqual([{ position: cancelled.position, kind: "emit", event: "intake.due", body: {} }]);
+  const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+  expect(await batch(h, [wake], "work")).toContainEqual({ position: wake.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" }, of: [cancelled.position] });
+  expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
+  // A delivery stored before the clear moved is owed from the work pass too, once.
+  const old = logged("core", "task.cancelled", { number: t.number }, { taskId: t.id, actor: { kind: "owner", user: randomUUID() } });
+  await sql(h, "insert into intake.deliveries (handler, position, effects) values ('on_task', $1, $2)", [old.position, JSON.stringify([{ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" } }])]);
+  expect(await batch(h, [old], "on_task")).toEqual([{ position: old.position, kind: "emit", event: "intake.due", body: {} }]);
+  expect(await batch(h, [old], "on_task")).toEqual([{ position: old.position, kind: "emit", event: "intake.due", body: {} }]);
+  const wake2 = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+  expect((await batch(h, [wake2], "work")).filter((o) => o.kind === "call")).toHaveLength(1);
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
   // A task Intake never filed clears nothing.
   const other = await coreTask(h, { markers: ["source:gmail:t7"] });

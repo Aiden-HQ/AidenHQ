@@ -14,7 +14,7 @@ import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
 import { stuckReviews } from "./stuck.ts";
-import { markDue, POST_CONFIRM_MS, prRuns, runId, settlePost, type Tx } from "./state.ts";
+import { markDue, POST_CONFIRM_MS, prRuns, runId, settlePost, type Ref, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -490,14 +490,45 @@ const asWork = (x: unknown): Effect[] =>
     ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string") }]
     : [];
 
-/** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
-async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, live?: { authorAt: string; stateAt: string }): Promise<CallEffect[]> {
+/**
+ * The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). A retarget or a
+ * re-judged author clears the head's tier: what its pending status should say is returned, so an earlier success never stands
+ * while the pass reads the stricter tier. An event delivery records it (`owe`) for the pass; it files no call.
+ */
+async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, live?: { authorAt: string; stateAt: string }): Promise<{ at: Ref & { head: string }; pending: string } | undefined> {
   const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken, live?.authorAt ?? e.position, live?.stateAt ?? null);
   const p = prOf(e.body, e.kind);
-  // A retarget or a re-judged author clears the head's tier: its status says so at once, so an earlier success never stands while the work pass reads the stricter tier.
-  if (!p) return [];
-  if (retargeted) return pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base");
-  return authorChanged ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new author") : [];
+  if (!p || !(retargeted || authorChanged)) return undefined;
+  return { at: p, pending: retargeted ? PENDING_BASE : PENDING_AUTHOR };
+}
+
+const PENDING_BASE = "code review is reading the risk tier for the new base";
+const PENDING_AUTHOR = "code review is reading the risk tier for the new author";
+
+/** What a head's status owes the work pass: a pending state (a retarget or author change), and/or the head's verdict written again. One row per PR head. */
+export async function owe(tx: Tx, at: Ref & { head: string }, what: { pending?: string; verdict?: true }): Promise<void> {
+  await tx.query(
+    `insert into owed_status (repo, number, head, pending, verdict) values ($1, $2, $3, $4, $5)
+     on conflict (repo, number, head) do update set pending = coalesce(excluded.pending, owed_status.pending), verdict = owed_status.verdict or excluded.verdict`,
+    [at.repo, at.number, at.head, what.pending ?? null, what.verdict === true],
+  );
+}
+
+/**
+ * Call effects a delivery of an earlier version stored at an event's position (and so would replay from the event path) are
+ * handed to the work pass (`owed_calls`), once: the stored row keeps only what is not a call. Database work only.
+ */
+async function handOver(ctx: HostApi, positions: string[]): Promise<void> {
+  if (!positions.length) return;
+  await ctx.db.tx(async (tx) => {
+    const rows = (await tx.query("select position, effects from deliveries where position = any($1::text[]) and effects @> '[{\"kind\":\"call\"}]'::jsonb for update", [positions])).rows;
+    for (const r of rows) {
+      const all = Array.isArray(r.effects) ? r.effects : [];
+      const calls = all.filter(isCall);
+      for (const c of calls) await tx.query("insert into owed_calls (effect) values ($1::jsonb)", [JSON.stringify(c)]);
+      await tx.query("update deliveries set effects = $2::jsonb where position = $1", [text(r.position), JSON.stringify(all.filter((x) => !isCall(x)))]);
+    }
+  });
 }
 
 /** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */
@@ -625,16 +656,21 @@ export async function onPrState(input: unknown, ctx: HostApi): Promise<Emit[]> {
   return wake(ctx, events.at(-1)?.position);
 }
 
-export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Emit)[]> {
+export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | Emit)[]> {
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const events = delivered.filter((e) => KINDS.has(e.kind));
   const cfg = await loadConfig(ctx);
   // Database work only: each event records what changed and what is due, and the work pass (`work`) does the reads and host calls.
-  const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
-  const out = await deliverBatch(ctx, events, stored, async (e, tx) => {
+  await handOver(ctx, events.map((e) => e.position));
+  const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asWork) : []);
+  const out = await deliverBatch(ctx, events, stored, async (e, tx): Promise<Effect[]> => {
     const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
     const entry = entryOf(cfg, repo ?? "");
-    if (!COMMENTS.has(e.kind)) return onEvent(tx, entry, e, overtaken(events, e));
+    if (!COMMENTS.has(e.kind)) {
+      const clears = await onEvent(tx, entry, e, overtaken(events, e));
+      if (clears) await owe(tx, clears.at, { pending: clears.pending });
+      return [];
+    }
     // A comment on a watched repo is handled by the work pass, in log order: an answer or `aiden review` may read GitHub.
     if (entry && entry.repo === repo) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
     return [];
@@ -667,6 +703,30 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   };
   // Ended checks first: settling one marks its PR due, which this pass then reconciles.
   await settleFinished(ctx, roomy);
+  // Calls an earlier version's event deliveries stored (`handOver`), sent once, at this pass's position.
+  while (roomy()) {
+    const sent = await ctx.db.tx(async (tx) => {
+      const rows = (await tx.query("delete from owed_calls where id in (select id from owed_calls order by id limit 50 for update skip locked) returning id, effect")).rows.sort((a, b) => Number(a.id) - Number(b.id));
+      const calls = rows.flatMap((r) => (isCall(r.effect) ? [r.effect] : []));
+      // A cause comment's claim (`runs.cause_position`) moves with it, so the kernel's word on a refusal releases it.
+      for (const c of calls) if (c.ref?.startsWith("cause:")) await tx.query("update runs set cause_position = $3 where id = $1 and cause_position = $2", [c.ref.slice("cause:".length), c.position, position]);
+      return kept(tx, calls.map((c) => ({ ...c, position })));
+    });
+    if (!sent.length) break;
+    out.push(...sent);
+  }
+  // The pending states events owe (a retarget or a re-judged author clears a head's tier), in their own commits before any PR is read, so a PR whose read fails still loses its stale status.
+  while (roomy()) {
+    const sent = await ctx.db.tx(async (tx) => {
+      const rows = (await tx.query("select repo, number, head, pending from owed_status where pending is not null order by seq limit 50 for update skip locked")).rows;
+      const calls = rows.flatMap((r) => (typeof r.pending === "string" ? pendingStatus(entryOf(cfg, text(r.repo)), { repo: text(r.repo), number: Number(r.number), head: text(r.head) }, position, r.pending) : []));
+      for (const r of rows) await tx.query("update owed_status set pending = null where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head]);
+      await tx.query("delete from owed_status where pending is null and not verdict");
+      return rows.length ? kept(tx, calls) : [];
+    });
+    if (!sent.length && !(await ctx.db.query("select 1 from owed_status where pending is not null limit 1")).rowCount) break;
+    out.push(...sent);
+  }
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
   await drain(ctx, out, "due", async (tx) => {
     // The claim takes the due row and its PR's row together, skipping a PR an event batch holds (which locks the PR row, then
@@ -682,8 +742,14 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     const row: Record<string, unknown> | undefined = d.has_row === true ? { ...d, author_pos: d.row_author_pos } : undefined;
     return { key, run: async () => {
       await tx.query("delete from due where repo = $1 and number = $2", key);
+      // The heads whose verdict events owe written again (`owe`); a pending state is sent by the pass's own step before this.
+      const owed = (await tx.query("update owed_status set verdict = false where repo = $1 and number = $2 and verdict returning head, seq", key)).rows.sort((a, b) => Number(a.seq) - Number(b.seq));
+      await tx.query("delete from owed_status where repo = $1 and number = $2 and pending is null and not verdict", key);
       const entry = entryOf(cfg, key[0]);
       if (!entry) return [];
+      const at = (head: string) => ({ repo: key[0], number: key[1], head });
+      const verdicts = async (except?: string) => (await Promise.all(owed.filter((o) => text(o.head) !== except).map((o) => statusCall(tx, entry, at(text(o.head)), position)))).flat();
+      const finish = async (rest: (Effect | CallEffect)[], except?: string) => kept(tx, [...rest, ...(await verdicts(except))]);
       // A PR a snapshot showed drifted is read live first: what it missed is handled as the event it missed, which writes the
       // row and marks it due again, so the drain's next item reconciles it (carrying this mark's flags).
       const missed = d.drift === true ? await driftEvent(ctx, key, row, d, position) : undefined;
@@ -692,11 +758,11 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       const readAt = String(BigInt(position) > BigInt(String(d.drift_pos ?? 0)) ? position : String(d.drift_pos));
       if (d.drift === true && !missed && row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, readAt]);
       if (missed) {
-        const effects = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt, stateAt: readAt });
+        const clears = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt, stateAt: readAt });
         await tx.query("update due set intent = intent or $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [...key, d.intent === true || missed.event.kind === "pull_request.opened", d.retargeted === true]);
-        return kept(tx, effects);
+        return finish(clears ? pendingStatus(entry, clears.at, position, clears.pending) : []);
       }
-      if (row?.open !== true) return [];
+      if (row?.open !== true) return finish([]);
       if (d.intent === true && row.wordless === true) {
         // A read that fails leaves the review without the PR's words rather than holding up its review.
         const said = await readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] }).catch(() => undefined);
@@ -706,7 +772,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       const next = await reconcile(ctx, tx, entry, p, d.retargeted === true);
       // The PR's next pass: when a backoff ends or a running review is looked at again (a fresh mark from an event wins).
       if (next) await markDue(tx, p, next);
-      return kept(tx, await statusCall(tx, entry, p, position));
+      return finish(await statusCall(tx, entry, p, position), p.head);
     } };
   }, roomy);
   await drain(ctx, out, "inbox", async (tx) => {
@@ -816,31 +882,22 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
   return out;
 }
 
-/** A head's verdict may have changed (an answer, a dismissal, a tool's ask): its status is written, and its PR reconciled. A tool's `code-review.due` (no head) only wakes the work pass. */
-export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Emit)[]> {
+/** A head's verdict may have changed (an answer, a dismissal, a tool's ask): the head owes its status and its PR is marked due, and the work pass writes the status and reconciles. A tool's `code-review.due` (no head) only wakes the work pass. */
+export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | Emit)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
-  const cfg = await loadConfig(ctx);
-  const out = await ctx.db.tx(async (tx) => {
-    const out: (Effect | CallEffect | Emit)[] = [];
+  await handOver(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean));
+  await ctx.db.tx(async (tx) => {
     for (const e of events) {
       const position = isMap(e) ? text(e.position) : "";
       const d = isMap(e) && isMap(e.body) && isMap(e.body.data) ? e.body.data : undefined;
       if (!position || !d || typeof d.number !== "number") continue;
       const at = { repo: text(d.repo).toLowerCase(), number: d.number, head: text(d.head) };
-      const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
-      if (prior) {
-        out.push(...(Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : []));
-        continue;
-      }
+      if ((await tx.query("select 1 from deliveries where position = $1", [position])).rowCount) continue;
       await markDue(tx, at);
-      const mine = await statusCall(tx, entryOf(cfg, at.repo), at, position);
-      await tx.query("insert into deliveries (position, effects) values ($1, $2)", [position, JSON.stringify(mine)]);
-      out.push(...mine);
+      await owe(tx, at, { verdict: true });
+      await tx.query("insert into deliveries (position, effects) values ($1, '[]'::jsonb)", [position]);
     }
-    return out;
   });
   const last = events.at(-1);
-  out.push(...(await wake(ctx, isMap(last) ? text(last.position) || undefined : undefined)));
-  return out;
+  return wake(ctx, isMap(last) ? text(last.position) || undefined : undefined);
 }
-
