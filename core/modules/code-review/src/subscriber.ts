@@ -149,9 +149,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
   if (!p || !entry) return { retargeted: false, authorChanged: false };
   // An event logged before the live read that last wrote the row tells of an older GitHub: only an opening's words are kept.
-  // The feed's newest word on the author the row holds: its own, or the repo's last snapshot taken (which either agreed with the
-  // row or marked the PR with its judgement), so an older event's author word never undoes it.
-  const was = (await tx.query("select state_pos, association, own, greatest(author_pos, (select position from snapshots where repo = $1)) as author_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0];
+  const was = (await tx.query("select state_pos, association, own, author_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0];
   if (stateAt === null && was?.state_pos !== null && was?.state_pos !== undefined && BigInt(String(was.state_pos)) > BigInt(e.position)) {
     const words = intentOf(e);
     if (words) await tx.query("update prs set intent = coalesce(intent, $3) where repo = $1 and number = $2", [p.repo, p.number, words]);
@@ -172,8 +170,8 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent, author_pos, state_pos) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15::bigint, $16::bigint)
        on conflict (repo, number) do update set state_pos = coalesce(excluded.state_pos, prs.state_pos), head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
          -- The author's kind is the feed's judgement, kept from the newest word on it by log position (an edge or a snapshot).
-         association = case when greatest(prs.author_pos, $18::bigint) > excluded.author_pos then prs.association else excluded.association end,
-         own = case when greatest(prs.author_pos, $18::bigint) > excluded.author_pos then prs.own else excluded.own end, author_pos = greatest(prs.author_pos, excluded.author_pos), open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
+         association = case when prs.author_pos > excluded.author_pos then prs.association else excluded.association end,
+         own = case when prs.author_pos > excluded.author_pos then prs.own else excluded.own end, author_pos = greatest(prs.author_pos, excluded.author_pos), open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
          intent = coalesce(excluded.intent, prs.intent), updated_at = now(),
          -- A retarget at the same head reads the tier again: until the pass does, the gate waits on no tier.
          tier_head = case when prs.head = excluded.head and prs.base_ref <> '' and prs.base_ref <> excluded.base_ref then null else prs.tier_head end
@@ -197,7 +195,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        returning 1)
      select coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false) as retargeted`,
     // A head the batch's later event has already replaced is neither classified nor reviewed: the later event is the PR's head.
-    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, authorAt, stateAt, e.position, (await tx.query("select position from snapshots where repo = $1", [p.repo])).rows[0]?.position ?? null],
+    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, authorAt, stateAt, e.position],
   );
   if (closed) await closeRuns(tx, p);
   // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
@@ -538,6 +536,16 @@ async function onState(tx: Tx, cfg: Awaited<ReturnType<typeof loadConfig>>, raw:
   const prior = (await tx.query("select position, fingerprint from snapshots where repo = $1 for update", [repo])).rows[0];
   if (prior && BigInt(String(prior.position)) >= BigInt(p.data.position)) return;
   const prs = s.prs.map((pr) => ({ number: pr.number, head: pr.head, base_ref: pr.base_ref, draft: pr.draft, fork: pr.fork, author: pr.author, kind: pr.author_kind, ...authorFacts(pr.author_kind, pr.fork), status: pr.statuses[CONTEXT] ?? null }));
+  // A snapshot that changed is the feed's newest word on each listed author it agrees with: recorded on those rows, so an older
+  // event's other word never undoes it. Before any due mark, in the event path's lock order (the PR's row, then its due row);
+  // a heartbeat repeating the last fingerprint writes nothing.
+  if (prior?.fingerprint !== s.fingerprint) {
+    await tx.query(
+      `update prs p set author_pos = $3::bigint from jsonb_to_recordset($2::jsonb) as s(number integer, association text, own boolean)
+       where p.repo = $1 and p.number = s.number and p.association = s.association and p.own = s.own and (p.author_pos is null or p.author_pos < $3::bigint)`,
+      [repo, JSON.stringify(prs), p.data.position],
+    );
+  }
   const { rows } = await tx.query(
     `with s as (select * from jsonb_to_recordset($2::jsonb) as x(number integer, head text, base_ref text, draft boolean, fork boolean, author text, kind text, association text, own boolean, status text)),
      d as (
