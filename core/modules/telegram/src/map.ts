@@ -20,7 +20,7 @@ type ChatFacts = z.infer<typeof Chat>;
 export type Muted = "tagged" | "all";
 
 /** A muted channel is left out unless the owner asked for all of them. */
-export const stores = (c: ChatFacts, muted: Muted) => !(c.type === "channel" && c.muted && muted === "tagged");
+export const stores = (c: Pick<ChatFacts, "type" | "muted">, muted: Muted) => !(c.type === "channel" && c.muted && muted === "tagged");
 
 const content = (text: string | null, media: z.infer<typeof Media>): Row => {
   const t = capText(text);

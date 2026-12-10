@@ -61,7 +61,7 @@ export function buildServer(d: ServerDeps): McpServer {
     server.registerTool("telegram_updates", { description: "The source's feed: updates after the cursor `after` (what the last page ended at, which also acknowledges everything up to it), in order, with the cursor to pass next.", inputSchema: z.strictObject({ after: z.string().regex(/^[0-9]{1,15}$/), limit: z.number().int().min(1).max(200).optional() }), annotations: { readOnlyHint: true } }, async (a) => json(feed.page(Number(a.after), a.limit ?? 100)));
   }
   if (history) {
-    server.registerTool("telegram_history", { description: "The source's history read, the first backfill and a recovery walk alike: the member chats back to `since`, a few pages per call; pass `page` back from the previous answer until it names none.", inputSchema: z.strictObject({ since: z.iso.datetime({ offset: true }), until: z.iso.datetime({ offset: true }), page: z.string().max(100_000).optional() }), annotations: { readOnlyHint: true } }, async (a) => {
+    server.registerTool("telegram_history", { description: "The source's history read, the first backfill and a recovery walk alike: the member chats back to `since`, a few pages per call; pass `page` back from the previous answer until it names none.", inputSchema: z.strictObject({ since: z.iso.datetime({ offset: true }), until: z.iso.datetime({ offset: true }), page: z.string().max(100_000).optional(), plan: z.literal(true).optional(), chats: z.array(z.string()).max(100_000).optional() }), annotations: { readOnlyHint: true } }, async (a) => {
       if (d.auth.status().state !== "ok") return fail("Telegram isn't connected: pair it from its setup page");
       try {
         return json(await history(a));

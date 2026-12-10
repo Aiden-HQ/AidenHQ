@@ -18,6 +18,9 @@ export function telegramVendor(pageSize = 2) {
     notices: new Array<Obj>(),
     /** What the adapter's history read holds beyond the backfill (messages it can read back by time), and what it answers instead of pages. */
     history,
+    /** The member chats the adapter names to the source, and the selection the source asked the walk to read. */
+    chats: [{ id: "7", type: "dm", muted: false }, { id: "8", type: "group", muted: true }, { id: "9", type: "channel", muted: true }],
+    selected: undefined as string[] | undefined, // as: a typed absent value
     lost: new Array<{ from: string; to: string; why: string }>(),
     /** A page the walk answers once with a wait instead of its items. */
     yieldOnce: undefined as number | undefined, // as: a typed absent value
@@ -38,6 +41,8 @@ export function telegramVendor(pageSize = 2) {
           return { notices: v.notices };
         case "telegram_history": {
           const read = { since: String(args.since), until: String(args.until), ...(args.page === undefined ? {} : { page: String(args.page) }) };
+          if (args.plan === true) return { updates: [], chats: v.chats };
+          if (Array.isArray(args.chats)) v.selected = args.chats.map(String);
           v.reads.push(read);
           if (v.yieldOnce !== undefined) {
             const ms = v.yieldOnce;

@@ -269,6 +269,10 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       });
       return chain;
     },
+    /** A chat's facts as the source's storage policy reads them (kind and mute). */
+    async chatFacts(id: number): Promise<Chat> {
+      return facts(await chatOf(id));
+    },
     /** The adapter signed in (or restarted): whatever came in while it was away is owed. */
     gap,
     /**

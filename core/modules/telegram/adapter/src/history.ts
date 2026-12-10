@@ -31,8 +31,9 @@ export const backoffMs = (fails: number, retryAfterS?: number): number => Math.m
 const Cur = z.strictObject({ id: z.number().int(), from: z.number().int(), empty: z.number().int(), fails: z.number().int() });
 const Walk = z.strictObject({ todo: z.array(z.number().int()), cur: Cur.optional(), parked: z.array(Cur.extend({ at: z.number() })) });
 type Walk = z.infer<typeof Walk>;
-export type HistoryArgs = { since: string; until: string; page?: string };
-export type HistoryPage = { updates: Update[]; next_page?: string; yield_ms?: number; lost?: { from: string; to: string; why: string }[] };
+/** `plan`: answer the member chats with the facts the source's storage policy reads, reading none. `chats`: read only these (the ones the policy keeps). */
+export type HistoryArgs = { since: string; until: string; page?: string; plan?: true; chats?: string[] };
+export type HistoryPage = { chats?: { id: string; type: string; muted: boolean }[]; updates: Update[]; next_page?: string; yield_ms?: number; lost?: { from: string; to: string; why: string }[] };
 
 /** The chats to read: every member chat of the account (main list and archive) that is not secret or excluded and has a message at or after `since`, newest activity first. */
 async function plan(td: TdClient, since: number, excluded: { has(id: number): boolean }): Promise<number[]> {
@@ -57,7 +58,12 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
   const now = o.now ?? Date.now;
   const since = Date.parse(args.since) / 1000;
   const until = Date.parse(args.until) / 1000;
-  const w: Walk = args.page === undefined ? { todo: await plan(td, since, o.excluded), parked: [] } : Walk.parse(JSON.parse(args.page));
+  if (args.plan) {
+    const chats = await Promise.all((await plan(td, since, o.excluded)).map((id) => ingest.chatFacts(id)));
+    return { updates: [], chats: chats.map((c) => ({ id: c.id, type: c.type, muted: c.muted })) };
+  }
+  const keep = args.chats === undefined ? undefined : new Set(args.chats);
+  const w: Walk = args.page === undefined ? { todo: (await plan(td, since, o.excluded)).filter((id) => keep === undefined || keep.has(String(id))), parked: [] } : Walk.parse(JSON.parse(args.page));
   const updates: Update[] = [];
   const lost: NonNullable<HistoryPage["lost"]> = [];
   const park = (c: z.infer<typeof Cur>, err: unknown) => {

@@ -53,7 +53,7 @@ export const decl: SourceDecl = {
   everyMs: 30_000,
 };
 
-const HistoryAnswer = z.object({ updates: z.array(z.unknown()), next_page: z.string().optional(), yield_ms: z.number().int().min(0).optional(), lost: z.array(z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }), why: z.string() })).optional() });
+const HistoryAnswer = z.object({ chats: z.array(z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), muted: z.boolean() })).optional(), updates: z.array(z.unknown()), next_page: z.string().optional(), yield_ms: z.number().int().min(0).optional(), lost: z.array(z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }), why: z.string() })).optional() });
 const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]).catch("tagged").parse(await readSetting(ctx, "telegram_muted"));
 
 // One page's items: a chat's row only once per page, as the updates of one chat come in runs.
@@ -98,7 +98,9 @@ export function telegram(now: () => Date = callNow): SourceImpl {
       const muted = await setting(ctx);
       if (mode === "history") {
         if (!("until" in from)) throw new Error("a history walk reads a window");
-        const h = HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...(from.page === undefined ? {} : { page: from.page }) })));
+        const ask = async (more: Record<string, unknown>) => HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...more })));
+        // The walk reads only the chats the storage policy keeps (`stores`, the one rule): the adapter names its member chats, the policy picks.
+        const h = await (from.page === undefined ? ask({ plan: true }).then((p) => ask({ chats: (p.chats ?? []).filter((c) => stores({ type: c.type, muted: c.muted }, muted)).map((c) => c.id) })) : ask({ page: from.page }));
         const done = h.next_page === undefined;
         // A walk waits on its own clock (`yieldMs`: a chat's flood wait or retry), never the account's: live reads go on.
         return { ...(await mapAll(ctx, h.updates, { muted, at })), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.yield_ms ? { yieldMs: h.yield_ms } : {}), ...(h.lost?.length ? { lost: h.lost } : {}) };

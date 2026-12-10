@@ -209,3 +209,14 @@ test("an event names whom the message concerns: the other person in a private ch
   const parties = p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties]);
   expect(parties).toEqual([["7:1", ["7"]], ["-100:2", ["31", "32"]]]);
 });
+
+test("the walk reads only the chats the storage policy keeps: a muted channel is never asked for under `tagged`, and is under `all`", async () => {
+  await withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    expect(v.selected).toEqual(["7", "8"]);
+  }, {});
+  await withWorld({ ...suite, settings: { telegram_muted: "all" } }, async (w, v) => {
+    await suite.play(w, v);
+    expect(v.selected).toEqual(["7", "8", "9"]);
+  }, {});
+}, 120_000);

@@ -193,3 +193,13 @@ test("an agent's own message read back later is still the agent's, never the own
   const r = await w.all(NOW - 1000, NOW);
   expect(r.updates.filter((u) => u.kind === "message")).toMatchObject([{ message_id: "5", agent_sent: true, from_owner: true }]);
 });
+
+test("the walk can name its member chats without reading any, and read only the ones it is asked for", async () => {
+  const w = world([{ id: 7, history: [msg(7, 1, NOW - 100)] }, { id: 8, history: [msg(8, 1, NOW - 90)] }]);
+  const plan = await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { since: new Date((NOW - 1000) * 1000).toISOString(), until: new Date(NOW * 1000).toISOString(), plan: true } });
+  expect(plan.chats).toEqual([{ id: "8", type: "dm", muted: false }, { id: "7", type: "dm", muted: false }]);
+  expect(w.td.calls.filter((c) => c._ === "getChatHistory")).toEqual([]);
+  const got = await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { since: new Date((NOW - 1000) * 1000).toISOString(), until: new Date(NOW * 1000).toISOString(), chats: ["8"] } });
+  expect(got.updates.map((u) => (u.kind === "message" ? u.chat.id : u.kind))).toEqual(["8"]);
+  expect(w.td.calls.filter((c) => c._ === "getChatHistory").map((c) => (c as { chat_id?: number }).chat_id).filter((id) => id !== 8)).toEqual([]);
+});
