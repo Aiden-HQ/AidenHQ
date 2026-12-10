@@ -154,7 +154,7 @@ export default legacyImport("code-review", async (run) => {
     { table: "reviews, dispositions", why: "each review's report and each answer's log on an open PR: the core keeps the findings with their outcome and the answer they closed with" },
     { table: "statuses", why: "the aidenhq/review status legacy last wrote per commit: GitHub keeps it, and the core writes a head's status again from its own verdict on the PR's next event" },
     { table: "prs.patch_head, prs.mode, prs.focus, prs.handled, prs.noted, prs.ack", why: "the legacy engine's own bookkeeping (tier comment, acknowledgements, rebase fingerprint): a push that only merges the base right after the cutover is reviewed as a push" },
-    { table: "seen, cursors, due, comments, cutoffs", why: "comment and feed bookkeeping: the core reads `aiden review` from the event log, and a PR open at a repo's first look is reviewed by the resync that names it" },
+    { table: "seen, cursors, due, comments, cutoffs", why: "comment and feed bookkeeping: the core reads `aiden review` from the event log, and a PR open at a repo's first look is reviewed from the feed's first snapshot of it (`github.pr_state`)" },
     { table: "replies", why: "legacy's queued GitHub replies to answered findings: the core posts each answer's reply as its own signed post" },
     { table: "judges", why: "unused" },
   ];
