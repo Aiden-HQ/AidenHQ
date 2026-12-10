@@ -84,7 +84,7 @@ function linesOf(root: string, path: string, reviewed: Set<string>, head?: strin
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex").slice(0, 16);
 
-/** Findings at a real place (an existing file, a line in range). `anchor`: the place (path, the line's trimmed text, and how many earlier lines of the file read the same); `id`: stable from the anchor alone; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. Any line of a changed file counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. `head`: read files from that commit, not the work tree. */
+/** Findings at a real place (an existing file, a line in range). `anchor`: the place an answer is matched by (path and the line's trimmed text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read the same; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. Any line of a changed file counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. `head`: read files from that commit, not the work tree. */
 export function place(findings: Cleaned[], root: string, reviewed: Set<string>, own: Set<string> = reviewed, left = new Set<string>(), head?: string | undefined) {
   const out: Placed[] = [];
   for (const f of findings) {
@@ -104,7 +104,7 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
     const text = lines[f.line - 1]!.trim();
     const k = lines.slice(0, f.line - 1).filter((l) => l.trim() === text).length;
     const alt = sha(`${f.path}\n${f.title.toLowerCase().replace(/\W+/g, " ").trim()}\n${text}`);
-    out.push({ id: sha(`${f.path}\n${text}\n${k}\nid`), anchor: sha(`${f.path}\n${text}\n${k}`), alt, ...f, severity, ...(f.end_line && f.end_line > lines.length ? { end_line: lines.length } : {}) });
+    out.push({ id: sha(`${f.path}\n${text}\n${k}\nid`), anchor: sha(`${f.path}\n${text}`), alt, ...f, severity, ...(f.end_line && f.end_line > lines.length ? { end_line: lines.length } : {}) });
   }
   return out;
 }

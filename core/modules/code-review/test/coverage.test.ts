@@ -170,6 +170,16 @@ test("a review that landed while its line comment did not is posted, and the mis
   await until("posted, the line comment sent again", async () => ((await rows(h, `select posted from ${T}.runs where id = $1`, [id]))[0]?.posted === "posted" && (await lineSends()) === 2) || undefined, 20_000);
 });
 
+test("an ended check whose record can't be settled ends its own run, and the pass goes on for every other PR", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, check_id, started_at) values ('cr-broken', $1, 8, $2, 'open', 'auto', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'running', 'chk_unknown', now())`, [REPO, B]);
+  await rows(h, `insert into ${T}.finished (check_id) values ('chk_unknown')`);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await awaitRuns(h, A, 1);
+  await until("the broken check settled", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.finished`)).length === 0 || undefined; }, 20_000);
+  expect((await rows(h, `select status, why from ${T}.runs where id = 'cr-broken'`))[0]).toEqual({ status: "failed", why: expect.stringContaining("could not be recorded") });
+});
+
 test("a draft says it waits to be marked ready, and its review starts when it is", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
   await deliverPr(h, [event("pull_request.opened", A, { draft: true })]);

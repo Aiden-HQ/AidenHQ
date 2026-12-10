@@ -357,18 +357,19 @@ test("a review: text addressed to a reviewer in a left-out file still flags it; 
   assert.equal(bound({ coverage: { reviewed: [], excluded: [], incomplete: "x".repeat(900) }, withheld: { important: 0, nit: 0, pre_existing: 0 }, findings: [] }).coverage.incomplete.length, 498);
 });
 
-const anchorOf = (path: string, text: string, k: number) => createHash("sha256").update(`${path}\n${text}\n${k}`).digest("hex").slice(0, 16);
+const anchorOf = (path: string, text: string) => createHash("sha256").update(`${path}\n${text}`).digest("hex").slice(0, 16);
 const lowRun = (findings: object[], prompts: string[] = []) => async (_e, o) => {
   prompts.push(o.prompt, `BRIEF ${o.instructions}`);
   return o.prompt.startsWith("These findings") ? { read: true, calls: [{ tool: "read_file", path: "src/pay.js" }], message: JSON.stringify({ fixed: [], still: [] }) } : { read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings }) };
 };
 
-test("a finding's anchor tells identical lines apart, and its id is the anchor's, not the title's", async () => {
+test("a finding's id tells identical lines apart and is the place's, not the title's; its anchor is the line's text alone", async () => {
   const base = { "src/pay.js": "a\n" }, head = { "src/pay.js": "a\nx = 1\nb\nx = 1\n" };
   const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ line: 2, title: "one" }), F({ line: 4, title: "two" })]) });
   const [one, two] = r.findings.sort((p, q) => p.line - q.line);
-  assert.equal(one.anchor, anchorOf("src/pay.js", "x = 1", 0));
-  assert.equal(two.anchor, anchorOf("src/pay.js", "x = 1", 1));
+  // The anchor an answer is matched by is the path and the line's text, so an identical line added above never moves it.
+  assert.equal(one.anchor, anchorOf("src/pay.js", "x = 1"));
+  assert.equal(two.anchor, one.anchor);
   assert.notEqual(one.id, two.id);
   assert.notEqual(one.id, one.alt);
   const again = await review({ spec: spec({ combo: combo({ effort: "low" }) }), ...box({ head, base }), run: lowRun([F({ line: 2, title: "reworded entirely" })]) });
@@ -409,7 +410,8 @@ test("an answered finding is reported to the finders, never rechecked, and dropp
   assert.ok(same.prompts.every((p) => !p.startsWith("These findings")), "an answered finding is not rechecked");
   assert.ok(same.prompts.some((p) => p.startsWith("BRIEF") && p.includes('"answered": "disputed"')), "the finders are told it is answered");
   assert.equal((await go(probe.anchor, 3)).r.findings.length, 1, "another place is a new finding");
-  assert.equal((await go(undefined, 2)).r.findings.length, 1, "an entry with no anchor never matches");
+  // An answer recorded before anchors existed has none: the finder's restatement in the same file is taken.
+  assert.deepEqual((await go(undefined, 2)).r.findings, [], "an entry with no anchor matches its restatement in the same file");
 });
 
 test("a review is incremental only when since is the covered ancestor and the merge base is unchanged", async () => {

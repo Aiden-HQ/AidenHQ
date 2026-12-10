@@ -214,7 +214,12 @@ export async function settleFinished(ctx: HostApi, room: () => boolean): Promise
     const id = text(f.check_id);
     const r = (await ctx.db.query("select id, repo, number, head, check_hash, status from runs where check_id = $1", [id])).rows[0];
     // A check with no run yet (its start hasn't linked it) is recorded again by that start.
-    if (r?.status === "running") await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) });
+    // One check whose record can't be settled fails its own run (retried like any failure), never the pass for every PR.
+    if (r?.status === "running") await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) }).catch((e: unknown) => ctx.db.tx(async (tx) => {
+      const why = `the review's result could not be recorded: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
+      console.warn(`code-review: ${text(r.id)}: ${why}`);
+      if ((await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [r.id, why, id])).rowCount) await markDue(tx, { repo: text(r.repo), number: Number(r.number) });
+    }));
     await ctx.db.query("delete from finished where check_id = $1", [id]);
   }
 }

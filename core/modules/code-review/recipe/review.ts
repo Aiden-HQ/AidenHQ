@@ -521,7 +521,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     const open = restates(f, same_as), done = same_as ? answered.get(same_as) : undefined;
     if (!open && !done) { fresh.push(f); continue; }
     const [p] = place([f], ws, reviewedSet, own, out_);
-    if (open) { if (p && real(p)) restated.add(same_as!); } else if (!p || !done!.anchor || p.anchor !== done!.anchor) fresh.push(f);
+    // An answer recorded before anchors existed has none: the finder's `same_as` in the same file is taken as the restatement.
+    const same = (q: Placed) => (done!.anchor ? q.anchor === done!.anchor : q.path === done!.path);
+    if (open) { if (p && real(p)) restated.add(same_as!); } else if (!p || !same(p)) fresh.push(f);
   }
   // With no `same_as`, a candidate restates an open finding only as the same problem: its title-based id (`alt`) is that
   // finding's id, or it has that finding's id and title. A different problem on the same line is reported, under its `alt`.
