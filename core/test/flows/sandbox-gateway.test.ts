@@ -1541,6 +1541,15 @@ test("a box that goes away while an upstream answers with a deferral refusal get
   expect(up.count()).toBe(1);
 });
 
+test("an agent run's terminal provider answer is kept in its run state as the typed outcome", async () => {
+  const zdr = { error: { code: 404, message: "No endpoints found matching your data policy (Zero data retention)." } };
+  const up = upstream(() => new Response(JSON.stringify(zdr), { status: 404 }));
+  const w = await world({ agent: {}, upstream: up.url });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).status).toBe(400);
+  const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
+  expect(state).toMatchObject({ provider: { kind: "model_unavailable", message: expect.stringContaining("data policy") } });
+});
+
 test("a call that was sent and got no answer is ambiguous: asked once, never replayed, its hold stays", async () => {
   const up = upstream(() => new Promise<Response>(() => undefined));
   const w = await world({ upstream: up.url, gw: { firstTokenMs: 300 } });
@@ -1576,7 +1585,9 @@ test("a ChatGPT 403 is the request's, never a lost sign-in: no pause is recorded
   const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
   expect(r.status).toBe(400);
   expect(((await r.json()) as { error: { type: string } }).error.type).toBe("request");
-  expect((await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state ?? null).toBeNull();
+  const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
+  expect(state?.paused).toBeUndefined();
+  expect(state?.provider?.kind).toBe("request");
   // A 401 still is one.
   const s = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(JSON.stringify({ error: { message: "expired" } }), { status: 401 }) });
   expect(((await (await s.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).json()) as { error: { type: string } }).error.type).toBe("provider_signed_out");

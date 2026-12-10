@@ -2,7 +2,7 @@ import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
-import { AgentModels, type ProviderId } from "../models/index.ts";
+import { AgentModels, disposition, type Disposition, type ProviderId } from "../models/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
@@ -171,7 +171,7 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // lane's failure reply), never a silent note.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 // `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or never started): it resumes by itself, unsaid.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; cause?: Unfinished["cause"]; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -207,6 +207,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}` };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out", ...close };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
+  // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
+  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, cause: "provider", disposition: disposition(state.provider.kind), ...close };
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started" };
@@ -427,6 +429,19 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           }
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, cause: "interrupted" as const } };
+        }
+        // The provider's own answer ended the run: a transient or ambiguous one resumes the item unsaid, any other parks it and its
+        // requester hears once (the episode's report).
+        if (out.failed && out.cause === "provider") {
+          const closing = out.close ? { close: out.close } : {};
+          const unfinished = { why: out.failed, cause: "provider" as const, ...(out.disposition ? { disposition: out.disposition } : {}) };
+          if (out.disposition === "resume") {
+            if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
+            return { ...closing, unfinished };
+          }
+          if (chat) return { reply: out.notice ?? out.failed, ...closing, unfinished };
+          if (out.notice) await a.notice(`outcome:${T(turn)}`, out.notice);
+          return { ...closing, unfinished };
         }
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.

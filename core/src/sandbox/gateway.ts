@@ -325,8 +325,10 @@ const pause = (ms: number, signal: AbortSignal) =>
 
 type Out = { res: Response } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
-export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
+  // A terminal answer is also told to the run (its box's state), so the run's recovery reads the typed outcome rather than text.
+  const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => console.error("sandbox gateway: recording a call's outcome failed", e)), typed(kind, message, extra));
   let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
@@ -346,13 +348,13 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   const listed = d.price(model, provider);
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
   // No list ever loaded for this provider and account (a first start that could not reach it): said loudly, never waited on.
-  if (listed === "cold") return typed("model_unavailable", `no model list for ${LABEL[provider]} has ever loaded, so ${model} has no known price or output bound: the call fails until the provider's list loads`, { cold: true });
+  if (listed === "cold") return await refuse("model_unavailable", `no model list for ${LABEL[provider]} has ever loaded, so ${model} has no known price or output bound: the call fails until the provider's list loads`, { cold: true });
   const scope = (topic: string) => `${provider}:${d.account?.(provider) ?? ""}:${topic}`;
   const memory = d.memory ?? PROCESS_MEMORY;
   // What the install already learned: this model has no route for this account now.
   // A confirming probe asks the upstream again whatever was remembered.
   const gone = call.confirm ? undefined : memory.get(scope("unavailable"), model);
-  if (gone) return typed("model_unavailable", gone);
+  if (gone) return await refuse("model_unavailable", gone);
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider, !memory.get(scope("deferral"), "*") && !memory.get(scope("deferral"), model));
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
@@ -434,7 +436,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       }
       // Sent, and no answer: the vendor may be running it. Never replayed; its hold stays for the reconciler.
       await note(rec("ambiguous"));
-      return { res: typed("ambiguous", `${LABEL[provider]} did not answer a call that was sent, so it is not made again`) };
+      return { res: await refuse("ambiguous", `${LABEL[provider]} did not answer a call that was sent, so it is not made again`) };
     }
     const header = res.headers.get("x-generation-id") ?? "";
     if (GENERATION.test(header)) await stamp(header);
@@ -468,7 +470,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       }
       if (kind === "transient") return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
       if (kind === "model_unavailable") memory.set(scope("unavailable"), model, r.message);
-      return { res: typed(kind, r.message, { upstream_status: status }) };
+      return { res: await refuse(kind, r.message, { upstream_status: status }) };
     }
 
     // The plan always streams, whatever the harness asked.
@@ -554,7 +556,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         if (cut.signal.aborted) {
           limit.clear();
           await settle();
-          return { res: typed("ambiguous", `${LABEL[provider]} gave no output in time: the call may have run, so it is not made again`) };
+          return { res: await refuse("ambiguous", `${LABEL[provider]} gave no output in time: the call may have run, so it is not made again`) };
         }
         // A failure that came after billed usage (a Messages stream's input) settles that usage, never a release.
         if (failure !== undefined && !tap.billed() && (unbilled || !named)) {
@@ -569,7 +571,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           if (!(r.kind === "quota" || r.kind === "auth")) {
             if (r.kind === "model_unavailable") memory.set(scope("unavailable"), model, r.message);
             await releaseChild(d.store, c, rec(r.kind, res.status));
-            return { res: typed(r.kind, r.message) };
+            return { res: await refuse(r.kind, r.message) };
           }
         } else if (failure === undefined && !named && broke === undefined) {
           // Ended or cut before any event, output or generation: nothing started.
@@ -581,7 +583,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           // A generation was named (or an event came, or the connection broke) and the stream ended with no output and no usage: it may have run.
           limit.clear();
           await settle();
-          return { res: typed("ambiguous", `${LABEL[provider]} ended a call it had started without any output: it may have run, so it is not made again`) };
+          return { res: await refuse("ambiguous", `${LABEL[provider]} ended a call it had started without any output: it may have run, so it is not made again`) };
         }
       }
     }
