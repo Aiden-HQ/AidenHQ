@@ -144,17 +144,17 @@ addresses() {
 # tailnet address (sslip.io names resolve to it; --resolve keeps the check off public DNS). The node itself serves those ports over
 # the tailnet: a VM off the tailnet proves the unit and the redirects, not the hop from another device.
 apps_node() {
-  local i=0 app port ip door code U_DIR=/var/lib/aidenhq/updater
+  local app port site ip door code U_DIR=/var/lib/aidenhq/updater
   [ "$(jq -r '(.apps // []) | length' "$U_DIR/kept.json" 2>/dev/null)" -gt 0 ] 2>/dev/null || { info "addresses: no apps node kept"; return; }
   ip="$(jq -r .ip "$U_DIR/exposure.json")"
-  while read -r port app; do
+  # Each record names the redirect site's own port (`site`); 3300 + its index is the fallback for a record written before it did.
+  while read -r port app site; do
     door="http://$app.${ip//./-}.sslip.io:3130"
-    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "http://$ip:$((3300 + i))/x?y=1")"
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "http://$ip:$site/x?y=1")"
     [ "$code" = "302 $door/x?y=1" ] && pass "addresses: the old app URL :$port of $app redirects to its door" || bad "addresses: the old app URL :$port of $app answered '$code' (302 to $door/x?y=1 expected)"
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$app.${ip//./-}.sslip.io:3130:$ip" "$door/")"
     case "$code" in 200|302|303|401) pass "addresses: $app's door answers ($code)" ;; *) bad "addresses: $app's door $door answered $code" ;; esac
-    i=$((i + 1))
-  done < <(jq -r '.apps[] | "\(.port) \(.app)"' "$U_DIR/kept.json")
+  done < <(jq -r '.apps | to_entries[] | "\(.value.port) \(.value.app) \(.value.site // (3300 + .key))"' "$U_DIR/kept.json")
   systemctl is-active --quiet aidenhq-apps-node.service && pass "addresses: the apps node runs" || bad "addresses: aidenhq-apps-node.service is not active"
   # Its userspace stack hands unserved ports to loopback: the unit itself must not reach it.
   code="$(systemd-run --quiet --wait --pipe -p IPAddressDeny=localhost curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3121/ready 2>/dev/null)"

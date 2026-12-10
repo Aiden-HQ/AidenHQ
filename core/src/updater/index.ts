@@ -4,7 +4,7 @@ export { CoreManifest, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF
 export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, unfinished, withSettled, type Host, type RunOpts } from "./run.ts";
 export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Alert, type Fs } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, withoutFront, type Exposure, type Front } from "./compose.ts";
+export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, appSitePort, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
 export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, outputTail, readBuildCachePrune, readSecretsCutover, reason, restorableRoles, secretsCutoverFile, type BuildCachePrune, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
@@ -33,4 +33,4 @@ export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./se
 export { hostSetup } from "./setup.ts";
 export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";
-export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";
+export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";

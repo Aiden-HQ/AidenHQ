@@ -142,7 +142,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         }
         next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}), apps };
       }
-      if (front && withoutFront(next, front).dropped.length) return failed(`app_front ${front.address}:${front.port} is an address the board publishes (${originOf(next)}): choose another port`);
+      if (front && withoutFront(next, front).dropped.length) return failed(`app_front ${front.address}:${front.port} is an address the board or an old app URL's redirect publishes (${originOf(next)}): choose another port`);
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
       const enabled = [...c.foreign_enabled, ...kept].sort();
       const env: Record<string, Record<string, string>> = { ...(c.foreign_env ?? cur.foreign_env) };

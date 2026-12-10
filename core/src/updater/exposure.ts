@@ -52,7 +52,7 @@ export function chooseDefault(f: HostFacts): Exposure["mode"] {
 }
 
 const Ports = z.array(z.number().int()).optional();
-const AppPorts = z.array(z.object({ port: z.number().int(), app: z.string() })).optional();
+const AppPorts = z.array(z.object({ port: z.number().int(), app: z.string(), site: z.number().int().optional() })).optional();
 const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),

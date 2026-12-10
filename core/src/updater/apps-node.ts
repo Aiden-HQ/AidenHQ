@@ -7,7 +7,7 @@
 import { cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { APPS_NODE_MAX, appsNodePort, type AppPort } from "./compose.ts";
+import { APPS_NODE_MAX, appSitePort, type AppPort } from "./compose.ts";
 import { appPortProblem } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 
@@ -68,8 +68,28 @@ export function appsServeConfig(node: Pick<LegacyAppsNode, "name" | "ports">, ip
   const port = (p: AppPort) => String(p.port);
   return JSON.stringify({
     TCP: Object.fromEntries(node.ports.map((p) => [port(p), { HTTPS: true }])),
-    Web: Object.fromEntries(node.ports.map((p, i) => [`${node.name}:${port(p)}`, { Handlers: { "/": { Proxy: `http://${ip}:${appsNodePort(i)}` } } }])),
+    Web: Object.fromEntries(node.ports.map((p, i) => [`${node.name}:${port(p)}`, { Handlers: { "/": { Proxy: `http://${ip}:${appSitePort(p, i)}` } } }])),
   });
+}
+
+/** The board's loopback site: an address every install answers on, so the filter's own effect can be told from a listener that is down. */
+const LOOPBACK_PROBE_PORT = 3121;
+
+/**
+ * Proves the host enforces the unit's `IPAddressDeny=localhost` before the node starts: a connect from a unit with the filter must fail
+ * while the same connect from the updater succeeds. A systemd that ignores the filter, or a loopback that does not answer, leaves the
+ * node off rather than expose the host's loopback (the admin listener, Postgres) to the tailnet ([R:safety.inbound]). Null when enforced.
+ */
+export async function loopbackProblem(run: Exec): Promise<string | null> {
+  // The subshell contains an `exec` that fails, so the shell itself carries on to print the result.
+  const probe = `(exec 3<>/dev/tcp/127.0.0.1/${LOOPBACK_PROBE_PORT}) 2>/dev/null && echo connected || echo blocked`;
+  const up = await run(["/bin/bash", "-c", probe], { timeoutMs: 10_000 });
+  if (up.out.trim() !== "connected") return `a loopback listener on 127.0.0.1:${LOOPBACK_PROBE_PORT} did not answer, so the filter cannot be proven`;
+  const denied = await run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "-p", "IPAddressDeny=localhost", "/bin/bash", "-c", probe], { timeoutMs: 20_000 });
+  const out = denied.out.trim();
+  if (out === "blocked") return null;
+  if (out === "connected") return `the host ignored IPAddressDeny=localhost: a unit that set it still reached 127.0.0.1:${LOOPBACK_PROBE_PORT}`;
+  return `the filter could not be exercised (systemd-run: ${(denied.err || denied.out).trim().slice(0, 200) || `exit ${denied.code}`})`;
 }
 
 /**
@@ -78,6 +98,8 @@ export function appsServeConfig(node: Pick<LegacyAppsNode, "name" | "ports">, ip
  * serve config is retried for up to two minutes.
  */
 export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: string; dir: string; unitDir?: string; sleep?: (ms: number) => Promise<void> }): Promise<void> {
+  const unisolated = await loopbackProblem(o.run);
+  if (unisolated) throw new Error(`not starting ${APPS_NODE_UNIT}: ${unisolated}`);
   const ok = async (argv: string[], what: string) => {
     const r = await o.run(argv, { timeoutMs: 60_000 });
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);

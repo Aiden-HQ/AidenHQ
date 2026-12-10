@@ -2,14 +2,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, keptPorts, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, appsNodeSites, keptPorts, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
 import type { LegacyAppsNode } from "./apps-node.ts";
 import { checked, portProblem } from "./caddy.ts";
 import type { Switch } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 
 /** `apps`: a tailnet install's old apps-node URLs (apps-node.ts), each redirecting to its app's door. */
-export const Kept = z.object({ mode: z.enum(["tailscale", "public"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()), apps: z.array(z.object({ port: z.number().int(), app: z.string() })).optional() });
+export const Kept = z.object({ mode: z.enum(["tailscale", "public"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()), apps: z.array(z.object({ port: z.number().int(), app: z.string(), site: z.number().int().optional() })).optional() });
 export type Kept = z.infer<typeof Kept>;
 
 export function keptStore(dir: string) {
@@ -82,7 +82,7 @@ function portOn(url: string | undefined, host: string): number | null {
  * board, else 443; a public board was always on 443. Every other address of legacy's on this host redirects: the admin listener's, and
  * each `tailscale serve` port that proxied a service the core retired.
  */
-export function carriedAddresses(mode: "tailscale" | "public", host: string, a: LegacyAddresses): Kept | null {
+export function carriedAddresses(mode: "tailscale" | "public", host: string, a: LegacyAddresses, reserved: number[] = []): Kept | null {
   const served = mode === "tailscale" ? a.served : [];
   const boardServed = served.filter((r) => r.proxy !== null && /:3121\/?$/.test(r.proxy)).map((r) => r.port).filter(usable).sort((x, y) => x - y)[0];
   const fromEnv = portOn(a.board, host);
@@ -92,7 +92,10 @@ export function carriedAddresses(mode: "tailscale" | "public", host: string, a: 
   const redirect = [...new Set(others.filter((p): p is number => p !== null && p !== port && p !== 443 && usable(p)))].sort((x, y) => x - y);
   const apps = mode === "tailscale" ? (a.apps ?? []) : [];
   if (port === 443 && redirect.length === 0 && apps.length === 0) return null;
-  return { mode, host, ...(port !== 443 ? { port } : {}), redirect, ...(apps.length ? { apps } : {}) };
+  // Each old URL's redirect site gets its own free port here, once: it is published beside the board's ports and the front door's
+  // (compose.ts appsNodeSites), and kept so a later render and the node's serve always agree on it.
+  const sites = appsNodeSites(apps.length, [port, ...redirect, ...reserved]);
+  return { mode, host, ...(port !== 443 ? { port } : {}), redirect, ...(apps.length ? { apps: apps.map((x, i) => ({ ...x, site: sites[i] })) } : {}) };
 }
 
 type CarryDeps = {
@@ -135,7 +138,9 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
   const host = fresh.mode === "tailscale" ? fresh.name : fresh.mode === "public" ? fresh.ip : "";
   let k = d.kept.read();
   if (!k || k.mode !== mode || k.host !== host) {
-    k = carriedAddresses(mode, host, await d.addresses());
+    // The front door's own port is published on the same address: an old app URL's redirect site is allocated around it.
+    const frontPort = d.front && fresh.mode === "tailscale" && d.front.address === fresh.ip ? [d.front.port] : [];
+    k = carriedAddresses(mode, host, await d.addresses(), frontPort);
     if (k) d.kept.write(k);
   }
   const frontAdjust = withoutFront(withKept(fresh, k), d.front);
@@ -148,19 +153,20 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
   if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r) || retired(r));
   // Before the switch, so a resume (which stops at the guard once the board has moved) starts it again. Its serve reaches Caddy's
   // redirect sites once the switch renders them. A node that fails is told; it never keeps the board on local.
-  const nodeNote = next.mode === "tailscale" && next.apps?.length ? await startNode(d, next.ip) : [];
+  const nodeNote = next.mode === "tailscale" && next.apps?.length ? await startNode(d, next.ip, next.apps) : [];
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
   const frontNote = frontAdjust.dropped.length && d.front ? [`the front door uses ${d.front.address}:${d.front.port}, so the board did not keep that address`] : [];
   return [...frontNote, ...nodeNote, ...r.notes];
 }
 
-async function startNode(d: CarryDeps, ip: string): Promise<string[]> {
+async function startNode(d: CarryDeps, ip: string, apps: AppPort[]): Promise<string[]> {
   const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
   try {
     const node = await d.appsNode();
     if (!node) return ["the old app URLs do not redirect: legacy's apps node was not found"];
-    await d.startNode(node, ip);
+    // The redirect sites' ports come from the kept record, so the node's serve and Caddy's sites name the same ones.
+    await d.startNode({ ...node, ports: apps }, ip);
     return [];
   } catch (e) {
     return [`the old app URLs do not redirect yet (${why(e)})`];

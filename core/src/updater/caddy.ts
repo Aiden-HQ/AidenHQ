@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { APPS_NODE_BASE, APPS_NODE_MAX, DOOR_PORT, appOriginOf, appsNodePort, originOf, redirectPorts, type AppPort, type Exposure, type Front } from "./compose.ts";
+import { APPS_NODE_MAX, DOOR_PORT, appOriginOf, appSitePort, originOf, redirectPorts, type AppPort, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, appOwns, type TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
@@ -40,15 +40,15 @@ export function parseFront(v: string): Front | { problem: string } {
   return { address: m[1] ?? "", port };
 }
 
-// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, monitoring's Grafana site
-// and the old apps-node URLs' redirect sites.
+// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door and monitoring's Grafana
+// site. The old apps-node URLs' redirect sites are allocated around the kept addresses (compose.ts appsNodeSites), so the range
+// they use is not reserved here: a legacy board on one of them keeps its origin.
 const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
-const appsNodeSite = (p: number) => p >= APPS_NODE_BASE && p < APPS_NODE_BASE + APPS_NODE_MAX;
 /** The reason a port can't be one of a migrated install's kept addresses, or null. */
 export const portProblem = (p: number) =>
-  Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) && !appsNodeSite(p)
+  Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p)
     ? null
-    : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT}, 8444 or ${APPS_NODE_BASE}-${APPS_NODE_BASE + APPS_NODE_MAX - 1})`;
+    : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`;
 
 const APP_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 /** The reason an old apps-node URL can't be kept, or null: the port is the apps node's own (any), the name an app's. */
@@ -71,6 +71,14 @@ function keptProblem(e: Exposure): string | null {
       if (why) return why;
     }
     if (new Set(apps.map((a) => a.port)).size !== apps.length) return "an old app URL's port is listed twice";
+    // Its redirect site is published on the tailnet address beside the board's ports: it may take none of them.
+    const sites = apps.map((a, i) => appSitePort(a, i));
+    if (new Set(sites).size !== sites.length) return "two old app URLs' redirect sites share a port";
+    for (const s of sites) {
+      const why = portProblem(s);
+      if (why) return why;
+      if (s === board || redirect.includes(s)) return `port ${s} is both an old app URL's redirect site and the board's`;
+    }
   }
   if (redirect.includes(board)) return `port ${board} is the board's own and can't also redirect to it`;
   if (new Set(redirect).size !== redirect.length) return "a redirect port is listed twice";
@@ -211,7 +219,7 @@ const off = (global: string) => global.replace("auto_https disable_redirects", "
 /** An old apps-node URL (legacy's own tailnet node for apps): the node serves its port to this site on the host's tailnet address, and
  * it sends the browser to the app's door, where the owner signs in. */
 const appsNodeRedirect = (a: AppPort, i: number, appOrigin: string) => `# The old apps-node URL of ${a.app} (port ${a.port}): the app's door.
-http://:${appsNodePort(i)} {
+http://:${appSitePort(a, i)} {
 	redir ${appOrigin.replace("{app}", a.app)}{uri} 302
 }
 `;

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APPS_NODE_UNIT, HEADER, Paths, applyExposure, legacyAppsNode, startAppsNode, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, serveOff, servedRules, withoutFront, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type LegacyAddresses, type LegacyAppsNode, type Probe, type Reply } from "../../src/updater/index.ts";
+import { APPS_NODE_UNIT, HEADER, Paths, applyExposure, appsNodeSites, legacyAppsNode, loopbackProblem, startAppsNode, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, serveOff, servedRules, withoutFront, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type LegacyAddresses, type LegacyAppsNode, type Probe, type Reply } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const NAME = "agents.tail1234.ts.net";
@@ -212,15 +212,17 @@ test("the stored exposure keeps the kept fields across a read", () => {
 
 // Legacy's tailnet apps node: two apps on their own ports, and a pull request preview (gone with its pull request).
 const NODE: LegacyAppsNode = { name: "aidenhq-owner-apps.tail1234.ts.net", ports: [{ port: 8001, app: "roadmap" }, { port: 8002, app: "velocity" }], state: "/legacy/data/apps-edge/state" };
+// The redirect sites each old URL is carried with: the first free ports from 3300 up, recorded so every render and the node agree.
+const SITES = [{ port: 8001, app: "roadmap", site: 3300 }, { port: 8002, app: "velocity", site: 3301 }];
 
 test("a tailnet install's old app URLs are kept: the node runs before the switch, and each port redirects to its app's door", async () => {
   const c = carry({ addresses: { ...OLD_LAYOUT, apps: NODE.ports }, node: NODE });
   expect(await carryExposure(c.deps)).toEqual([]);
-  expect(c.record()).toEqual({ ...KEPT, apps: NODE.ports });
+  expect(c.record()).toEqual({ ...KEPT, apps: SITES });
   // Before the switch: a resume stops at the guard once the board moved, so the node is started where a rerun repeats it.
   expect(c.log.slice(-2)).toEqual([`node ${NODE.name} ${ts.ip}`, "switch"]);
   const next = c.switched[0] as Extract<Exposure, { mode: "tailscale" }>;
-  expect(next.apps).toEqual(NODE.ports);
+  expect(next.apps).toEqual(SITES);
   const caddy = renderCaddy(next);
   expect(caddy).toContain("http://:3300 {\n\tredir http://roadmap.100-64-0-7.sslip.io:3130{uri} 302\n}");
   expect(caddy).toContain("http://:3301 {\n\tredir http://velocity.100-64-0-7.sslip.io:3130{uri} 302\n}");
@@ -239,7 +241,7 @@ test("a node that does not start is told, and the board still moves; a public in
   expect(await carryExposure(gone.deps)).toEqual(["the old app URLs do not redirect: legacy's apps node was not found"]);
   expect(carriedAddresses("public", "203.0.113.7", { board: "https://203.0.113.7", served: [], apps: NODE.ports })).toBeNull();
   // An install with nothing but the apps node still keeps a record.
-  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}`, served: [], apps: NODE.ports })).toEqual({ mode: "tailscale", host: NAME, redirect: [], apps: NODE.ports });
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}`, served: [], apps: NODE.ports })).toEqual({ mode: "tailscale", host: NAME, redirect: [], apps: SITES });
 });
 
 test("the old app URLs survive a front door on a kept port and the stored exposure; a bad one is refused", () => {
@@ -250,8 +252,10 @@ test("the old app URLs survive a front door on a kept port and the stored exposu
   expect(exposureStore(dir).read()).toEqual(e);
   expect(() => checked({ ...ts, apps: [{ port: 8001, app: "Bad Name" }] })).toThrow(/not an old app URL/);
   expect(() => checked({ ...ts, apps: [{ port: 8001, app: "a" }, { port: 8001, app: "b" }] })).toThrow(/listed twice/);
-  // The redirect sites' loopback ports are never a kept board address.
-  expect(() => checked({ ...ts, redirect: [3300] })).toThrow(/3300-3399/);
+  // A board or redirect on what used to be the redirect range keeps its address; the sites are allocated around it.
+  expect(checked({ ...ts, redirect: [3300] })).toEqual({ ...ts, redirect: [3300] });
+  expect(checked({ ...ts, port: 3300, apps: [{ port: 8001, app: "a", site: 3301 }] })).toMatchObject({ port: 3300 });
+  expect(() => checked({ ...ts, port: 3300, apps: [{ port: 8001, app: "a", site: 3300 }] })).toThrow(/redirect site and the board's/);
 });
 
 test("legacy's apps node is read from its serve config: apps only, previews and other upstreams left out", () => {
@@ -285,6 +289,9 @@ test("the apps node starts over a copy of legacy's state, replaces the carried s
   const run: Exec = async (argv, o) => {
     calls.push(argv.join(" "));
     if (o?.stdinFile) fed.push(readFileSync(o.stdinFile, "utf8"));
+    // The updater proves the host enforces the unit's loopback filter before it starts it: here it does.
+    if (argv[0] === "/bin/bash") return { code: 0, out: "connected", err: "" };
+    if (argv[0] === "systemd-run") return { code: 0, out: "blocked", err: "" };
     if (argv.includes("status") && busy-- > 0) return { code: 1, out: "", err: "no socket yet" };
     // The node was renamed since legacy wrote APPS_URL_BASE: its routes go on the name it has now.
     if (argv.includes("status")) return { code: 0, out: JSON.stringify({ Self: { DNSName: "renamed-apps.tail1234.ts.net." } }), err: "" };
@@ -299,7 +306,14 @@ test("the apps node starts over a copy of legacy's state, replaces the carried s
   // A userspace daemon hands unserved ports to 127.0.0.1: the unit may not reach loopback.
   expect(unit).toContain("\nIPAddressDeny=localhost\n");
   const sock = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock";
-  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, ...Array(3).fill(`${sock} status --json`), `${sock} serve set-raw`]);
+  expect(calls).toEqual([
+    "/bin/bash -c (exec 3<>/dev/tcp/127.0.0.1/3121) 2>/dev/null && echo connected || echo blocked",
+    "systemd-run --quiet --wait --pipe --collect -p IPAddressDeny=localhost /bin/bash -c (exec 3<>/dev/tcp/127.0.0.1/3121) 2>/dev/null && echo connected || echo blocked",
+    "systemctl daemon-reload",
+    `systemctl enable --now ${APPS_NODE_UNIT}`,
+    ...Array(3).fill(`${sock} status --json`),
+    `${sock} serve set-raw`,
+  ]);
   // The node's own name now (not legacy's container placeholder), each port to its redirect site on the tailnet address.
   expect(JSON.parse(fed.at(-1) ?? "")).toEqual({
     TCP: { "8001": { HTTPS: true }, "8002": { HTTPS: true } },
@@ -312,4 +326,54 @@ test("the apps node starts over a copy of legacy's state, replaces the carried s
   writeFileSync(join(state, "tailscaled.state"), "older");
   await startAppsNode({ run, node: { ...NODE, state }, ip: ts.ip, dir, unitDir: root, sleep: async () => undefined });
   expect(readFileSync(join(dir, "tailscaled.state"), "utf8")).toBe("identity");
+});
+
+test("a legacy board on a redirect-range port keeps it; the redirect sites are allocated around every taken address", () => {
+  // 3300 was the first redirect site's port, but the range is only reserved while old app URLs exist and their sites skip taken ports.
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}:3300`, served: [] })).toEqual({ mode: "tailscale", host: NAME, port: 3300, redirect: [] });
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}:3300`, served: [], apps: NODE.ports })).toEqual({
+    mode: "tailscale",
+    host: NAME,
+    port: 3300,
+    redirect: [],
+    apps: [{ port: 8001, app: "roadmap", site: 3301 }, { port: 8002, app: "velocity", site: 3302 }],
+  });
+  // The front door's own port is skipped when it is on the host's tailnet address.
+  const c = carry({ addresses: { ...OLD_LAYOUT, apps: NODE.ports }, node: NODE, front: { address: ts.ip, port: 3300 } });
+  return carryExposure(c.deps).then(() => {
+    expect(c.record()?.apps).toEqual([{ port: 8001, app: "roadmap", site: 3301 }, { port: 8002, app: "velocity", site: 3302 }]);
+    const next = c.switched[0] as Extract<Exposure, { mode: "tailscale" }>;
+    expect(renderCaddy(next)).toContain("http://:3301 {\n\tredir http://roadmap.100-64-0-7.sslip.io:3130{uri} 302\n}");
+    expect(renderCompose(manifest(), next, { launcher: false })).toContain('"100.64.0.7:3301:3301"');
+  });
+});
+
+test("a front door on an old app URL's redirect site is refused, never taking the URL", () => {
+  // The record keeps the site port, so withoutFront reports it rather than dropping the URL: config.ts and renderCompose refuse the front.
+  const e: Exposure = { ...ts, apps: SITES };
+  expect(withoutFront(e, { address: ts.ip, port: 3301 })).toEqual({ exposure: e, dropped: [3301] });
+  expect(withoutFront(e, { address: "100.64.0.8", port: 3301 })).toEqual({ exposure: e, dropped: [] });
+  expect(appsNodeSites(2, [3300, 3301, 3302])).toEqual([3303, 3304]);
+});
+
+test("the apps node is not started unless the host proves it enforces the unit's loopback block", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-node-"));
+  const state = join(root, "legacy-state");
+  mkdirSync(state);
+  writeFileSync(join(state, "tailscaled.state"), "identity");
+  const calls: string[] = [];
+  const ignoresFilter: Exec = async (argv) => {
+    calls.push(argv.join(" "));
+    // The plain connect answers, and the filtered one does too: this host does not enforce IPAddressDeny.
+    if (argv[0] === "/bin/bash" || argv[0] === "systemd-run") return { code: 0, out: "connected", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  await expect(startAppsNode({ run: ignoresFilter, node: { ...NODE, state }, ip: ts.ip, dir: join(root, "apps-node"), unitDir: root })).rejects.toThrow(/ignored IPAddressDeny/);
+  expect(calls.some((c) => c.startsWith("systemctl enable"))).toBe(false);
+  // A filter that cannot be exercised, or a loopback that does not answer, is the same refusal.
+  const unsupported: Exec = async (argv) =>
+    argv[0] === "/bin/bash" ? { code: 0, out: "connected", err: "" } : { code: 1, out: "", err: "Unknown assignment IPAddressDeny" };
+  expect(await loopbackProblem(unsupported)).toMatch(/could not be exercised/);
+  const down: Exec = async () => ({ code: 0, out: "blocked", err: "" });
+  expect(await loopbackProblem(down)).toMatch(/loopback listener .* did not answer/);
 });
