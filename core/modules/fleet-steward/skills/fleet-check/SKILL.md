@@ -47,11 +47,6 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 
 ## Settling each kind
 
-- `stuck` (an agent's open task nobody has moved for 2 hours, nothing owed to it): `task_get` it. Finished work: `task_close`
-  it done with the evidence. Waiting on something real: comment what it waits on. Otherwise `task_comment` it with the next
-  step (that wakes its agent); the second time, `task_assign` it to the agent that can do it (`team`) with a `comment` saying
-  what is decided and what to do next; a third time is a product bug. Tasks blocked on each other in a cycle: `task_assign`
-  one of them with `unblock: true` to break it there.
 - `queued` (work owed that has not started in an hour): the core starts owed work by itself, so this is a product bug
   (slug `queued-work-not-starting`) unless its agent is off or at its capacity; an agent that is off gets its work moved
   with `task_assign`.

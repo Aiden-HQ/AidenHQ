@@ -142,7 +142,9 @@ const BATCH = 100;
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.reboot", "deploy.settled", "upgrade.problem"]);
 // A run starting or ending on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
 // can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
-const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed"]);
+const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed"]);
+// `task.unarmed` (a task left with nothing armed, work/unarmed.ts) is addressed: only the module its body names, the one that filed the task, takes it.
+const ADDRESSED = "task.unarmed";
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
 // (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
 const SETTINGS_CHANGED = "settings.changed";
@@ -420,6 +422,7 @@ const ownSettings = (body: unknown, module: string): { revision: unknown; keys: 
  */
 export function moduleSelects(e: Logged, filter: Selector, module: string): { connection: string; source: string | undefined; settings: { revision: unknown; keys: string[] } | undefined } | undefined {
   if (receipt(e) && e.source !== module) return undefined;
+  if (e.source === "core" && e.kind === ADDRESSED && z.object({ module: z.string() }).safeParse(e.body).data?.module !== module) return undefined;
   // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
   // the module's own settings changes, and a run's start where the selector names it).
   const kernel = e.source === "core";
@@ -524,7 +527,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     for (const e of rows) {
       // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
-      if (receipt(e)) continue;
+      if (receipt(e) || (e.source === "core" && e.kind === ADDRESSED)) continue;
       if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.

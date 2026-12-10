@@ -311,7 +311,7 @@ test("a Stop stays stopped: its run's input is acked, newer input runs once, and
   expect(read).toEqual([["assigned"], ["comment"]]);
   expect(await w.attempts(kid)).toHaveLength(2);
   expect(await status(kid)).toBe("open");
-  expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind.startsWith("child."))).toEqual([]);
+  expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind.startsWith("child.") && i.body.kind !== "child.unarmed")).toEqual([]);
 });
 
 test("a module's same news merges while no run has claimed it; once claimed, new news runs again, and a replayed key stays a no-op", async () => {
