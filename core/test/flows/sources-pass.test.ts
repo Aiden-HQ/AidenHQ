@@ -143,6 +143,27 @@ test("an all-history scope reads from 1970 as a silent baseline and records wher
     expect(await s.events()).toEqual([]);
   }), 30_000);
 
+test("an all-history baseline a disconnect interrupted resumes where it stopped", () =>
+  run({ historyDays: HISTORY_ALL_DAYS, pageSize: 2 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let i = 0; i < 5; i++) v.add("c1", `old${i}`, t0 - (400 - i) * DAY);
+    // The second baseline page fails, leaving the walk partway through with its cursor kept.
+    v.script.push(() => undefined, () => undefined, () => "throw");
+    await s.connect();
+    await until("the baseline stops partway", async () => {
+      const sc = await s.scope();
+      return sc.live_run === null && Number(sc.fails) > 0 && sc.state === "history";
+    });
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(2);
+    await s.api.disconnect(s.w.ws, "test", "acct");
+    expect((await s.scope()).state).toBe("retired");
+    await s.connect();
+    await s.settled();
+    const rows = await s.w.q("select ts, baseline from src_test.message order by ts");
+    expect(rows.map((r) => [String(r.ts), r.baseline])).toEqual([["old0", true], ["old1", true], ["old2", true], ["old3", true], ["old4", true]]);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
 test("dead time cursor re-reads with overlap", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();

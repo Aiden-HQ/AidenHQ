@@ -62,7 +62,8 @@ behind or has a gap.
 - **Where debt comes from.** Day 0: an account's first connect owes its history window (activation less the source's history
   days), read back announcing with `recovered` and `day0`, for Intake to judge. A scope declared with `historyDays: -1` has
   no window: its first read is a silent baseline from 1970-01-01, never a Day-0 owed walk, and `baseline_from` records the
-  start it used. A scope the vendor created during a gap (`ScopeDecl.created` after activation) still owes from its
+  start it used; a disconnect partway through that baseline keeps its last page, and the reconnect resumes it before
+  reading the gap. A scope the vendor created during a gap (`ScopeDecl.created` after activation) still owes from its
   creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An account pause owes
   from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A reconnect keeps
   activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
