@@ -8,7 +8,7 @@ import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
 import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
-import { onHeadChanged, onPostOutcome, onPullRequest, reviewFork } from "./subscriber.ts";
+import { onHeadChanged, onPostOutcome, onPrState, onPullRequest, reviewFork } from "./subscriber.ts";
 
 const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie", "codex-native"] }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
@@ -149,6 +149,7 @@ export default defineModule({
     },
     subscriber: (rest, input, ctx) => {
       if (rest === "code-review.on_pull_request") return onPullRequest(input, ctx);
+      if (rest === "code-review.on_state") return onPrState(input, ctx);
       if (rest === "code-review.on_head_changed") return onHeadChanged(input, ctx);
       if (rest === "code-review.on_post_outcome") return onPostOutcome(input, ctx);
       if (rest === "code-review.on_check_finished") return onCheckFinished(input, ctx);

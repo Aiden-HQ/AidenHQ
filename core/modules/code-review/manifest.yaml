@@ -161,9 +161,16 @@ subscribes:
         # the PR reviewer about a review.
         - issue_comment.created
         - pull_request_review_comment.created
-        # A repo's resync (the feed's first read, as after a cutover) marks each PR it finds changed as due; its delivery also asks
-        # the work pass to start the reviews already queued, such as one the cutover carried.
-        - github.resync
+  # The feed's snapshot of a repo's open PRs (at least every 15 minutes): a PR whose row it shows drifted (a missed push, close,
+  # reopen, draft flip, retarget, author change, a PR never seen, or this module's status lost at its head) is marked due, and
+  # the work pass reads it live before reconciling (src/subscriber.ts `onState`). State only, so a retention gap loses nothing:
+  # it moves past one itself, and the next snapshot shows what drifted. The commands stay on `github` above, which keeps every event.
+  "*":
+    handler: on_state
+    on_behind: resync
+    filter:
+      kind: [github.pr_state]
+      resource: "*"
 ticks:
   heal:
     schedule: "* * * * *"
