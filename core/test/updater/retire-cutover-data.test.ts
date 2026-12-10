@@ -144,6 +144,22 @@ devPgTest("an open-file check that fails refuses instead of reading as unused", 
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
+devPgTest("a container that exits between the listing and its inspect mounts nothing and is skipped", async () => {
+  const w = await world();
+  // The first listing names a container that is gone by the inspect; the recheck no longer lists it. Everything else is real docker.
+  const real = spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).stdout.trim();
+  const seen = join(w.bin, "listed");
+  writeFileSync(
+    join(w.bin, "docker"),
+    `#!/bin/sh\nif [ "$1" = ps ] && [ "$2" = -aq ]; then if [ -e ${seen} ]; then exit 0; fi; touch ${seen}; echo deadc0ffee00; exit 0; fi\nif [ "$1" = inspect ] && [ "$4" = deadc0ffee00 ]; then echo "Error: No such object: deadc0ffee00" >&2; exit 1; fi\nexec ${real} "$@"\n`,
+  );
+  chmodSync(join(w.bin, "docker"), 0o755);
+  const r = await w.run(["--run"]);
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  expect(existsSync(w.legacy)).toBe(false);
+}, 120_000);
+
 devPgTest("--run archives, drops the snapshot and replaces the legacy data with a tarball, keeping the Paperclip dump", async () => {
   const w = await world();
   const r = await w.run(["--run"]);
