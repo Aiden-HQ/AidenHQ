@@ -115,14 +115,14 @@ test("a timezone change moves past spend into the owner's new day, as the rows d
 
 test("with no owner timezone the windows are UTC, whatever the session's zone", async () => {
   const x = await setup();
-  // 20:00 UTC yesterday is already today in Auckland.
-  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at) values ($1, 'utc-a', 's', 'settled', 1.25, date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' - interval '4 hours')", [x.ws]);
-  const read = (session: string, timezone?: string) =>
+  // One settled dollar an hour for a day and a bit: any two zones 25 hours apart cut a different day out of them.
+  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at) select $1, 'utc-' || h, 's', 'settled', 1, now() - h * interval '1 hour' from generate_series(0, 26) h", [x.ws]);
+  const read = (session: string) =>
     x.db.store.tx(async (tx) => {
       await tx.query("select set_config('timezone', $1, true)", [session]);
-      return readTotals(tx, { dayUsd: 100, monthUsd: 1000, ...(timezone ? { timezone } : {}) });
+      return readTotals(tx, { dayUsd: 100, monthUsd: 1000 });
     });
-  expect(await read("Pacific/Auckland")).toEqual(await read("UTC", "UTC"));
+  expect(await read("Pacific/Kiritimati")).toEqual(await read("Pacific/Pago_Pago"));
 });
 
 test("a warm meter under budget checks a call without a query", async () => {
@@ -132,8 +132,13 @@ test("a warm meter under budget checks a call without a query", async () => {
   const n = await x.db.store.tx(async (tx) => {
     let queries = 0;
     const query = tx.query.bind(tx) as (...a: unknown[]) => unknown;
+    const own = tx.query;
     (tx as { query: unknown }).query = (...a: unknown[]) => (queries++, query(...a));
-    await spent(tx, x.ws, l);
+    try {
+      await spent(tx, x.ws, l);
+    } finally {
+      tx.query = own;
+    }
     return queries;
   });
   expect(n).toBe(0);
