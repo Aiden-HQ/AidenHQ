@@ -13,9 +13,7 @@ const loading = new Map<string, Promise<CatalogModel[]>>();
 const failedAt = new Map<string, number>();
 let latest: string | undefined;
 
-/** `provider` null: whichever provider the kernel has active (a module page's picker, which names none). */
-function load(want: string | null): Promise<CatalogModel[]> {
-  const provider = want ?? latest ?? "";
+function load(provider: string): Promise<CatalogModel[]> {
   const have = kept.get(provider);
   if (have && Date.now() - have.at < FRESH_MS) return Promise.resolve(have.models);
   if (Date.now() - (failedAt.get(provider) ?? 0) < RETRY_MS) return Promise.resolve(have?.models ?? []);
@@ -27,15 +25,15 @@ function load(want: string | null): Promise<CatalogModel[]> {
       kept.set(r.provider, { models: r.models, at: Date.now() });
       latest = r.provider;
       // The answer is the kernel's active provider's: a caller on another one (the switch hasn't reached it yet) gets no list.
-      return want === null || r.provider === provider ? r.models : [];
+      return r.provider === provider ? r.models : [];
     }).catch(() => ((failedAt.set(provider, Date.now())), have?.models ?? [])).finally(() => void loading.delete(provider));
     loading.set(provider, p);
   }
   return p;
 }
 
-/** The active provider's models for a page that names no provider (a module page's picker); [] when they can't be read. */
-export const activeCatalog = () => load(null);
+/** A provider's models as the board reads them (kept, deduped), for a caller outside a hook: [] when they can't be read or the provider isn't the active one. */
+export const catalogFor = load;
 
 /** The provider whose list was read last (a picker names it where a saved model isn't on the list: dormant on it); undefined until a list is read. */
 export const catalogProvider = () => latest;

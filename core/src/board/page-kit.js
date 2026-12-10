@@ -213,7 +213,7 @@ const modelPicker = (k) => {
   const own = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
   const rec = new Set(k.recommended ?? own.map((r) => r.id));
   // The page's models first, then the catalog's; a model shows once, as the page named it.
-  let rows = own;
+  let rows = own, cat = [];
   const info = (id) => rows.find((r) => r.id === id) ?? { id, name: mpName(id), provider: mpProvider(id) };
   let value = k.value ?? "", query = "", act = 0, items = [];
   const trigger = h("button", { type: "button", className: "mp-trigger" });
@@ -248,8 +248,9 @@ const modelPicker = (k) => {
     const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q)));
     const groups = [{ title: "Recommended", rs: hit.filter((r) => rec.has(r.id)) }], by = new Map();
     // Catalog models by provider, newest first, the "~…-latest" aliases in a group of their own; older versions of a family wait for a search.
-    const left = hit.filter((x) => !rec.has(x.id)), rest = [...left.filter((x) => !x.cat), ...left.filter((x) => x.cat).sort((a, b) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id))], newest = new Map();
-    for (const r of rest) if (r.cat && !r.id.startsWith("~") && !newest.has(mpFamily(r.id))) newest.set(mpFamily(r.id), r.id);
+    const byNew = (a, b) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id), left = hit.filter((x) => !rec.has(x.id)), rest = [...left.filter((x) => !x.cat), ...left.filter((x) => x.cat).sort(byNew)], newest = new Map();
+    // The newest of a family is judged over the whole usable catalog, so a recommended newest doesn't make its older sibling look new.
+    for (const r of cat.filter((x) => fits(x.id) && !x.id.startsWith("~")).sort(byNew)) if (!newest.has(mpFamily(r.id))) newest.set(mpFamily(r.id), r.id);
     for (const r of rest) {
       if (!q && r.cat && !r.id.startsWith("~") && newest.get(mpFamily(r.id)) !== r.id) continue;
       const g = r.id.startsWith("~") ? "Latest aliases" : r.provider || "Other";
@@ -260,7 +261,7 @@ const modelPicker = (k) => {
     items = [];
     if (k.none && !q) items.push({ id: "", label: k.none, none: true });
     for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
-    if (k.custom && typed && fits(typed) && !rows.some((r) => r.id === typed || mpShort(r.id) === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
+    if (k.custom && typed && fits(typed) && !items.some((r) => r.id === typed || mpShort(r.id) === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
     act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
     const kids = []; let last = null;
     items.forEach((it, i) => {
@@ -309,11 +310,12 @@ const modelPicker = (k) => {
     mpOpen?.close(false); mpOpen = { close, keep, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
     panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
     // The catalog lands into the open list (the typed search kept); a closed picker only takes it for its trigger's name.
-    mpLoad().then((cat) => {
-      if (!cat.length) return;
+    mpLoad().then((all) => {
+      if (!all.length) return;
       const ids = new Set(own.map((r) => r.id));
-      rows = [...own, ...cat.filter((r) => !ids.has(r.id))]; paint();
-      if (isOpen()) build();
+      cat = all; rows = [...own, ...all.filter((r) => !ids.has(r.id))]; paint();
+      // The list changes under the cursor: the highlighted model stays highlighted.
+      if (isOpen()) { const was = items[act]?.id; build(); const i = items.findIndex((x) => x.id === was); if (i >= 0) { act = i; mark(true); } }
     });
   };
   const refocus = () => { if (!trigger.isConnected && document.activeElement === document.body) document.querySelector(`.mp-trigger[data-f="${CSS.escape(k.label)}"]`)?.focus(); };

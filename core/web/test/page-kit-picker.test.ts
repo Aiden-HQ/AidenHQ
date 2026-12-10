@@ -75,3 +75,15 @@ test("usable still limits the catalog's models", async () => {
   open(el); await settle();
   expect(ids(el)).toEqual(["gpt-5.5", "openai/gpt-luna-6.2"]);
 });
+
+test("a recommended newest version doesn't make its older sibling look new, and the highlighted row survives the catalog arriving", async () => {
+  const { modelPicker } = load(() => ({ models: CATALOG }));
+  const el = modelPicker({ label: "Review model", value: "", models: ["openai/gpt-luna-6.2", "moonshotai/kimi-k3"] });
+  document.body.append(el);
+  open(el);
+  const input = el.querySelector(".mp-search input") as HTMLInputElement;
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+  await settle();
+  expect(ids(el)).not.toContain("openai/gpt-luna-6.1");
+  expect(el.querySelector(".mp-opt[data-active='true'] .mp-id")?.textContent).toBe("moonshotai/kimi-k3");
+});

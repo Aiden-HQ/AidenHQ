@@ -13,7 +13,7 @@ import { SecretMaps } from "./SecretMaps";
 import { Button, Page, PageHeader } from "./ui";
 import { onThemeChange, resolvedTheme } from "./ui/theme";
 import { openAsk } from "./AskAiden";
-import { activeCatalog } from "./useModelCatalog";
+import { catalogFor } from "./useModelCatalog";
 import "./modules.css";
 
 const PROTOCOL = "2026-01-26";
@@ -243,9 +243,9 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         openAsk({ text: text.slice(0, 4000) });
         return answer(m, { result: {} });
       }
-      // The model catalog a page's picker lists (the board's own read, as ModelPicker's); [] when it can't be read: the picker then offers its own models.
+      // The model catalog a page's picker lists (the board's own read, as ModelPicker's): OpenRouter's, which every module's model ids are (a routine's picker too); [] when it can't be read or OpenRouter isn't the active provider, and the picker then offers its own models.
       if (m.method === "aidenhq/models") {
-        const models = await activeCatalog();
+        const models = await catalogFor("openrouter");
         if (live && loads.current <= 1) answer(m, { result: { models } });
         return;
       }
