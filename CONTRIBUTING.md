@@ -164,8 +164,8 @@ checks.
 ### How community PRs are reviewed
 
 `.github/workflows/community.yml` checks the CLA box on every fork PR (a plain `pull_request` run with no write token), and
-`.github/workflows/community-triage.yml` follows it through `workflow_run` for every PR that does not come from a maintainer
-branch or a bot (it never checks out PR code). Triage labels the
+`.github/workflows/community-triage.yml` reconciles every open PR that does not come from a maintainer
+branch or a bot, every ten minutes and after each CLA run (it never checks out PR code). Triage labels the
 PR `community` and posts one triage comment (updated in place) listing facts: Conventional Commit title, CLA box,
 origin, evidence, why, and whether gate or CI files are touched. It never approves or merges anything. Our own AI
 reviewer, which runs on the maintainer's instance and not in CI, picks up open PRs labelled `community`, reads them

@@ -1,4 +1,4 @@
-// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, the `cla` mode runs in community.yml on pull_request (no write token); `triage` runs in community-triage.yml on workflow_run from the default branch, looks the PR up by head sha and re-fetches it. PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
+// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, the `cla` mode runs in community.yml on pull_request (no write token); `triage` runs in community-triage.yml from the default branch on a schedule and after each community run, and reconciles every open community PR from the API (the event is never read). PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
 import { readFileSync } from "node:fs";
 
 const API = "https://api.github.com";
@@ -7,7 +7,7 @@ const LABEL = "community";
 const TITLE = /^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: \S/;
 const GATE = [/^services\/runner\/src\/(tiers|review)\./, /^kernel\//, /^modules\/apps-platform\/gate\//, /^ops\//, /^scripts\/paperclip-setup\.ts$/, /^\.github\//];
 
-interface Pr { number: number; title: string; body?: string | null; user?: { type?: string }; head: { repo?: { full_name?: string } | null } }
+interface Pr { number: number; labels?: { name?: string }[]; title: string; body?: string | null; user?: { type?: string }; head: { repo?: { full_name?: string } | null } }
 
 const strip = (body?: string | null) => (body ?? "").replace(/<!--[\s\S]*?-->/g, "");
 
@@ -48,32 +48,18 @@ async function gh(path: string, token: string | undefined, init: RequestInit = {
 }
 const json = (body: unknown) => ({ body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
-// workflow_run.pull_requests is empty for forks, so find the PRs by the head sha the run tested, and re-fetch each: the event
-// payload is never the source of a PR's fields. Only open PRs of this repo whose current head is that sha qualify; two PRs
-// can share one (a branch aimed at two bases), so all of them are triaged.
-async function findPrs(event: { workflow_run?: { head_sha?: string } }, repo: string, token?: string): Promise<Pr[]> {
-  const sha = event.workflow_run?.head_sha;
-  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("workflow_run.head_sha missing or malformed");
-  const found = await gh(`/repos/${repo}/commits/${sha}/pulls?per_page=100`, token);
-  if (found.status === 404) return [];
-  const prs: Pr[] = [];
-  for (const c of await found.json()) {
-    const n = Number(c?.number);
-    if (!Number.isSafeInteger(n) || n <= 0) continue;
-    const fresh = await (await gh(`/repos/${repo}/pulls/${n}`, token)).json();
-    if (fresh.state === "open" && fresh.head?.sha === sha && fresh.base?.repo?.full_name === repo) prs.push(fresh);
-  }
-  return prs;
-}
-
+// Triage reconciles every open community PR from the API; the event payload (a workflow_run or a schedule) only wakes it and
+// is never read, so a PR cannot hide from triage by editing the CLA workflow, and no commit-to-PR association is needed.
 async function main(mode?: string) {
   const token = process.env.GITHUB_TOKEN;
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, "utf8"));
   const repo = event.repository.full_name;
   if (mode === "triage") {
-    const prs = await findPrs(event, repo, token);
-    if (!prs.length) return console.log("no open pull request at this commit: nothing to do");
-    for (const pr of prs) await triage(pr, repo, token);
+    for (let page = 1; ; page++) {
+      const batch: Pr[] = await (await gh(`/repos/${repo}/pulls?state=open&per_page=100&page=${page}`, token)).json();
+      for (const pr of batch) if (Number.isSafeInteger(pr.number) && pr.number > 0) await triage(pr, repo, token);
+      if (batch.length < 100) break;
+    }
     return;
   }
   const pr = event.pull_request;
@@ -87,7 +73,7 @@ async function main(mode?: string) {
 }
 
 async function triage(pr: Pr, repo: string, token?: string) {
-  if (exempt(pr, repo)) return console.log("maintainer or bot PR: nothing to do");
+  if (exempt(pr, repo)) return;
   const files: string[] = [];
   for (let page = 1; ; page++) {
     const batch = await (await gh(`/repos/${repo}/pulls/${pr.number}/files?per_page=100&page=${page}`, token)).json();
@@ -97,11 +83,12 @@ async function triage(pr: Pr, repo: string, token?: string) {
   if ((await gh(`/repos/${repo}/labels/${LABEL}`, token)).status === 404) {
     await gh(`/repos/${repo}/labels`, token, { method: "POST", ...json({ name: LABEL, color: "0e8a16", description: "A pull request from outside the maintainers" }) });
   }
-  await gh(`/repos/${repo}/issues/${pr.number}/labels`, token, { method: "POST", ...json({ labels: [LABEL] }) });
+  if (!pr.labels?.some((l) => l.name === LABEL)) await gh(`/repos/${repo}/issues/${pr.number}/labels`, token, { method: "POST", ...json({ labels: [LABEL] }) });
 
   const text = triageComment({ pr, files });
   const comments = await (await gh(`/repos/${repo}/issues/${pr.number}/comments?per_page=100`, token)).json();
   const mine = comments.find((c: { body?: string; user?: { type?: string } }) => c.body?.startsWith(MARKER) && c.user?.type === "Bot");
+  if (mine?.body === text) return;
   if (mine) await gh(`/repos/${repo}/issues/comments/${mine.id}`, token, { method: "PATCH", ...json({ body: text }) });
   else await gh(`/repos/${repo}/issues/${pr.number}/comments`, token, { method: "POST", ...json({ body: text }) });
   console.log(`labelled ${LABEL} and ${mine ? "updated" : "posted"} the triage comment`);

@@ -1,26 +1,28 @@
-# Community PR triage: the `community` label and one checklist comment (CONTRIBUTING.md, "How community PRs are reviewed";
-# scripts/community.ts). Runs after the `community` workflow on pull_request completes, with the default branch's copy of this
-# file and a write-capable token. Safe because nothing from the PR is checked out or run: the script comes from the default
-# branch, finds the PR by the head sha the run tested, re-fetches it through the API and reads its text as data (matched,
-# never echoed or executed). Triage never approves a merge. Always a GitHub-hosted runner.
+# Community PR triage: the `community` label and one checklist comment per open community PR (CONTRIBUTING.md, "How community
+# PRs are reviewed"; scripts/community.ts). Runs from the default branch's copy of this file with a write-capable token, and
+# checks out nothing from any PR. The script lists the open PRs through the API and reads their text as data (matched, never
+# echoed or executed); the trigger's payload is never read. It runs on a schedule, so a PR cannot dodge triage by editing or
+# deleting the CLA workflow, and a merge-conflicted fork PR (which gets no pull_request run) is still picked up. A finished
+# `community` run only makes it run sooner. Triage never approves a merge. Always a GitHub-hosted runner.
 name: community-triage
 
 on:
+  schedule:
+    - cron: "*/10 * * * *"
   workflow_run:
     workflows: [community]
     types: [completed]
+  workflow_dispatch:
 
 permissions: {}
 
-# One triage at a time per head commit, so two runs never both miss the marker and post twice or overwrite a newer checklist.
+# One reconcile at a time, so two runs never both miss the marker and post twice or overwrite a newer checklist.
 concurrency:
-  group: community-triage-${{ github.event.workflow_run.head_sha }}
+  group: community-triage
   cancel-in-progress: false
 
 jobs:
   triage:
-    # Only runs of a pull_request (not a cancelled, superseded one); exempt (maintainer, bot) PRs exit inside the script.
-    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
