@@ -34,14 +34,15 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
   const slot = bucket === "hour" ? (at: string) => `date_trunc('hour', ${at} at time zone 'UTC')` : (at: string) => `${at}::date`;
   const label = bucket === "hour" ? (v: string) => `to_char(${v}, 'YYYY-MM-DD"T"HH24":00:00Z"')` : (v: string) => `to_char(${v}, 'YYYY-MM-DD')`;
   const cut = (at: string) => label(slot(at));
-  // The day bounds, cut once in that zone, so every row test below is a range on `at`; and the first and last slot the
-  // window touches, cut the same way: the chart draws every slot between, idle ones at zero.
+  // Today's date in that zone (a day is its local date, so a zone that skips or repeats midnight still holds one date), and
+  // a range a day or two wider than today and yesterday: the rows are found by range on `at`, then told apart by date. And
+  // the first and last slot the window touches, cut the same way: the chart draws every slot between, idle ones at zero.
   const edge = z
-    .object({ d0: z.date(), d1: z.date(), dp: z.date(), first: z.string(), last: z.string() })
+    .object({ today: z.string(), lo: z.date(), hi: z.date(), first: z.string(), last: z.string() })
     .parse(
       (
         await tx.query(
-          `select date_trunc('day', $1::timestamptz) as d0, date_trunc('day', $1::timestamptz) + interval '1 day' as d1, date_trunc('day', $1::timestamptz) - interval '1 day' as dp,
+          `select ($1::timestamptz)::date::text as today, date_trunc('day', $1::timestamptz) - interval '2 days' as lo, date_trunc('day', $1::timestamptz) + interval '3 days' as hi,
                   ${cut("$2::timestamptz")} as first, ${cut("$3::timestamptz")} as last`,
           [o.now, from, new Date(end.getTime() - 1)],
         )
@@ -72,8 +73,8 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
   // Today's spend per agent is today's whatever the window: a past range must not zero it.
   const todayBy = await one(
     `select g.id as agent_id, g.name, coalesce(sum(${USD}), 0) as today from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
-     where ${billed} and s.at >= $2 and s.at < $3 group by g.id, g.name`,
-    [ws, edge.d0, edge.d1],
+     where ${billed} and s.at >= $2 and s.at < $3 and s.at::date = $4::date group by g.id, g.name`,
+    [ws, edge.lo, edge.hi, edge.today],
   );
   const todayOf = new Map(todayBy.map((r) => [z.string().parse(r.agent_id), Num.parse(r.today)]));
   // The costliest tasks: agent calls billed to an attempt on the task.
@@ -91,11 +92,11 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
     .parse(
       (
         await one(
-          `select coalesce(sum(usd) filter (where at >= $2 and at < $3), 0) as day_usd, count(*) filter (where at >= $2 and at < $3) as day_calls, coalesce(sum(usd) filter (where at >= $4 and at < $2), 0) as day_prev,
-                  coalesce(sum(usd) filter (where at >= $5), 0) as w_usd, count(*) filter (where at >= $5) as w_calls, coalesce(sum(usd) filter (where at >= $6 and at < $5), 0) as w_prev,
-                  coalesce(sum(usd) filter (where at >= $7), 0) as m_usd, count(*) filter (where at >= $7) as m_calls, coalesce(sum(usd) filter (where at >= $8 and at < $7), 0) as m_prev
-           from (select s.at, ${USD} as usd from core.spend s where ${billed} and s.at >= $9) x`,
-          [ws, edge.d0, edge.d1, edge.dp, week, new Date(o.now.getTime() - 14 * Day), month, prevMonth, new Date(Math.min(prevMonth.getTime(), edge.dp.getTime()))],
+          `select coalesce(sum(usd) filter (where day = $2::date), 0) as day_usd, count(*) filter (where day = $2::date) as day_calls, coalesce(sum(usd) filter (where day = $2::date - 1), 0) as day_prev,
+                  coalesce(sum(usd) filter (where at >= $3), 0) as w_usd, count(*) filter (where at >= $3) as w_calls, coalesce(sum(usd) filter (where at >= $4 and at < $3), 0) as w_prev,
+                  coalesce(sum(usd) filter (where at >= $5), 0) as m_usd, count(*) filter (where at >= $5) as m_calls, coalesce(sum(usd) filter (where at >= $6 and at < $5), 0) as m_prev
+           from (select s.at, s.at::date as day, ${USD} as usd from core.spend s where ${billed} and s.at >= $7) x`,
+          [ws, edge.today, week, new Date(o.now.getTime() - 14 * Day), month, prevMonth, new Date(Math.min(prevMonth.getTime(), edge.lo.getTime()))],
         )
       )[0],
     );

@@ -75,14 +75,13 @@ async function inZone(tx: Tx, l: MeterLimits): Promise<void> {
 export async function readTotals(tx: Tx, l: MeterLimits): Promise<Totals> {
   await inZone(tx, l);
   const { rows } = await tx.query(
-    `with w as (select date_trunc('day', now()) as d0, date_trunc('day', now()) + interval '1 day' as d1)
-     select coalesce(sum(x.held) filter (where x.at >= w.d0 and x.at < w.d1), 0) as day, coalesce(sum(x.held), 0) as month,
-            coalesce(sum(x.held) filter (where x.spent and x.at >= w.d0 and x.at < w.d1), 0) as spent_day, coalesce(sum(x.held) filter (where x.spent), 0) as spent_month
+    `select coalesce(sum(x.held) filter (where x.at::date = current_date), 0) as day, coalesce(sum(x.held), 0) as month,
+            coalesce(sum(x.held) filter (where x.spent and x.at::date = current_date), 0) as spent_day, coalesce(sum(x.held) filter (where x.spent), 0) as spent_month
      from (select s.at, case when s.status = 'estimated' then 0 else s.cost_usd end as held, true as spent from core.spend s
              where s.status <> 'reserved' and s.at >= date_trunc('month', now())
            union all select s.at, ${COUNTED}, false from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
              where s.status = 'reserved' and s.at >= date_trunc('month', now())
-           union all select i.day::timestamptz, i.usd, true from core.spend_imported i where i.task_id is null and i.day >= date_trunc('month', now())) x, w`,
+           union all select i.day::timestamptz, i.usd, true from core.spend_imported i where i.task_id is null and i.day >= date_trunc('month', now())) x`,
   );
   return parseTotals(rows[0]);
 }

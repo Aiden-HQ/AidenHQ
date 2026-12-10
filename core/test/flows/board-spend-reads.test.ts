@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { costLedger } from "../../src/board/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { openTaskSpend } from "../../src/policy/index.ts";
@@ -6,20 +6,31 @@ import { withDb } from "../harness.ts";
 import { serialCostLedger, rowScanOpenTaskSpend } from "../serial-cost-ledger.ts";
 
 type Db = Awaited<ReturnType<typeof withDb>>;
-const dbs: Db[] = [];
-afterEach(async () => {
-  for (const d of dbs.splice(0)) await d.drop();
+let shared: Promise<{ db: Db; ws: WorkspaceId }> | undefined;
+afterAll(async () => {
+  await (await shared)?.db.drop();
 });
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const H = 3_600_000;
 const at = (hoursAgo: number) => new Date(NOW.getTime() - hoursAgo * H);
+// Each zone is read at its own `now`: two zones whose midnight is skipped or repeated (Santiago 2026-09-06, Azores 2026-10-25).
+const ZONES: [string, Date][] = [
+  ["UTC", NOW],
+  ["Asia/Dubai", NOW],
+  ["America/New_York", NOW],
+  ["America/Santiago", new Date("2026-09-06T12:00:00Z")],
+  ["Atlantic/Azores", new Date("2026-10-25T12:00:00Z")],
+];
+const EDGES = ["2026-09-05T03:30:00Z", "2026-09-05T04:30:00Z", "2026-09-06T03:30:00Z", "2026-09-06T04:30:00Z", "2026-09-06T10:00:00Z", "2026-10-24T23:30:00Z", "2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z", "2026-10-25T10:00:00Z"];
 
 // Spend across zones' day edges and the 7, 30 and 60 day spans: settled, estimated, interrupted, running and stale
 // reservations, an envelope with its children, a standing chat task, a pruned and an imported total.
-async function seed() {
+function seed() {
+  return (shared ??= seedOnce());
+}
+async function seedOnce() {
   const db = await withDb();
-  dbs.push(db);
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.owner.tx(async (tx) => {
     await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
@@ -58,7 +69,7 @@ async function seed() {
       ).rows[0].id as string;
     };
     // Around the owner's midnights: Dubai's is 20:00Z, New York's 05:00Z.
-    for (const [i, h] of [0.5, 3, 11, 12, 15, 16, 24, 30, 36, 47, 80, 130, 170, 200, 400, 600, 700, 900, 1300, 1500, 1800].entries()) {
+    for (const [i, h] of [0.5, 3, 7.5, 8.5, 11, 11.5, 12, 15, 16, 24, 30, 36, 47, 80, 130, 170, 200, 400, 600, 700, 900, 1300, 1500, 1800].entries()) {
       await row(i % 2 ? r1 : r2, "settled", h, { cost: 0.013 * (i + 1) + 0.001 * i, model: i % 3 === 0 ? "gpt" : i % 3 === 1 ? "claude" : null, component: i % 4 === 0 ? "sandbox" : i % 4 === 1 ? "review" : null, tokens: { input: 100 * i, cached: 10 * i, output: 5 * i } });
     }
     await row(r1, "settled", 2, { cost: 1.37, model: "opus" });
@@ -71,6 +82,7 @@ async function seed() {
     await row(null, "settled", 9, { cost: 0.19, model: "gpt", component: "check" });
     const env = await row(r1, "settled", 8, { cost: 0.6, component: "sandbox", effect: "env-1" });
     await row(r1, "settled", 8, { cost: 0.23, parent: env, effect: "env-1:call" });
+    for (const [i, e] of EDGES.entries()) await row(i % 2 ? r1 : r2, "settled", (NOW.getTime() - Date.parse(e)) / H, { cost: 0.07 * (i + 1) });
     await tx.query("insert into core.task_spend_pruned (workspace_id, task_id, usd) values ($1, $2, 2.5)", [ws, t1]);
     await tx.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-01', $2, $3, 1.75)", [ws, a, t1]);
     await tx.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-02', $2, $3, 0.5)", [ws, b, t2]);
@@ -78,7 +90,7 @@ async function seed() {
   return { db, ws };
 }
 
-for (const zone of ["UTC", "Asia/Dubai", "America/New_York"]) {
+for (const [zone, NOW] of ZONES) {
   test(`the open tasks' spend reads the same as the per-row COUNTED scan (${zone})`, async () => {
     const { db, ws } = await seed();
     const [now, old] = await db.store.tx(async (tx) => [
@@ -100,7 +112,7 @@ for (const zone of ["UTC", "Asia/Dubai", "America/New_York"]) {
       ]) {
         const o = { ...win, now: NOW, limits, tz: zone };
         const [now, old] = await db.store.tx(async (tx) => [await costLedger(tx, ws, o), await serialCostLedger(tx, ws, o)]);
-        expect(now.totals.calls).toBeGreaterThan(0);
+        if (win.from.getTime() === NOW.getTime() - 30 * 24 * H) expect(now.totals.calls).toBeGreaterThan(0);
         // The cap's own read (the meter, and `openTaskSpend` above) is not this ledger's.
         expect(JSON.parse(JSON.stringify(now))).toEqual(JSON.parse(JSON.stringify({ ...old, overview: { ...old.overview, limits: now.overview.limits } })));
       }

@@ -4,10 +4,11 @@ import { z } from "zod";
 import type { Tx } from "../src/store/index.ts";
 import type { WorkspaceId } from "../src/kinds/index.ts";
 import { taskIdentifier as identifier } from "../src/kinds/index.ts";
-import type { CostLedger } from "../src/board/contract.ts";
+import type { costLedger } from "../src/board/index.ts";
 import { isEnvelope, type Limits } from "../src/policy/index.ts";
 import { validZone } from "../src/settings/index.ts";
 
+type CostLedger = Awaited<ReturnType<typeof costLedger>>;
 const Num = z.coerce.number();
 const Day = 86_400_000;
 const iso = (d: Date) => d.toISOString();
