@@ -18,6 +18,13 @@ const status = async (w: World) => (await call(w, "GET", "/release", undefined, 
 const cmds = (w: World) => w.log.filter((l) => !l.startsWith("secret get"));
 
 describe("first install", () => {
+  test("a double underscore in an input's key is the vault name's slash", async () => {
+    const w = make({ inputs: { slack__slack_client_id: "id", ops_key: "ops" } });
+    await w.rec.reconcile();
+    expect(cmds(w)).toContain("secret put slack/slack_client_id");
+    expect(cmds(w).some((c) => c.includes("slack__"))).toBe(false);
+  });
+
   test("seed, Postgres, migrate, provision, named inputs, settings once, held kernel, open, ready", async () => {
     const w = make();
     expect(await status(w)).toBe(503);

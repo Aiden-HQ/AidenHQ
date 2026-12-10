@@ -44,7 +44,7 @@ out and the board's `/ready` names that release; else 503 with `why`. Process re
 manifest's exact bytes), `release.sha256` (its hash: the host refuses anything else) and `release.image` (that manifest's
 `aidenhq` image at the registry prefix); `registry.prefix`; `placement`; `storage`; the Secret names
 (fixed: `aidenhq-postgres` with `POSTGRES_USER/PASSWORD/DB`, `aidenhq-master-key` with `key`; `secrets.inputs` whose every
-key is a vault name imported once: `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
+key is a vault name imported once (a `__` in a key becomes `/`, as a Secret key cannot hold one: `slack__slack_client_id` is the vault's `slack/slack_client_id`): `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
 names); `settings` (core settings saved once with install authority, e.g. `exposure: gateway`, `login: oidc`, `oidc_*`,
 `owner_email`, and official modules' own such as `slack_events: http` and `primer_platform_domain` (Primer's callback then returns to the board's own https host); an owner's later edit
 is kept); `paused`; `gateway`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container

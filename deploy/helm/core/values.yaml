@@ -25,7 +25,7 @@ storage:
 # Secrets the platform provides (ESO from Secret Manager), by fixed name: `aidenhq-postgres` (POSTGRES_USER, POSTGRES_PASSWORD,
 # POSTGRES_DB) and `aidenhq-master-key` (key). The host makes its own keys once (`aidenhq-host-keys`).
 secrets:
-  inputs: aidenhq-inputs        # each key a vault name imported once: oidc_client_secret, relay_key, ops_key, metrics_key, openrouter_key, …
+  inputs: aidenhq-inputs        # each key a vault name imported once: oidc_client_secret, relay_key, ops_key, metrics_key, openrouter_key, …; `__` in a key becomes `/` (`slack__slack_client_id` -> `slack/slack_client_id`)
 
 # Core settings seeded once with install authority (an owner's later edit is kept).
 settings: {}
