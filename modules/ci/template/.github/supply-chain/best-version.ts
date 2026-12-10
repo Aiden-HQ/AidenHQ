@@ -347,7 +347,9 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
     const [url = "", dist = "", comp = "main"] = (src || "").trim().split(/\s+/);
     if (!url || !dist || dist.includes("/") || !/^https?:\/\/(?:deb|archive)\.debian\.org\/(?:debian|debian-security)\/?$/.test(url)) return [];
     const release = dist.replace(/-(?:updates|security|backports|proposed-updates)$/, "");
-    return [`${release}-security`, `${release}-updates`].filter((d) => d !== dist).map((d) => `${url} ${d} ${comp}`);
+    // Each suite has its own archive: -security from debian-security, everything else from the main archive.
+    const archive = (d: string) => (d.endsWith("-security") ? url.replace(/\/debian\/?$/, "/debian-security") : url.replace(/\/debian-security\/?$/, "/debian"));
+    return [`${release}-security`, `${release}-updates`].filter((d) => d !== dist).map((d) => `${archive(d)} ${d} ${comp}`);
   };
   // An apt exception's version when this Debian release serves it from a pocket other than the one asked for.
   const aptVersionInPockets = async (version: string): Promise<VersionInfo | undefined> => {
@@ -355,18 +357,22 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
       try {
         const p = (await aptIndex(pocket)).find((x) => x.Package === name && x.Version === version);
         if (p) return { version, published: await debPublished(p), via: "the .deb's Last-Modified", source: pocket };
-      } catch { /* no such pocket, or one that cannot be read: the asked source stays the evidence */ }
+      } catch (e) {
+        if (!(e as FetchError).noIndex) throw e; // as: readAptIndex marks only an absent pocket with noIndex
+      }
     }
     return undefined;
   };
-  // An unscoped exception covers a version the registry dropped, but an apt one only from a pocket its own release serves.
+  // An unscoped exception covers a version the registry dropped; an apt one only from a source whose release serves it.
+  const pockets = kind === "apt" ? releasePockets(source) : [];
   let listed: { e: Exception; v?: VersionInfo } | undefined;
   for (const e of exceptions.filter((x) => !x.owner && x.package === pkg && (x.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(x.version!, ok[0]!.version) > 0))) {
     const v = all.find((x) => x.version === e.version && scopedFor(e, x));
     if (v) { listed = { e, v }; break; }
     if (e.digest !== undefined || e.sha !== undefined) continue;
     const pocket = kind === "apt" ? await aptVersionInPockets(e.version!) : undefined;
-    if (!kind.startsWith("apt") || pocket) { listed = { e, v: pocket }; break; }
+    // A Debian source must serve the version from a pocket; a third-party apt index has none to compare, so its exception stands.
+    if (kind !== "apt" || pocket || !pockets.length) { listed = { e, v: pocket }; break; }
   }
   if (listed) return finish(listed.v || { version: listed.e.version!, published: new Date(now).toISOString() }, `security exception ${listed.e.advisory} (listed in the exceptions file)`);
   if (!ok.length) throw new Error(`${kind} ${name}: no version is ${minDays} days old`);

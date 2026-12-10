@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
@@ -865,7 +865,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       // from before roles were kept has none: this cluster's own roles stand.
       if (x.roles !== false && existsSync(roles)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: roles });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
-      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
+      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (the baseline migration revokes PUBLIC's CONNECT).
       await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: source });
     },
 
@@ -881,9 +881,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     async installedSchema() {
       // Two statements: a relation that does not exist fails at parse time, so its absence is checked first.
       const psql = `psql -U ${USER} -d ${DB} -tAc`;
-      // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0.
+      // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0. A ledger from before the
+      // baseline (ADR 0031) also reads 0: its migrator run rewrites the ledger, so a dump is due whatever the counts.
+      const count = `select count(*) from core_meta.migrations where exists (select 1 from core_meta.migrations where name = '${BASELINE_MIGRATION}')`;
       const r = await inPg(
-        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "select count(*) from core_meta.migrations"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
+        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "${count}"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
         "reading the installed schema",
       );
       const n = Number(r.out.trim());
