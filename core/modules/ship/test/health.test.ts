@@ -120,3 +120,24 @@ test("refused merges are degraded while any is left; their end is told as ok wit
   await health.report(ctx);
   expect(told).toHaveLength(3);
 });
+
+test("a kernel that refuses Ship's health report never breaks the round it follows: the batch's effects come back, said once", async () => {
+  const { ctx, q } = await hostOf();
+  const refusing = { ...ctx, host: async (fn: string) => { if (fn === "module.health") throw new Error('bad arguments for module.health: Unrecognized key: "evidence"'); return undefined; } } as unknown as HostApi;
+  const health = new Health();
+  const said: string[] = [];
+  const log = console.error;
+  console.error = (m: string) => void said.push(m);
+  try {
+    // A failing pass reported degraded, then its success reported ok: both refused, neither escapes the batch.
+    await expect(tracked("ship.on_github", { events: [prEvent(7)] }, refusing, () => Promise.reject(new Error("boom")), health)).rejects.toThrow("boom");
+    await q("update health_failing set since = since - interval '16 minutes'");
+    const merge = [{ kind: "call", tool: "pr_merge", args: { repo: REPO, number: 7, head: "h1" } }];
+    expect(await tracked("ship.on_github", { events: [prEvent(8)] }, refusing, async () => merge, health)).toEqual(merge);
+    expect(await tracked("ship.on_github", { events: [prEvent(7)] }, refusing, async () => merge, health)).toEqual(merge);
+    expect(await tracked("ship.on_github", { events: [prEvent(7)] }, refusing, async () => merge, health)).toEqual(merge);
+  } finally {
+    console.error = log;
+  }
+  expect(said.filter((m) => m.includes("could not be reported"))).toHaveLength(1);
+});
