@@ -5,10 +5,11 @@ create table core.write_ops (
   workspace_id uuid not null references core.workspaces(id),
   item text not null,
   epoch text not null,
-  digest text not null,
+  digest text not null,   -- of the call as the caller made it (connection, tool, arguments), not of the prepared request
   ordinal int not null,
   step_key text not null,
   write_id uuid not null,
+  foreign key (workspace_id, write_id) references core.writes (workspace_id, id) on delete cascade,
   primary key (workspace_id, step_key),
   unique (workspace_id, item, epoch, digest, ordinal)
 );

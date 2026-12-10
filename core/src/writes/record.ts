@@ -1,4 +1,4 @@
-import { writeDigest } from "@aidenhq/core-sdk";
+import { canonicalJson, writeDigest } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
@@ -372,23 +372,24 @@ export function createWrites(d: WriteDeps) {
     return { kind: "write", id: WriteId.parse(rows[0]?.id) };
   }
 
-  // A write made by a box, as one operation of its work item: the same call (digest) at the same place among the item's identical calls,
+  // A write made by a box, as one operation of its work item: the same call (connection, tool, arguments as the caller made them) at the same place among the item's identical calls,
   // made again in a later generation of the box, is the write already recorded, so a lost reply and a recovery never send it twice.
   // An earlier write still settling, delivered or unknown answers as it stands (unknown is parked, never sent again); one that failed,
   // was refused or cancelled sent nothing, so the call is a new write. The first of a call's retries (the same step key) is itself.
-  async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
+  async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string; call: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
     if (!op) return record(tx, ws, owner, key, r, rules);
-    const seen = await tx.query("select write_id from core.write_ops where workspace_id = $1 and step_key = $2", [ws, key]);
-    if (seen.rows[0]) return { kind: "write", id: WriteId.parse(seen.rows[0].write_id) };
-    const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, r.digest])).rows[0]?.n);
+    const seen = await tx.query("select o.write_id, w.digest from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
+    // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
+    if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
+    const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
     const prior = await tx.query(
       `select o.write_id from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
        where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
          and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
-      [ws, op.item, r.digest, n, op.epoch],
+      [ws, op.item, op.call, n, op.epoch],
     );
     const out: { kind: "write"; id: WriteId } | Refusal = prior.rows[0] ? { kind: "write", id: WriteId.parse(prior.rows[0].write_id) } : await record(tx, ws, owner, key, r, rules);
-    if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, write_id) values ($1, $2, $3, $4, $5, $6, $7)", [ws, op.item, op.epoch, r.digest, n, key, out.id]);
+    if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, write_id) values ($1, $2, $3, $4, $5, $6, $7)", [ws, op.item, op.epoch, op.call, n, key, out.id]);
     return out;
   }
 
@@ -488,7 +489,7 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch });
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs } : rec;
