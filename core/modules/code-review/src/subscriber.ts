@@ -646,7 +646,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     )).rows[0];
     if (!d) return undefined;
     const key: [string, number] = [text(d.repo), Number(d.number)];
-    const row = d.has_row === true ? { ...d, author_pos: d.row_author_pos } : undefined;
+    const row: Record<string, unknown> | undefined = d.has_row === true ? { ...d, author_pos: d.row_author_pos } : undefined;
     return { key, run: async () => {
       await tx.query("delete from due where repo = $1 and number = $2", key);
       const entry = entryOf(cfg, key[0]);
