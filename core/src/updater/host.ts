@@ -569,9 +569,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // roles the database depends on (its owners and grantees: `pg_shdepend`) are read on both sides of `pg_dump`: one created or
         // dropped while it ran would leave a roles file the dump's grants do not match, and `restore-dump` applies the roles before it
         // drops the database. A set that moved re-dumps rather than record a pair that cannot be restored together. A role no object
-        // of this database names (another database's login on a shared cluster) does not matter to the pair, so it does not count.
+        // of this database names (another database's login, owner or grant on a shared cluster, even in the cluster-wide `dbid 0` rows) does not matter to the pair, so it does not count.
         const dependsOn = async () =>
-          (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc 'select string_agg(distinct r.rolname, chr(10) order by r.rolname) from pg_shdepend d join pg_roles r on r.oid = d.refobjid where d.refclassid = 1260 and d.dbid in (0, (select oid from pg_database where datname = current_database()))'`, "reading the roles the database names")).out;
+          (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc 'select string_agg(distinct r.rolname, chr(10) order by r.rolname) from pg_shdepend d join pg_roles r on r.oid = d.refobjid where d.refclassid = 1260 and ((d.dbid = (select oid from pg_database where datname = current_database())) or (d.dbid = 0 and d.classid = 1262 and d.objid = (select oid from pg_database where datname = current_database())))'`, "reading the roles the database names")).out;
         let roles = "";
         for (let attempt = 1; ; attempt++) {
           const before = await dependsOn();

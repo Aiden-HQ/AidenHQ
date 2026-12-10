@@ -89,6 +89,29 @@ devPgTest("partial dump never replaces the good one", async () => {
   expect(await listable()).toBe(true);
 }, 90_000);
 
+devPgTest("roles of other databases changing mid-dump do not restart it", async () => {
+  // Another database's owner and grants live in the cluster-wide pg_shdepend rows: churning them on every pg_dump must not count.
+  const made: string[] = [];
+  const churn: Exec = async (argv, o) => {
+    if (!o?.stdoutFile) return exec(argv, o);
+    const name = `${db}_o${made.length}`;
+    made.push(name);
+    await psql(`create role ${name} login`, "postgres");
+    await psql(`create database ${name} owner ${name}`, "postgres");
+    return exec(argv, o);
+  };
+  try {
+    await hostFor(churn).dump();
+    expect(statSync(join(dumps, "pre-upgrade.dump")).size).toBeGreaterThan(0);
+    expect(made).toHaveLength(1);
+  } finally {
+    for (const name of made) {
+      await psql(`drop database if exists ${name} with (force)`, "postgres");
+      await psql(`drop role if exists ${name}`, "postgres");
+    }
+  }
+}, 60_000);
+
 devPgTest("a dump that does not pass pg_restore --list is never kept", async () => {
   const unreadable: Exec = async (argv, o) => (argv.includes("--list") ? { code: 1, out: "", err: "not a dump" } : exec(argv, o));
   await expect(hostFor(unreadable).dump()).rejects.toThrow("pg_restore --list");
