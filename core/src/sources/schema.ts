@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool, type Store, type Tx } from "../store/index.ts";
+import { loginPool, lockCatalog, type Store, type Tx } from "../store/index.ts";
 
 export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void };
 export type SchemaDeps = { databaseUrl: string; admin: () => Store; store: Store; vault: Vault };
@@ -54,8 +54,10 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
     if (t.announce && d.namespace === "event") throw new Error(`${where}: announce derives events with no namespace, and this source keys events by their own (namespace: event): emit the events on the item instead`);
     declared("deleted", t.deleted ? [t.deleted] : []);
     declared("edited", t.edited ? [t.edited] : []);
+    declared("seen", t.seen ? [t.seen] : []);
     if (t.deleted && t.cols[t.deleted] !== "boolean") throw new Error(`${where} column ${t.deleted}: deleted must be a boolean column`);
     if (t.edited && t.cols[t.edited] !== "timestamptz") throw new Error(`${where} column ${t.edited}: edited must be a timestamptz column`);
+    if (t.seen && (t.cols[t.seen] !== "timestamptz" || t.key.includes(t.seen))) throw new Error(`${where} column ${t.seen}: seen must be a timestamptz column outside the key`);
   }
   for (const v of d.views) {
     if (names.has(v.name) || RESERVED_TABLES.has(v.name)) throw new Error(`source ${d.name} view ${v.name}: the name is already a table`);
@@ -141,10 +143,19 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
     await owner.query("select pg_advisory_lock(hashtext($1))", [schema]);
     try {
       // Fixed statements only: no module-supplied text reaches the owner connection.
-      const exists = await owner.query("select 1 from pg_roles where rolname = $1", [role]);
-      await owner.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${lit(password)}`);
-      await owner.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${lit(role)}); end $$`);
-      await owner.query(`revoke create on schema public from ${ident(role)}`);
+      // The pinned session autocommits: the login's catalog changes are one short transaction under the catalog lock.
+      await owner.query("begin");
+      try {
+        await lockCatalog(owner);
+        const exists = await owner.query("select 1 from pg_roles where rolname = $1", [role]);
+        await owner.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${lit(password)}`);
+        await owner.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${lit(role)}); end $$`);
+        await owner.query(`revoke create on schema public from ${ident(role)}`);
+        await owner.query("commit");
+      } catch (err) {
+        await owner.query("rollback").catch(() => undefined);
+        throw err;
+      }
       await owner.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
       await owner.query(`revoke all on schema ${ident(schema)} from public`);
       await owner.query(`grant usage on schema src_meta to ${ident(role)}`);
@@ -399,6 +410,7 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext('core.agents-read'))");
+        await lockCatalog(tx);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
         await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login inherit nocreatedb nocreaterole nobypassrls password ${lit(password)}`);
         await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${lit(role)}); end $$`);

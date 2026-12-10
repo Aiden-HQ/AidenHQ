@@ -514,6 +514,12 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
 - **Owner.** The Reviews page shows each gated PR's verdict and reasons on its review, with a Dismiss (and a reason) per open
   gating finding: the owner's own call of `code_review_dismiss` from the page (an agent's is refused; it answers with `code_review_resolve`). Turning a reviewer mandatory is the Reviewer Manager's
   to do (it only adds a gate); turning one off, removing its combo or removing a gated repo is the owner's.
+- **Stuck reviews.** An open PR whose head still owes its mandatory reviews of a moment (queued, running, being posted, or
+  failing or refused and retried) longer than the module itself ever takes (a start, the check's 180-minute timeout, the post's
+  confirmation bound: 250 minutes from its first attempt) is an incident for the fleet's settler (`src/stuck.ts`, once a tick
+  within its room, never critical). Cause `pr:<owner>/<repo>/<n>:review-<moment>`, episode `<head>:<first attempt>`, so a retry
+  or resend is the same stuck review; it is resolved only on observed progress (the PR closed, its head moved, or those reviews
+  posted).
 
 ## Reviewer Manager
 

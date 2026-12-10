@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
+import { closedIssues, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
-import { ACTIONS, AUTHORITIES, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, type MaintainedRepo } from "./maintained.ts";
-import { signedClean } from "./product.ts";
+import { ACTIONS, AUTHORITIES, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "./maintained.ts";
+import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
 import { publicTerms } from "./product.ts";
@@ -14,6 +14,8 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 // never decide trust. Ported from the legacy github-mcp maintainer.ts: reads here, each write a plan the kernel sends.
 
 const PAGE_CAP = 10;
+// GitHub's author associations that mean the author belongs to the repo.
+const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const ISSUE_CAP = 200;
 const TREE_CAP = 5000;
 const TREE_DEPTH = 20;
@@ -49,6 +51,9 @@ const noDots = (v: string) => {
 type Timeline = { event?: string; label?: { name?: string }; actor?: { login?: string }; performed_via_github_app?: { id?: number; slug?: string } | null; created_at?: string };
 export type LabelEvent = { label: string; action: "labeled" | "unlabeled"; actor: string | null; app_id: number | null; app_slug: string | null; created_at: string; trusted: boolean; stale?: true };
 
+/** A timeline too long to read to its end: a definite answer (never retried), which no label on that issue passes. */
+export class Unreadable extends Refused {}
+
 /** A collaborator's role, or null when not one (a 404). Any other failure throws, so trust fails closed. */
 async function role(gh: GitHub, r: MaintainedRepo, login: string): Promise<string | null> {
   try {
@@ -71,6 +76,14 @@ const trustedRole = async (gh: GitHub, r: MaintainedRepo, login: string): Promis
  */
 export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number, o: { only?: string; isPr: () => Promise<boolean> }): Promise<LabelEvent[]> {
   const events: LabelEvent[] = [];
+  // One read asks each actor's role once, however many of their label events the timeline holds.
+  const roles = new Map<string, Promise<boolean>>();
+  const trustedActor = (login: string) => {
+    const key = login.toLowerCase();
+    const got = roles.get(key) ?? trustedRole(gh, r, login);
+    roles.set(key, got);
+    return got;
+  };
   let app: Promise<{ id: string; login: string } | undefined> | undefined;
   const identity = () => (app ??= gh.appIdentity());
   let pr: Promise<boolean> | undefined;
@@ -96,7 +109,7 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
           trusted = viaApp || loginApp;
         }
       } else if (login) {
-        trusted = await trustedRole(gh, r, login);
+        trusted = await trustedActor(login);
       }
       events.push({
         label,
@@ -110,7 +123,7 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
     }
     if (batch.length < 100) break;
   }
-  if (page > PAGE_CAP) throw new Refused(`#${number}'s timeline is longer than ${PAGE_CAP * 100} events, so its latest label event can't be read; refusing to guess`);
+  if (page > PAGE_CAP) throw new Unreadable(`#${number}'s timeline is longer than ${PAGE_CAP * 100} events, so its latest label event can't be read; refusing to guess`);
   // The owner approved the issue as it read then: a later title or body edit withdraws `agent-build` until it is relabelled.
   const build = events.filter((e) => e.label === BUILD_LABEL).at(-1);
   if (build?.action === "labeled" && build.trusted) {
@@ -200,17 +213,81 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_label_events: read(
-    "One maintained repo issue's timeline reduced to label events: label, action, actor login, the actor's app_id/app_slug, created_at and `trusted`. No issue text. A label is trusted only when the fleet's own App added it on an issue, or a collaborator with one of the repo's trusted roles added it.",
+    "One maintained repo issue's timeline reduced to label events: label, action, actor login, the actor's app_id/app_slug, created_at and `trusted`. No issue text. A label is trusted only when the fleet's own App added it on an issue, or a collaborator with one of the repo's trusted roles added it. A timeline too long to read to its end answers `unreadable` (why) with no events: no label on it is trusted.",
     z.object({ repo, number: issueNo, label: z.string().min(1).max(100).optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
-      return { repo: r.repo, number: a.number, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => Boolean((await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`)).pull_request) }) };
+      try {
+        return { repo: r.repo, number: a.number, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => Boolean((await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`)).pull_request) }) };
+      } catch (err) {
+        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, events: [], unreadable: err.message };
+        throw err;
+      }
     },
   ),
   github_decision_comment: read(
     "One comment on a maintained repo's needs-decision issue, read now: `trusted` is true only when a collaborator with one of the repo's trusted roles wrote it (no App, bot or AidenHQ footer) after the trusted needs-decision label, the issue unedited since and the comment edited by no one outside those roles. A trusted one returns its text and the issue's (title and body), the scope that collaborator approved; otherwise `reason` says why it doesn't count.",
     z.object({ repo, number: issueNo, comment: z.number().int().min(1) }),
     async (a, { gh, ctx }) => decisionComment(gh, await target(ctx, a.repo), a.number, a.comment),
+  ),
+  github_maintained_issues: read(
+    "A maintained repo's open issues, 1000 at a time from `page` (default 1; `next_page` names where the rest starts): number, author, whether the author is a member (GitHub's association), labels, created_at, updated_at, and `fleet_filed`: a product-bug report this install filed (github_product_issue: opened by its own account, its Origin naming this instance). No issue text. The Maintainer's daily sweep and its recheck after an update read it.",
+    z.object({ repo, page: z.number().int().min(1).optional() }),
+    async (a, { gh, ctx }) => {
+      const r = await target(ctx, a.repo);
+      const issues: { number: number; author: string; member: boolean; labels: string[]; created_at: string; updated_at: string; fleet_filed: boolean }[] = [];
+      // This install's reports: opened by its own account (its App, the connected login; read once, only when a report is
+      // listed) and carrying its own opaque instance id (none yet: it has filed nothing since the id was kept). The id alone is
+      // public, so a copied footer never counts.
+      const instance = await instanceOrigin(ctx);
+      let own: Set<string> | undefined;
+      const ours = async (login: string) => {
+        own ??= new Set([(await gh.appIdentity())?.login ?? "", String((await gh.get<{ login?: string }>("/user")).login ?? "")].filter(Boolean).map((l) => l.toLowerCase()));
+        return own.has(login);
+      };
+      const first = a.page ?? 1;
+      for (let page = first; page < first + PAGE_CAP; page++) {
+        const batch = await gh.get<(GhIssue & { user?: { login?: string } | null; author_association?: string; created_at?: string })[]>(`/repos/${r.owner}/${r.name}/issues`, { state: "open", per_page: 100, page });
+        for (const i of batch) {
+          if (i.pull_request) continue;
+          const author = String(i.user?.login ?? "").toLowerCase();
+          issues.push({ number: i.number, author, member: MEMBERS.has(String(i.author_association ?? "").toUpperCase()), labels: labelNames(i), created_at: String(i.created_at ?? ""), updated_at: i.updated_at, fleet_filed: instance !== undefined && filedReport(i.body, instance) && (await ours(author)) });
+        }
+        if (batch.length < 100) return { repo: r.repo, issues };
+      }
+      return { repo: r.repo, issues, next_page: first + PAGE_CAP };
+    },
+  ),
+  github_issue_fixes: read(
+    "One maintained repo issue as the Maintainer's code reads it: state, labels, updated_at, its newest comment (whether the install's own account wrote it, its verdict marker, when), the install's own newest comment among the last 100 (`ours_last`: its verdict marker, when) and, with `prs`, the open pull requests from the repo itself (not forks) whose body says they close it. No issue text.",
+    z.object({ repo, number: issueNo, prs: z.boolean().optional() }),
+    async (a, { gh, ctx }) => {
+      const r = await target(ctx, a.repo);
+      const issue = await gh.get<IssueNow>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
+      if (issue.pull_request) throw new Refused(`#${a.number} is a pull request`);
+      const last = await lastComment(gh, r, issue);
+      const open = a.prs ? (await fixingPrs(gh, r, a.number)).prs : [];
+      return { repo: r.repo, number: a.number, state: issue.state, labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ours_last: last?.ours_last ? { marker: last.ours_last.marker, at: new Date(last.ours_last.at).toISOString() } : null, ...(a.prs ? { open_prs: open } : {}) };
+    },
+  ),
+  github_pr_fixes: read(
+    "A maintained repo's closed pull request as the Maintainer's code reads it: whether it merged into the default branch, its merge commit, and the issues its body names as its fix (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
+    z.object({ repo, number: issueNo }),
+    async (a, { gh, ctx }) => {
+      const r = await target(ctx, a.repo);
+      const pr = z.looseObject({ merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional(), body: z.string().nullable().optional(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }) }) }).parse(await gh.get(`/repos/${r.owner}/${r.name}/pulls/${a.number}`));
+      const fixes = [];
+      const named = fixRefs(String(pr.body ?? ""), r.repo);
+      for (const n of [...new Set([...named.closes, ...named.refs])].slice(0, 20)) {
+        try {
+          const i = await gh.get<IssueNow>(`/repos/${r.owner}/${r.name}/issues/${n}`);
+          if (!i.pull_request) fixes.push({ number: n, state: i.state, refs: !named.closes.includes(n) });
+        } catch (err) {
+          if (!(err instanceof HttpError && err.status === 404)) throw err;
+        }
+      }
+      return { repo: r.repo, number: a.number, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, fixes };
+    },
   ),
   github_repo_tree: read(
     "A maintained repo's file list at a ref (recursive trees API), capped in entries and depth; `truncated` says whether the cap cut it.",
@@ -342,6 +419,189 @@ function decisionNeedsAuthority(r: MaintainedRepo, which: string, a: z.infer<typ
   throw new Refused(`${DECISION_LABEL} is only for what the owner alone decides: pass authority (${AUTHORITIES.join(", ")}) and one sentence of evidence. Any other choice is the fleet's: add ${r.fix_label} and brief the engineer with your recommended option.`);
 }
 
+
+// The Maintainer's verdict on an issue, one write whatever the verdict: the code, not the caller, decides what the repo's
+// settings make of it (its `actions`, its protected labels, its fix label) and writes the citation line. Each comment carries
+// the verdict's marker, which the sweep verdicts read back, only from the install's own account.
+const ISSUE_VERDICTS = ["real", "decision", "duplicate", "invalid", "fixed", "ask", "note", "merged", "no_reply", "quiet"] as const;
+type IssueVerdict = (typeof ISSUE_VERDICTS)[number];
+const SWEEPS: readonly IssueVerdict[] = ["no_reply", "quiet"];
+// How long a quiet notice stands before the issue closes.
+const QUIET_CLOSE_DAYS = 14;
+const DAY_MS = 86_400_000;
+const REF = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}#\d{1,10}$/;
+const mark = (v: string) => `<!-- aidenhq:maintainer:${v} -->`;
+const MARKED = /<!-- aidenhq:maintainer:([a-z_]+) -->/;
+
+const VerdictArgs = z.object({
+  repo,
+  number: issueNo,
+  verdict: z.enum(ISSUE_VERDICTS),
+  text: z.string().trim().min(1).max(4000).optional().describe("The comment's explanation in a maintainer's voice (the code writes the citation line above it): required for real, decision, duplicate, invalid, fixed, ask and note"),
+  duplicate_of: z.string().regex(REF).optional().describe("duplicate: the issue it duplicates, owner/name#number"),
+  reason: z.string().trim().min(3).max(300).optional().describe("invalid: why it is not fixed, one line (the log line or path that disproves it, or where it belongs)"),
+  pr: z.string().regex(REF).optional().describe("fixed, merged: the fixing PR, owner/name#number"),
+  merge_sha: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("fixed, merged: the PR's merge commit"),
+  authority: z.enum(AUTHORITIES).optional().describe("decision: what the owner alone must decide"),
+  evidence: z.string().trim().min(10).max(400).optional().describe("decision: one sentence saying why that authority is at stake"),
+  bundle: z.boolean().optional().describe("decision: the issue is a bundle whose bug part is fixed on its own, so it keeps the fix label"),
+  body: z.string().max(60_000).optional().describe("Set by the code"),
+});
+type VerdictIn = z.infer<typeof VerdictArgs>;
+type IssueNow = GhIssue & { comments?: number };
+type LastComment = { ours: boolean; marker: string | null; at: number; ours_last: { marker: string | null; at: number } | null } | null;
+
+/** The issue's newest comment: whether the install's own account wrote it (the App, or the signed-in account), and its verdict marker. */
+async function lastComment(gh: GitHub, r: MaintainedRepo, issue: IssueNow): Promise<LastComment> {
+  const count = issue.comments ?? 0;
+  if (!count) return null;
+  const last = Math.ceil(count / 100);
+  const page = await gh.get<z.infer<typeof Comment>[]>(`/repos/${r.owner}/${r.name}/issues/${issue.number}/comments`, { per_page: 100, page: last });
+  const c = page.at(-1);
+  if (!c) return null;
+  const app = await gh.appIdentity();
+  const me = String((await gh.get<{ login?: string }>("/user")).login ?? "").toLowerCase();
+  const isOurs = (x: z.infer<typeof Comment>) => {
+    const login = String(x.user?.login ?? "").toLowerCase();
+    return login !== "" && ((app !== undefined && login === app.login.toLowerCase()) || login === me);
+  };
+  const marked = (x: z.infer<typeof Comment>) => ({ marker: MARKED.exec(String(x.body ?? ""))?.[1] ?? null, at: Date.parse(String(x.created_at ?? "")) });
+  // The install's own newest comment on that page: a request for details someone answered since is read from it.
+  // The last page can be short: the request may sit at the end of the page before it.
+  const mine = page.findLast(isOurs) ?? (last > 1 ? (await gh.get<z.infer<typeof Comment>[]>(`/repos/${r.owner}/${r.name}/issues/${issue.number}/comments`, { per_page: 100, page: last - 1 })).findLast(isOurs) : undefined);
+  return { ours: isOurs(c), ...marked(c), ours_last: mine ? marked(mine) : null };
+}
+
+/** The issues a PR body names for its fix: `Fixes`/`Closes` lines (`closes`), and a bundle's `Refs <owner>/<repo>#<n>` (`refs`). */
+function fixRefs(body: string, repo: string): { closes: number[]; refs: number[] } {
+  const refs = [...body.matchAll(/\bRefs\s+([\w.-]+\/[\w.-]+)#(\d{1,10})\b/gi)].filter((m) => same(m[1] ?? "", repo)).map((m) => Number(m[2]));
+  return { closes: closedIssues(body, repo), refs: [...new Set(refs)] };
+}
+
+/** The open pull requests from the repo itself (not forks) whose body names the issue as its fix (closing it, or a bundle's `Refs`); `complete` is false when the repo has more open PRs than one scan reads. */
+async function fixingPrs(gh: GitHub, r: MaintainedRepo, number: number): Promise<{ prs: number[]; complete: boolean }> {
+  const open: number[] = [];
+  for (let page = 1; page <= PAGE_CAP; page++) {
+    const batch = await gh.get<{ number: number; body?: string | null; head?: { repo?: { full_name?: string } | null } }[]>(`/repos/${r.owner}/${r.name}/pulls`, { state: "open", per_page: 100, page });
+    for (const p of batch) {
+      const f = fixRefs(String(p.body ?? ""), r.repo);
+      if (same(String(p.head?.repo?.full_name ?? ""), r.repo) && (f.closes.includes(number) || f.refs.includes(number))) open.push(p.number);
+    }
+    if (batch.length < 100) return { prs: open, complete: true };
+  }
+  return { prs: open, complete: false };
+}
+
+/**
+ * What a sweep verdict does now, read from GitHub as it is, at planning and again right before sending: `refused` says why not
+ * (`not yet:` when only time stands in the way, so the sweep asks again later). `quiet` posts the notice, or, once the notice
+ * stood unanswered for its days, closes.
+ */
+async function sweepStep(gh: GitHub, r: MaintainedRepo, issue: IssueNow, v: IssueVerdict, now: number): Promise<{ refused: string } | { step: "no_reply" | "quiet_notice" | "quiet_close"; days: number }> {
+  const days = v === "no_reply" ? r.no_reply_days : r.inactive_issue_days;
+  if (days === null) return { refused: `${v === "no_reply" ? "no_reply_days" : "inactive_issue_days"} is off on ${r.repo}` };
+  const labels = labelNames(issue);
+  const held = labels.find((l) => same(l, r.fix_label) || named(l, BUILD_LABEL) || named(l, DECISION_LABEL) || r.protected_labels.some((p) => same(p, l)));
+  if (held) return { refused: `#${issue.number} carries ${held}` };
+  // A decision waits on a trusted collaborator, who may take weeks: an issue that ever carried needs-decision, whoever put it
+  // there, is never swept, and one whose history can't be read to its end is never swept either.
+  let decided: LabelEvent[];
+  try {
+    decided = await labelEvents(gh, r, issue.number, { only: DECISION_LABEL, isPr: async () => false });
+  } catch (err) {
+    if (err instanceof Unreadable) return { refused: err.message };
+    throw err;
+  }
+  if (decided.length) return { refused: `#${issue.number} has carried ${DECISION_LABEL}` };
+  const fixing = await fixingPrs(gh, r, issue.number);
+  if (fixing.prs.length) return { refused: `not yet: #${issue.number} has an open fixing pull request (${fixing.prs.map((n) => `${r.repo}#${n}`).join(", ")})` };
+  if (!fixing.complete) return { refused: `not yet: ${r.repo} has more open pull requests than one read covers, so an open fix can't be ruled out` };
+  const last = await lastComment(gh, r, issue);
+  const quiet = (since: number, d: number) => now - since >= d * DAY_MS;
+  const updated = Date.parse(issue.updated_at);
+  if (v === "no_reply") {
+    if (!last?.ours || last.marker !== "ask") return { refused: `#${issue.number}'s last comment is not the Maintainer's request for details` };
+    if (!quiet(last.at, days) || !quiet(updated, days)) return { refused: `not yet: #${issue.number}'s request for details is under ${days} days old` };
+    return { step: "no_reply", days };
+  }
+  if (last?.ours && last.marker === "quiet") {
+    // Nothing since the notice: the issue's own last change is the notice itself (a minute's slack for GitHub's clock).
+    if (updated > last.at + 60_000) return { refused: `#${issue.number} changed after the quiet notice` };
+    if (!quiet(last.at, QUIET_CLOSE_DAYS)) return { refused: `not yet: #${issue.number}'s quiet notice is under ${QUIET_CLOSE_DAYS} days old` };
+    return { step: "quiet_close", days };
+  }
+  if (!quiet(updated, days)) return { refused: `not yet: #${issue.number} had activity in the last ${days} days` };
+  return { step: "quiet_notice", days };
+}
+
+/** The comment's text: the citation line the verdict needs (a sweep's, from the step it takes now), the caller's explanation, and the marker. */
+function verdictBody(a: VerdictIn, sweep?: { step: "no_reply" | "quiet_notice" | "quiet_close"; days: number }): string {
+  const need = (v: string | undefined, what: string): string => v ?? refuse(`a ${a.verdict} verdict takes ${what}`);
+  const line =
+    a.verdict === "duplicate" ? `Duplicate of ${need(a.duplicate_of, "duplicate_of (owner/name#number)")}`
+    : a.verdict === "invalid" ? `Not fixing: ${need(a.reason, "reason")}`
+    : a.verdict === "fixed" || a.verdict === "merged" ? `Fixed by ${need(a.pr, "pr (owner/name#number)")} (merge ${need(a.merge_sha, "merge_sha")})`
+    : sweep?.step === "no_reply" ? `Not fixing: no reply to the request for details after ${sweep.days} days; reopen with them.`
+    : sweep?.step === "quiet_close" ? `Not fixing: no activity for ${sweep.days} days after a notice.`
+    : sweep?.step === "quiet_notice" ? `This issue has had no activity for ${sweep.days} days. It closes in ${QUIET_CLOSE_DAYS} days without news; any comment keeps it open.`
+    : undefined;
+  const text = SWEEPS.includes(a.verdict) || a.verdict === "merged" ? undefined : need(a.text, "text (the comment's explanation)");
+  return [line, text, mark(sweep?.step === "quiet_close" ? "quiet_close" : a.verdict)].filter((x) => x !== undefined).join("\n\n");
+}
+
+const refuse = (why: string): never => {
+  throw new Refused(why);
+};
+
+/** The issue as a verdict meets it now, and, for a sweep verdict, the step it takes (or why it may not be posted). */
+async function verdictIssue(gh: GitHub, r: MaintainedRepo, a: VerdictIn): Promise<{ issue: IssueNow; sweep?: { step: "no_reply" | "quiet_notice" | "quiet_close"; days: number } }> {
+  const issue = await gh.get<IssueNow>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
+  if (issue.pull_request) refuse(`#${a.number} is a pull request; the Maintainer judges issues (github_issue_comment answers pull requests)`);
+  if (a.verdict !== "merged" && issue.state !== "open") refuse(`#${a.number} is already closed: comment on it with github_issue_comment instead`);
+  if (!SWEEPS.includes(a.verdict)) return { issue };
+  const step = await sweepStep(gh, r, issue, a.verdict, Date.now());
+  return "refused" in step ? refuse(step.refused) : { issue, sweep: step };
+}
+
+/** The requests a verdict makes on the issue as it is now. */
+async function verdictPlan(gh: GitHub, r: MaintainedRepo, a: VerdictIn, issue: IssueNow, body: string, sweep: { step: string } | undefined): Promise<ReturnType<typeof request>[]> {
+  const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
+  await assertTrusted(gh, r, a.number);
+  const labels = labelNames(issue);
+  const has = (l: string) => labels.some((x) => named(x, l));
+  const add = (l: string) => (has(l) ? [] : [request("POST", `${base}/labels`, { labels: [l] }, ["issues"])]);
+  const drop = (l: string) => (has(l) ? [request("DELETE", `${base}/labels/${encodeURIComponent(labels.find((x) => named(x, l)) ?? l)}`, undefined, ["issues"])] : []);
+  const comment = request("POST", `${base}/comments`, { body });
+  const close = (reason: "completed" | "not_planned") => request("PATCH", base, { state: "closed", state_reason: reason });
+  switch (a.verdict) {
+    case "real":
+      if (!r.fixes) refuse(`fixes is off on ${r.repo}, so the fix label files nothing: give the verdict note with your diagnosis and fix`);
+      return [comment, ...add(r.fix_label)];
+    case "decision":
+      if (!r.fixes && !r.features) refuse(`fixes and features are off on ${r.repo}: give the verdict note with your recommendation`);
+      if (has(DECISION_LABEL)) refuse(`#${a.number} already waits on the owner (${DECISION_LABEL})`);
+      if (!a.authority || !a.evidence) refuse(`${DECISION_LABEL} is only for what the owner alone decides: pass authority (${AUTHORITIES.join(", ")}) and one sentence of evidence. Any other choice is the fleet's: give the verdict real and brief the fix.`);
+      return [comment, ...add(DECISION_LABEL), ...(a.bundle ? [] : drop(r.fix_label))];
+    case "duplicate":
+    case "invalid":
+    case "fixed": {
+      const v: (typeof VERDICTS)[number] = a.verdict;
+      const protectedBy = labels.some((l) => r.protected_labels.some((p) => same(p, l)));
+      const action = r.actions[v] === "close" && protectedBy ? "label" : r.actions[v];
+      if (action === "close") return [comment, close(v === "fixed" ? "completed" : "not_planned")];
+      return [comment, ...(action === "label" ? add(VERDICT_LABELS[v]) : []), ...drop(r.fix_label)];
+    }
+    case "merged":
+      // A bundle's bug part merged with its issue left open on the decision: it leaves the fix queue.
+      return [comment, ...(issue.state === "open" ? drop(r.fix_label) : [])];
+    case "no_reply":
+    case "quiet":
+      return sweep?.step === "quiet_notice" ? [comment] : [comment, close("not_planned")];
+    default:
+      return [comment];
+  }
+}
+
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
     "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`; the owner is then asked once. Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
@@ -405,6 +665,31 @@ export const maintainerWrites: Record<string, Write> = {
       const note = cleaned(publicText(a.note, terms, "comment"));
       signedClean(note, terms, "comment");
       return { ...a, note };
+    },
+  ),
+  github_issue_verdict: write(
+    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide (needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the owner is asked once). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
+    VerdictArgs,
+    async (a, { gh, ctx }) => {
+      const r = await target(ctx, a.repo);
+      const { issue, sweep } = await verdictIssue(gh, r, a);
+      const body = a.body ?? verdictBody(a, sweep);
+      outside(body, "comment");
+      return { requests: await verdictPlan(gh, r, a, issue, body, sweep) };
+    },
+    // The comment as it will be posted (owner data replaced), so the signature lands on it. Right before sending, the issue is
+    // read again: a sweep verdict whose step changed (a reply came, the notice became due) is refused, never sent stale.
+    async (a, { gh, ctx }, recheck) => {
+      const r = await target(ctx, a.repo);
+      const { sweep } = await verdictIssue(gh, r, a);
+      if (recheck) {
+        if (sweep && !(a.body ?? "").includes(mark(sweep.step === "quiet_close" ? "quiet_close" : a.verdict))) refuse(`#${a.number} changed since this verdict was decided`);
+        return a;
+      }
+      const terms = (await publicTerms(ctx)).terms.filter((t) => !same(t, r.owner));
+      const body = cleaned(publicText(verdictBody(a, sweep), terms, "comment"));
+      signedClean(body, terms, "comment");
+      return { ...a, repo: r.repo, body };
     },
   ),
   github_release_graduate: write(

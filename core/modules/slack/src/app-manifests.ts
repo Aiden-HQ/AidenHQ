@@ -100,7 +100,8 @@ export const MANIFESTS = {
           "groups:history",
           "channels:read",
           "groups:read",
-          "mpim:read"
+          "mpim:read",
+          "mpim:history"
         ]
       }
     },

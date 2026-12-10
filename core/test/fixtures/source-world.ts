@@ -66,6 +66,8 @@ export async function sourceWorld(o: {
   const notices: { text: string; key: string; kind?: "alert" | "info" }[] = [];
   const now = () => new Date(ref.w?.clock.frozenAt ?? Date.now() + (ref.w?.clock.offsetMs ?? 0));
   const streams: Stream[] = [];
+  // The gap signals the source sent (`sources.gap`), as it named them.
+  const gaps: { scopes?: string[] | undefined; from?: string | undefined }[] = [];
   // The clock moves by the injected offset, or (pinned) by the frozen time.
   const bump = (ms: number) => {
     if (ref.w?.clock.frozenAt !== undefined) ref.w.clock.frozenAt += ms;
@@ -98,6 +100,12 @@ export async function sourceWorld(o: {
     },
     async host(fn, args) {
       if (fn === "settings.read") return Object.fromEntries(z.object({ keys: z.array(z.string()) }).parse(args).keys.flatMap((k) => (o.settings && k in o.settings ? [[k, { value: o.settings[k], rev: 0 }]] : [])));
+      if (fn === "sources.gap" && ref.w?.core.sources) {
+        const g = z.object({ scopes: z.array(z.string()).optional(), from: z.string().optional() }).parse(args);
+        gaps.push(g);
+        await ref.w.core.sources.gap(ref.w.ws, impl.decl.name, "acct", g.scopes, g.from ? new Date(g.from) : undefined);
+        return { owed: true };
+      }
       if (fn !== "sources.read" || !ref.read || !ref.ws) throw new Error(`host function ${fn} is not available in a test`);
       const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
       const r = await ref.read.read(ref.ws, { module: o.module }, validateDecl(impl.decl), String(a.name), Array.isArray(a.params) ? a.params : [], 30_000);
@@ -181,6 +189,7 @@ export async function sourceWorld(o: {
     // The invocation context a test can call the source with directly.
     ctx,
     streams,
+    gaps,
     api: w.core.sources,
     // The lease keeper's pass: it starts a `listen` for each live account.
     keep: () => api.keep(),

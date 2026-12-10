@@ -12,7 +12,7 @@ export type Deps = { now: () => Date };
 export type Ctx = Pick<HostApi, "http">;
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
-const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,sender,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
+const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,sender,toRecipients,ccRecipients,bccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
 // Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
 const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
 const SEND_HEADER = "X-AidenHQ-Token";
@@ -54,7 +54,7 @@ const DriveItem = z.looseObject({
 });
 type DriveItem = z.infer<typeof DriveItem>;
 const Message = z.looseObject({
-  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), sender: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(),
+  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), sender: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(), bccRecipients: z.array(Addr).optional(),
   isDraft: z.boolean().optional(), inferenceClassification: str, internetMessageHeaders: z.array(z.looseObject({ name: str, value: str })).optional(), uniqueBody: z.looseObject({ content: str }).optional(), webLink: str,
 });
 const Links = { "@odata.nextLink": str, "@odata.deltaLink": str };
@@ -137,6 +137,8 @@ function microsoftFns(http: Http, { now }: Deps) {
     const sender = String(m.sender?.emailAddress?.address ?? from).toLowerCase();
     const to = addresses(m.toRecipients);
     const cc = addresses(m.ccRecipients);
+    // Everyone the message names besides the sender: whom an owner's own mail asked.
+    const parties = [...new Set([...to, ...cc, ...addresses(m.bccRecipients)])].slice(0, 200);
     const auto = owner ? undefined : automated(h, from);
     const text = String(m.uniqueBody?.content ?? "").trim();
     const thread = short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`;
@@ -146,6 +148,7 @@ function microsoftFns(http: Http, { now }: Deps) {
       // send shows in the folder too, from the mailbox but with the delegate as its sender).
       ...(owner && from === email && sender === email ? { from_owner: true } : {}),
       ...(from ? { author: from } : {}),
+      ...(parties.length ? { parties } : {}),
       ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
       // A clipped text says so: the reader opens the whole message with outlook_read_thread.
       ...(text ? { text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true } : {}) } : {}),

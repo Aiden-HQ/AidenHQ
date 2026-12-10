@@ -31,6 +31,7 @@ export default { tools: { google_workspace: {
   // What Drive lists as changed: the transcript and its Gemini notes, at the time their reads report.
   drive_list_meeting_documents: () => ({ files: ["doc-1", "doc-notes", "doc-gone"].map((id) => ({ id, name: id, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-12-07T06:50:00Z", version: "3" })) }),
   drive_read_file: (a) => {
+    if (a.account === "lost@example.test") throw new Error("Google API 403: the caller does not have permission");
     if (a.id === "doc-1") return a.offset === 0
       ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
       : { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(half), truncated: false };
@@ -108,7 +109,7 @@ worker: { entry: src/main.ts }`,
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
 };
 
-function root(): string {
+export function moduleRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-meetings-"));
   cpSync(here, join(dir, "meetings"), { recursive: true, filter: (p) => !p.includes("/test") });
   cpSync(join(here, "../tasks"), join(dir, "tasks"), { recursive: true });
@@ -129,7 +130,7 @@ function root(): string {
 }
 
 export async function meetingsWorld(): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
+  const h = await hostWorld({ dirs: { official: moduleRoot() }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
   const refused = h.host.registry.refused;
   if (refused.size || !h.host.registry.modules.has("meetings")) throw new Error(`meetings did not load: ${JSON.stringify([...refused])}`);
   return h;

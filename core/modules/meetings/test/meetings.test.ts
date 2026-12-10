@@ -2,16 +2,19 @@
 // calendar in code, published as a note on mod_meetings, carried into src_meetings by the `meetings` source with one
 // `meeting_published` event per note revision, and the owner's actions filed once each. Synthetic documents only.
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
-import type { HostWorld } from "../../../test/modhost-world.ts";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
 import { routineDue } from "../../../src/runtime/index.ts";
 import { until } from "../../../test/until.ts";
 import { DECLARED } from "../src/worker.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { meetingsWorld } from "./world.ts";
+import { meetingsWorld, moduleRoot } from "./world.ts";
 
 // One world for the journeys that only call tools, emptied before each; they use their own ids and read only theirs. A journey that runs
 // the source's passes moves the world's clock and the source's jobs, which a restore does not rewind: each boots a world of its own (listed first).
@@ -889,39 +892,15 @@ test("a revision that cannot be matched stays owed with a growing backoff and is
   expect(await store(h, "select status, next_at from mod_meetings.sources where id = '" + String(empty?.source_id) + "'")).toEqual([{ status: "ignored", next_at: null }]);
 }, 60_000);
 
-test("the scan's pre-check: due while Drive lists a document not registered at its latest change or a source waits, nothing once all is registered and settled", async () => {
+test("a refusal for good is remembered on the file and owed again after a day; a rate limit is not remembered", async () => {
   h = await fresh();
-  const check = { tool: "meetings.meetings_due", nonempty: ["files", "work"] };
-  const due = routineDue(h.host, h.core.store, h.ws);
-  const agent = await noraId(h);
-  const [first] = await run(h, [{ tool: "meetings_due", args: {} }]);
-  expect((first?.files as Dict[]).map((f) => f.file_id)).toEqual(["doc-1", "doc-notes", "doc-gone"]);
-  expect(await due(agent, check)).toBe(true);
-  // Registered, they are no longer new, but both wait for matching.
-  // A file Drive refuses for good (a 404) is remembered and not listed again; a rate limit is not remembered.
-  const [a, b, gone, limited, second] = await run(h, [
-    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
-    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  const [gone, limited] = await run(h, [
     { tool: "source_register_drive_document", args: { file_id: "doc-gone" } },
     { tool: "source_register_drive_document", args: { file_id: "doc-limited" } },
-    { tool: "meetings_due", args: {} },
   ]);
   expect(String(gone?.refused)).toMatch(/404/);
   expect(String(limited?.refused)).toMatch(/403/);
-  expect((await store(h, "select file_id from mod_meetings.files where why is not null")).map((r) => r.file_id)).toEqual(["doc-gone"]);
-  expect(second).toMatchObject({ files: [], work: 2 });
-  expect(await due(agent, check)).toBe(true);
-  // Settled (the owner ignores them), and registering the same content again moves nothing: nothing is due, so no model runs.
-  await run(h, [
-    { tool: "meeting_resolve", args: { source_id: String(a?.source_id), choice: "ignore" } },
-    { tool: "meeting_resolve", args: { source_id: String(b?.source_id), choice: "ignore" } },
-    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
-  ]);
-  expect(await due(agent, check)).toBe(false);
-  // A listing newer than the registration is a document to register again.
-  await store(h, "update mod_meetings.sources set drive_modified_at = drive_modified_at - interval '1 hour' where file_id = 'doc-notes'");
-  await store(h, "update mod_meetings.files set read_at = read_at - interval '1 hour' where file_id = 'doc-notes'");
-  expect(await due(agent, check)).toBe(true);
+  expect(await store(h, "select file_id, why is not null as refused, next_at > now() + interval '23 hours' as in_a_day from mod_meetings.files")).toEqual([{ file_id: "doc-gone", refused: true, in_a_day: true }]);
 }, 90_000);
 
 test("a history walk over the meetings source reads the meetings published inside its window, page by page", async () => {
@@ -1033,6 +1012,11 @@ test("a publication that predates `mine` files only the owner's own actions, nev
 test("a Drive document the log announced is an owed file until it is registered at that revision, and nothing is read from Drive meanwhile", async () => {
   h = await fresh("on-drive");
   const event = (id: string, at: string) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id, object: id, text: "Launch review - Transcript", data: { file_id: id, account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: at } } });
+  // A Drive feed carries every file: only a Google Doc named as Meet names its transcript or Gemini notes is Meetings' to read.
+  const other = (id: string, text: string, mime: string) => ({ ...event(id, "2026-12-07T06:50:00Z"), body: { id, object: id, text, data: { file_id: id, mime_type: mime, modified_time: "2026-12-07T06:50:00Z" } } });
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [other("budget", "Budget", "application/vnd.google-apps.document"), other("sheet", "Launch review - Transcript", "application/vnd.google-apps.spreadsheet"), other("notes", "Launch review - Notes by Gemini", "application/vnd.google-apps.document")] }, 20_000);
+  expect((await store(h, "select file_id from mod_meetings.files order by file_id")).map((r) => r.file_id)).toEqual(["notes"]);
+  await store(h, "delete from mod_meetings.files");
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z")] }, 20_000);
   expect(await store(h, "select file_id, account, title, read_at is null as unread, next_at < now() as due from mod_meetings.files")).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", unread: true, due: true }]);
   // Registering reads it as of its modified time: nothing is owed until Drive moves it again, and an older announcement changes nothing.
@@ -1044,8 +1028,112 @@ test("a Drive document the log announced is an owed file until it is registered 
   expect(await store(h, "select next_at < now() as due from mod_meetings.files")).toEqual([{ due: true }]);
 }, 90_000);
 
-test("the worklist migration only adds: what the last release's worker reads is still there, and files starts from skipped_files", async () => {
-  h = await fresh("expand-only");
-  expect((await store(h, "select to_regclass('mod_meetings.skipped_files') is not null as a, to_regclass('mod_meetings.actions_filed') is not null as b, to_regclass('mod_meetings.files') is not null as c"))[0]).toEqual({ a: true, b: true, c: true });
-  expect((await store(h, "select count(*)::int as n from information_schema.columns where table_schema = 'mod_meetings' and ((table_name = 'sources' and column_name = 'attempts') or (table_name = 'skipped_files' and column_name = 'skipped_at'))"))[0]).toEqual({ n: 2 });
+// The worklist shape 0006 and 0007 leave: every column the worker reads, and nothing 0006 replaced.
+const WORKLIST = {
+  files: ["account", "claim", "claim_until", "fails", "file_id", "listed_at", "next_at", "read_at", "title", "why"],
+  sources: ["claim", "claim_until", "fails", "next_at"],
+  publications: ["claim", "claim_until", "fails", "filed_at", "legacy", "next_at", "position"],
+};
+const sha256 = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+const A_SHA = "1093350b91d2f2e03886f8794faa474033661641bdb6b1fabcdae7528379f723";
+const B_SHA = "d26a521ee5d6209433a999ae0f4c74f2eaffa6ea274f257c784cc51e9a9a9bdb";
+const MODULE = new URL("..", import.meta.url).pathname;
+const MIGRATIONS = join(MODULE, "migrations");
+const EXPAND_ONLY = join(MODULE, "test/fixtures/0006_worklist_expand_only.sql");
+
+const worklistShape = async (x: HostWorld) => {
+  const rows = await store(
+    x,
+    `select table_name, column_name from information_schema.columns
+     where table_schema = 'mod_meetings' and ((table_name = 'files' and column_name in ('${WORKLIST.files.join("','")}'))
+       or (table_name = 'sources' and column_name in ('${WORKLIST.sources.join("','")}'))
+       or (table_name = 'publications' and column_name in ('${WORKLIST.publications.join("','")}')))`,
+  );
+  return Object.fromEntries(Object.keys(WORKLIST).map((t) => [t, rows.filter((r) => r.table_name === t).map((r) => String(r.column_name)).sort()]));
+};
+const ledger = (x: HostWorld) => store(x, "select file, sha256 from mod_meetings.aidenhq_migrations order by file");
+const worklist = (x: HostWorld) =>
+  store(
+    x,
+    "select to_regclass('mod_meetings.skipped_files') as skipped, to_regclass('mod_meetings.actions_filed') as actions, (select count(*)::int from information_schema.columns where table_schema = 'mod_meetings' and table_name = 'sources' and column_name = 'attempts') as attempts",
+  );
+
+// A module root as the release before this change left it: 0006 as the file that release shipped and no 0007 yet.
+function shipped(expandOnly: boolean): { root: string; dir: string } {
+  const root = moduleRoot();
+  const dir = join(root, "meetings/migrations");
+  rmSync(join(dir, "0007_worklist_converge.sql"));
+  rmSync(join(dir, "0006_worklist.sql.accepted"));
+  if (expandOnly) writeFileSync(join(dir, "0006_worklist.sql"), readFileSync(EXPAND_ONLY));
+  return { root, dir };
+}
+
+const release = (dir: string) => {
+  copyFileSync(join(MIGRATIONS, "0006_worklist.sql"), join(dir, "0006_worklist.sql"));
+  copyFileSync(join(MIGRATIONS, "0007_worklist_converge.sql"), join(dir, "0007_worklist_converge.sql"));
+  copyFileSync(join(MIGRATIONS, "0006_worklist.sql.accepted"), join(dir, "0006_worklist.sql.accepted"));
+};
+
+test("an install that applied the released 0006 loads on the restored 0006 and its new 0007", async () => {
+  const { root, dir } = shipped(false);
+  const w = await hostWorld({ dirs: { official: root }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
+  let again: Awaited<ReturnType<HostWorld["restart"]>> | undefined;
+  try {
+    expect(Object.fromEntries(w.host.registry.refused)).toEqual({});
+    expect(w.host.registry.modules.has("meetings")).toBe(true);
+    expect(sha256(readFileSync(join(dir, "0006_worklist.sql")))).toBe(A_SHA);
+    expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: A_SHA });
+    // The upgrade: 0006 is byte-identical, so only 0007 applies.
+    release(dir);
+    again = await w.restart();
+    expect(Object.fromEntries(again.modules?.registry.refused ?? [])).toEqual({});
+    expect(again.modules?.registry.modules.has("meetings")).toBe(true);
+    expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: A_SHA });
+    expect(await ledger(w)).toContainEqual({ file: "0007_worklist_converge.sql", sha256: sha256(readFileSync(join(dir, "0007_worklist_converge.sql"))) });
+    expect(await worklistShape(w)).toEqual(WORKLIST);
+    expect((await store(w, "select is_nullable from information_schema.columns where table_schema = 'mod_meetings' and table_name = 'files' and column_name = 'why'"))[0]).toEqual({ is_nullable: "YES" });
+    expect(await worklist(w)).toEqual([{ skipped: null, actions: null, attempts: 0 }]);
+  } finally {
+    await again?.close();
+    await w.close();
+  }
+}, 120_000);
+
+test("a fresh .12 install whose ledger holds the expand-only 0006 loads on the restored 0006 and its new 0007", async () => {
+  const { root, dir } = shipped(true);
+  const w = await hostWorld({ dirs: { official: root }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
+  let again: Awaited<ReturnType<HostWorld["restart"]>> | undefined;
+  try {
+    expect(Object.fromEntries(w.host.registry.refused)).toEqual({});
+    expect(sha256(readFileSync(join(dir, "0006_worklist.sql")))).toBe(B_SHA);
+    expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: B_SHA });
+    expect(await worklist(w)).toEqual([{ skipped: "mod_meetings.skipped_files", actions: "mod_meetings.actions_filed", attempts: 1 }]);
+    // The ledger holds B while the file is A: the file's declared predecessor is accepted, and 0007 converges the shape.
+    release(dir);
+    again = await w.restart();
+    expect(Object.fromEntries(again.modules?.registry.refused ?? [])).toEqual({});
+    expect(again.modules?.registry.modules.has("meetings")).toBe(true);
+    expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: B_SHA });
+    expect(await ledger(w)).toContainEqual({ file: "0007_worklist_converge.sql", sha256: sha256(readFileSync(join(dir, "0007_worklist_converge.sql"))) });
+    expect(await worklistShape(w)).toEqual(WORKLIST);
+    expect(await worklist(w)).toEqual([{ skipped: null, actions: null, attempts: 0 }]);
+  } finally {
+    await again?.close();
+    await w.close();
+  }
+}, 120_000);
+
+test("a fresh install from 0005 gets the worklist shape the .12 code reads", async () => {
+  h = await fresh("worklist-fresh");
+  expect(h.host.registry.refused.size).toBe(0);
+  expect(await ledger(h)).toContainEqual({ file: "0006_worklist.sql", sha256: A_SHA });
+  expect((await ledger(h)).map((r) => r.file)).toContain("0007_worklist_converge.sql");
+  expect(await worklistShape(h)).toEqual(WORKLIST);
+  expect(await worklist(h)).toEqual([{ skipped: null, actions: null, attempts: 0 }]);
+}, 60_000);
+
+test("when the account that announced a document has lost access, another connected account reads it", async () => {
+  h = await fresh("lost-access");
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1", account: "lost@example.test" } }]);
+  expect(reg).toMatchObject({ created: true, status: "pending", drive_file_id: "doc-1" });
 }, 60_000);

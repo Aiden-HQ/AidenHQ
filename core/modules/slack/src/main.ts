@@ -221,7 +221,8 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
-// connected workspace with the owner's user id there and the `prefix` its event ids carry (`<team id>:` for every workspace) and the `resource_prefix` its conversations carry (empty for the bot's workspace, `<team id>:` for any other).
+// connected workspace with the owner's user id there. An event's identity is its channel and ts inside the team (`ns`), in every workspace,
+// so the `prefix` and `resource_prefix` an event id or resource once carried are empty.
 async function slackOwner(_input: unknown, ctx: HostApi) {
   const home = await bot(ctx);
   // Only the accounts still connected: a sign-out leaves its learned team behind.
@@ -232,7 +233,7 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
   const homeUser = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? null;
   const user = homeUser ?? [...signedIn.values()].find((u) => u !== null) ?? null;
   if (home && !signedIn.has(home)) signedIn.set(home, null);
-  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: `${team}:`, resource_prefix: team === home ? "" : `${team}:` }));
+  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: "", resource_prefix: "" }));
   return { user_id: user, workspaces };
 }
 
@@ -345,7 +346,7 @@ const TOOLS = {
     },
   },
   slack_live: {
-    slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, and the `prefix` its live event ids carry (`<team id>:`, in every workspace).", input_schema: { type: "object", properties: {} } },
+    slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, (`prefix` and `resource_prefix` are empty: an event is identified by its channel and ts inside its team, in every workspace).", input_schema: { type: "object", properties: {} } },
     pair_link: { description: "The link that opens the bot's DM in Slack, where the owner sends the pairing code (the Board's pairing step reads it; this module's own).", input_schema: { type: "object", properties: {} } },
     pair_stalled: {
       description: "What this module can see of why a pairing code sent to the bot has not paired (the Board asks once a code has gone a minute unused; this module's own).",

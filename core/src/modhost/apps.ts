@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockCatalog, type Store, type Tx } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 // The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
@@ -113,8 +113,9 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext($1))", [schema]);
-        const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
         const pw = await password(app);
+        await lockCatalog(tx);
+        const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
         await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(pw)}`);
         await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${pg.escapeLiteral(role)}); end $$`);
         await tx.query(`revoke create on schema public from ${ident(role)}`);
@@ -206,6 +207,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     try {
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        await lockCatalog(tx);
         if (!(await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) return;
         await tx.query(`drop owned by ${ident(role)} cascade`);
         await tx.query(`drop role ${ident(role)}`);

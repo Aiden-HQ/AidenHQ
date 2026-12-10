@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { z } from "@aidenhq/core-sdk";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
@@ -152,4 +153,108 @@ test("agent-build and pull requests refuse a bot label without consulting the Ap
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7, label: "agent-build" })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
   serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: issue({ pr: true }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
+});
+
+// The verdict: one call, the repo's settings decide the writes, the code writes the citation line and the marker.
+const OLD = "2026-11-01T00:00:00Z";
+const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown[]; comments?: unknown[]; updated?: string; longTimeline?: boolean; pulls?: unknown[] }) => {
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/issues/7/timeline") return { status: 200, body: o.longTimeline ? Array.from({ length: 100 }, () => ({ event: "commented" })) : (o.timeline ?? []) };
+    if (p === "/repos/acme/api/issues/7" && r.method === "GET") return { status: 200, body: { ...issue({ labels: o.labels ?? [] }), updated_at: o.updated ?? OLD, comments: (o.comments ?? []).length } };
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: o.comments ?? [] };
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: o.pulls ?? [] };
+    if (/\/collaborators\/[^/]+\/permission$/.test(p)) return { status: 200, body: { role_name: "admin" } };
+    return { status: 200, body: {} };
+  };
+};
+const posted = (w: GithubWorld) => writes(w).map((r) => `${r.method} ${path(r)}`);
+const firstBody = (w: GithubWorld) => String((JSON.parse(writes(w)[0]?.body.toString("utf8") ?? "{}") as { body?: string }).body ?? "");
+
+test("a duplicate verdict takes the repo's action: the citation line and marker, the verdict label, the fix label off; a protected label turns a close into the label", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: ["agent-fix"], timeline: [labeled("agent-fix", "owner")] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "duplicate", duplicate_of: "acme/api#3", text: "Same crash as the earlier report." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+  expect(firstBody(g)).toMatch(/^Duplicate of acme\/api#3\n\nSame crash as the earlier report\.\n\n<!-- aidenhq:maintainer:duplicate -->/);
+  // Asked without its citation, it is refused before anything is sent.
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "duplicate", text: "Same." })).toMatchObject({ kind: "refused", why: expect.stringContaining("duplicate_of") });
+
+  g = await pool("wea158f", { app: () => mint() });
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", actions: { duplicate: "close", invalid: "close", fixed: "close" } }] });
+  serveVerdict(g, { labels: ["wip"] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "invalid", reason: "the path it names does not exist", text: "Checked at the head." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels"]);
+  serveVerdict(g, { labels: [] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "fixed", pr: "acme/api#40", merge_sha: "a".repeat(40), text: "The merged change covers it." })).toMatchObject({ kind: "ok" });
+  expect(posted(g).slice(2)).toEqual(["POST /repos/acme/api/issues/7/comments", "PATCH /repos/acme/api/issues/7"]);
+});
+
+test("a decision verdict needs its authority; it puts needs-decision on and the fix label off", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: ["agent-fix"], timeline: [labeled("agent-fix", "owner")] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Pick one." })).toMatchObject({ kind: "refused", why: expect.stringContaining("authority") });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Two options.", authority: "money", evidence: "The fix needs a paid plan." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+});
+
+test("a no-reply close goes only where the Maintainer's own request is the last word, old enough, and needs-decision never touched the issue", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", no_reply_days: 3 }] });
+  const ask = { user: { login: APP.login }, body: "Which version?\n\n<!-- aidenhq:maintainer:ask -->", created_at: OLD };
+  // A stranger can write the marker, but it is not the install's own account.
+  serveVerdict(g, { comments: [{ ...ask, user: { login: "stranger" } }] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("request for details") });
+  // An issue that ever carried needs-decision, whoever put it there and even after it came off, is never swept.
+  serveVerdict(g, { comments: [ask], timeline: [labeled("needs-decision", "stranger"), { ...labeled("needs-decision", "stranger"), event: "unlabeled" }] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("needs-decision") });
+  // A history too long to read to its end never closes.
+  serveVerdict(g, { comments: [ask], longTimeline: true });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("timeline is longer") });
+  // A request newer than the setting's days waits (said as not yet, so it is asked again later).
+  serveVerdict(g, { comments: [{ ...ask, created_at: new Date().toISOString() }], updated: new Date().toISOString() });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not yet:") });
+  // An open PR from the repo that names the issue as its fix (closing it, or a bundle's Refs) holds the close.
+  serveVerdict(g, { comments: [ask], pulls: [{ number: 50, body: "Refs acme/api#7", head: { repo: { full_name: "acme/api" } } }] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("open fixing pull request") });
+  expect(writes(g)).toEqual([]);
+  serveVerdict(g, { comments: [ask] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "PATCH /repos/acme/api/issues/7"]);
+  expect(firstBody(g)).toMatch(/^Not fixing: no reply to the request for details after 3 days; reopen with them\./);
+});
+
+test("a timeline too long to read answers unreadable instead of failing the read", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { longTimeline: true });
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [], unreadable: expect.stringContaining("longer than") } });
+});
+
+test("a merged bundle fix cites the merge and takes the fix label off the issue it leaves open", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: ["agent-fix", "needs-decision"], timeline: [labeled("agent-fix", "owner")] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "merged", pr: "acme/api#50", merge_sha: "b".repeat(40) })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+  expect(firstBody(g)).toMatch(/^Fixed by acme\/api#50 \(merge b{40}\)/);
+});
+
+test("an open issue is fleet-filed only when it is a product-bug report this install's account opened and whose Origin names this install", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  const report = (instance: string) => `It broke.\n\nOrigin: instance=${instance} agent=ba9876543210\n\nproduct-bug:runner-rebase\n\n— Mia, AidenHQ agent`;
+  const listed = (number: number, body: string, login = APP.login) => ({ ...issue({ labels: [] }), number, body, user: { login }, author_association: "NONE", created_at: "2026-12-01T00:00:00Z" });
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues" ? { status: 200, body: [listed(1, report("0123456789ab")), listed(2, report("fedcba987654")), listed(3, "No marker here.\n\nOrigin: instance=0123456789ab agent=ba9876543210"), listed(4, report("0123456789ab"), "stranger")] } : path(r) === "/user" ? { status: 200, body: { login: "owner" } } : { status: 200, body: {} });
+  const Listed = z.object({ kind: z.literal("ok"), result: z.object({ issues: z.array(z.object({ number: z.number(), fleet_filed: z.boolean() })) }) });
+  const read = async () => Listed.parse(await g!.call("github_maintained_issues", { repo: "acme/api" })).result.issues.map((i) => [i.number, i.fleet_filed]);
+  // Before this install has filed a report it knows no instance id of its own: nothing is its report.
+  expect(await read()).toEqual([[1, false], [2, false], [3, false], [4, false]]);
+  await g.h.db.owner.pool.query("insert into mod_github.origin (salt, instance) values ('s', 'instance=0123456789ab')");
+  // Another install's report (2), text that only names the instance without the report's marker (3), and a copy of this
+  // install's report opened by a stranger (4) never count.
+  expect(await read()).toEqual([[1, true], [2, false], [3, false], [4, false]]);
 });

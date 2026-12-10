@@ -76,9 +76,11 @@ test("a signed button press becomes one slack.action event", async () => {
   const minted = await h.host.pairing.mint("slack");
   if (!("expires_at" in minted)) throw new Error(minted.why);
   const dm = (channel: string, ts: string) => JSON.stringify({ type: "event_callback", team_id: TEAM, event_id: `Ev${ts}`, event: { type: "message", channel, channel_type: "im", user: "UOWNER", text: minted.code, ts } });
-  // Sent to someone else (seen through the owner's own account's events): the code is not used.
+  // Sent to someone else (a DM the bot is not in, seen through the owner's own account's events): the code is not used, and it is
+  // never text either: nothing is held and nothing is logged.
   expect((await post(url, dm("D9", "1701000400.000100"), "application/json")).status).toBe(200);
-  await until("the stray code is set aside", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.pending_pairs"))?.rowCount === 0 && (await h?.q("select 1 from events.log where kind = 'slack.pair'"))?.length === 1);
+  expect((await h.db.owner.pool.query("select 1 from mod_slack.pending_pairs")).rowCount).toBe(0);
+  expect(await h.q("select 1 from events.log where kind = 'slack.pair' or kind = 'message'")).toEqual([]);
   expect(await h.q("select identity from core.connection_owners where connection = 'slack'")).toEqual([]);
   expect((await post(url, dm("D0", "1701000500.000100"), "application/json")).status).toBe(200);
   await until("the owner is paired", async () => (await h?.q("select identity from core.connection_owners where connection = 'slack'"))?.[0]?.identity === "UOWNER");
@@ -86,7 +88,7 @@ test("a signed button press becomes one slack.action event", async () => {
   expect((await post(url, button)).status).toBe(200);
   await until("the action event is logged", async () => (await events("slack.action")).length === 1);
   const [action] = await events("slack.action");
-  expect(action).toMatchObject({ source_id: "default/action:789.012.def/", actor: { externalId: "UOWNER", attestedOwner: true } });
+  expect(action).toMatchObject({ source_id: "T1/action:789.012.def/", actor: { externalId: "UOWNER", attestedOwner: true } });
   expect(action?.actor).toMatchObject({ externalId: "UOWNER" });
   expect(action?.body).toMatchObject({
     connection: "slack",
