@@ -8,7 +8,7 @@ import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { rolesOf, writeWhole } from "./host.ts";
 
 import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
-import { withLock } from "./state.ts";
+import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
 import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
 import { errText } from "../kinds/index.ts";
