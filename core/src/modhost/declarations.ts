@@ -336,7 +336,9 @@ async function narrowOpen(c: Load, schedule: string, tools: string[]) {
   if (!c.settled) return;
   await c.tx.query(
     `update core.tasks set tools = array(select t from unnest(tools) t where t = any($3)) where workspace_id = $1 and status in ('open', 'waiting_owner')
-       and created_by->>'kind' = 'schedule' and created_by->>'schedule' = $2 and tools is not null`,
+       and created_by->>'kind' = 'schedule' and tools is not null
+       and (created_by->>'schedule' = $2
+         or id in (select task_id from core.subscriptions where workspace_id = $1 and schedule_id = $2 and task_id is not null))`,
     [c.ws, schedule, tools],
   );
 }

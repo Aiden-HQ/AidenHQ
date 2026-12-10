@@ -196,7 +196,7 @@ async function adoptStandingTask(
     `select t.id, (t.created_by->>'schedule' = $4::text) as mine from core.tasks t
       where t.workspace_id = $1 and t.assignee_agent_id = $2 and t.status in ('open', 'waiting_owner')
         and t.title = $3 and t.schedule_id is null and t.chat_agent is null
-        and t.created_by->>'kind' = 'schedule'
+        and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
       order by (t.created_by->>'schedule' = $4::text) desc, t.created_at, t.id
       limit 2
@@ -228,7 +228,7 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   // The task a move left behind is locked before the new one is made (task, then numbering and head: the order its runs take).
   const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
   if (left) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, left]);
-  const task = await createTask(w, { title: t.title, body: t.body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
+  const task = await createTask(w, { title: t.title, body: t.body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id, standing: true }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
   await routineModel(w, task, s.schedule_id);
   // The routine moved to another agent (`handoff_from`): the standing task it left is handed over here, in the same transaction
   // that names the new one, so a routine never has two.
@@ -1517,8 +1517,9 @@ export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, modul
 // renamed away, or its module turned off) and no subscription has adopted the task. The scan only finds candidates. Each
 // task is locked and its shape read again before it closes, so a task a re-registration adopts meanwhile is left alone.
 const RetiredStanding = `t.status in ('open', 'waiting_owner') and t.schedule_id is null and t.chat_agent is null
-  and t.assignee_agent_id is not null and t.created_by->>'kind' = 'schedule'
-  and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and (s.task_id = t.id or s.schedule_id::text = t.created_by->>'schedule'))`;
+  and t.assignee_agent_id is not null and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
+  and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id
+    and (s.task_id = t.id or s.handoff_from = t.id or s.schedule_id::text = t.created_by->>'schedule'))`;
 
 export async function closeRetiredRoutineTasks(store: Store, deps: WorkDeps): Promise<number> {
   const found = await store.pool.query(`select t.workspace_id, t.id from core.tasks t where ${RetiredStanding} order by t.created_at limit 100`);

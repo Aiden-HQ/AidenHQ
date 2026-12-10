@@ -582,7 +582,7 @@ test("an event routine wakes its agent with the matching events", () =>
     // The event starts a run on the standing task, which the schedule filed.
     await s.w.settled(TaskId.parse(task));
     expect(await s.w.attempts(TaskId.parse(task))).toHaveLength(1);
-    expect((await s.w.q("select created_by from core.tasks where id = $1", [task]))[0]?.created_by).toEqual({ kind: "schedule", schedule: r.sched });
+    expect((await s.w.q("select created_by from core.tasks where id = $1", [task]))[0]?.created_by).toEqual({ kind: "schedule", schedule: r.sched, standing: true });
     // With a cron line, its input waits for the earliest slot.
     const slot = new Date(Date.now() + 3_600_000);
     const later = await routine(s, "batcher", "billing.batch", { cron: "0 * * * *", slot });
@@ -629,6 +629,19 @@ test("a routine registered again after its schedule row was retracted reuses the
     await s.post({ id: "i2", text: "another invoice" });
     await s.w.core.pass();
     expect(await standingTasks(s)).toEqual([{ id: before }]);
+  }));
+
+test("a run filed by a schedule that is then removed is not taken for a standing task", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    // A run the routine filed on a slot: it carries the schedule, so removing the schedule must leave it open.
+    const schedule = z.string().parse((await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, '0 * * * *', 'UTC', $4, 'billing', 'billing.hourly', false) returning id", [s.w.ws, r.agent, JSON.stringify({ title: "routine biller" }), new Date(8.64e15)]))[0]?.id);
+    const run = await s.w.task(r.agent, { title: "routine biller", by: { kind: "schedule", schedule } });
+    await s.w.q("update core.tasks set schedule_id = $2 where id = $1", [run, schedule]);
+    await s.w.q("delete from core.schedules where id = $1", [schedule]);
+    const { store, engine } = s.w.core;
+    expect(await closeRetiredRoutineTasks(store, { engine, now: () => new Date(), attests: () => false })).toBe(0);
+    expect(await s.w.q("select status from core.tasks where id = $1", [run])).toEqual([{ status: "open" }]);
   }));
 
 test("a closed standing task lets the next event file a fresh one", () =>
