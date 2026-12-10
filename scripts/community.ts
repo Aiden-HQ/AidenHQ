@@ -1,4 +1,4 @@
-// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, the `cla` mode runs in community.yml on pull_request (no write token); `triage` runs in community-triage.yml from the default branch on a schedule and after each community run, and reconciles every open community PR from the API (the event is never read). PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
+// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, the `cla` mode runs in community.yml on pull_request (no write token); `triage` runs in community-triage.yml from the default branch after each community run (or by hand), and reconciles every open community PR from the API (the event is never read). PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
 import { readFileSync } from "node:fs";
 
 const API = "https://api.github.com";
@@ -53,7 +53,7 @@ const json = (body: unknown) => ({ body: JSON.stringify(body), headers: { "conte
 const WINDOW_MS = 30 * 60 * 1000;
 const due = (pr: Pr) => !pr.labels?.some((l) => l.name === LABEL) || Date.now() - Date.parse(pr.updated_at ?? "") < WINDOW_MS || !pr.updated_at;
 
-// Triage reconciles every open community PR from the API; the event payload (a workflow_run or a schedule) only wakes it and
+// Triage reconciles every open community PR from the API; the event payload (a workflow_run or a dispatch) only wakes it and
 // is never read, so a PR cannot hide from triage by editing the CLA workflow, and no commit-to-PR association is needed.
 async function main(mode?: string) {
   const token = process.env.GITHUB_TOKEN;
