@@ -295,7 +295,6 @@ export const writes: Record<string, Write> = {
       const { root, owner, repo } = await threadRoot(gh, r, a.comment);
       const thread = (await threads({ owner, repo, number: r.number }, gh)).find((t) => t.comment === root);
       if (!thread) throw new Refused(`no review thread with the root comment ${root} on ${owner}/${repo}#${r.number}`);
-      if (thread.resolved) throw new Refused(`the thread of comment ${root} is already resolved`);
       return { requests: [request("POST", "/graphql", { query: MUTATIONS.resolve, variables: { thread: thread.id } })] };
     },
   ),

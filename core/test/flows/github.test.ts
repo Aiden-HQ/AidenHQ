@@ -290,6 +290,22 @@ test("a thread is resolved by its GraphQL id, found from the comment the agent n
   expect(json(resolve).variables).toEqual({ thread: "PRRT_1" });
 }, 60_000);
 
+test("a thread GitHub already resolved is resolved again as a successful no-op, not refused", async () => {
+  g = await pool("bare");
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (p === "/repos/acme/api/pulls/comments/500") return { status: 200, body: { id: 500, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (String(json(r).query).startsWith("query")) return { status: 200, body: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "PRRT_2", isResolved: true, isOutdated: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "500", url: "u", body: "nit", author: { login: "bo" } }] } }] } } } } } };
+    return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_2", isResolved: true } } } } };
+  };
+  expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
+  const posts = writes(g).filter((r) => path(r) === "/graphql");
+  expect(posts).toHaveLength(1);
+  expect(String(json(posts[0]).query)).toContain("resolveReviewThread");
+  expect(json(posts[0]).variables).toEqual({ thread: "PRRT_2" });
+}, 60_000);
+
 test("the issue link works with GitHub signed out, and a large board reads page by page by its cursor", async () => {
   g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
