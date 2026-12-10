@@ -272,11 +272,14 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const done = board.done.filter(keep);
   // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
   // A search hit carries no project, label or agent, so while a filter is on the older matches can't be filtered and are left out.
-  const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...board.work, ...((tab === "planning" || tab === "all") && showDone ? board.done : [])].map((c) => c.id));
+  // All's Done lane is hidden while Done is off, so its tasks are not held there: search lists them under Older matches instead.
+  const allWork = tab === "all" && !showDone ? board.work.filter((c) => c.lane !== "done_today") : board.work;
+  const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...((tab === "planning" || tab === "all") && showDone ? board.done : [])].map((c) => c.id));
   const olderOn = !!query.trim() && chipCount(filters) === 0;
   const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : []; // TODO(board api G): SearchHit lacks projectId, labels, filedBy and assignee
-  // What the filter counts are taken over: the cards of the tab on screen. All is the union of the owner's plan and the agents' work.
-  const filterable: Card[] = tab === "delegated" ? board.work : tab === "all" ? [...BUCKETS.flatMap((b) => board.buckets[b]), ...board.work, ...(showDone ? board.done : [])] : BUCKETS.flatMap((b) => board.buckets[b]);
+  // What the filter counts are taken over: the cards of the tab on screen. All is the union of the owner's plan and the agents' work,
+  // counting their done today only while its column is on.
+  const filterable: Card[] = tab === "delegated" ? board.work : tab === "all" ? [...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...(showDone ? board.done : [])] : BUCKETS.flatMap((b) => board.buckets[b]);
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
   const today = todayIn(board.timezone);
   const mergeTargets = BUCKETS.flatMap((b) => board.buckets[b]);
@@ -334,7 +337,9 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     const c = cardOf(id);
     if (!c || !owned(c)) return;
     const into = tab === "mine" ? SECTIONS.find((s) => s.name === col)?.into : BUCKETS.find((b) => BUCKET_NAMES[b] === col);
-    if (into && (tab === "all" ? !board.buckets[into].some((x) => x.id === id) : SECTIONS.find((s) => s.name === col)?.id !== sectionOf(board.buckets, id))) void t.actions.move(c, into);
+    if (!into) return;
+    const moved = tab === "planning" || tab === "all" ? !board.buckets[into].some((x) => x.id === id) : SECTIONS.find((s) => s.name === col)?.id !== sectionOf(board.buckets, id);
+    if (moved) void t.actions.move(c, into);
   };
   /** The row in the next column over, at about the same height: the first column that has any. Left and right never wrap. */
   const hop = (id: string, dir: -1 | 1): string | null => {
@@ -470,10 +475,18 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const placed = (col: string, id: string, before: string | null): string[] => {
     const rest = rankedIn(col).map((x) => x.id).filter((x) => x !== id);
     const seen = blocks.find((b) => b.id === col);
-    const lastShown = seen ? shown(seen).filter((x) => x.id !== id).at(-1)?.id : undefined;
-    // The column's last card can be an agent's, which is not in the owner's ranked list: a drop at the end then lands after every owner card.
-    const last = lastShown ? rest.indexOf(lastShown) : -1;
-    const i = before ? rest.indexOf(before) : last >= 0 ? last + 1 : rest.length;
+    const visible = seen ? shown(seen).map((x) => x.id).filter((x) => x !== id) : [];
+    // A drop above an agent's card (or at the end when one is last) lands after the owner card shown before it. Owner cards hidden by a
+    // filter keep their place, so the task never jumps past them.
+    let i = before ? rest.indexOf(before) : -1;
+    if (i < 0) {
+      const upto = before ? visible.indexOf(before) : visible.length;
+      i = rest.length;
+      for (let j = (upto < 0 ? visible.length : upto) - 1; j >= 0; j--) {
+        const k = rest.indexOf(visible[j]!);
+        if (k >= 0) { i = k + 1; break; }
+      }
+    }
     rest.splice(i < 0 ? rest.length : i, 0, id);
     return rest;
   };

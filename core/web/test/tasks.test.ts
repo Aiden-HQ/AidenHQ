@@ -195,6 +195,13 @@ describe("Tasks › ranking", () => {
     await key("o");
     expect(location.hash).toBe("#/t/WOR-1");
   });
+
+  it("a number key on a card already in its Planning column changes nothing", async () => {
+    const { sent } = await mount("planning", route);
+    for (let i = 0; i < 6; i++) await key("j");
+    await key("4");
+    expect(sent.some((s) => s.method === "POST" && (s.path.endsWith("/plan") || s.path === "/api/board/order"))).toBe(false);
+  });
 });
 
 describe("Tasks › Delegated", () => {
@@ -261,11 +268,35 @@ describe("Tasks › All", () => {
     expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1)], move: { task: uuid(1), bucket: "today", planOn: null } });
   });
 
+  it("keeps hidden owner cards in place when a card drops at the end of Today", async () => {
+    const b = board();
+    b.buckets.today = [card(2, "Write the plan"), card(7, "Pay rent"), card(8, "Book the venue")];
+    const { el, sent } = await mount("all", (path) => {
+      if (path === "/api/board") return answer(b);
+      if (path.startsWith("/api/search")) return answer({ rows: [uuid(1), uuid(2), uuid(10)].map((id) => ({ id, identifier: "WOR-0", title: "hit", status: "open" })), semantic: true });
+      return undefined;
+    });
+    const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "x");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle(14);
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
+    await act(async () => void section(el, "Today").dispatchEvent(drop));
+    await settle();
+    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1), uuid(7), uuid(8)], move: { task: uuid(1), bucket: "today", planOn: null } });
+  });
+
   it("filters the union: an agent's filter keeps the agent's cards, and You keeps the owner's", async () => {
     const { el } = await mount("all");
     await click([...el.querySelectorAll<HTMLElement>(".tf-add")].find((b) => b.textContent === "+ Filter"));
     await click([...document.querySelectorAll<HTMLElement>(".popover [role=menuitem]")].find((b) => b.textContent === "Agent"));
-    await click([...document.querySelectorAll<HTMLElement>(".popover [role=menuitemcheckbox]")].find((b) => b.textContent?.includes("Iris")));
+    const iris = [...document.querySelectorAll<HTMLElement>(".popover [role=menuitemcheckbox]")].find((b) => b.textContent?.includes("Iris"))!;
+    // Done is off, so the agent's done today is not counted among the cards the filter shows.
+    expect(iris.querySelector(".menu-hint")?.textContent).toBe("4");
+    await click(iris);
     expect(titles(section(el, "Today"))).toEqual(["Ship invoices", "Draft notes"]);
     expect(titles(section(el, "New"))).toEqual([]);
     expect(section(el, "New").textContent).toContain("No matches.");
@@ -289,6 +320,17 @@ describe("Tasks › All", () => {
     await settle(14);
     expect(titles(section(el, "Today"))).toEqual(["Write the plan", "Ship invoices"]);
     expect(titles(section(el, "New"))).toEqual([]);
+  });
+
+  it("lists an agent's done today under Older matches while Done is off", async () => {
+    const { el } = await mount("all", (path) => (path.startsWith("/api/search") ? answer({ rows: [{ id: uuid(14), identifier: "WOR-14", title: "Sort labels", status: "done" }], semantic: true }) : undefined));
+    const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "sort");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle(14);
+    expect(el.querySelector(".tk-elsewhere")?.textContent).toContain("Sort labels");
   });
 });
 
