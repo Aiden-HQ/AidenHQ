@@ -30,22 +30,24 @@ const STATUS_MARKER = "aidenhq-ship";
 /** The quiet-PR notes: the nudge, and the closing words once the close is confirmed. */
 export const QUIET_MARKER = "aidenhq-ship-quiet";
 const CLOSED_MARKER = "aidenhq-ship-closed";
-/** A fix task's grace after its last activity before it counts as idle, and how long a run that reported no end is believed. */
+/** A fix task's grace after a run that did not finish cleanly (failed, refused, stopped) or a reopen with no run, before it counts as
+ *  idle. A clean finish is the kernel's to report (`task.unarmed`). */
 const IDLE_GRACE = "10 minutes";
-const STALE_RUN = "3 hours";
+/** How long a fix with no activity is believed at all: a run whose end was never heard, or a clean finish whose report never came. */
+const STALE_MS = 3 * 60 * 60_000;
 const SHIP_COMMAND = /^\/ship\s*$/;
 
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
   | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined }
   | { position: string; kind: "comment"; task: string; body: string }
-  | { position: string; kind: "close_marked"; markers: string[]; body: string }
+  | { position: string; kind: "close_marked"; markers: string[]; body: string; unarmed_item?: string | undefined }
   | { position: string; kind: "emit"; event: string; body: Record<string, never> };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
-  z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string() }),
+  z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string(), unarmed_item: z.string().optional() }),
   // A pass's ask for the next one (a full page), kept with the pass so a replay asks it too.
   z.object({ position: z.string(), kind: z.literal("emit"), event: z.string(), body: z.object({}).strict().transform((): Record<string, never> => ({})) }),
 ]));
@@ -355,8 +357,8 @@ const member = (r: Row) => r.via === "label" || r.via === "comment";
  *  their run never started), else what the PR waits on. Returns the close effects and the open fix's kind. */
 async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: number, head: string, headAgeMs: number, dirty: boolean): Promise<{ out: Effect[]; busy: Book["busy"] }> {
   const out: Effect[] = [];
-  const close = (markers: string[], body: string) => {
-    for (let i = 0; i < markers.length; i += 20) out.push({ position: e.position, kind: "close_marked", markers: markers.slice(i, i + 20), body });
+  const close = (markers: string[], body: string, unarmedItem?: string) => {
+    for (let i = 0; i < markers.length; i += 20) out.push({ position: e.position, kind: "close_marked", markers: markers.slice(i, i + 20), body, ...(unarmedItem === undefined ? {} : { unarmed_item: unarmedItem }) });
   };
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
   // Filing a counted fix spent a wake and a round; a row no task ever linked gives them back.
@@ -393,17 +395,29 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   }
   const moved = headAgeMs > OWN_PUSH_MS ? await q("update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 returning marker", [repo, n, head]) : { rows: [] };
   close(moved.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: another push moved ${url(repo, n)} to a new head, so Ship takes the PR on from there.`);
-  // A fix task that is idle (no run at work, none lately started or ended) can make no progress (an agent's task stays open between
-  // wake-ups and nothing wakes it): it ends in code, and its fix is asked afresh. A run that never reported its end counts as idle after
-  // `STALE_RUN`. The threads it was asked are no answer: they stay open for the next fix.
-  const idle = await q(`update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and at < now() - interval '${IDLE_GRACE}' and (not working or at < now() - interval '${STALE_RUN}') returning marker`, [repo, n]);
+  // The kernel said the fix task has nothing left to wake it (`task.unarmed`, recorded by `onTask`). The close names that episode's
+  // item, so the kernel closes the task only while it is still the newest work item and still unarmed; a run or input that arrived
+  // since keeps it, and the round waits for the run's next event. When the close lands, the task's `task.cancelled` ends the fix. One
+  // whose push landed was ended above.
+  const unarmed = await q("select marker, unarmed_item from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and unarmed and pushed is null", [repo, n]);
+  for (const r of [...unarmed.rows].sort((a, b) => String(a.marker).localeCompare(String(b.marker)))) {
+    const item = z.string().min(1).max(500).safeParse(r.unarmed_item);
+    // The guard is the close's whole point: a row with no episode item waits out `STALE_MS` instead of closing blind.
+    if (item.success) close([String(r.marker)], `Ship ended this task: its run ended with nothing left to carry it on, so ${url(repo, n)} asks its fix afresh at the PR's head.`, item.data);
+  }
+  // A fix task whose run finished cleanly is ended by the kernel's `task.unarmed` when nothing is left to wake it (`onTask`), and waits
+  // while its run armed something (a reminder, a child, a question). The kernel tells the filing module nothing after a run that failed,
+  // was refused or stopped, or a reopen with no run since: such a task with nothing at work ends here after `IDLE_GRACE`, and its fix is
+  // asked afresh. Any fix quiet for `STALE_MS` ends too: a run whose end was never heard, or a report that never reached Ship (one the
+  // kernel made before Ship read the event goes to the settler). The threads it was asked are no answer: they stay open for the next fix.
+  const idle = await q(`update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and ran and at < now() - interval '${IDLE_GRACE}' and (not working and not run_done or at < now() - $3 * interval '1 millisecond') returning marker`, [repo, n, STALE_MS]);
   close(idle.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: it was idle and ${url(repo, n)} needs its fix asked afresh at the PR's head.`);
   // A fix whose run never started within the hour (its wake may have been dropped, or no Engineer was free): it ends and is asked afresh.
   const queued = await q(`update fixes set ended = true, ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and not ran and at < now() - interval '${QUEUED_MS / 60_000} minutes' returning marker`, [repo, n]);
   close(queued.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: its run did not start within an hour, so ${url(repo, n)} asks its fix afresh.`);
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
   // Only a row Ship filed counts, never an import (not `filed`).
-  const open = (await q("select task is null as unlinked, ran, working, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rows;
+  const open = (await q("select task is null as unlinked, ran, working, run_done, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rows;
   const ms = (x: Record<string, unknown>) => Number(x.age);
   const working = open.find((x) => x.working === true);
   // A push that is not yet known as the fix's own: the round comes back when its grace ends, to end the fix if it was someone else's.
@@ -413,7 +427,8 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   const queuedRow = open.find((x) => x.unlinked === true || x.ran !== true);
   if (queuedRow) return { out, busy: { kind: "queued", leftMs: Math.min(grace, (queuedRow.unlinked === true ? GRACE_MS : QUEUED_MS) - ms(queuedRow)) } };
   const settling = open[0];
-  if (settling) return { out, busy: { kind: "settling", leftMs: Math.min(grace, GRACE_MS - ms(settling)) } };
+  // A clean finish waits on the kernel's word (`task.unarmed`), up to `STALE_MS`; any other end on its idle grace.
+  if (settling) return { out, busy: { kind: "settling", leftMs: Math.min(grace, (settling.run_done === true ? STALE_MS : GRACE_MS) - ms(settling)) } };
   return { out, busy: null };
 }
 
@@ -713,8 +728,8 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Parameters<typeof sta
 const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose().nullish().transform((v) => v ?? { markers: [] }) });
 const Pushed = z.object({ repo: z.string(), branch: z.string(), head: z.string() }).loose();
 
-/** The core's task events: a task carrying one of Ship's markers is that fix's task; its push, its run's start and end, and its close
- *  make its PR due now. */
+/** The core's task events: a task carrying one of Ship's markers is that fix's task; its push, its run's start and end, its close and
+ *  the kernel's word that it has nothing left to wake it (`task.unarmed`) make its PR due now. */
 async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
   const e = CoreEv.safeParse(raw);
   if (!e.success) return [];
@@ -747,12 +762,12 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
   if (e.data.kind === "task.reopened") {
     // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
     // A newer row filed but not yet linked is at work too: the round waits for it in its first minutes.
-    const { rows } = await q("update fixes set ended = false, ended_at = null, at = now() where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
+    const { rows } = await q("update fixes set ended = false, ended_at = null, at = now(), run_done = false, unarmed = false, unarmed_item = null where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
     return dueAll(q, rows);
   }
   // A run started: the task is at work. Its PR is due, so one closed meanwhile (the close not yet heard) ends the task before it works.
   if (e.data.kind === "attempt.started") {
-    const { rows } = await q("update fixes set working = true, ran = true, at = now() where task = $1 and not ended returning repo, number", [id]);
+    const { rows } = await q("update fixes set working = true, ran = true, run_done = false, unarmed = false, unarmed_item = null, at = now() where task = $1 and not ended returning repo, number", [id]);
     const closed = (await q("select f.marker, f.repo, f.number from fixes f join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1 and a.state = 'closed'", [id])).rows;
     const out: Effect[] = [];
     for (const r of closed) {
@@ -762,10 +777,19 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     await dueAll(q, rows);
     return out;
   }
-  // A run ended: the PR is due now, whatever the run did (its push, a failure, nothing): the round ends a fix whose push landed, and
-  // counts an idle one's grace from here.
+  // A run ended: the PR is due now, whatever the run did (its push, a failure, nothing): the round ends a fix whose push landed. A clean
+  // finish (`attempt.done`) is the kernel's to report if nothing is left to wake the task; any other end counts its idle grace from here.
   if (e.data.kind === "attempt.done" || e.data.kind === "attempt.failed" || e.data.kind === "attempt.stopped" || e.data.kind === "attempt.refused") {
-    const { rows } = await q("update fixes set working = false, at = now() where task = $1 and not ended returning repo, number", [id]);
+    const { rows } = await q("update fixes set working = false, run_done = $2, at = now() where task = $1 and not ended returning repo, number", [id, e.data.kind === "attempt.done"]);
+    return dueAll(q, rows);
+  }
+  // The kernel's word that the fix task has nothing left to wake it (its run finished; no reminder, child or wait is armed): recorded, and
+  // the PR's round ends the fix (`settleFixes`), under the kill switch and the repo's settings like every other end. A run that starts
+  // before that round clears it. A task that is no open Ship fix changes nothing.
+  if (e.data.kind === "task.unarmed") {
+    const item = z.string().min(1).max(500).safeParse(e.data.body["item"]);
+    if (!item.success) return [];
+    const { rows } = await q("update fixes set unarmed = true, unarmed_item = $2, working = false where task = $1 and filed and not ended returning repo, number", [id, item.data]);
     return dueAll(q, rows);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];

@@ -2120,6 +2120,117 @@ test("a queued fix that gets no attempt event at all ends after an hour and is a
   expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r2`] })]);
 });
 
+// The kernel's `task.unarmed` (core/src/work/unarmed.ts) ends a fix whose run finished cleanly with nothing armed: no idle clock.
+test("a fix whose run finished cleanly waits on the kernel's word, not a clock: task.unarmed ends it, once, and it is asked afresh", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#130:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 130, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t130", [marker]);
+  await taskEvent(h, "attempt.started", "t130");
+  await taskEvent(h, "attempt.done", "t130");
+  // Its run may have armed a reminder or a child: past the idle grace the round still waits, for the kernel's word.
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '30 minutes' where number = 130");
+  await dueNow(h, 130);
+  expect((await tick(h)).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+  expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_settling" });
+  expect(await dueIn(h, 130)).toBeGreaterThan(2 * 60 * 60);
+  // The kernel says nothing is left to wake it: the handler records it and asks for the work pass (the world runs it), whose round
+  // asks the kernel to close the task only while it is still unarmed. The fix stays open until that close comes back as
+  // `task.cancelled`; then the PR backs off before asking again.
+  const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t130", body: { module: "ship", agent: "a1", number: 5, item: "i1" } };
+  const asked = (await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[];
+  expect(asked).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_item: "i1", body: expect.stringContaining("nothing left to carry it on") })]));
+  expect(await rows(h, "select ended, working, unarmed, unarmed_item from mod_ship.fixes where number = 130")).toEqual([{ ended: false, working: false, unarmed: true, unarmed_item: "i1" }]);
+  expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_settling" });
+  // The kernel's lock let the close through: its cancellation ends the fix, and the PR backs off to ask again.
+  await taskEvent(h, "task.cancelled", "t130");
+  expect(await rows(h, "select ended, working from mod_ship.fixes where number = 130")).toEqual([{ ended: true, working: false }]);
+  expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_backoff" });
+  // A re-delivery and the same word again at a new position end nothing more.
+  for (const again of [unarmed, { ...unarmed, position: String(pos++) }]) {
+    expect(((await op(h, "subscriber:ship.on_task", { events: [again] })) as Out[]).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+  }
+  await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '11 minutes' where number = 130");
+  await dueNow(h, 130);
+  expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r2`] })]);
+});
+
+test("task.unarmed for a task that is no Ship fix changes nothing; one for a fix whose push landed closes it as landed", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#131:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 131, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t131", [marker]);
+  const before = await rows(h, "select marker, ended, working, at from mod_ship.fixes order by marker");
+  expect(await taskEventWith(h, "task.unarmed", "t-other", { module: "ship", agent: "a1", number: 9, item: "i9" })).toEqual([]);
+  expect(await rows(h, "select marker, ended, working, at from mod_ship.fixes order by marker")).toEqual(before);
+  // A fix that pushed: the round's own path closes it (after its intent check) and goes on at the new head.
+  await taskEvent(h, "attempt.started", "t131");
+  await taskEventWith(h, "code.pushed", "t131", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2" });
+  await taskEvent(h, "attempt.done", "t131");
+  // The run's end already closed it as landed; the kernel's word after it finds nothing open.
+  expect((await rows(h, "select ended from mod_ship.fixes where task = 't131'"))[0]).toEqual({ ended: true });
+  expect((await taskEventWith(h, "task.unarmed", "t131", { module: "ship", agent: "a1", number: 5, item: "i2" })).filter((e) => e.kind === "close_marked")).toEqual([]);
+});
+
+test("a run that starts after the kernel's word keeps the fix; under the kill switch the word waits for the round", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#134:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 134, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t134", [marker]);
+  await taskEvent(h, "attempt.started", "t134");
+  await taskEvent(h, "attempt.done", "t134");
+  await h.setting("ship_paused", true);
+  await taskEventWith(h, "task.unarmed", "t134", { module: "ship", agent: "a1", number: 5, item: "i1" });
+  // Paused: no round runs, so the Engineer's task is left alone.
+  await dueNow(h, 134);
+  expect((await tick(h)).filter((e) => e.kind === "close_marked")).toEqual([]);
+  // New words woke the task before the round: its run is at work again, and the earlier word no longer ends it.
+  await taskEvent(h, "attempt.started", "t134");
+  await h.setting("ship_paused", false);
+  await dueNow(h, 134);
+  expect((await tick(h)).filter((e) => e.kind === "close_marked")).toEqual([]);
+  expect(await rows(h, "select ended, unarmed from mod_ship.fixes where number = 134")).toEqual([{ ended: false, unarmed: false }]);
+});
+
+test("a clean finish whose report never reaches Ship (made before Ship read the event) ends after three quiet hours", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#133:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 133, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t133", [marker]);
+  await taskEvent(h, "attempt.started", "t133");
+  await taskEvent(h, "attempt.done", "t133");
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '181 minutes' where number = 133");
+  await dueNow(h, 133);
+  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("it was idle") })]));
+});
+
+test("a fix whose run failed gets no word from the kernel: it still ends after the idle grace", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#132:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 132, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t132", [marker]);
+  await taskEvent(h, "attempt.started", "t132");
+  await taskEvent(h, "attempt.done", "t132");
+  // A later run of the same task fails: its parked report goes to the settler, so Ship's own grace ends it.
+  await taskEvent(h, "attempt.started", "t132");
+  await taskEvent(h, "attempt.failed", "t132");
+  expect(await dueIn(h, 132)).toBeLessThanOrEqual(10 * 60);
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '11 minutes' where number = 132");
+  await dueNow(h, 132);
+  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("it was idle") })]));
+});
+
 // Owner, 11-22 and 12-10: no caps, convergence rules or attempt limits on findings; the caps bound CI and conflict work only.
 test("review findings are never capped: a fix that keeps pushing nothing is asked again after each backoff, under the tightest caps", async () => {
   h = await fresh();
