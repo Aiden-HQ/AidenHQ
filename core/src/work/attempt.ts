@@ -666,7 +666,9 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         const bad = await check(w);
         if (bad) return bad;
       }
-      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
+      // An owner-decision task stays with the manager the Steward named: a team address must not route it to a member
+      // the owner-decision route would not recognise as that manager.
+      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: b.ownerDecision !== true });
       if (after) await after(w, id);
       // Priority and labels commit with the task.
       if (!made && (priority || labels?.length)) {
