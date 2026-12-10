@@ -108,7 +108,7 @@ function world(o: {
     const line = argv.join(" ");
     if (argv[0] === "systemctl" && argv[1] === "show") {
       if (argv.includes("Environment")) return { code: 0, out: `AIDENHQ_CIPHER=${o.envFile ? decoy : cipher} AIDENHQ_VIEW=${paths.secrets}`, err: "" };
-      if (argv.includes("EnvironmentFiles")) return { code: 0, out: o.envFile ? envFile : "", err: "" };
+      if (argv.includes("EnvironmentFiles")) return { code: 0, out: o.envFile ? `${envFile} (ignore_errors=no)` : "", err: "" };
       if (!o.execSpecifier && !o.execVariable && !o.envFile) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
       const argvText = o.execVariable || o.envFile ? "/usr/bin/gocryptfs ${AIDENHQ_CIPHER} ${AIDENHQ_VIEW}" : `/usr/bin/gocryptfs ${cipher} ${paths.secrets}`;
       return { code: 0, out: `{ path=/usr/bin/gocryptfs ; argv[]=${argvText} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`, err: "" };
@@ -541,4 +541,16 @@ test("a provision that fails keeps the moved plain folder until its release is s
   // The release that had the plain folder bind-mounted is still running: its live directory is still there.
   expect(existsSync(join(`${w.paths.secrets}.plain`, "delivered"))).toBe(true);
   expect(w.cutover().state).toBe("failed");
+});
+
+test("a resumed run after the unmount removes the moved plaintext folder", async () => {
+  const w = world({ unmounted: true, failed: true });
+  const moved = `${w.paths.secrets}.plain`;
+  mkdirSync(moved);
+  writeFileSync(join(moved, "delivered"), "x");
+  writeFileSync(join(w.paths.opt, "secrets-moved.dumped"), JSON.stringify({ ciphers: [join(w.paths.data, "vault.enc")] }));
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  // The vault's dump already holds what the moved folder was imported into; the rebuilt plain view replaces it.
+  expect(existsSync(moved)).toBe(false);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
 });

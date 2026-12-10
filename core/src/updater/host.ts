@@ -184,7 +184,10 @@ const unitEnvironment = async (name: string, file: string, run: Exec): Promise<M
   // systemd applies EnvironmentFile= after Environment=, so the files win; the effective list (drop-ins included) is ordered,
   // and a later file overrides an earlier one.
   const shownFiles = await run(["systemctl", "show", "-p", "EnvironmentFiles", "--value", name]);
-  const files = shownFiles.code === 0 ? shownFiles.out.split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")) : unitFiles;
+  // `--value` prints each path, sometimes followed by systemd's `(ignore_errors=...)` flag: only the paths are files.
+  const files = shownFiles.code === 0
+    ? shownFiles.out.split(/\s+/).filter(Boolean).map((word) => word.replace(/^-/, "").replace(/\(ignore_errors=[^)]*\)$/, "")).filter((word) => word.startsWith("/"))
+    : unitFiles;
   for (const path of files) {
     try {
       for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -1214,6 +1217,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           throw e;
         }
       }
+      // A run resumed after the unmount skips the start and import block. Its current marker names a vault whose dump covers
+      // this view, and that vault took the moved folder in before the unmount: the view is rebuilt from the dump below, so the
+      // plaintext copy beside it can go. A marker naming no cipher covers nothing, and the folder stays.
+      if (!wasMounted && marker !== undefined && covered.size > 0) discardAside();
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
       if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
       chmodSync(paths.secrets, 0o700);
