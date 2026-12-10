@@ -181,3 +181,25 @@ test("proofs of one route never overlap: an hourly recheck or an ask joins the p
   expect((await file(l, r, { kind: "hour", episode: "1", hour: "2026-12-10T10" })).task).toBe(first.task);
   expect((await file(l, r, { kind: "ask" })).task).toBe(first.task);
 });
+
+test("an ask never reuses a pass an hourly failure followed; an unavailable role's proof fails on its own route", async () => {
+  const { l, agent } = await world();
+  const r = route();
+  const n = await nextNumber(l);
+  l.replyAs(agent, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) }, { events: answer("ok") });
+  const first = await file(l, r);
+  await l.settled(first.task);
+  expect(await verdictOf(l, first.task)).toMatchObject({ verdict: "pass" });
+  l.replyAs(agent, { events: answer("ok") });
+  const hour = await file(l, r, { kind: "hour", episode: "1", hour: "2026-12-10T11" });
+  await l.settled(hour.task);
+  expect(await verdictOf(l, hour.task)).toMatchObject({ verdict: "failed" });
+  l.replyAs(agent, { events: answer("ok") });
+  const ask = await file(l, r, { kind: "ask" });
+  expect([first.task, hour.task]).not.toContain(ask.task);
+  await l.settled(ask.task);
+  // A routine naming a role no provider knows: its proof keeps its route and fails, never runs as other work.
+  const missing = await file(l, route("role:missing", { unavailable: "no such role" }));
+  await l.settled(missing.task);
+  expect(await verdictOf(l, missing.task)).toMatchObject({ verdict: "failed", detail: "unavailable" });
+});

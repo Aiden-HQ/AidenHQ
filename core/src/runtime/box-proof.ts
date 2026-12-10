@@ -133,9 +133,11 @@ export async function fileProof(w: W, o: { release: string; route: BoxRoute; occ
     // A proof of this route still running (an hourly one included) answers the ask: proofs of one route never overlap.
     const running = known.find((k) => k.open);
     if (running) return ref(running);
-    const current = known.find((k) => !k.marker.startsWith(`${prefix}hour:`));
+    // Only the route's newest proof (an hourly recheck included) can stand for it: a pass a later failure followed is not reused.
+    const current = known[0];
     if (current?.verdict === "pass") return ref(current);
-    occasion = current ? `ask:${known.filter((k) => k.marker.startsWith(`${prefix}ask:`)).length + 1}` : "reopen";
+    // A release's start files its one reopen proof whatever came before it; an ask after a non-pass is fresh evidence.
+    occasion = o.occasion.kind === "reopen" || !reopen ? "reopen" : `ask:${known.filter((k) => k.marker.startsWith(`${prefix}ask:`)).length + 1}`;
   }
   // Settled against the episode open when the proof was filed: a pass resolves only what it was filed to recheck.
   const episode = o.occasion.kind === "hour" ? o.occasion.episode : (await openIncidents(w, CANARY)).find((i) => i.cause === cause)?.episode;

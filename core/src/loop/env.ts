@@ -48,7 +48,8 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
   row.models = declared(d.models, row, role);
   // A task's model given as a role (a routine's `model: role:…`) runs that role's pick on the provider in use.
   // A role no provider knows (a misspelt routine `model`) is said in the log and the agent's own pick runs.
-  if (row.executor?.model?.startsWith("role:")) {
+  // A release proof's route is its own (an unavailable one is its verdict): never resolved here.
+  if (row.executor?.model?.startsWith("role:") && !row.executor.proof) {
     try {
       const r = d.models.resolve(row.executor.model);
       row.executor = { ...row.executor, model: r.model, effort: row.executor.effort ?? r.effort };

@@ -48,8 +48,6 @@ export async function settleProof(w: W, task: TaskId, spec: ProofSpec, v: ProofV
   if (newer.rowCount) return;
   const incidents = await openIncidents(w, CANARY);
   if (v.verdict === "failed") {
-    // The model probe's incident for this route stayed open (its cause is shared or could not be told apart): it already says so.
-    if (incidents.some((i) => i.cause === `model:${r.provider}:responses:${r.model}`)) return;
     const open = incidents.find((i) => i.cause === spec.cause);
     await raiseIncident(w, CANARY, {
       cause: spec.cause,
