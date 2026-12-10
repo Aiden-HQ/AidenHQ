@@ -889,39 +889,15 @@ test("a revision that cannot be matched stays owed with a growing backoff and is
   expect(await store(h, "select status, next_at from mod_meetings.sources where id = '" + String(empty?.source_id) + "'")).toEqual([{ status: "ignored", next_at: null }]);
 }, 60_000);
 
-test("the scan's pre-check: due while Drive lists a document not registered at its latest change or a source waits, nothing once all is registered and settled", async () => {
+test("a refusal for good is remembered on the file and owed again after a day; a rate limit is not remembered", async () => {
   h = await fresh();
-  const check = { tool: "meetings.meetings_due", nonempty: ["files", "work"] };
-  const due = routineDue(h.host, h.core.store, h.ws);
-  const agent = await noraId(h);
-  const [first] = await run(h, [{ tool: "meetings_due", args: {} }]);
-  expect((first?.files as Dict[]).map((f) => f.file_id)).toEqual(["doc-1", "doc-notes", "doc-gone"]);
-  expect(await due(agent, check)).toBe(true);
-  // Registered, they are no longer new, but both wait for matching.
-  // A file Drive refuses for good (a 404) is remembered and not listed again; a rate limit is not remembered.
-  const [a, b, gone, limited, second] = await run(h, [
-    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
-    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  const [gone, limited] = await run(h, [
     { tool: "source_register_drive_document", args: { file_id: "doc-gone" } },
     { tool: "source_register_drive_document", args: { file_id: "doc-limited" } },
-    { tool: "meetings_due", args: {} },
   ]);
   expect(String(gone?.refused)).toMatch(/404/);
   expect(String(limited?.refused)).toMatch(/403/);
-  expect((await store(h, "select file_id from mod_meetings.files where why is not null")).map((r) => r.file_id)).toEqual(["doc-gone"]);
-  expect(second).toMatchObject({ files: [], work: 2 });
-  expect(await due(agent, check)).toBe(true);
-  // Settled (the owner ignores them), and registering the same content again moves nothing: nothing is due, so no model runs.
-  await run(h, [
-    { tool: "meeting_resolve", args: { source_id: String(a?.source_id), choice: "ignore" } },
-    { tool: "meeting_resolve", args: { source_id: String(b?.source_id), choice: "ignore" } },
-    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
-  ]);
-  expect(await due(agent, check)).toBe(false);
-  // A listing newer than the registration is a document to register again.
-  await store(h, "update mod_meetings.sources set drive_modified_at = drive_modified_at - interval '1 hour' where file_id = 'doc-notes'");
-  await store(h, "update mod_meetings.files set read_at = read_at - interval '1 hour' where file_id = 'doc-notes'");
-  expect(await due(agent, check)).toBe(true);
+  expect(await store(h, "select file_id, why is not null as refused, next_at > now() + interval '23 hours' as in_a_day from mod_meetings.files")).toEqual([{ file_id: "doc-gone", refused: true, in_a_day: true }]);
 }, 90_000);
 
 test("a history walk over the meetings source reads the meetings published inside its window, page by page", async () => {
@@ -1033,6 +1009,11 @@ test("a publication that predates `mine` files only the owner's own actions, nev
 test("a Drive document the log announced is an owed file until it is registered at that revision, and nothing is read from Drive meanwhile", async () => {
   h = await fresh("on-drive");
   const event = (id: string, at: string) => ({ position: "1", source: "google_workspace", connection: "google_workspace", kind: "drive_file", at, body: { id, object: id, text: "Launch review - Transcript", data: { file_id: id, account: "owner@example.test", mime_type: "application/vnd.google-apps.document", modified_time: at } } });
+  // A Drive feed carries every file: only a Google Doc named as Meet names its transcript or Gemini notes is Meetings' to read.
+  const other = (id: string, text: string, mime: string) => ({ ...event(id, "2026-12-07T06:50:00Z"), body: { id, object: id, text, data: { file_id: id, mime_type: mime, modified_time: "2026-12-07T06:50:00Z" } } });
+  await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [other("budget", "Budget", "application/vnd.google-apps.document"), other("sheet", "Launch review - Transcript", "application/vnd.google-apps.spreadsheet"), other("notes", "Launch review - Notes by Gemini", "application/vnd.google-apps.document")] }, 20_000);
+  expect((await store(h, "select file_id from mod_meetings.files order by file_id")).map((r) => r.file_id)).toEqual(["notes"]);
+  await store(h, "delete from mod_meetings.files");
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z")] }, 20_000);
   expect(await store(h, "select file_id, account, title, read_at is null as unread, next_at < now() as due from mod_meetings.files")).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", unread: true, due: true }]);
   // Registering reads it as of its modified time: nothing is owed until Drive moves it again, and an older announcement changes nothing.
