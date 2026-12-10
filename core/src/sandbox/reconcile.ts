@@ -614,14 +614,19 @@ const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
 const WORKSPACE_VOLUME = /^ws-[0-9a-f]{12}$/;
-// The volume every open task would run on, over the agents a task can run as: its assignee, and (for a standing chat) its chat
-// agent. A reopened task's volume is protected here before its first new sandbox row exists.
-const openTaskVolumes = async (db: Pick<Tx, "query">): Promise<Set<string>> => {
-  const { rows } = await db.query("select workspace_id, id, assignee_agent_id, chat_agent from core.tasks where status not in ('done', 'cancelled')");
-  const volumes = new Set<string>();
+type VolumeTask = { workspace_id: string; id: string; status: string; updated_at: Date };
+// The tasks whose computed volume each `ws-<12 hex>` name could be, over the agents a task runs as: its assignee, and (for a
+// standing chat) its chat agent. A task's status and last change let an open task keep its volume, and a just-closed one keep
+// it through its closed day; the row is locked under the volume's lock, as the rowed path locks it.
+const taskVolumes = async (db: Pick<Tx, "query">): Promise<Map<string, VolumeTask[]>> => {
+  const { rows } = await db.query("select workspace_id, id, status, updated_at, assignee_agent_id, chat_agent from core.tasks");
+  const volumes = new Map<string, VolumeTask[]>();
   for (const r of rows) {
-    const ws = z.string().parse(r.workspace_id), task = z.string().parse(r.id);
-    for (const agent of [r.assignee_agent_id, r.chat_agent]) if (typeof agent === "string") volumes.add(agentVolume(ws, agent, task));
+    const task = { workspace_id: z.string().parse(r.workspace_id), id: z.string().parse(r.id), status: z.string().parse(r.status), updated_at: z.date().parse(r.updated_at) };
+    for (const agent of new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string"))) {
+      const name = agentVolume(task.workspace_id, agent, task.id);
+      volumes.set(name, [...(volumes.get(name) ?? []), task]);
+    }
   }
   return volumes;
 };
@@ -666,15 +671,16 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   for (const r of (await due(store.pool, days)).rows) await reclaim(r, days);
 
   // Docker has workspace volumes no sandbox row names: a run whose rows went before its volume did, or a row deleted while its
-  // volume stood. Narrowed here to the ones no row and no open task claims; non-`ws-*` volumes (app data, Postgres) never enter.
-  // A launcher that cannot list them leaves this pass as it was, and the next asks again.
+  // volume stood. Narrowed here to the ones no row and no open task claims, and whose task, when there is one, closed past the
+  // closed day; non-`ws-*` volumes (app data, Postgres) never enter. A launcher that cannot list them leaves this pass as it was.
   const ageDays = (createdAt: number) => (now.getTime() - createdAt) / DAY;
-  let orphans: { name: string; createdAt: number }[] = [];
+  let orphans: { name: string; createdAt: number; dueAt: number }[] = [];
+  let owners = new Map<string, VolumeTask[]>();
   let inRows = 0, onOpenTasks = 0, found = 0, listed = false;
   try {
     const volumes = await launcher.volumes();
     const named = new Set((await store.pool.query("select distinct volume from core.sandboxes where volume is not null")).rows.map((r) => z.string().parse(r.volume)));
-    const open = await openTaskVolumes(store.pool);
+    owners = await taskVolumes(store.pool);
     listed = true;
     for (const v of volumes) {
       if (!WORKSPACE_VOLUME.test(v.name)) continue;
@@ -683,35 +689,47 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
         inRows++;
         continue;
       }
-      if (open.has(v.name)) {
+      const claimed = owners.get(v.name) ?? [];
+      if (claimed.some((t) => t.status !== "done" && t.status !== "cancelled")) {
         onOpenTasks++;
         continue;
       }
       const createdAt = Date.parse(v.createdAt);
-      if (Number.isFinite(createdAt)) orphans.push({ name: v.name, createdAt });
+      // A closed task's own closing time holds its volume through the closed day, however old Docker's creation time says the
+      // volume is; a volume no task claims takes Docker's time.
+      if (Number.isFinite(createdAt)) orphans.push({ name: v.name, createdAt, dueAt: claimed.reduce((at, t) => Math.max(at, t.updated_at.getTime()), createdAt) });
     }
   } catch (e) {
     console.error("sandbox: the launcher's workspace volumes could not be read", e);
   }
-  // One orphan, if it still is one: a launch on the name takes the same lock, so its row (or its open task) is seen here.
-  const reclaimOrphan = async (name: string): Promise<boolean> => {
+  // One orphan, if it still is one: a launch on the name takes the same lock, so its row is seen here, and its task is locked as
+  // the rowed path locks one, so a reopen or a close waits for the removal and is read after it.
+  const reclaimOrphan = async (o: { name: string; createdAt: number }, pressed: boolean): Promise<boolean> => {
     try {
       return await store.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [name]);
-        if ((await tx.query("select 1 from core.sandboxes where volume = $1 limit 1", [name])).rowCount) return false;
-        if ((await openTaskVolumes(tx)).has(name)) return false;
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [o.name]);
+        if ((await tx.query("select 1 from core.sandboxes where volume = $1 limit 1", [o.name])).rowCount) return false;
+        let dueAt = o.createdAt;
+        for (const owner of owners.get(o.name) ?? []) {
+          const read = (await tx.query("select status, updated_at from core.tasks where workspace_id = $1 and id = $2 for share", [owner.workspace_id, owner.id])).rows[0];
+          if (!read) continue;
+          if (z.string().parse(read.status) !== "done" && z.string().parse(read.status) !== "cancelled") return false;
+          dueAt = Math.max(dueAt, z.date().parse(read.updated_at).getTime());
+        }
+        // Under pressure the age and the closed day wait, as they do for the rowed volumes.
+        if (!pressed && dueAt >= cutoff(VOLUME_CLOSED_DAYS).getTime()) return false;
         // Docker keeps a volume a container still mounts: left for the next pass.
-        return launcher.removeVolume(name);
+        return launcher.removeVolume(o.name);
       });
     } catch (e) {
-      console.error(`sandbox: orphan volume ${name} could not be reclaimed`, e);
+      console.error(`sandbox: orphan volume ${o.name} could not be reclaimed`, e);
       return false;
     }
   };
   let reclaimed = 0, kept = 0;
   const removed = new Set<string>();
-  const reclaimOrphanLogged = async (o: { name: string; createdAt: number }): Promise<boolean> => {
-    if (!(await reclaimOrphan(o.name))) {
+  const reclaimOrphanLogged = async (o: { name: string; createdAt: number; dueAt: number }, pressed: boolean): Promise<boolean> => {
+    if (!(await reclaimOrphan(o, pressed))) {
       kept++;
       return false;
     }
@@ -720,7 +738,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     console.log(`sandbox: reclaimed orphan volume ${o.name} (${ageDays(o.createdAt).toFixed(1)} days old)`);
     return true;
   };
-  for (const o of orphans.filter((o) => ageDays(o.createdAt) >= VOLUME_CLOSED_DAYS)) await reclaimOrphanLogged(o);
+  // The days' pass asks for the batch, as the rowed one does: a backlog waits for the next pass, or for pressure.
+  for (const o of orphans.filter((o) => o.dueAt < cutoff(VOLUME_CLOSED_DAYS).getTime()).slice(0, batch)) await reclaimOrphanLogged(o, false);
 
   try {
     const left = async () => {
@@ -744,7 +763,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
       if (!room)
         for (const o of orphans) {
           if (removed.has(o.name)) continue;
-          if (!(await reclaimOrphanLogged(o))) continue;
+          if (!(await reclaimOrphanLogged(o, true))) continue;
           const d = await left();
           if (d.free >= d.reserve * 1.5) break;
         }

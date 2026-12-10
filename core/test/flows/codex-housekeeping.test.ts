@@ -140,9 +140,13 @@ test("a workspace volume Docker has with no row or open task is reclaimed once i
   const a: AgentId = await x.agent("eng");
   const open: TaskId = await x.task(a, { title: "open" });
   const done: TaskId = await x.task(a, { title: "done" });
+  const justClosed: TaskId = await x.task(a, { title: "just-closed" });
   const now = new Date();
   const iso = (days: number) => new Date(now.getTime() - days * DAY).toISOString();
   const openVolume = agentVolume(x.ws, a, open);
+  // An old volume whose task closed half a day ago, with no row of its own: the closed day keeps it, not Docker's creation time.
+  const justClosedVolume = agentVolume(x.ws, a, justClosed);
+  await x.db.owner.tx((t) => t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, justClosed, iso(0.5)]));
   // A closed task's volume a recent box still names: the rows' pass keeps it, and the orphan pass must not take it either.
   const rowedVolume = agentVolume(x.ws, a, done);
   await x.db.owner.tx(async (t) => {
@@ -157,6 +161,7 @@ test("a workspace volume Docker has with no row or open task is reclaimed once i
     { name: "ws-aaaaaaaaaaaa", createdAt: iso(2) },
     { name: "ws-bbbbbbbbbbbb", createdAt: iso(0.5) },
     { name: openVolume, createdAt: iso(2) },
+    { name: justClosedVolume, createdAt: iso(2) },
     { name: rowedVolume, createdAt: iso(2) },
     { name: "not-a-volume", createdAt: iso(2) },
     { name: "ws-cccccccccccc", createdAt: iso(2) },
@@ -169,7 +174,7 @@ test("a workspace volume Docker has with no row or open task is reclaimed once i
   expect([...launcher.gone].sort()).toEqual(["ws-aaaaaaaaaaaa", "ws-dddddddddddd"]);
   expect(asked).toContain("ws-cccccccccccc");
   expect([...launcher.gone]).not.toContain("ws-cccccccccccc");
-  for (const kept of ["ws-bbbbbbbbbbbb", openVolume, rowedVolume, "not-a-volume"]) expect(asked).not.toContain(kept);
+  for (const kept of ["ws-bbbbbbbbbbbb", openVolume, justClosedVolume, rowedVolume, "not-a-volume"]) expect(asked).not.toContain(kept);
 });
 
 test("under disk pressure a recent orphan goes without the age wait", async () => {
