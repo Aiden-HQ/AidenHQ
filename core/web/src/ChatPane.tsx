@@ -38,10 +38,10 @@ const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mat
 
 // ------------------------------------------------------------------ the conversation
 
-type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode };
+type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
 
 /** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
-export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty }: Chat & { task: string }) {
+export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty, draftFrom }: Chat & { task: string }) {
   const query = useQuery(threadQuery(task), onSignIn);
   const thread = query.data ?? null;
   // Whom the chat is with: what the kernel says once the thread is read, else who the caller opened it for.
@@ -283,7 +283,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
         <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
-        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">
@@ -313,7 +313,7 @@ export function AgentChat({ agent, ...rest }: Chat) {
   // error an upload failed with. Keep it until the send lands (or, after a failure, until the owner gives up).
   const [opening, setOpening] = useState(false);
   const current = chats.data?.current ?? made;
-  if (current && !opening) return <Conversation key={current} agent={agent} task={current} {...rest} />;
+  if (current && !opening) return <Conversation key={current} agent={agent} task={current} {...rest} draftFrom={`draft:first:${agent.key}`} />;
   return (
     <div className="chatpane">
       <section className="ws-main conv">
@@ -347,6 +347,11 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
     let task: string | null = null;
     try {
       const r = await chatApi.send(agent.key, body, requests.current.idFor(body));
+      // The kernel has the words: they are not an unsent draft any more, even if a file after them fails. Otherwise the chat
+      // this opens would import them again from the first-message (or, if another view already opened the chat, task) key
+      // and could send them twice.
+      dropDraft(`draft:first:${agent.key}`, text);
+      dropDraft(`draft:${r.task}`, text);
       task = r.task;
       for (const f of files) await chatApi.attach(r.task, f);
       requests.current.landed();
@@ -605,14 +610,33 @@ export type Mate = { key: string; name: string; job?: string };
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 export const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
-export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
+/** What a draft key holds, or nothing where there is no storage. */
+function savedDraft(key: string | undefined): string {
+  if (!key) return "";
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** Remove `key`'s draft while it still holds the words just sent (a composer mounted since may have saved newer ones). */
+function dropDraft(key: string, text: string) {
+  try {
+    if (localStorage.getItem(key) === text) localStorage.removeItem(key);
+  } catch {
+    /* ignore: no storage: there is no draft to drop */
+  }
+}
+
+export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFrom, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
+  // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
+  const migrated = useRef<string | null>(null);
   const [text, setText] = useState(() => {
-    let draft = "";
-    try {
-      draft = localStorage.getItem(draftKey) ?? "";
-    } catch {
-      /* ignore: no storage: there is no draft to keep */
-    }
+    const own = savedDraft(draftKey);
+    const from = own ? "" : savedDraft(draftFrom);
+    if (from) migrated.current = from;
+    const draft = own || from;
     // Words handed in (a module's message, a prefilled ask) go after the unsent draft, never over it.
     return initialText ? (draft.trim() ? `${draft.trimEnd()}\n\n${initialText}` : initialText) : draft;
   });
@@ -628,13 +652,19 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
   const [caret, setCaret] = useState(0);
   const typed = crew.length ? /(?:^|\s)@([A-Za-z]*)$/.exec(text.slice(0, caret)) : null;
   const offers = typed ? crew.filter((a) => handleOf(a).toLowerCase().startsWith(typed[1]!.toLowerCase())).slice(0, 6) : [];
+  // The words this box last showed: an empty box removes the draft only while nobody has saved newer words under the key.
+  const shown = useRef(text);
   useEffect(() => {
     try {
       if (text) localStorage.setItem(draftKey, text);
-      else localStorage.removeItem(draftKey);
+      else if (localStorage.getItem(draftKey) === shown.current) localStorage.removeItem(draftKey);
+      const from = migrated.current;
+      migrated.current = null;
+      if (from && draftFrom && localStorage.getItem(draftFrom) === from) localStorage.removeItem(draftFrom);
     // ignore: no storage: the draft isn't kept
     } catch {}
-  }, [draftKey, text]);
+    shown.current = text;
+  }, [draftKey, text, draftFrom]);
   // The box grows with its text. Resetting its height lays out the whole conversation above it, so that happens only
   // when the text got shorter (it may need to shrink) or no longer fits; a keystroke that fits costs nothing.
   const typedLength = useRef(text.length);
@@ -698,11 +728,8 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
     // back to mid-send still shows them if the send fails. The box is read-only meanwhile.
     try {
       await onSend(t, f);
-      try {
-        // Only the draft this send carried: a composer mounted since (the chat switched away and back) may have saved newer words.
-        if (localStorage.getItem(draftKey) === t) localStorage.removeItem(draftKey);
-      // ignore: no storage: there is no draft to drop
-      } catch {}
+      // Only the draft this send carried: a composer mounted since (the chat switched away and back) may have saved newer words.
+      dropDraft(draftKey, t);
       setText("");
       setFiles([]);
     } catch (e) {
