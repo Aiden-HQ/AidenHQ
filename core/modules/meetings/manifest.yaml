@@ -18,7 +18,7 @@ connections:
     guide: "Nora's meeting notes and the Meet documents they came from. Built in: nothing to connect."
     tools:
       read: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions]
-      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed]
+      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside]
     sends:
       source_register_drive_document: { none: "keeps a copy of a Drive document in Meetings' own store; nothing leaves the workspace" }
       meeting_match: { none: "records which meeting a document is; nothing leaves the workspace" }
@@ -26,6 +26,7 @@ connections:
       meeting_publish: { none: "stores the meeting's note in Meetings' own store; nothing leaves the workspace" }
       meeting_note_correct: { none: "edits a note in Meetings' own store; nothing leaves the workspace" }
       source_mark_failed: { none: "marks a document failed in Meetings' own store; nothing leaves the workspace" }
+      source_set_aside: { none: "keeps a document set aside in Meetings' own store; nothing leaves the workspace" }
 # source_register_drive_document reads each Meet document whole itself, as the agent that registers it.
 calls:
   as: meetings
@@ -71,7 +72,7 @@ agents:
     effort: high
     max_parallel: 2
     connections:
-      meetings: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed]
+      meetings: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside]
       google_workspace: [calendar_list_events, calendar_get_event, drive_read_file]
 routines:
   # What Meetings' dispatcher hands Nora: Drive documents and source revisions that are due (subscriber `work`, on `meetings.due` and the tick).

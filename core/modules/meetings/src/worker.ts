@@ -94,6 +94,11 @@ export const DECLARED = {
       description: "Mark a source failed with the reason (a document you could not extract). It is listed again after a backoff; nothing is given up on.",
       input_schema: objectSchema({ source_id: id, reason: text(500) }, ["source_id", "reason"]),
     },
+    source_set_aside: {
+      description:
+        "Set aside an unmatched source revision as deliberately left without a note: reason required. It is never handed again; a changed revision of the same file is still processed.",
+      input_schema: objectSchema({ source_id: id, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["source_id", "reason"]),
+    },
     meeting_notes_search: {
       description: "Search published meeting notes by words in their title or text, newest first: each with its id and an excerpt.",
       input_schema: objectSchema({ query: { type: "string", minLength: 2, maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["query"]),

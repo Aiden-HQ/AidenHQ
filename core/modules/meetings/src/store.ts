@@ -30,7 +30,7 @@ export type Source = {
   seq: number;
 };
 export type StoredCandidate = ScoredCandidate & { event: CalendarEvent };
-export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" };
+export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" | "agent" };
 export type Meeting = {
   id: string;
   series_id?: string;
@@ -125,7 +125,7 @@ export async function decision(q: Query, sourceId: string): Promise<Decision | u
     ...(str(r.event_id) ? { event_id: String(r.event_id) } : {}),
     candidates: Array.isArray(r.candidates) ? stored<StoredCandidate[]>(r.candidates) : [],
     explanation: String(r.explanation ?? ""),
-    decided_by: r.decided_by === "owner" ? "owner" : "matcher",
+    decided_by: r.decided_by === "owner" || r.decided_by === "agent" ? r.decided_by : "matcher",
   };
 }
 

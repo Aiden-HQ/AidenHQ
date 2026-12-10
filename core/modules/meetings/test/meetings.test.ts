@@ -892,6 +892,59 @@ test("a revision that cannot be matched stays owed with a growing backoff and is
   expect(await store(h, "select status, next_at from mod_meetings.sources where id = '" + String(empty?.source_id) + "'")).toEqual([{ status: "ignored", next_at: null }]);
 }, 60_000);
 
+test("an unmatched revision set aside is never handed again, keeps the agent's reason, and refuses a second set-aside", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(d?.source_id);
+  await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [] } }]);
+  const [aside, again] = await run(h, [
+    { tool: "source_set_aside", args: { source_id: id, reason: "synthetic pipeline-test fixture" } },
+    { tool: "source_set_aside", args: { source_id: id, reason: "set it aside again" } },
+  ]);
+  expect(aside).toMatchObject({ source_id: id, status: "ignored" });
+  expect(String(again?.refused)).toMatch(/ignored/);
+  expect(await store(h, "select status, next_at, detail from mod_meetings.sources where id = '" + id + "'")).toEqual([{ status: "ignored", next_at: null, detail: "synthetic pipeline-test fixture" }]);
+  const [decided] = await store(h, "select decided_by, explanation from mod_meetings.decisions where source_id = '" + id + "'");
+  expect(decided).toMatchObject({ decided_by: "agent" });
+  expect(String(decided?.explanation)).toContain("synthetic pipeline-test fixture");
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: { claim: "aside-claim" } }]);
+  expect((scan?.work as Dict[]).some((w) => w.source_id === id)).toBe(false);
+}, 60_000);
+
+test("setting aside a revision that is still pending is refused", async () => {
+  h = await fresh();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(d?.source_id);
+  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: id, reason: "no note needed" } }]);
+  expect(String(aside?.refused)).toMatch(/pending/);
+  expect(await store(h, "select status, next_at is not null as owed from mod_meetings.sources where id = '" + id + "'")).toEqual([{ status: "pending", owed: true }]);
+}, 60_000);
+
+test("a changed revision of a set-aside document is still processed", async () => {
+  h = await fresh();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const firstId = String(first?.source_id);
+  await run(h, [{ tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [] } }]);
+  await run(h, [{ tool: "source_set_aside", args: { source_id: firstId, reason: "synthetic pipeline-test fixture" } }]);
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const secondId = String(second?.source_id);
+  expect(secondId).not.toBe(firstId);
+  expect(second).toMatchObject({ created: true, status: "pending" });
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [EVENT] } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: "evt-1" });
+}, 60_000);
+
+test("the owner's ignore is still recorded as the owner's decision", async () => {
+  h = await fresh();
+  const many = Array.from({ length: 6 }, (_, i) => ({ ...EVENT, id: `evt-owner-${i}`, title: `Launch review ${i}`, attendees: [dana] }));
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(d?.source_id);
+  await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: many } }]);
+  const [resolved] = await run(h, [{ tool: "meeting_resolve", args: { source_id: id, choice: "ignore" } }]);
+  expect(resolved).toMatchObject({ source_id: id, status: "ignored" });
+  expect(await store(h, "select decided_by, explanation from mod_meetings.decisions where source_id = '" + id + "'")).toEqual([{ decided_by: "owner", explanation: "The owner said to ignore it." }]);
+}, 60_000);
+
 test("a refusal for good is remembered on the file and owed again after a day; a rate limit is not remembered", async () => {
   h = await fresh();
   const [gone, limited] = await run(h, [

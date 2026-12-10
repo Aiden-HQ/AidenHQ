@@ -1,6 +1,6 @@
 // Loads the real Meetings module beside the real tasks module and stand-ins for the others it names (google and the chief of staff), whose own
 // ports land in their phases. Google's stand-in serves synthetic Meet documents: `doc-1` in two pages, and `doc-rev`,
-// whose text changes after its first read.
+// whose text differs from one read to the next.
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +37,7 @@ export default { tools: { google_workspace: {
       : { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(half), truncated: false };
     if (a.id === "doc-rev") {
       revReads++;
-      const text = revReads === 1 ? T : T + "\\nSam Owner: I will also draft the press note.";
+      const text = revReads === 1 ? T : T + "\\nSam Owner: I will also draft the press note. (read " + revReads + ")";
       return { file: file("doc-rev", ${JSON.stringify(DOC_TITLE)}), revision: "r" + revReads, text, truncated: false };
     }
     if (a.id === "doc-notes") return { file: file("doc-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Notes: the beta ships on Monday. Sam Owner sends the budget to finance by Friday.", truncated: false };

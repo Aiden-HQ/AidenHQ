@@ -711,6 +711,31 @@ async function markFailed(input: unknown, ctx: HostApi): Promise<Dict> {
   return { source_id: s.id, status: "failed" };
 }
 
+/** Leaves an unmatched revision without a note for good: it is never handed again, while a changed revision of its file still is. */
+async function setAside(input: unknown, ctx: HostApi): Promise<Dict> {
+  const a = checked<{ source_id: string; reason: string }>(input);
+  const reason = inline(a.reason).slice(0, 500);
+  if (!reason) refuse("give a short reason for setting this revision aside");
+  const by = ctx.call.ref?.agent;
+  return ctx.db.tx(async ({ query: q }) => {
+    await lockRevs(q);
+    const s = await source(q, a.source_id);
+    if (!s) refuse(`no source ${a.source_id}`);
+    if (s.status !== "unmatched") refuse(`this source revision is ${s.status}: only an unmatched revision can be set aside`);
+    const d = await decision(q, s.id);
+    await saveDecision(q, {
+      source_id: s.id,
+      status: "ignored",
+      score: null,
+      candidates: d?.candidates ?? [],
+      explanation: `Set aside by the agent${by ? ` ${by}` : ""}: ${reason}`,
+      decided_by: "agent",
+    });
+    await setStatus(q, s.id, "ignored", reason);
+    return { source_id: s.id, status: "ignored" };
+  });
+}
+
 async function search(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ query: string; limit?: number }>(input);
   const { rows } = await ctx.db.query(
@@ -768,6 +793,7 @@ export const meetingsTools = {
   meeting_publish: answering(publish),
   meeting_note_correct: answering(correct),
   source_mark_failed: answering(markFailed),
+  source_set_aside: answering(setAside),
   meeting_notes_search: answering(search),
   meeting_note_read: answering(noteRead),
   meeting_actions: answering(actions),
