@@ -370,8 +370,16 @@ export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const { tx, ws } = c;
   const man = m.manifest;
-  const keys: string[] = [];
-  const events: string[] = [];
+  // Retract what this revision no longer declares before the declarations are written again: a renamed or re-created
+  // routine then finds its predecessor's standing task unowned, and a re-registration carries it on instead of filing a
+  // second (`syncRoutineSubscription`).
+  const keys = Object.entries(man.routines ?? {}).flatMap(([rkey, r]) => {
+    const lines = Math.max((r.schedules ?? []).length, 1);
+    return Array.from({ length: lines }, (_, i) => (i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`));
+  });
+  const events = Object.entries(man.routines ?? {}).filter(([, r]) => r.event !== undefined).map(([rkey]) => `${m.name}.${rkey}`);
+  await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  await retractRoutineSubscriptions(tx, ws, m.name, events);
   const needs = await recipeNeeds(c, man);
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
@@ -406,7 +414,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const paused = r.status === "paused" || m.tier === "third-party";
     for (const [i, line] of lines.entries()) {
       const key = i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`;
-      keys.push(key);
       const first = i === 0;
       const next = nextSlot(line.cron, line.tz, o.now());
       const up = await tx.query(
@@ -424,7 +431,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
       if (first && event) {
         await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, ...(event.history ? { history: true } : {}) });
-        events.push(key);
       }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
@@ -440,8 +446,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       }
     }
   }
-  await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
-  await retractRoutineSubscriptions(tx, ws, m.name, events);
 }
 
 /** The module's ticks: one schedule line each, run from now when a line or zone changes, missed slots never owed. */

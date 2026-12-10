@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
-import { assign, close, dropParked, episodeKey, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, matches, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -557,6 +557,16 @@ const routine = async (s: S, key: string, routineKey: string, o: { cron?: string
   return { agent, sched, task };
 };
 const routineIds = async (s: S, task: TaskId | null) => (task ? await inputsOf(s, task) : []).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id);
+const standingTasks = (s: S) => s.w.q("select id from core.tasks where created_by->>'kind' = 'schedule' and status in ('open', 'waiting_owner')");
+
+// Another schedule line for a routine: the row a re-registration (or a rename) writes, with the same agent and title.
+const respawn = async (s: S, routineKey: string, agent: AgentId, title: string) =>
+  z.string().parse(
+    (await s.w.q(
+      "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, null, null, $4, $5, $6, false) returning id",
+      [s.w.ws, agent, JSON.stringify({ title }), new Date(8.64e15), routineKey.split(".")[0], routineKey],
+    ))[0]?.id,
+  );
 
 test("an event routine wakes its agent with the matching events", () =>
   run(async (s) => {
@@ -583,6 +593,73 @@ test("an event routine wakes its agent with the matching events", () =>
     const pending = await s.w.pending(later.agent, batched);
     expect(new Date(pending.due_at).getTime()).toBeGreaterThanOrEqual(slot.getTime() - 1000);
     expect(await s.w.attempts(batched)).toEqual([]);
+  }));
+
+test("a renamed routine carries its open standing task to the successor instead of filing a second", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    expect(await standingTasks(s)).toEqual([{ id: before }]);
+    // The rename: the old key's subscription is retracted, the successor is registered with the same agent and title.
+    const sched = await respawn(s, "billing.invoices-v2", r.agent, "routine biller");
+    await s.w.tx((x) => retractRoutineSubscriptions(x.tx, x.ws, "billing", ["billing.invoices-v2"]));
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "billing.invoices-v2", agent: r.agent, filter, schedule: sched }));
+    const now = async () => TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = 'billing.invoices-v2'"))[0]?.task_id ?? null);
+    expect(await now()).toBe(before);
+    await s.post({ id: "i2", text: "another invoice" });
+    await s.w.core.pass();
+    expect(await now()).toBe(before);
+    expect(await standingTasks(s)).toEqual([{ id: before }]);
+  }));
+
+test("a routine registered again after its schedule row was retracted reuses the open standing task", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    // A load that dropped the routine's schedule (and so its subscription) while the standing task stayed open.
+    await s.w.q("delete from core.schedules where id = $1", [r.sched]);
+    expect(await s.w.q("select 1 from core.subscriptions where routine = 'billing.invoices'")).toEqual([]);
+    const sched = await respawn(s, "billing.invoices", r.agent, "routine biller");
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "billing.invoices", agent: r.agent, filter, schedule: sched }));
+    expect(TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = 'billing.invoices'"))[0]?.task_id ?? null)).toBe(before);
+    await s.post({ id: "i2", text: "another invoice" });
+    await s.w.core.pass();
+    expect(await standingTasks(s)).toEqual([{ id: before }]);
+  }));
+
+test("a closed standing task lets the next event file a fresh one", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    await s.w.tx((w) => close(w, before, "cancelled", { kind: "system" }));
+    await s.post({ id: "i2", text: "another invoice" });
+    await s.w.core.pass();
+    const after = TaskId.parse(await r.task());
+    expect(after).not.toBe(before);
+    expect(await standingTasks(s)).toEqual([{ id: after }]);
+  }));
+
+test("a retracted routine with no successor has its orphaned standing task closed", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse(await r.task());
+    // The routine is gone and no successor takes it: its subscription and schedule row both go, the task stays open.
+    await s.w.tx(async (x) => {
+      await retractRoutineSubscriptions(x.tx, x.ws, "billing", []);
+      await x.tx.query("delete from core.schedules where workspace_id = $1 and id = $2", [x.ws, r.sched]);
+    });
+    const { store, engine } = s.w.core;
+    expect(await closeRetiredRoutineTasks(store, { engine, now: () => new Date(), attests: () => false })).toBe(1);
+    expect(await s.w.q("select status from core.tasks where id = $1", [before])).toEqual([{ status: "cancelled" }]);
+    expect(await standingTasks(s)).toEqual([]);
   }));
 
 test("Day 0 history never wakes an event routine, while a live event does and a module subscription still hears both", () =>
