@@ -298,7 +298,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   }
 
   if (more) return { items, done: false as const, cursor: more, state: { set: { ...out, ...progress() } }, newest, retryAfterMs: undefined };
-  if (week) {
+  // Only a live weekly pass sweeps: a recovery walk's read is bounded by its window and never saw what came after it.
+  if (week && walk === "live") {
     const stored = await env.read("week_messages", [team.team, channel, tsAt(now - WEEK_DAYS * DAY), readFrom]);
     for (const row of stored) {
       const ts = String(row.ts);

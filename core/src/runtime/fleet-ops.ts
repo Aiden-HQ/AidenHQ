@@ -10,6 +10,7 @@
 import { z } from "zod";
 import { AgentId, AttemptId, TaskId, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { lockHead } from "../events/index.ts";
 import { emit, notice, stop, type W, type WorkDeps } from "../work/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { claimedWrite } from "./claimed-write.ts";
@@ -212,6 +213,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
           if ("failed" in who) return { outcome: "failed" as const, error: who.failed };
           const w: W = { ...work, tx, ws: who.ws };
           const target = place(a);
+          // The event head before the account, the order a page takes them in (the pause owes its scopes and both append).
+          await lockHead(tx, who.ws);
           // Re-read inside the acting transaction: the runner's own row decides whether there is still a pause to take or clear.
           // Locked: the comparison and the update must not race a pass's longer Retry-After into the same field.
           const acct = await accountRow(tx, who.ws, a, { lock: true });

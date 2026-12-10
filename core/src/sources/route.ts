@@ -51,6 +51,7 @@ const Fields = z.looseObject({
   // The vendor namespace the kernel stamped (the account, or a source's own shared namespace): a conversation is keyed by it,
   // so the same thread read through another account of that namespace is the same conversation.
   ns: z.string().optional(),
+  day0: z.boolean().optional(),
   data: z.looseObject({ agent_address: z.array(z.string()).optional() }).optional(),
 });
 type Fields = z.infer<typeof Fields>;
@@ -170,7 +171,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const ns = f.ns ?? account;
   const message = e.kind === "message" && f.bot !== true;
   const roster = await rosterOf(tx, ws);
-  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
+  // Day 0 history (read back from before the account was connected) is context for Intake, never a summons.
+  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined && f.day0 !== true;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   type ClaimWithLines = OpenClaim & { conversation: string; task: string | null; lines: string[] };
   let claims: ClaimWithLines[] = [];

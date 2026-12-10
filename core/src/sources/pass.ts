@@ -396,7 +396,9 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
             await transition(tx, input.ws, key, s, overrunEvent(s, overrunError(label, began, deps.now())), { decl: src.decl, now: deps.now(), startedAt: began, rows });
             return false;
           }
-          const unfinished = !liveDone || s?.state === "history";
+          // A walk waiting out its own retry is not unfinished work: the scope is due at the earlier of that retry and its cadence.
+          const walkWaits = s?.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > deps.now().getTime();
+          const unfinished = !liveDone || (s?.state === "history" && !walkWaits);
           const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
           await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
           return true;
@@ -999,10 +1001,11 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
   if (!held.rowCount) return refuse("unknown_source", `source ${source} has no schema in this workspace`);
   // Activation is the first connect's: a reconnect keeps it (its gap is owed, not forgotten) and moves the listing epoch, so a
   // listing taken before it never retires what the reconnect declares.
+  // Day 0 belongs to the account until its first listing has declared a scope: a first connect whose listing failed is still first.
   const { rows } = await deps.store.pool.query(
     `insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, $3, $4)
      on conflict (workspace_id, source, account) do update set disconnected_at = null, epoch = core.source_accounts.epoch + 1
-     returning (xmax = 0) as first`,
+     returning not exists (select 1 from core.source_scopes s where s.workspace_id = $1 and s.source = $2 and s.account = $3) as first`,
     [ws, source, account, deps.now()],
   );
   // A reconnect is the owner clearing an authorization refusal: the account's scopes stop waiting and poll again now.

@@ -770,7 +770,7 @@ test("a history refusal's streak survives the live page that commits before it",
   }), 60_000);
 
 test("a replay on a scope in an authorization wait owes the range and clears the wait once the walk reads", () =>
-  run({ historyDays: 7 }, async (s, v) => {
+  run({}, async (s, v) => {
     await s.connect();
     await s.idle("c1");
     const from = new Date(s.now().getTime() - 2 * HOUR).toISOString();

@@ -286,6 +286,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       const { announce, recovered } = classify(item, up, liveSince, { silent, owed });
       if (!announce) return { up, appended };
       // Derived from the row as stored, when it moved or is owed; a tombstone's explicit events lose their text too.
+      // A recovery re-read of an unchanged row keys as a new row: its first announcement, or the one a silent read never made.
       const derived = table && stored && (up === "new" || up === "changed" || recovered) ? deriveEvent(table, stored, item.at, up) : undefined;
       for (const ev of item.events ?? (derived ? [derived] : [])) {
         const parsed = SourceEvent.parse(ev);
