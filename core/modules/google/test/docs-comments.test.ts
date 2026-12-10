@@ -19,7 +19,8 @@ function setup(o: { pages?: Record<string, CommentPage>; replies?: Record<string
       const u = String(url);
       const repliesFor = /\/comments\/([^/?]+)\/replies/.exec(u)?.[1];
       if (repliesFor) {
-        const pages = o.replies?.[repliesFor] ?? [[]];
+        const embedded = Object.values(o.pages ?? {}).flatMap((page) => page.comments).find((c) => c["id"] === repliesFor)?.["replies"];
+        const pages = o.replies?.[repliesFor] ?? [(embedded as GoogleReply[] | undefined) ?? []];
         const at = Number(params?.pageToken ?? 0);
         return schema.parse({ replies: pages[at] ?? [], ...(at + 1 < pages.length ? { nextPageToken: String(at + 1) } : {}) });
       }
@@ -64,17 +65,18 @@ test("comment pages are walked, each thread keeps its anchor, resolved state and
       p2: { comments: [{ id: "c3", content: "On the next page", createdTime: "2026-12-09T12:00:00Z", modifiedTime: "2026-12-09T12:00:00Z", replies: [] }] },
     },
   });
-  const first = await read({});
+  const first = await read({ page_size: 2 });
   expect(first.threads.map((t) => t.id)).toEqual(["c1", "c2"]);
   expect(first.threads[0]).toMatchObject({ resolved: false, quoted_content: { mime_type: "text/plain", value: "Original sentence" }, anchor: '{"r":1}', author: { display_name: "Mudit", email: "mudit@example.com", me: true } });
   expect(first.threads[0]?.replies.map((r) => r.id)).toEqual(["r1", "r2"]);
   expect(first.next_page_token).toContain("p2");
   expect(first.truncated).toBe(true);
-  const second = await read({ page_token: first.next_page_token });
+  const second = await read({ page_token: first.next_page_token, page_size: 5 });
   expect(second.threads.map((t) => t.id)).toEqual(["c3"]);
   expect(second.next_page_token).toBeUndefined();
   expect(second.truncated).toBe(false);
-  expect(asked[0]?.pageSize).toBe(20);
+  expect(asked[0]?.pageSize).toBe(2);
+  expect(asked[1]?.pageSize).toBe(2);
   expect(String(asked[0]?.fields)).toContain("replies(");
 });
 
@@ -128,7 +130,7 @@ test("a continuation whose next reply was deleted is refused, never resumed onto
   });
   const first = await read({});
   const token = first.next_page_token ?? "";
-  const anchor = token.slice(token.indexOf("|") + 1).split(":")[1] ?? "";
+  const anchor = token.slice(token.indexOf("|") + 1).split(":")[2] ?? "";
   const at = replies.findIndex((r) => r["id"] === anchor);
   expect(at).toBeGreaterThanOrEqual(0);
   replies.splice(at, 1);

@@ -279,7 +279,7 @@ const RepliesPage = z.object({ replies: z.array(GoogleReply).optional(), nextPag
 
 const DocsComments = z.object({
   document: z.string().min(5).max(2000),
-  page_size: z.number().int().min(1).max(100).default(20).describe("Comments per Drive page (1–100); a long thread pages itself with next_page_token"),
+  page_size: z.number().int().min(1).max(100).default(20).describe("Comments per Drive page on the first call (1–100); a page_token carries the page size it was read with"),
   page_token: z.string().min(1).max(4000).optional().describe("next_page_token from an earlier call, with the same account it came from: continues that doc's discussion"),
   account,
 });
@@ -330,29 +330,22 @@ const threadView = (c: GoogleComment, caps: Caps, replies: ReplyView[]): ThreadV
 
 const threadChars = (threads: ThreadView[]) => REPLY_ENVELOPE + JSON.stringify(threads, null, 2).length;
 
-/** A page token names its account (as collectFiles) and the thread it continues: comment id, the next unread reply's id, and the comments page it was read from. */
-const commentsCursor = (owner: string, comment: string, reply: string, token: string | undefined) => `${owner}|${comment}:${reply}:${token ?? ""}`;
+/** A page token names its account (as collectFiles), the page size it was read with, and the thread it continues: comment id, next unread reply id, comments page. */
+const commentsCursor = (at: { owner: string; size: number }, comment: string, reply: string, token: string | undefined) => `${at.owner}|${at.size}:${comment}:${reply}:${token ?? ""}`;
 
-function parseCommentsCursor(raw: string | undefined, owner: string): { comment: string; reply: string; token: string | undefined } {
-  if (raw === undefined) return { comment: "", reply: "", token: undefined };
+function parseCommentsCursor(raw: string | undefined, owner: string): { size: number; comment: string; reply: string; token: string | undefined } {
+  if (raw === undefined) return { size: 20, comment: "", reply: "", token: undefined };
   const bar = raw.indexOf("|");
   const from = bar < 0 ? "" : raw.slice(0, bar);
   if (from !== owner) throw new Refused(`this page_token continues account ${from || "unknown"}'s comments: pass account "${from}" with it`);
-  const m = /^([^:]*):([^:]*):(.*)$/s.exec(raw.slice(bar + 1));
-  if (!m) throw new Refused("page_token is not one this read gave: pass back a reply's next_page_token");
-  return { comment: m[1] ?? "", reply: m[2] ?? "", token: (m[3] ?? "") || undefined };
+  const m = /^(\d+):([^:]*):([^:]*):(.*)$/s.exec(raw.slice(bar + 1));
+  const size = Number(m?.[1]);
+  if (!m || size < 1 || size > 100) throw new Refused("page_token is not one this read gave: pass back a reply's next_page_token");
+  return { size, comment: m[2] ?? "", reply: m[3] ?? "", token: (m[4] ?? "") || undefined };
 }
 
-/**
- * A comment's replies: the embedded list when it is the whole thread. Drive documents it as complete, but an embed can stop
- * short; a comment's modifiedTime moves with any reply, so a comment newer than its last embedded reply is listed in full.
- */
+/** A comment's replies, listed independently of the embed: comments.list has no marker that says an embed is the whole thread. */
 async function threadReplies(g: Google, base: string, c: GoogleComment): Promise<GoogleReply[]> {
-  const embedded = (c.replies ?? []).filter((r) => !r.deleted);
-  const last = embedded.at(-1)?.modifiedTime;
-  const times = [c.createdTime, last].filter((t): t is string => !!t).map((t) => new Date(t).getTime());
-  const short = c.modifiedTime !== undefined && times.length > 0 && new Date(c.modifiedTime).getTime() > Math.max(...times);
-  if (!short) return embedded;
   const out: GoogleReply[] = [];
   let token: string | undefined;
   for (let page = 0; page < 100; page++) {
@@ -365,7 +358,7 @@ async function threadReplies(g: Google, base: string, c: GoogleComment): Promise
 }
 
 /** One thread, every reply from `from`, cut to fit one reply: a reply that would overflow ends the page at its index. */
-function fitThread(c: GoogleComment, all: GoogleReply[], from: number, at: { owner: string; pageToken: string | undefined }): { row: ThreadView; next?: string } {
+function fitThread(c: GoogleComment, all: GoogleReply[], from: number, at: { owner: string; size: number; pageToken: string | undefined }): { row: ThreadView; next?: string } {
   const caps: Caps = { content: MESSAGE_TEXT_CHARS, quoted: QUOTED_TEXT_CHARS, anchor: ANCHOR_TEXT_CHARS };
   const limit = COMMENTS_REPLY_CHARS - (from < all.length ? 450 : 150);
   while (threadChars([threadView(c, caps, [])]) > limit) {
@@ -403,7 +396,7 @@ function fitThread(c: GoogleComment, all: GoogleReply[], from: number, at: { own
       }
       continue;
     }
-    return { row: threadView(c, caps, replies), next: commentsCursor(at.owner, c.id, r.id, at.pageToken) };
+    return { row: threadView(c, caps, replies), next: commentsCursor(at, c.id, r.id, at.pageToken) };
   }
   return { row: threadView(c, caps, replies) };
 }
@@ -412,7 +405,8 @@ async function readComments(g: Google, a: z.infer<typeof DocsComments>, owner: s
   const id = fileIdFrom(a.document);
   const base = `${g.api.www}/drive/v3/files/${encodeURIComponent(id)}`;
   const from = parseCommentsCursor(a.page_token, owner);
-  const page = await g.get(CommentsPage, `${base}/comments`, { fields: `nextPageToken,comments(${COMMENT_FIELDS})`, pageSize: a.page_size, pageToken: from.token, includeDeleted: false });
+  const size = a.page_token === undefined ? a.page_size : from.size;
+  const page = await g.get(CommentsPage, `${base}/comments`, { fields: `nextPageToken,comments(${COMMENT_FIELDS})`, pageSize: size, pageToken: from.token, includeDeleted: false });
   const comments = (page.comments ?? []).filter((c) => !c.deleted);
   let start = 0;
   if (from.comment) {
@@ -428,9 +422,9 @@ async function readComments(g: Google, a: z.infer<typeof DocsComments>, owner: s
     // The cursor names the next unread reply, so a reply deleted or inserted since the page cannot shift the resume point.
     const at = i === start && from.reply ? all.findIndex((r) => r.id === from.reply) : 0;
     if (at < 0) throw new Refused("the replies changed since that page: start again without page_token");
-    const built = fitThread(c, all, at, { owner, pageToken: from.token });
+    const built = fitThread(c, all, at, { owner, size, pageToken: from.token });
     if (threads.length && threadChars([...threads, built.row]) > COMMENTS_REPLY_CHARS) {
-      next = commentsCursor(owner, c.id, "", from.token);
+      next = commentsCursor({ owner, size }, c.id, "", from.token);
       break;
     }
     threads.push(built.row);
@@ -439,7 +433,7 @@ async function readComments(g: Google, a: z.infer<typeof DocsComments>, owner: s
       break;
     }
   }
-  if (!next && page.nextPageToken) next = commentsCursor(owner, "", "", page.nextPageToken);
+  if (!next && page.nextPageToken) next = commentsCursor({ owner, size }, "", "", page.nextPageToken);
   return { threads, truncated: !!next, ...(next ? { next_page_token: next } : {}) };
 }
 
