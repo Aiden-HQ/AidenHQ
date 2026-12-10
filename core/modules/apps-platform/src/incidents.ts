@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 
 // An app's incidents (migration 0005): at most one open per app. An incident wakes the app-incident routine through the
@@ -47,11 +48,11 @@ export async function appIncident(input: unknown, ctx: HostApi): Promise<unknown
       // A healthy look at generation `gen`: the outage is over (and, `healthy`: that generation is the newest, so a failed deploy's wait too).
       z.object({ app: z.string().min(1).max(64), kind: z.literal("recovered"), gen: z.number().int(), healthy: z.boolean() }),
       // A look saw the app differently than the last one (state, health, address check): the Apps page reads it again.
-      z.object({ app: z.string().min(1).max(64), kind: z.literal("changed"), seen: z.string().min(1).max(80) }),
+      z.object({ app: z.string().min(1).max(64), kind: z.literal("changed"), seen: z.string().min(1).max(80).optional() }),
     ])
     .parse(input);
   if (a.kind === "changed") {
-    await ctx.events.append({ kind: "app.changed", sourceId: `look:${a.app}:${a.seen}`, body: { app: a.app } });
+    await ctx.events.append({ kind: "app.changed", sourceId: `look:${a.app}:${a.seen ?? randomUUID()}`, body: { app: a.app } });
     return { ok: true };
   }
   if (a.kind === "recovered") {
