@@ -1,5 +1,6 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { instanceAppId, runApps } from "./agents.ts";
+import { deliveryStored } from "./health.ts";
 import { connectLoop, errText, IDLE_MS, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { bot, envFor, HOLD_SECONDS, ownerOf } from "./live.ts";
 import { isObj, objs, str } from "./map.ts";
@@ -25,7 +26,8 @@ export const CLAIM = `insert into mod_slack.socket_holder (team, account, beat_a
 
 // A beat is renewed only from the beat this listen wrote: a later claim of the same account (a restarted listen) or of another one
 // changes the row's beat, so a stale listen's renewal and release both find nothing and cannot touch the replacement's claim.
-export const RENEW = `update mod_slack.socket_holder set beat_at = now() where team = $1 and account = $2 and beat_at::text = $3 returning beat_at::text as beat`;
+export const RENEW = `update mod_slack.socket_holder set beat_at = now() where team = $1 and account = $2 and beat_at::text = $3
+  and exists (select 1 from mod_slack.teams where team = $1 and account = $2) returning beat_at::text as beat`;
 const RELEASE = "delete from mod_slack.socket_holder where team = $1 and account = $2 and beat_at::text = $3";
 // How often the claim is renewed, and how long after the last good renewal the sockets are given up: the hold's own age-out less a beat.
 const BEAT_MS = 20_000;
@@ -111,6 +113,8 @@ export async function listen(at: { account: string; position: string | null }, c
       // Asked again before every round: the setting, the bot and the account's mapping may all change while it waits.
       held = await claim(ctx, at.account).catch((err: unknown) => (console.error(`slack: socket mode of account ${at.account} could not check its claim`, errText(err)), undefined));
       if (!held) {
+        // Not the holder (or sockets not wanted): no delivery of the instance link can arrive, so none is outstanding.
+        await deliveryStored(ctx, "instance").catch(() => undefined);
         await sleep(IDLE_MS);
         continue;
       }

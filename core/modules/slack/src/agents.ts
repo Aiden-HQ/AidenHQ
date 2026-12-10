@@ -1,5 +1,5 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
-import { publish, setApps } from "./health.ts";
+import { deliveryStored, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
@@ -168,7 +168,7 @@ export class AppsHealth {
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
     const said = stuck.join(",");
     // `ok` is said once; a degraded row is said again on every pass, since any listener ending clears the module-wide row.
-    if (stuck.length || said !== this.told) await this.say(ctx, stuck, said);
+    if (stuck.length || said !== this.told || unpublished()) await this.say(ctx, stuck, said);
   }
 }
 
@@ -191,6 +191,8 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
         // Taken off the list: nothing of it is kept. Otherwise it is only not connected now.
         const still = await wantedAgents(ctx).then((l) => l.includes(agent), () => true);
         await (still ? ctx.db.query("update mod_slack.agent_apps set state = 'disconnected' where agent = $1", [agent]) : ctx.db.query("with a as (delete from mod_slack.agent_apps where agent = $1) delete from mod_slack.agent_app_problems where agent = $1", [agent])).catch(() => undefined);
+        // A retired app can no longer commit a delivery: a failure of its stream is not outstanding any more.
+        if (!still) await deliveryStored(ctx, streamOf(agent)).catch(() => undefined);
       });
     running.set(agent, { stop, done });
   };

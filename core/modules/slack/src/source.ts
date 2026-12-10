@@ -254,7 +254,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     const keep = !w.tombstone && !(type !== "public" && type !== "private" && carriesCode(m));
     if (keep) await route?.observe?.(str(m.text) ?? "");
     const e = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, extra }), channel, ts) : null;
-    items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
+    // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit).
+    const edited = isObj(m.edited) ? tsDate(m.edited.ts) : null;
+    items.push({ at: (e && edited) || tsDate(ts) || iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
   };
   const readThread = async (ts: string) => {
     try {

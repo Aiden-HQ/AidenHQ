@@ -221,7 +221,7 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
-// connected workspace with the owner's user id there and the prefix its event ids carry (`<team id>:` for every workspace).
+// connected workspace with the owner's user id there and the `prefix` its event ids carry (`<team id>:` for every workspace) and the `resource_prefix` its conversations carry (empty for the bot's workspace, `<team id>:` for any other).
 async function slackOwner(_input: unknown, ctx: HostApi) {
   const home = await bot(ctx);
   // Only the accounts still connected: a sign-out leaves its learned team behind.
@@ -232,7 +232,7 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
   const homeUser = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? null;
   const user = homeUser ?? [...signedIn.values()].find((u) => u !== null) ?? null;
   if (home && !signedIn.has(home)) signedIn.set(home, null);
-  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: `${team}:` }));
+  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: `${team}:`, resource_prefix: team === home ? "" : `${team}:` }));
   return { user_id: user, workspaces };
 }
 

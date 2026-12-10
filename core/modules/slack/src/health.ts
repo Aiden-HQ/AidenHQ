@@ -14,22 +14,33 @@ const detail = (): string | undefined => {
   return parts.length ? parts.join("; ").slice(0, 300) : undefined;
 };
 
+// Whether the row the fleet sees may differ from the state here (a publish failed): the next change or pass says it again.
+let dirty = false;
+export const unpublished = (): boolean => dirty;
+
 export async function publish(ctx: Pick<HostApi, "host">): Promise<void> {
   const d = detail();
-  await ctx.host("module.health", d ? { state: "degraded", detail: d } : { state: "ok" });
+  try {
+    await ctx.host("module.health", d ? { state: "degraded", detail: d } : { state: "ok" });
+    dirty = false;
+  } catch (err) {
+    dirty = true;
+    throw err;
+  }
 }
 
 export const setApps = (stuck: string[]): void => void (apps = stuck);
 
 /** A delivery of `link` was not stored: the module is degraded with the reason until a delivery of that link commits. */
 export async function deliveryFailed(ctx: Pick<HostApi, "host">, link: string, why: string): Promise<void> {
-  if (deliveries.get(link) === why) return;
+  if (deliveries.get(link) === why && !dirty) return;
   deliveries.set(link, why.slice(0, 120));
   await publish(ctx);
 }
 
+/** A delivery of `link` committed, or the link is retired (an app taken off the list, sockets no longer wanted): its failure no longer counts. */
 export async function deliveryStored(ctx: Pick<HostApi, "host">, link: string): Promise<void> {
-  if (deliveries.delete(link)) await publish(ctx);
+  if (deliveries.delete(link) || dirty) await publish(ctx);
 }
 
-export const forgetDeliveries = (): void => deliveries.clear();
+export const forgetDeliveries = (): void => (deliveries.clear(), void (dirty = false));
