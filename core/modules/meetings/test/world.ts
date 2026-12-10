@@ -111,7 +111,7 @@ function root(): string {
 }
 
 export async function meetingsWorld(): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000, review: async () => ({ decision: "approve", reason: "test" }) });
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
   const refused = h.host.registry.refused;
   if (refused.size || !h.host.registry.modules.has("meetings")) throw new Error(`meetings did not load: ${JSON.stringify([...refused])}`);
   return h;

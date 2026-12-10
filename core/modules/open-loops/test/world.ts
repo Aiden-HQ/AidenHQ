@@ -44,7 +44,7 @@ function root(): string {
 }
 
 export async function loopsWorld(): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000 });
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
   if (h.host.registry.refused.size || !h.host.registry.modules.has("open-loops")) throw new Error(`open-loops did not load: ${JSON.stringify([...h.host.registry.refused])}`);
   return h;
 }
