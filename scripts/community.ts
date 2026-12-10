@@ -1,4 +1,4 @@
-// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, run by community.yml on pull_request_target from the BASE checkout; PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
+// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, the `cla` mode runs in community.yml on pull_request (no write token); `triage` runs in community-triage.yml on workflow_run from the default branch, looks the PR up by head sha and re-fetches it. PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
 import { readFileSync } from "node:fs";
 
 const API = "https://api.github.com";
@@ -48,11 +48,26 @@ async function gh(path: string, token: string | undefined, init: RequestInit = {
 }
 const json = (body: unknown) => ({ body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
+// workflow_run.pull_requests is empty for forks, so find the PR by the head sha the run tested, and re-fetch it: the event
+// payload is never the source of the PR's fields. Only an open PR of this repo whose current head is that sha qualifies.
+async function findPr(event: { workflow_run?: { head_sha?: string } }, repo: string, token?: string): Promise<Pr & { number: number } | undefined> {
+  const sha = event.workflow_run?.head_sha;
+  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("workflow_run.head_sha missing or malformed");
+  const found = await gh(`/repos/${repo}/commits/${sha}/pulls?per_page=100`, token);
+  if (found.status === 404) return undefined;
+  for (const c of (await found.json()) as { number: unknown }[]) {
+    if (!Number.isSafeInteger(c.number) || (c.number as number) <= 0) continue;
+    const fresh = await (await gh(`/repos/${repo}/pulls/${c.number}`, token)).json();
+    if (fresh.state === "open" && fresh.head?.sha === sha && fresh.base?.repo?.full_name === repo) return fresh;
+  }
+}
+
 async function main(mode?: string) {
   const token = process.env.GITHUB_TOKEN;
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, "utf8"));
-  const pr = event.pull_request;
   const repo = event.repository.full_name;
+  const pr = mode === "triage" ? await findPr(event, repo, token) : event.pull_request;
+  if (!pr) return console.log("no open pull request at this commit: nothing to do");
   if (exempt(pr, repo)) return console.log("maintainer or bot PR: nothing to do");
 
   if (mode === "cla") {

@@ -1,0 +1,35 @@
+# Community PR triage: the `community` label and one checklist comment (CONTRIBUTING.md, "How community PRs are reviewed";
+# scripts/community.ts). Runs after the `community` workflow on pull_request completes, with the default branch's copy of this
+# file and a write-capable token. Safe because nothing from the PR is checked out or run: the script comes from the default
+# branch, finds the PR by the head sha the run tested, re-fetches it through the API and reads its text as data (matched,
+# never echoed or executed). Triage never approves a merge. Always a GitHub-hosted runner.
+name: community-triage
+
+on:
+  workflow_run:
+    workflows: [community]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  triage:
+    # Only runs of a pull_request (not a cancelled, superseded one); exempt (maintainer, bot) PRs exit inside the script.
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - run: node scripts/community.ts triage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
