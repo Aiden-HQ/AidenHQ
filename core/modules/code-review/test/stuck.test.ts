@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { deliverPr, finishCheck, newRuns, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
@@ -30,26 +30,31 @@ test("a review waiting past its bound raises one incident, a replay raises nothi
   await tick(h);
   expect(await incidents()).toEqual([]);
   // Running far past anything the check takes: one incident, never critical, and the next tick raises no other.
-  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '4 hours', created_at = now() - interval '4 hours'`);
+  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '5 hours', created_at = now() - interval '5 hours'`);
   await tick(h);
-  expect(await open()).toEqual(["pr:acme/app/7:review-running"]);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
   await tick(h);
   expect(await incidents()).toHaveLength(1);
-  // The review ends: the running wait is over, so its incident is resolved, and its post is still within its bound.
+  // The review ends but its post is not confirmed yet: still the same owed review, the same incident, nothing resolved.
   await finishCheck(h, run, { findings: [] });
   await workPass(h);
   await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+  // Its post lands: the review is no longer owed, and the incident is resolved.
+  await postOutcome(h, run);
+  await until("the review posted", async () => { await workPass(h); return (await h.db.owner.pool.query(`select 1 from ${T}.runs where posted = 'posted'`)).rowCount || undefined; }, 20_000);
+  await tick(h);
   expect(await open()).toEqual([]);
-  expect(await incidents()).toEqual([{ cause: "pr:acme/app/7:review-running", status: "done" }]);
+  expect(await incidents()).toEqual([{ cause: "pr:acme/app/7:review-open", status: "done" }]);
 });
 
 test("a stuck review's incident is resolved when the PR's head moves on", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliverPr(h, [event("pull_request.opened", pr(7, A))]);
   await newRuns(h);
-  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '4 hours', created_at = now() - interval '4 hours'`);
+  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '5 hours', created_at = now() - interval '5 hours'`);
   await tick(h);
-  expect(await open()).toEqual(["pr:acme/app/7:review-running"]);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
   await deliverPr(h, [event("pull_request.synchronize", pr(7, B))]);
   await workPass(h);
   await tick(h);
