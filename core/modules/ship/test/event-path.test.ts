@@ -103,6 +103,8 @@ test("a paused Ship or a repo it no longer works asks for no work pass", async (
   const paused = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(610, 71_500)] }, 30_000, {});
   if (!("ok" in paused)) throw new Error(paused.why);
   expect(emits(paused.value)).toBe(0);
+  // The opening waits as an intent (the resume's own pass works it).
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 610")).rows[0]?.n).toBe(1);
   await h.setting("ship_paused", false);
   await settled(h);
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
@@ -110,7 +112,7 @@ test("a paused Ship or a repo it no longer works asks for no work pass", async (
   const disabled = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(611, 71_501)] }, 30_000, {});
   if (!("ok" in disabled)) throw new Error(disabled.why);
   expect(emits(disabled.value)).toBe(0);
-  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(2);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 611")).rows[0]?.n).toBe(1);
 });
 
 test("a PR whose work the database refuses is rolled back alone and backs off, never dropped, while the next PR completes", async () => {
