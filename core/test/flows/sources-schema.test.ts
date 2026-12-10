@@ -1,5 +1,6 @@
 import { COLUMN_TYPES } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { grantSourceReads } from "../../src/sources/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
 
@@ -172,18 +173,26 @@ test("a declaration applied whole again issues no view DDL; a changed or missing
     expect(await relations(w, "src_test")).toContain("v");
   }));
 
-test("a declaration that drops its search drops the derived column and its index, replacing the view that read it", () =>
+test("an upgrade moves existing github issue keys to lowercase, keeping one row per issue", () =>
   inDb(async (w) => {
-    const searched = testDecl({ views: [{ name: "messages", select: "SELECT channel_id, ts, text, tsv, baseline, seq FROM src_test.message", comment: "m" }] });
-    await w.apply(searched);
-    const tsv = async () => ({
-      column: (await w.db.owner.pool.query("select 1 from pg_attribute where attrelid = 'src_test.message'::regclass and attname = 'tsv' and not attisdropped")).rowCount,
-      index: (await w.db.owner.pool.query("select 1 from pg_indexes where schemaname = 'src_test' and indexname = 'message_tsv'")).rowCount,
-    });
-    expect(await tsv()).toEqual({ column: 1, index: 1 });
-    await w.apply(testDecl({ tables: [{ ...MESSAGE, search: [] }, ...testDecl().tables.slice(1)] }));
-    expect(await tsv()).toEqual({ column: 0, index: 0 });
-    expect((await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = 'messages'")).rows.map((r) => r.column_name)).not.toContain("tsv");
-    // Adding a search to an existing table stays refused.
-    await expect(w.apply(searched)).rejects.toThrow(/search \(text\) cannot change/);
+    const issue = { name: "issue", key: ["repo", "number"], cols: { repo: "text", number: "integer", state: "text" }, tracked: ["state"] };
+    await w.apply({ name: "github", tables: [issue], cursor: "time", historyDays: 0, everyMs: 60_000 }, "github");
+    const q = (sql: string, values: unknown[] = []) => w.db.owner.pool.query(sql, values);
+    await q(
+      `insert into src_github.issue (workspace_id, repo, number, state, ingested_at, seq) values
+         ($1, 'Acme/Api', 1, 'open', now(), nextval('src_meta.seq')),
+         ($1, 'Acme/Api', 2, 'closed', now(), nextval('src_meta.seq')),
+         ($1, 'acme/api', 2, 'open', now() - interval '1 minute', nextval('src_meta.seq')),
+         ($1, 'Acme/Api', 3, 'open', now() - interval '1 minute', nextval('src_meta.seq')),
+         ($1, 'acme/api', 3, 'closed', now(), nextval('src_meta.seq'))`,
+      [w.ws],
+    );
+    const migration = readFileSync(new URL("../../migrations/202612100637_normalize_github_issue_repo.sql", import.meta.url), "utf8");
+    await q(migration);
+    expect((await q("select repo, number, state from src_github.issue where workspace_id = $1 order by number", [w.ws])).rows).toEqual([
+      { repo: "acme/api", number: 1, state: "open" },
+      { repo: "acme/api", number: 2, state: "closed" },
+      { repo: "acme/api", number: 3, state: "closed" },
+    ]);
   }));
+

@@ -212,12 +212,6 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
       }
       if (v.comment !== undefined) await run(`COMMENT ON VIEW ${ident(schema)}.${ident(v.name)} IS ${lit(v.comment)}`);
     }
-    // A table whose declaration no longer searches loses its derived column and index, after the views that read it are replaced.
-    for (const t of decl.tables) {
-      if (!before.tsv.has(t.name) || t.search?.length) continue;
-      await run(`DROP INDEX IF EXISTS ${ident(schema)}.${ident(`${t.name}_tsv`)}`);
-      await run(`ALTER TABLE ${ident(schema)}.${ident(t.name)} DROP COLUMN tsv`);
-    }
     // Nothing a module supplied may run later with another role's rights: no trigger, rule or function in the schema.
     const code = await run(
       `select (select count(*) from pg_trigger t join pg_class r on r.oid = t.tgrelid where r.relnamespace = $1::regnamespace and not t.tgisinternal)
@@ -270,15 +264,13 @@ function refuseChanges(schema: string, t: Table, e: Existing) {
   if (!key) return;
   const want = ["workspace_id", ...t.key];
   if (key.join(",") !== want.join(",")) throw new Error(`source table ${schema}.${t.name}: key (${key.join(", ")}) cannot change to (${want.join(", ")})`);
-  // The search column is generated once: a changed search list is refused, never silently ignored. A declaration that drops
-  // its `search` altogether drops the column and its index (applySchema), which only ever held derived text.
+  // The search column is generated once: a changed search list is refused, never silently ignored.
   const expr = e.tsv.get(t.name);
   const search = t.search ?? [];
   // The columns the stored expression reads, in order (Postgres quotes an identifier only where it must).
   const stored = expr === undefined ? [] : [...expr.matchAll(/coalesce\(("?)([a-z_][a-z0-9_]*)\1,/gi)].map((m) => m[2]);
   const covered = stored.join(",") === search.join(",");
-  const dropped = expr !== undefined && search.length === 0;
-  if (!dropped && ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered))) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
+  if ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered)) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
   for (const [col, type] of Object.entries(t.cols)) {
     const had = e.cols.get(`${t.name}.${col}`);
     if (had !== undefined && had !== STORED[type]) throw new Error(`source table ${schema}.${t.name} column ${col}: type ${had} cannot change to ${type}`);

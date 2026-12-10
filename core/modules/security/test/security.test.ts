@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import { classify, validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";
+import { DECL } from "../src/source.ts";
 import { writeVerdict } from "../src/tools.ts";
 import { parseResult } from "../src/result.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
@@ -480,6 +481,11 @@ test("the security source declares valid tables and mirrors findings by sequence
   expect(again.page.items.map((i) => i.row.severity)).toEqual(["critical"]);
   expect(await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: "999999" }, mode: "live" })).toEqual({ cursorInvalid: true });
   expect(await op(h, "source:security.start", { account: "default", scope: "findings", since: "now" })).toEqual({ kind: "token", token: "0" });
+});
+
+test("the findings view keeps its tsv column, so an app's view over it survives the release", () => {
+  expect(DECL.views.find((v) => v.name === "findings")?.select).toContain("seq, tsv,");
+  expect(DECL.tables.find((t) => t.name === "finding")?.search).toEqual(["package", "vuln_id", "title", "description"]);
 });
 
 test("a finding resolved over 90 days ago is purged from the store and, once, from the mirror; a recent or out-of-scope one stays", async () => {

@@ -17,7 +17,7 @@ const FINDING_COLS = {
 };
 
 const FINDINGS_VIEW = `select finding_id, target, target_kind, tool, package, version, pkg_type, purl, locations, vuln_id, aliases, severity, cvss, fixed_version, fix_state, title, description, url, present, resolved_at, last_seen,
-  first_seen_at as first_seen, baseline, ingested_at, changed_at, seq, verdict, verdict_reason, verdict_by, verdict_at, resolved_reason, kev, kev_added, epss, epss_percentile, out_of_scope_reason, finding_seq, at_kev, at_kev_added from finding`;
+  first_seen_at as first_seen, baseline, ingested_at, changed_at, seq, tsv, verdict, verdict_reason, verdict_by, verdict_at, resolved_reason, kev, kev_added, epss, epss_percentile, out_of_scope_reason, finding_seq, at_kev, at_kev_added from finding`;
 
 export const DECL = {
   name: "security",
@@ -29,6 +29,7 @@ export const DECL = {
       tracked: ["severity", "fixed_version", "fix_state", "present", "kev", "out_of_scope_reason", "verdict"],
       scope: "target",
       url: "url",
+      search: ["package", "vuln_id", "title", "description"],
       // One event per new or changed finding: the module's subscriber files its fix task from it.
       announce: { kind: "security.finding", resource: "target" },
       requiredBy: ["security"],
