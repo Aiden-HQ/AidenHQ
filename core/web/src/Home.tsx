@@ -6,11 +6,10 @@ import { HttpStatusError, SignInRequired } from "./kernel";
 import { StaleAnswer } from "./kernel-tasks";
 import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
 import { tasksApi } from "./kernel-tasks";
-import { asks } from "./ApprovalCard";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
-import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
+import { doneAction, needDom, needKey, needText, laterRef, oneTap, useNeedsKeys } from "./needs";
 import { useHome } from "./queries";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
@@ -38,9 +37,6 @@ const hourIn = (tz: string | undefined, d = new Date()) => Number(new Intl.DateT
 const timeIn = (tz: string | undefined, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
 const faceState = (s: string): FaceState => (s === "working" || s === "queued" ? "working" : s === "failing" || s === "waiting" ? "needs" : "idle");
 const face = (t: FaceRef, size: number, state: FaceState = "idle") => <Face seed={t.key} state={state} size={size} label={t.name} />;
-/** The one line a row shows of someone's words. */
-const firstLine = (s: string) => s.trim().split("\n", 1)[0] ?? "";
-
 /** The owner's own tasks as Tasks counts them: today's, and the sizes of New and Upcoming. */
 export type Day = { today: { id: string; identifier: string; title: string; chip?: string; carried?: number }[]; triage: number; week: number; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
 
@@ -430,13 +426,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
 /** One Needs you row: who asks and what, its age, and its buttons (shown on hover or focus). */
 function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; active: boolean; pick?: { on: boolean; toggle: () => void }; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
   const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
-  const text =
-    row.kind === "open" ? "Waiting for your reply"
-    // With one-tap options the row says the question they answer, not only the ask's lead-in.
-    : row.kind === "answer" ? (oneTap(row) ? row.questions[0]!.question : firstLine(row.question.text)) || row.task.title
-    : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
-    : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
-    : `Did it arrive? ${row.task.title}`;
+  const text = needText(row);
   const mark = row.agent ? face(row.agent, 24, "needs") : <Monogram name={who} size={24} />;
   return (
     <DigestRow
@@ -456,9 +446,6 @@ function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { r
     />
   );
 }
-
-/** An ask with one single-choice question: answered on the row. */
-const oneTap = (row: Extract<NeedRow, { kind: "answer" }>) => row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
 
 /** A row's buttons: Review for a card (decided in its drawer), Done and Dismiss for a person waiting, Retry for failed work; Later hides it. Anything else is answered in the drawer the row opens. */
 function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: string; acts: Acts; onOpen: () => void }) {
