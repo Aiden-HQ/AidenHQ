@@ -4,8 +4,10 @@ import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatal
 import { append } from "../events/index.ts";
 import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { MASK, maskSecrets } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
+import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
 import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
@@ -170,15 +172,26 @@ export type AgentRuns = {
   late(a: AttemptCtx, id: SandboxId): Promise<boolean>;
   /** How the run ended, read once; a box that went unobserved past both waits is lost. */
   collect(a: AttemptCtx, id: SandboxId): Promise<AgentRunEnd | Refusal>;
+  /** One page of a named run's session log, masked and bounded, from the caller's own workspace only. */
+  log(a: Pick<AttemptCtx, "ws">, run: string, file?: RunLogFile, from?: number, max?: number): Promise<RunLogView | Refusal>;
   // How long past its deadline a box is waited on before it is asked to stop, and then before it is given up as lost.
   lateMs: number;
   stopWaitMs: number;
 };
 
+export type RunLogFile = "events" | "harness";
+export type RunLogPage = { name: string; size: number; text: string; from: number; more: boolean };
+export type RunLogView = { run: string; task: number; files: Partial<Record<RunLogFile, RunLogPage>> };
+export type RunLogPort = (a: Pick<AttemptCtx, "ws">, run: string, file?: RunLogFile, from?: number, max?: number) => Promise<RunLogView | Refusal>;
+
+// A page inside one fenced tool reply, and the bytes on either side of it read only to mask a credential split at its edge.
+const RUN_LOG_PAGE = 8_000;
+const RUN_LOG_EDGE = 4_096;
+
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -187,6 +200,56 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
   return {
     lateMs: LATE_MS,
     stopWaitMs: STOP_WAIT_MS,
+    async log(a, run, file, from = 0, max = RUN_LOG_PAGE) {
+      const { rows } = await store.pool.query(
+        `select t.number, t.workspace_id as task_ws,
+           (select s.id from core.sandboxes s where s.workspace_id = x.workspace_id and s.launched_by = x.id and s.kind = 'session' and s.spec->>'mode' = 'agent' order by s.gen desc limit 1) as sandbox
+         from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+         where x.id = $1`,
+        [run],
+      );
+      if (!rows[0]) return refuse("unknown_run", `no run ${run}`);
+      const found = z.object({ number: z.coerce.number(), task_ws: z.string(), sandbox: z.string().nullable() }).parse(rows[0]);
+      if (found.task_ws !== a.ws) return refuse("not_allowed", `run ${run} is on a task outside your workspace`);
+      if (!found.sandbox) return refuse("unknown_run", `run ${run} has no agent session`);
+      const sandbox = found.sandbox;
+      const readPage = async (name: string): Promise<RunLogPage | undefined> => {
+        const start = Math.max(0, from - RUN_LOG_EDGE);
+        const got = await d.launcher.read(sandbox, name, start, RUN_LOG_EDGE + max + RUN_LOG_EDGE);
+        if (!got) return undefined;
+        const buf = Buffer.from(got.data);
+        let bodyStart = Math.min(from - start, buf.length);
+        // A page starts and ends on a UTF-8 character: a cut inside one moves to its edge, never decodes a replacement letter.
+        while (bodyStart > 0 && (buf[bodyStart] ?? 0) >= 0x80 && (buf[bodyStart] ?? 0) <= 0xbf) bodyStart--;
+        let bodyEnd = Math.min(buf.length, bodyStart + max);
+        while (bodyEnd < buf.length && (buf[bodyEnd] ?? 0) >= 0x80 && (buf[bodyEnd] ?? 0) <= 0xbf) bodyEnd++;
+        const before = buf.subarray(0, bodyStart).toString("utf8");
+        const page = buf.subarray(bodyStart, bodyEnd).toString("utf8");
+        const after = buf.subarray(bodyEnd).toString("utf8");
+        // Mask the whole window first: a credential split at either page edge is replaced before anything is cut for the reply.
+        const masked = maskSecrets(before + page + after), maskedBefore = maskSecrets(before);
+        let at = 0;
+        while (at < masked.length && at < maskedBefore.length && masked[at] === maskedBefore[at]) at++;
+        if (at < maskedBefore.length) {
+          const end = masked.indexOf(MASK, at);
+          at = end < 0 ? at : end + MASK.length;
+        }
+        const next = from + Math.max(0, bodyEnd - (from - start));
+        return { name, size: got.size, text: masked.slice(at, at + max), from: next, more: next < got.size };
+      };
+      const pick = async (which: RunLogFile) => (which === "harness" ? readPage("harness.log") : ((await readPage("events.jsonl")) ?? readPage("progress.jsonl")));
+      const files: RunLogView["files"] = {};
+      if (file) {
+        const page = await pick(file);
+        if (page) files[file] = page;
+      } else {
+        const events = await pick("events");
+        if (events) files.events = events;
+        const harness = await pick("harness");
+        if (harness) files.harness = harness;
+      }
+      return { run, task: found.number, files };
+    },
     // Legacy's `cloneNamed`: the repos named, filtered by scope (legacy: the dispatcher's clone grant), then the first five.
     async named(a) {
       const scope = d.named;

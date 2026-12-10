@@ -5,7 +5,7 @@ import type { Store } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
-import type { FilingGate } from "../sandbox/index.ts";
+import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import type { BilledCall, ToolEnv } from "./tools.ts";
@@ -23,6 +23,7 @@ export type EnvDeps = Pick<ContextDeps, "prompts" | "skills" | "facts" | "now"> 
   deploy?: DeployPort;
   linkedState?: LinkedState;
   filing?: FilingGate;
+  runLog?: RunLogPort;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
@@ -80,6 +81,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
     ...(d.deploy ? { deploy: d.deploy } : {}),
     ...(d.linkedState ? { linkedState: d.linkedState } : {}),
     ...(d.filing ? { filing: d.filing } : {}),
+    ...(d.runLog ? { runLog: d.runLog } : {}),
     counters: { created: 0, advice: 0 },
   };
   return { row, chat, standing, scope, taskSince, env };

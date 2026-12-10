@@ -19,6 +19,8 @@ export type LauncherClient = {
   result(id: string, gen?: number): Promise<RunResult | undefined>;
   // At most `max` bytes: a larger file reads as absent, and is never buffered whole.
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
+  // At most `max` bytes from `from` of a file, with the file's whole size: a bounded read, never buffered whole.
+  read(id: string, path: string, from: number, max: number): Promise<{ data: Uint8Array; size: number } | undefined>;
   // Removes a tagged image; false when Docker keeps it because a container still uses it.
   removeImage(ref: string): Promise<boolean>;
   // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
@@ -177,6 +179,16 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
         parts.push(c);
       }
       return new Uint8Array(Buffer.concat(parts));
+    },
+    async read(id, rel, from, max) {
+      const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}?from=${from}&max=${max}`);
+      if (res.status === 404) return undefined;
+      if (!res.ok) return fail(`GET /runs/${id}/files`, res);
+      // The launcher answers a ranged file with its whole size and at most `max` bytes; refuse a misbehaving one here.
+      const size = z.coerce.number().int().nonnegative().parse(res.headers.get("x-file-size"));
+      const data = new Uint8Array(await res.arrayBuffer());
+      if (data.byteLength > max) throw new Error(`launcher: ${rel} answered ${data.byteLength} bytes for a ${max}-byte read`);
+      return { data, size };
     },
   };
 }

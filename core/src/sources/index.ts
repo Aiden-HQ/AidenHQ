@@ -4,6 +4,6 @@ export { conversationKey, isSummonReply, settleSummon, spawnSettle, startRouter,
 export { connectAccount, disconnectAccount, dueSources, syncAccounts, accountsHandler, spawnAccountsSync, type SignedIn, reconcileAll, reconcileScopes, resync, reactions, reactTarget, replyFor, replyFirstFor, sourceHandler, sourcesRetention, type LoadedSource, type Summon, type SourceCalls, type SourceNeeds, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 export { mountWebhooks, push, replayEnvelopes, startListeners, type Listeners, type PushDeps, type Via } from "./push.ts";
 export { applySchema, grantSourceReads, schemaOf, sourceReader, tableDdl, validateDecl, warehouseReader, type SchemaDeps, type Vault } from "./schema.ts";
-export { literalCredential, maskSecrets, secretIn } from "./mask.ts";
+export { MASK, literalCredential, maskSecrets, secretIn } from "./mask.ts";
 export { openTape, requestKey, scrub, withTape, withToolTape, type Tape, type ToolRead, type TapeMode } from "./tape.ts";
 export { whyNot, type WhyNot } from "./why.ts";

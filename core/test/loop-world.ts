@@ -82,6 +82,9 @@ export async function loopWorld(
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
     sandbox?: WorldOpts["sandbox"];
+    // Files the stub launcher serves, keyed `<sandbox>/<name>`; `launcherReads` hears each ranged GET's query.
+    launcherFiles?: Map<string, Uint8Array>;
+    launcherReads?: string[];
     sources?: WorldOpts["sources"];
     attests?: (connection: string) => boolean;
   } = {},
@@ -124,6 +127,15 @@ export async function loopWorld(
       const u = new URL(req.url);
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
+      const file = /^\/runs\/([^/]+)\/files\/(.+)$/.exec(u.pathname);
+      if (file && o.launcherFiles) {
+        o.launcherReads?.push(u.search);
+        const body = o.launcherFiles.get(`${decodeURIComponent(file[1] ?? "")}/${decodeURIComponent(file[2] ?? "")}`);
+        if (!body) return new Response("{}", { status: 404 });
+        const from = Math.max(0, Number(u.searchParams.get("from") ?? 0)), max = Number(u.searchParams.get("max") ?? body.length);
+        const start = Math.min(from, body.length), end = Math.min(body.length, start + max);
+        return new Response(new Uint8Array(body.subarray(start, end)), { headers: { "x-file-size": String(body.length), "content-type": "application/octet-stream" } });
+      }
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
   });

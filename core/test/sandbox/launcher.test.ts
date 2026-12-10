@@ -397,6 +397,12 @@ test("files never escape the run folder", async () => {
   expect((await resultOf(id)).result).toBeNull();
   writeFileSync(join(state, "runs", id, "secret.txt"), "secret");
   expect((await file(id, "progress.jsonl")).status).toBe(200);
+  // A ranged read returns only the range and the file's whole size; a range off either end is refused or empty, never the file.
+  const ranged = await api(`/runs/${id}/files/secret.txt?from=2&max=3`);
+  expect(ranged.status).toBe(200);
+  expect(ranged.headers.get("x-file-size")).toBe("6");
+  expect(await ranged.text()).toBe("cre");
+  expect((await api(`/runs/${id}/files/secret.txt?max=0`)).status).toBe(400);
   expect((await file(id, "escape-file")).status).toBe(404);
   expect((await file(id, "escape-dir/hostname")).status).toBe(404);
   // fetch would normalise `..`: send the raw path.
