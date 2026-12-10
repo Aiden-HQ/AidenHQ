@@ -196,7 +196,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   let published: TrustedWeb[] = [];
@@ -376,14 +376,42 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     await ok([...compose, "stop", ...all], "stopping the services");
   }
 
-  // And the launcher's boxes, for a restore.
-  async function stopServices() {
+  // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
+  // database is back (sessions, jobs and runners stay stopped).
+  async function stopServices(): Promise<string[]> {
     await stopCompose();
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
-    // login the restore replaces, so every one of them stops with the services.
+    // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
+    // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
+    // `no` can depend on an earlier one and exit for good when it is started first.
+    const apps = await ok(["docker", "ps", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}} {{.Label "aidenhq.order"}}'], "listing the running app boxes");
+    const running = apps.out
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const [id = "", order = ""] = l.split(/\s+/);
+        return { id, order: Number(order || Number.POSITIVE_INFINITY) };
+      })
+      .sort((a, b) => a.order - b.order)
+      .map((a) => a.id)
+      .filter(Boolean);
     const boxes = await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers");
     const ids = boxes.out.split("\n").map((l) => l.trim()).filter(Boolean);
     if (ids.length) await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
+    return running;
+  }
+
+  // The app boxes `stopServices` stopped (already in their start order), started again after the restore as the same containers:
+  // `docker stop` is an explicit stop that `restart: unless-stopped` never undoes, and a redeploy is not needed to get an app
+  // back. Each one that does not start is returned with docker's reason, so the restore reports it instead of leaving it down.
+  async function startApps(ids: string[]): Promise<string[]> {
+    const failed: string[] = [];
+    for (const id of ids) {
+      const r = await run(["docker", "start", id]);
+      if (r.code !== 0) failed.push(`${id}${r.err.trim() ? ` (${r.err.trim().slice(0, 300)})` : ` (exit ${r.code})`}`);
+    }
+    return failed;
   }
 
   // Whether the database has the vault's table (made by the release that keeps secrets there).
@@ -599,6 +627,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
 
     stopServices,
+    startApps,
 
     // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
     async restoreRoles() {

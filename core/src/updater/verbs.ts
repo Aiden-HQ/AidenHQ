@@ -75,16 +75,26 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const roles = rolesOf(w.paths);
           const haveRoles = rec.roles !== undefined;
           if (haveRoles && (!existsSync(roles) || (await sha256File(roles)) !== rec.roles)) throw new Error("the roles file on disk is not the one its release record was written for: the dump and its roles are from different backups");
-          // Every service but Postgres: none keeps a container file open while the files are replaced.
-          await w.host.stopServices();
-          await w.host.restoreDump({ roles: haveRoles });
-          // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
-          // The old encrypted vault, while it is still mounted, is that release's own and stays.
-          if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
-          // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
-          if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
+          // Every service but Postgres: none keeps a container file open while the files are replaced. The app boxes among them
+          // are remembered and started again once the restore is done (sessions, jobs and runners stay stopped).
+          const apps = await w.host.stopServices();
+          try {
+            await w.host.restoreDump({ roles: haveRoles });
+            // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
+            // The old encrypted vault, while it is still mounted, is that release's own and stays.
+            if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
+            // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
+            if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
+          } catch (e) {
+            // A failed restore does not leave the apps it stopped down for the next attempt, which would not know they ran.
+            const notStarted = await w.host.startApps(apps);
+            if (notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+            throw e;
+          }
+          const notStarted = await w.host.startApps(apps);
+          if (notStarted.length) throw new Error(`the dump is restored, but these app boxes did not start: ${notStarted.join("; ")}; run \`${restart}\` and redeploy each one that did not start`);
         });
-        console.log(`the pre-upgrade dump is restored and the services are stopped; start ${release} again with \`${restart}\``);
+        console.log(`the pre-upgrade dump is restored and the services are stopped (the apps that were running are started again); start ${release} again with \`${restart}\``);
         return 0;
       }
       case "backup": {
@@ -124,22 +134,32 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const running = s && settled(s) ? runningOf(s) : null;
           if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
           // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
-          await w.host.stopServices();
-          // Restored straight from the backup's folder: this server's dump, roles and record stay in place until the database is in,
-          // so a restore that fails leaves its own release's files (and the key they belong to) untouched and a rerun possible.
-          await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
-          // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
-          // else can fail.
-          writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
-          if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
-          // Then the pair this server keeps for its own rollback.
-          for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
-          // This server's own container files go; the release's start writes each one again from the restored vault.
-          clearFolder(w.paths.secrets);
-          // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
-          // old vault after the files and key changed.
-          await w.host.up(running, { force: true });
-          await w.host.ready(180_000);
+          // The app boxes are remembered and started again once the restored release is up (sessions, jobs and runners stay stopped).
+          const apps = await w.host.stopServices();
+          try {
+            // Restored straight from the backup's folder: this server's dump, roles and record stay in place until the database is in,
+            // so a restore that fails leaves its own release's files (and the key they belong to) untouched and a rerun possible.
+            await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
+            // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
+            // else can fail.
+            writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
+            if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
+            // Then the pair this server keeps for its own rollback.
+            for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
+            // This server's own container files go; the release's start writes each one again from the restored vault.
+            clearFolder(w.paths.secrets);
+            // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
+            // old vault after the files and key changed.
+            await w.host.up(running, { force: true });
+            await w.host.ready(180_000);
+          } catch (e) {
+            // A failed restore does not leave the apps it stopped down for the next attempt, which would not know they ran.
+            const notStarted = await w.host.startApps(apps);
+            if (notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+            throw e;
+          }
+          const notStarted = await w.host.startApps(apps);
+          if (notStarted.length) throw new Error(`the database and secrets are restored and the board is up, but these app boxes did not start: ${notStarted.join("; ")}; redeploy each one that did not start`);
         });
         console.log(`restored ${dumped.release}'s database and secrets; the board is up`);
         return 0;

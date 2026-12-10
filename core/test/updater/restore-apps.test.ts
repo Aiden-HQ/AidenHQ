@@ -1,0 +1,44 @@
+import { expect, test } from "bun:test";
+import { dockerHost, Paths, type DockerHostOpts, type Exec } from "../../src/updater/index.ts";
+
+const host = (exec: Exec) => {
+  const o: DockerHostOpts = {
+    paths: { ...Paths },
+    compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
+    exec,
+    state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
+    verifyRoute: async () => ({ ok: true }),
+    exposeLocal: async () => undefined,
+    selfReplace: async () => undefined,
+  };
+  return dockerHost(o);
+};
+
+test("a restore stops every launcher box and starts only the app boxes again, in their start order, as the same containers", async () => {
+  const calls: string[][] = [];
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
+    // Docker lists the newest first; `aidenhq.order` (main first) is the launcher's own start order, an older box has none.
+    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app2 1\napp3\napp1 0\n", err: "" };
+    if (argv[1] === "ps") return { code: 0, out: "app1\napp2\napp3\nsession1\njob1\nrunner1\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  const h = host(exec);
+
+  const apps = await h.stopServices();
+  expect(apps).toEqual(["app1", "app2", "app3"]);
+  // Postgres stays up; every other service stops.
+  expect(calls).toContainEqual(["docker", "compose", "-p", "test", "-f", "test.yaml", "stop", "kernel", "launcher"]);
+  // Every launcher box stops, sessions, jobs and runners included.
+  expect(calls).toContainEqual(["docker", "stop", "app1", "app2", "app3", "session1", "job1", "runner1"]);
+
+  // Only the apps come back, as the same containers: a redeploy would give an app a new id.
+  expect(await h.startApps(apps)).toEqual([]);
+  expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"], ["docker", "start", "app2"], ["docker", "start", "app3"]]);
+});
+
+test("an app box that does not start is reported with docker's reason", async () => {
+  const exec: Exec = async (argv) => (argv[1] === "start" && argv[2] === "app2" ? { code: 1, out: "", err: "No such container: app2" } : { code: 0, out: "", err: "" });
+  expect(await host(exec).startApps(["app1", "app2"])).toEqual(["app2 (No such container: app2)"]);
+});

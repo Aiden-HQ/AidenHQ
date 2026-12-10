@@ -37,6 +37,8 @@ The restore checks the dump and the roles file against their record, and the key
 (a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts
 the master key in place, applies the roles, restores the database, and starts the release again. Each container's secret
 file is written again from the restored vault. The board comes back with the old install's data, accounts and connections.
+The app boxes that were running are stopped with the services and started again once the database is back; sessions, jobs
+and runners stay stopped, so an app needs no redeploy after a restore.
 
 ## What a backup does not hold
 
