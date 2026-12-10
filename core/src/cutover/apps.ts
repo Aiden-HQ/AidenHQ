@@ -286,7 +286,7 @@ async function carrySecret(ctx: StepCtx, app: string, key: string): Promise<"car
   const value = readFileSync(join(ctx.legacyVault, name), "utf8").trim();
   if (!value) return "legacy's value is empty, so set it on the app's page before it deploys";
   const have = ctx.vault.get(name);
-  if (have === undefined) ctx.vault.put(name, value);
+  if (have === undefined) await ctx.vault.put(name, value);
   else if (have.trim() !== value) return "kept, the new vault already holds a different value";
   await ctx.owner.tx((tx) => upsertMapped(tx, ctx.ws, KIND.app_secret, name, async () => name));
   return "carried";

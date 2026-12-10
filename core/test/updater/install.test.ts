@@ -6,6 +6,7 @@ import { appendInstallLog, CommandFailed, fileStore, INSTALL_LOG, install, Resta
 import { fakeHost, manifest, memFs } from "./world.ts";
 
 const SHA = "a".repeat(64);
+const MASTER = Buffer.alloc(32, 7).toString("base64");
 const FLAGS: InstallFlags = { exposure: "local", oneClick: false, dryRun: false, uninstall: false };
 
 function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; localFail?: boolean } = {}) {
@@ -17,12 +18,14 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
   let live: Exposure = o.exposure ?? { mode: "local", lan: false };
   const deps: InstallDeps = {
     say: (l) => out.push(l),
+    tty: true,
     store,
     host: Object.assign(host, { bootstrap: async () => void log.push("bootstrap") }),
     manifest: async (_r, x) => (log.push(`manifest selfUpdate=${x.selfUpdate}`), { manifest: manifest(), sha256: SHA }),
-    setup: { packages: async () => (log.push("packages"), "/usr/bin/runsc"), dirs: () => void log.push("dirs"), vault: async () => void log.push("vault"), unit: async (s) => void log.push(`unit ${s}`), removeUnit: async () => void log.push("removeUnit") },
+    setup: { packages: async () => (log.push("packages"), "/usr/bin/runsc"), dirs: () => void log.push("dirs"), unit: async (s) => void log.push(`unit ${s}`), removeUnit: async () => void log.push("removeUnit") },
     daemon: async (p) => void log.push(`daemon ${p}`),
-    seed: async () => void log.push("seed"),
+    // A new install's key, made once: a rerun finds it and says nothing.
+    seed: async (x) => (log.push(x.firstRun ? "seed first-run" : "seed"), log.filter((l) => l === "seed").length === 1 && !x.firstRun ? { key: MASTER, file: "/var/lib/aidenhq/master.key" } : null),
     exposure: {
       read: () => live,
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
@@ -42,7 +45,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
 test("a fresh install runs the steps in order and prints only verified lines", async () => {
   const w = world();
   expect(await install(w.deps, FLAGS)).toBe(0);
-  const order = ["packages", "daemon /usr/bin/runsc", "dirs", "vault", "seed", "bootstrap", "pull", "up core-2026.12.20", "prepared", "open core-2026.12.20", "ready", "unit true", "kernel setup-link"];
+  const order = ["packages", "daemon /usr/bin/runsc", "dirs", "seed", "seed first-run", "bootstrap", "pull", "up core-2026.12.20", "prepared", "open core-2026.12.20", "ready", "unit true", "kernel setup-link"];
   const at = order.map((s) => w.log.findIndex((l) => l === s));
   expect(at.every((i) => i >= 0)).toBe(true);
   expect(at).toEqual([...at].sort((a, b) => a - b));
@@ -57,7 +60,21 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect(w.out[told + 2]).toContain("http://localhost:3121/setup?token=abc");
   expect(told).toBeLessThan(w.out.indexOf("AIDENHQ_EXPOSURE=local"));
   expect(w.out.filter((l) => l.startsWith("AIDENHQ_PROGRESS=")).length).toBe(5);
+  // The master key is shown once, with what it is for; a rerun never shows it again.
+  expect(w.out.filter((l) => l.includes(MASTER))).toEqual([`  ${MASTER}`]);
+  expect(w.out.some((l) => l.includes("password manager"))).toBe(true);
+  expect(w.out.some((l) => /shred/i.test(l))).toBe(false);
+  expect(await install(w.deps, FLAGS)).toBe(0);
+  expect(w.out.filter((l) => l.includes(MASTER))).toHaveLength(1);
+  // A release runs now: its vault holds auth_secret, and the rerun writes no file of it.
+  expect(w.log.filter((l) => l === "seed first-run")).toHaveLength(1);
   expect((await w.store.read())?.phase).toBe("good");
+  // Output that is not a terminal (a piped or logged install) gets where the key is, never the key.
+  const piped = world();
+  piped.deps.tty = false;
+  expect(await install(piped.deps, FLAGS)).toBe(0);
+  expect(piped.out.some((l) => l.includes(MASTER))).toBe(false);
+  expect(piped.out.some((l) => l.includes("sudo cat"))).toBe(true);
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {
@@ -87,6 +104,9 @@ test("the setup link is bound to AIDENHQ_OWNER_EMAIL; one-click stores the suppl
   await install(one.deps, { ...FLAGS, oneClick: true, setupTokenHash: "b".repeat(64) });
   expect(one.log).toContain(`kernel setup-link --hash ${"b".repeat(64)}`);
   expect(one.out).toContain("AIDENHQ_SETUP_PRESET=ok");
+  // No person reads a one-click install's output: it names where the key is, never the key.
+  expect(one.out.some((l) => l.includes(MASTER))).toBe(false);
+  expect(one.out.some((l) => l.includes("sudo cat /var/lib/aidenhq/master.key"))).toBe(true);
   expect(one.out.some((l) => l.startsWith("AIDENHQ_SETUP_URL="))).toBe(false);
 });
 
@@ -141,4 +161,27 @@ test("Restart and SelfUpdated propagate out of install untouched", async () => {
     throw new SelfUpdated("the updater replaced itself for core-2026.12.20");
   };
   await expect(install(selfUpdated.deps, FLAGS)).rejects.toBeInstanceOf(SelfUpdated);
+});
+
+test("a first install's rerun writes auth_secret again; once a release has run, the vault's own stands", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "seed-"));
+  const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
+  const auth = join(paths.secrets, "auth_secret");
+  try {
+    expect(seedFiles(paths, undefined, { firstRun: true })).not.toBeNull();
+    const first = readFileSync(auth, "utf8");
+    // Kept while it is there.
+    expect(seedFiles(paths, undefined, { firstRun: true })).toBeNull();
+    expect(readFileSync(auth, "utf8")).toBe(first);
+    // Provision took it in and pruned the file, then the first install rolled back to its empty database: the rerun makes one.
+    rmSync(auth);
+    seedFiles(paths, undefined, { firstRun: true });
+    expect(statSync(auth).size).toBeGreaterThan(0);
+    // A release has run: the vault holds its own, and no file is made beside it.
+    rmSync(auth);
+    seedFiles(paths, undefined, { firstRun: false });
+    expect(existsSync(auth)).toBe(false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

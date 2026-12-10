@@ -134,7 +134,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       const all = { ...secrets };
       if (parent.decl.database) {
         await host.apps.previewDb(row.name, row.app);
-        const url = `postgres://${encodeURIComponent(await host.apps.login(row.name))}:${encodeURIComponent(host.apps.password(row.name))}@postgres:5432/${encodeURIComponent(d.database)}`;
+        const url = `postgres://${encodeURIComponent(await host.apps.login(row.name))}:${encodeURIComponent(await host.apps.password(row.name))}@postgres:5432/${encodeURIComponent(d.database)}`;
         for (const key of parent.decl.secrets ?? []) if (key.endsWith("DATABASE_URL")) all[key] = url;
         all.DATABASE_URL = url;
       }

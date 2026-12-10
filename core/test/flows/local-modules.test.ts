@@ -61,7 +61,7 @@ test("each local module loads and its apps read their declared sources", async (
   ]);
   // The tracker's login reads its declared source; the plan board's declares none and reads nothing there.
   const read = async (app: string) => {
-    const pool = await loginPool(w.db.url, await w.host.apps.login(app), w.host.apps.password(app), 1);
+    const pool = await loginPool(w.db.url, await w.host.apps.login(app), await w.host.apps.password(app), 1);
     try {
       return (await pool.query("select count(*)::int as n from src_test.messages")).rows[0]?.n;
     } catch (err) {

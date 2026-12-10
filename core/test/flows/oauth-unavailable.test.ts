@@ -5,9 +5,10 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { canRefresh, createExecutor, createMcp, credentialStore, fileVault, netPolicy, refresh, signins, SignInError, SignInUnavailable, type NetPolicy, type StoredToken } from "../../src/modhost/index.ts";
+import { canRefresh, createExecutor, createMcp, credentialStore, netPolicy, refresh, signins, SignInError, SignInUnavailable, type NetPolicy, type StoredToken } from "../../src/modhost/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
+import { fileVault } from "../file-vault.ts";
 
 // A vendor's token endpoint during an outage: 502, 503, 504 or no answer is retried a few times and then reads
 // "<vendor> is unavailable"; a 429 and a 4xx refusal are one attempt and unchanged, and the sign-in never lapses.

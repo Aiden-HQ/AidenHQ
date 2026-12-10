@@ -159,7 +159,7 @@ test("a shared app's newest three same-repository PRs into its branch preview at
     stateful: false,
     startBy: expect.any(Number),
     env: { AIDENHQ_APP: "dash-pr-5", AIDENHQ_APP_URL: "https://pr-5.dash.example.com" },
-    secrets: { DASH_SALT: expect.stringMatching(/^[0-9a-f]{48}$/), DATABASE_URL: `postgres://${login}:${encodeURIComponent(a.host.apps.password("dash-pr-5"))}@postgres:5432/${db}`, AIDENHQ_IDENTITY_KEYS: identityKeys(a.vault.vault) },
+    secrets: { DASH_SALT: expect.stringMatching(/^[0-9a-f]{48}$/), DATABASE_URL: `postgres://${login}:${encodeURIComponent(await a.host.apps.password("dash-pr-5"))}@postgres:5432/${db}`, AIDENHQ_IDENTITY_KEYS: identityKeys(a.vault.vault) },
   });
   expect(start.spec.secrets.DASH_SALT).not.toBe("salt-value");
   expect(login).not.toBe(await a.host.apps.login("dash"));
