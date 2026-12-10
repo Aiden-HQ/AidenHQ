@@ -59,17 +59,15 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // (same channel, same author where the marker names one): advisory only, the agent still judges whether it is the same ask.
       // Live channel messages carry a thread, and a reaction names no sender: only a DM message without one uses this lookup.
       `select i.id, i.seq, i.conv, i.ev, i.hint,
-         coalesce(
-           (select m.task from markers m where m.conv = i.conv and m.open),
-           (select m.task from markers m
-             where m.open and i.ev->>'connection' = 'slack' and i.ev->>'kind' in ('message', 'app_mention')
-               and coalesce(i.ev->>'thread', '') = ''
-               and coalesce(i.ev->'data'->>'day0', '') = ''
-               and starts_with(m.conv, 'slack:' || (i.ev->>'resource') || ':')
-               and (m.author is null or m.author = i.ev->>'author')
-             order by (m.author is not null and m.author = i.ev->>'author') desc, m.at desc
-             limit 1)
-         ) as task
+         (select m.task from markers m where m.conv = i.conv and m.open) as own_task,
+         (select m.task from markers m
+           where m.open and i.ev->>'connection' = 'slack' and i.ev->>'kind' in ('message', 'app_mention')
+             and coalesce(i.ev->>'thread', '') = ''
+             and coalesce(i.ev->'data'->>'day0', '') = ''
+             and starts_with(m.conv, 'slack:' || (i.ev->>'resource') || ':')
+             and (m.author is null or m.author = i.ev->>'author')
+           order by (m.author is not null and m.author = i.ev->>'author') desc, m.at desc
+           limit 1) as dm_task
        from items i
        where i.state = 'queued' and i.seq > $1 and not (${HELD}) and (i.owner or not $3) order by i.seq limit 100 for update of i skip locked`,
       // A run with the owner's authority acts only on items that carried it; an external sender's wait for a run with theirs.
@@ -82,7 +80,11 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const ev = asEv(r.ev);
       if (!ev) continue;
       const answered_at = await answeredAfter(q, String(r.conv), ev);
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(r.hint ? { code_decided: r.hint } : {}), ...(answered_at ? { answered: true, answered_at } : {}), ...(r.task ? { open_task: String(r.task) } : {}) };
+      const task = r.own_task ?? r.dm_task;
+      // A route hint files in code without judgment. When the DM's open task is only from an earlier message (the item's own
+      // conversation has none), the hint would file a duplicate of the same ask: the task wins and the item is judged instead.
+      const code_decided = isMap(r.hint) && !(!r.own_task && r.dm_task && r.hint.action === "route") ? r.hint : undefined;
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(code_decided ? { code_decided } : {}), ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);

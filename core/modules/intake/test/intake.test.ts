@@ -182,6 +182,36 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   expect(pins.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
 }, 60_000);
 
+test("a route rule does not file a duplicate when the later DM message already has the DM's open task", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'route:owner', $2, $3)", [
+    JSON.stringify({ connection: "slack", author: ["U_DANA"] }),
+    "slack|author|U_DANA",
+    "page:slack|author|U_DANA",
+  ]);
+  const dm = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "D12", id: `D12:${ts}`, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
+  await batch(h, [dm("1796229458.000100")]);
+  const first = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(first.items).toMatchObject([{ item: "route:slack:D12:1796229458.000100", code_decided: expect.objectContaining({ action: "route" }) }]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "route:slack:D12:1796229458.000100", outcome: "owner", task: 31 }] })).ok).toMatchObject({ decided: 1 });
+  // The rule routes the same person's later top-level DM message too, but the DM already has an open task: the item is
+  // judged with `open_task` instead of being told to file a duplicate. A DM without one still carries its route hint.
+  const later = dm("1796305163.000200");
+  const elsewhere = dm("1796305170.000400", { resource: "D13", id: "D13:1796305170.000400" });
+  expect((await batch(h, [later, elsewhere])).filter((e) => e.kind === "create_task")).toEqual([]);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const byItem = new Map(read.items.map((i) => [String(i.item), i]));
+  expect(byItem.get("route:slack:D12:1796305163.000200")).toMatchObject({ open_task: "31" });
+  expect(byItem.get("route:slack:D12:1796305163.000200")?.code_decided).toBeUndefined();
+  expect(byItem.get("route:slack:D13:1796305170.000400")).toMatchObject({ code_decided: expect.objectContaining({ action: "route" }) });
+  // Noting the repeated ask on the open task attaches the new message to that one task.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "route:slack:D12:1796305163.000200", outcome: "note", task: 31 }, { item: "route:slack:D13:1796305170.000400", outcome: "owner", task: 32 }] })).ok).toMatchObject({ decided: 2 });
+  expect(await sql(h, "select conv, task, open from intake.markers where task = '31' order by conv")).toEqual([
+    { conv: "slack:D12:1796229458.000100", task: "31", open: true },
+    { conv: "slack:D12:1796305163.000200", task: "31", open: true },
+  ]);
+}, 60_000);
+
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {
   h = await fresh();
   await sql(h, "insert into intake.day0 (connection, first) values ('google_workspace', now())");
