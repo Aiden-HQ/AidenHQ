@@ -285,7 +285,9 @@ test("the apps node starts over a copy of legacy's state, replaces the carried s
   const run: Exec = async (argv, o) => {
     calls.push(argv.join(" "));
     if (o?.stdinFile) fed.push(readFileSync(o.stdinFile, "utf8"));
-    if (argv.includes("set-raw") && busy-- > 0) return { code: 1, out: "", err: "no socket yet" };
+    if (argv.includes("status") && busy-- > 0) return { code: 1, out: "", err: "no socket yet" };
+    // The node was renamed since legacy wrote APPS_URL_BASE: its routes go on the name it has now.
+    if (argv.includes("status")) return { code: 0, out: JSON.stringify({ Self: { DNSName: "renamed-apps.tail1234.ts.net." } }), err: "" };
     return { code: 0, out: "", err: "" };
   };
   const dir = join(root, "apps-node");
@@ -296,14 +298,14 @@ test("the apps node starts over a copy of legacy's state, replaces the carried s
   expect(unit).toContain(`--state=${dir}/tailscaled.state`);
   // A userspace daemon hands unserved ports to 127.0.0.1: the unit may not reach loopback.
   expect(unit).toContain("\nIPAddressDeny=localhost\n");
-  const raw = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock serve set-raw";
-  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, raw, raw, raw]);
-  // The node's own name (not legacy's container placeholder), each port to its redirect site on the tailnet address.
+  const sock = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock";
+  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, ...Array(3).fill(`${sock} status --json`), `${sock} serve set-raw`]);
+  // The node's own name now (not legacy's container placeholder), each port to its redirect site on the tailnet address.
   expect(JSON.parse(fed.at(-1) ?? "")).toEqual({
     TCP: { "8001": { HTTPS: true }, "8002": { HTTPS: true } },
     Web: {
-      [`${NODE.name}:8001`]: { Handlers: { "/": { Proxy: "http://100.64.0.7:3300" } } },
-      [`${NODE.name}:8002`]: { Handlers: { "/": { Proxy: "http://100.64.0.7:3301" } } },
+      "renamed-apps.tail1234.ts.net:8001": { Handlers: { "/": { Proxy: "http://100.64.0.7:3300" } } },
+      "renamed-apps.tail1234.ts.net:8002": { Handlers: { "/": { Proxy: "http://100.64.0.7:3301" } } },
     },
   });
   // A rerun never copies over the node's own state.

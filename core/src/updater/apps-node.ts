@@ -87,13 +87,30 @@ export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: st
   await ok(["systemctl", "daemon-reload"], "reloading systemd");
   await ok(["systemctl", "enable", "--now", APPS_NODE_UNIT], `starting ${APPS_NODE_UNIT}`);
   const config = join(o.dir, "serve.json");
-  writeWhole(config, appsServeConfig(o.node, o.ip), 0o600);
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (let tries = 1; ; tries++) {
-    const r = await o.run(["tailscale", "--socket", SOCKET, "serve", "set-raw"], { stdinFile: config, timeoutMs: 60_000 });
-    if (r.code === 0) return;
-    if (tries >= 30) throw new Error(`setting the apps node's serve config failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    // The routes go on the name the daemon has now (a node renamed since legacy wrote APPS_URL_BASE keeps its URLs).
+    const status = await o.run(["tailscale", "--socket", SOCKET, "status", "--json"], { timeoutMs: 30_000 });
+    const name = status.code === 0 ? selfName(status.out) : null;
+    let why = "the node has no name yet (is it still signed in to the tailnet?)";
+    if (name) {
+      writeWhole(config, appsServeConfig({ ...o.node, name }, o.ip), 0o600);
+      const r = await o.run(["tailscale", "--socket", SOCKET, "serve", "set-raw"], { stdinFile: config, timeoutMs: 60_000 });
+      if (r.code === 0) return;
+      why = `exit ${r.code}: ${(r.err || r.out).trim().slice(0, 300)}`;
+    }
+    if (tries >= 30) throw new Error(`setting the apps node's serve config failed: ${why}`);
     await sleep(2_000);
+  }
+}
+
+/** The node's own DNS name from `tailscale status --json` (`Self.DNSName`, its trailing dot dropped), or null before it has one. */
+function selfName(json: string): string | null {
+  try {
+    const name = z.object({ Self: z.object({ DNSName: z.string() }).loose() }).loose().parse(JSON.parse(json)).Self.DNSName.replace(/\.$/, "");
+    return name || null;
+  } catch {
+    return null;
   }
 }
 
