@@ -102,6 +102,16 @@ test("a refused dynamic registration names the redirect a vendor administrator m
   expect(r.why).toContain("a vendor administrator must allow it");
 });
 
+test("a registration outage that names the redirect is not reported as a refusal", async () => {
+  const s = await setup({ board: "https://127.0.0.1", outageRegistration: "redirect URI validation service unavailable" });
+  const r: unknown = await (await s.post("/c/sgn-glean/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
+  expect(r).toMatchObject({ code: "vendor" });
+  expect(r.why).toContain("https://127.0.0.1/callback");
+  expect(r.why).not.toContain("a vendor administrator must allow it");
+  expect(r.why).not.toContain("may be blocked by policy");
+});
+
 test("a refused dynamic registration on a *.ts.net board names the Tailscale policy hint", async () => {
   const s = await setup({ board: "https://board.ts.net", refuseRegistration: "Not allowed by policy" });
   const signin = s.w.core.modules?.signin;

@@ -229,7 +229,11 @@ export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string):
     return { id: c.client_id, ...(c.client_secret ? { secret: c.client_secret } : {}) };
   } catch (err) {
     const tunnel = URL.canParse(redirectUri) && new URL(redirectUri).hostname.endsWith(".ts.net");
-    const refusedRedirect = refusalCode === "invalid_redirect_uri" || (err instanceof OAuthError && /redirect/i.test(err.message));
+    // An outage's description can name the redirect too (a 503 whose validation service is down); only a refusal earns the
+    // advice: the body's `invalid_redirect_uri`, or a non-outage answer whose description names the redirect.
+    const status = t.status();
+    const outage = status >= 500 || status === 429 || refusalCode === "server_error" || refusalCode === "temporarily_unavailable";
+    const refusedRedirect = refusalCode === "invalid_redirect_uri" || (!outage && err instanceof OAuthError && /redirect/i.test(err.message));
     const allow = refusedRedirect ? `: a vendor administrator must allow it${tunnel ? " (a *.ts.net board address may be blocked by policy)" : ""}` : "";
     throw new SignInError(`the vendor refused to register AidenHQ with redirect ${redirectUri}${allow}. It said: ${vendorWords(err, t.status())}`);
   }

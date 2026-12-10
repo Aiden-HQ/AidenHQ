@@ -12,7 +12,8 @@ import { createHash, randomBytes } from "node:crypto";
 // `noRevoke`: the metadata advertises no revocation endpoint (a vendor that has none).
 // `revoked200`: a revoked refresh answers HTTP 200 with `{error}` (rather than a 400), as some vendors do.
 // `refuseRegistration`: dynamic registration answers 400 `invalid_redirect_uri` with this description.
-export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean; refuseRegistration?: string } = {}) {
+// `outageRegistration`: dynamic registration answers 503 `server_error` with this description (its validation service is down).
+export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean; refuseRegistration?: string; outageRegistration?: string } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
@@ -61,6 +62,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
           stats.register += 1;
           const b: unknown = await req.json();
           stats.registered.push(b);
+          if (o.outageRegistration) return json({ error: "server_error", error_description: o.outageRegistration }, 503);
           if (o.refuseRegistration) return json({ error: "invalid_redirect_uri", error_description: o.refuseRegistration }, 400);
           const uris = typeof b === "object" && b !== null && "redirect_uris" in b && Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
           const id = `client-${stats.register}`;
