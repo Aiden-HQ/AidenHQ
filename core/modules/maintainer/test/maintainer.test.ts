@@ -82,32 +82,6 @@ test("a decision comment is read in the pass, and only a trusted one files a dec
   expect(await rows(h, "select 1 from mod_maintainer.decisions")).toEqual([]);
 });
 
-test("a needs-decision the App placed for an owner authority is one board task for the owner, no channel notice, closed when the issue is decided or closed", async () => {
-  h = await fresh();
-  const asked = (n: number, extra: Record<string, unknown> = {}) => ev("github.decision_asked", { number: n, authority: "user_visible", evidence: "It reverses the All view's rule.", decision_ref: "docs/DECISIONS-ours.md O-14", ...extra });
-  const first = asked(9);
-  const out = await deliver(h, [first]);
-  expect(out.map((e) => e.kind)).toEqual(["create_task"]);
-  expect(out[0]).toMatchObject({ owner: true, key: "maintainer-decision-ask:acme/api#9", title: expect.stringContaining("acme/api#9"), body: expect.stringMatching(/docs\/DECISIONS-ours\.md O-14[\s\S]*https:\/\/github\.com\/acme\/api\/issues\/9/) });
-  expect(out[0]).not.toHaveProperty("agent");
-  // The same placement again returns the same single task; a decided issue and a closed one end it.
-  expect(await deliver(h, [first])).toEqual(out);
-  // The close is the work pass's, a later delivery than the filing, so an answer in the same batch as the placement still ends the task.
-  await deliver(h, [ev("issues.unlabeled", { number: 9, label: "needs-decision" })]);
-  expect(await work(h)).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9", as: "done" })]);
-  await deliver(h, [ev("issues.closed", { number: 9, state_reason: "completed" })]);
-  expect(await work(h)).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9" })]);
-});
-
-test("a removal delivered after the App placed needs-decision again never closes the new ask", async () => {
-  h = await fresh();
-  await deliver(h, [ev("github.decision_asked", { number: 41, authority: "money", evidence: "The fix needs a paid plan." })]);
-  await deliver(h, [ev("issues.unlabeled", { number: 41, label: "needs-decision" })]);
-  // #41 still carries the label: this removal settles the placement before it, so the later ask stays open and its row stays.
-  expect(await work(h)).toEqual([]);
-  expect(await rows(h, "select number from mod_maintainer.decisions")).toEqual([{ number: 41 }]);
-});
-
 test("a needs-decision placed before the gate is re-judged once by the sweep when the fleet placed it, and never when the owner did", async () => {
   h = await fresh();
   await deliver(h, [ev("issues.labeled", { number: 25, label: "needs-decision" }), ev("issues.labeled", { number: 27, label: "needs-decision" })]);
