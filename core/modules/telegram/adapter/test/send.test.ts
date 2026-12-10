@@ -115,3 +115,35 @@ test("an agent may revise the draft it saved, until the owner changes it; it nev
   expect((await send.dispatch("draft", { chat_id: "-1", text: "third" })).outcome).toBe("failed");
   expect(fake.calls.filter((c) => c._ === "setChatDraftMessage")).toHaveLength(2);
 });
+
+test("the kernel's 👀 takes no place in the chat's pace, so the summoned answer after it is not held back", async () => {
+  const pacer = sendPacer(tmp("pacing-ack.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => 1_800_000_000_000 });
+  const { fake } = setup();
+  fake.on("addMessageReaction", {}).on("getMessage", { id: 2, chat_id: -1 });
+  const s = sender({ td: () => fake, me: () => ME, excluded: new Set(), confirmations: confirmations(async () => undefined), pacer, timeoutMs: 50 });
+  expect((await s.dispatch("ack", { chat_id: "-1", message_id: "2", emoji: "👀" })).outcome).toBe("delivered");
+  expect(fake.calls.find((c) => c._ === "addMessageReaction")).toMatchObject({ chat_id: -1, message_id: 2, reaction_type: { emoji: "👀" } });
+  expect((await s.dispatch("summon_reply", { chat_id: "-1", reply_to_message_id: "2", text: "hi" })).outcome).not.toBe("failed");
+});
+
+test("a summoned answer whose summoning message is gone goes to the chat without a reply-to; an agent's own reply to it fails", async () => {
+  const { fake, send } = setup();
+  fake.on("getChat", { id: -1, type: { _: "chatTypeBasicGroup" } }).on("getMessage", () => {
+    throw new TdError(404, "Not Found");
+  });
+  expect(await send.dispatch("reply", { chat_id: "-1", reply_to_message_id: "5", text: "hi" })).toEqual({ outcome: "failed", error: "Telegram refused: Not Found" });
+  expect(fake.calls.filter((c) => c._ === "sendMessage")).toEqual([]);
+  expect(await send.dispatch("summon_reply", { chat_id: "-1", reply_to_message_id: "5", text: "hi" })).toEqual({ outcome: "delivered", result: { message_id: 1000 } });
+  const sent = fake.calls.find((c) => c._ === "sendMessage");
+  expect(sent).toBeDefined();
+  expect(sent && "reply_to" in sent).toBe(false);
+});
+
+test("in a forum, a summoned answer whose message is gone is not posted in another topic", async () => {
+  const { fake, send } = setup();
+  fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", supergroup_id: 7, is_channel: false } }).on("getSupergroup", { id: 7, is_forum: true }).on("getMessage", () => {
+    throw new TdError(404, "Not Found");
+  });
+  expect(await send.dispatch("summon_reply", { chat_id: "-1", reply_to_message_id: "5", text: "hi" })).toMatchObject({ outcome: "failed" });
+  expect(fake.calls.filter((c) => c._ === "sendMessage")).toEqual([]);
+});

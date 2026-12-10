@@ -28,6 +28,8 @@ connections:
         - telegram_history
       write:
         - telegram_save_draft
+        # The kernel's 👀 on a summoning message (sources.telegram.summon.react): its acknowledgement, never an agent's reaction.
+        - telegram_summon_react
       destructive:
         - telegram_send
         - telegram_reply
@@ -55,6 +57,8 @@ connections:
         signs: text
       telegram_react:
         none: an emoji reaction carries no message text
+      telegram_summon_react:
+        none: the kernel's 👀 on a summoning message carries no text
       telegram_forward:
         refuse: a native forward sends someone else's words and can carry no agent signature
       telegram_edit_own:
@@ -110,10 +114,10 @@ legacy_import:
   files: [data/modules/telegram/telegram-live/telegram-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
-  # `cc <agent>` from the owner's own chats files the agent's task at once: the chats an exclusion names are never stored, so no event
-  # of one reaches the router, and the agent's final message is posted there, from the owner's account and signed, as a reply to the
+  # `cc <agent>` from the owner's own chats is acknowledged with 👀 on the message and files the agent's task at once (`check: false`: the
+  # chats an exclusion names are never stored, so no event of one reaches the router), and the agent's final message is posted there, from the owner's account and signed, as a reply to the
   # summoning message (`telegram_summon_reply`).
-  telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message], summon: { reply: telegram_summon_reply } }
+  telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message], summon: { react: telegram_summon_react, check: false, reply: telegram_summon_reply } }
 contributes:
   open-loops.chase?:
     - id: telegram_account

@@ -11,7 +11,7 @@ import type { Store } from "./store.js";
 import { WaError, type WaClient } from "./wa.js";
 
 /** Each write tool's action. `whatsapp_forward` has none: an agent's forward is refused before dispatch (the manifest declares `refuse`). */
-export const ACTIONS = { whatsapp_send: "send", whatsapp_reply: "reply", whatsapp_summon_reply: "reply", whatsapp_react: "react", whatsapp_edit_own: "edit", whatsapp_delete_own: "delete", send_notice: "notice" } as const;
+export const ACTIONS = { whatsapp_send: "send", whatsapp_reply: "reply", whatsapp_summon_reply: "summon_reply", whatsapp_summon_react: "ack", whatsapp_react: "react", whatsapp_edit_own: "edit", whatsapp_delete_own: "delete", send_notice: "notice" } as const;
 export type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
 export type WriteArgs = { chat_id?: string; text?: string; questions?: string[]; decision?: unknown; reply_to_message_id?: string; message_id?: string; emoji?: string };
 
@@ -119,14 +119,16 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       if (d.excluded.has(chat)) return failed("this chat is excluded (whatsapp_exclude_chats)");
       const rendered = a.text !== undefined ? renderWhatsapp(a.text) : undefined;
       // The checks only read the store: nothing was sent if they refuse.
-      const target = a.message_id ? stored(chat, a.message_id) : undefined;
+      const target = a.message_id ? stored(chat, a.message_id) : action === "summon_reply" && a.reply_to_message_id ? stored(chat, a.reply_to_message_id) : undefined;
       if ((action === "edit" || action === "delete") && (target?.from_me !== 1 || target.deleted === 1)) return failed("only your own messages can be edited or deleted");
-      // The one place an action is counted against the account's pace: after every check, right before WhatsApp is called.
-      const slow = d.pacer?.take(chat, d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
+      // The one place an action is counted against the account's pace: after every check, right before WhatsApp is called. The kernel's
+      // 👀 is not counted: it must land within a second, and the summoned answer that follows must not wait on it.
+      const slow = action === "ack" ? undefined : d.pacer?.take(chat, d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
       if (slow) return failed(slow);
       try {
         switch (action) {
           case "react":
+          case "ack":
             // A group reaction needs the target's author (wa fails sender_required without it).
             await wa.call("react", { chat, id: mid, target: a.message_id, emoji: a.emoji, ...(target?.sender ? { target_sender: target.sender } : {}), target_from_me: target?.from_me === 1 });
             return { outcome: "delivered", result: { message_id: a.message_id } };
@@ -139,8 +141,10 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
             q.revoke.run(chat, a.message_id ?? "");
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "send":
-          case "reply": {
-            const quoted = action === "reply" ? a.reply_to_message_id : undefined;
+          case "reply":
+          case "summon_reply": {
+            // A summoned answer whose summoning message was revoked goes to the chat without quoting it.
+            const quoted = action === "reply" || (action === "summon_reply" && target?.deleted !== 1) ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
             // Durable before wa is called: an echo that comes after a crash, or beats the stored copy, is still the agent's.
             d.store.sends.begin(chat, mid);
