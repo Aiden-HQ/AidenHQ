@@ -512,10 +512,13 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     // The pass's filing of an ask a newer push (or the app's leaving auto-deploy) replaced since: it touches nothing.
     if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
     autoAsk = asked;
+    // The ask this one replaces ends with it: its waiting task is told it was superseded, whether or not its build watch survives a restart.
+    const replaced = (await ctx.db.query("select req from pending_deploys where app = $1", [name])).rows[0];
     await ctx.db.query(
       "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
       [name, req, shorter ?? null, autoAsk],
     );
+    if (replaced && typeof replaced.req === "string" && replaced.req !== req) await endDeployWait(ctx, name, replaced.req, superseded);
   }
   let image = given;
   // A built image's compose settings (a digest-pinned image given as is has none).
@@ -535,11 +538,15 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
   };
   // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).
   const handOff = async (at: string) => {
+    // The calling task waits for the deploy, armed before the ask becomes eligible for the tick (`handed`) so its end can never come first;
+    // the waited ask ends it, and an ask found replaced ends it here.
+    const armed = !waited && ctx.call.ref
+      ? await ctx.host("waits.arm", { key: deployWaitKey(name, req), label: `deploy of ${name} at ${at.slice(0, 12)}` }).then(() => true, (err: unknown) => (console.error(`apps: arming the wait on the deploy of ${name} failed`, err), false))
+      : false;
     const { rows } = await ctx.db.query("update pending_deploys set handed = true, tries = tries + 1 where app = $1 and req = $2 returning tries", [name, req]);
-    if (!rows[0]) return superseded;
-    // The calling task waits for the deploy, armed before the hand-off so its end can never come first; the waited ask ends it.
-    if (!waited && ctx.call.ref) {
-      await ctx.host("waits.arm", { key: deployWaitKey(name, req), label: `deploy of ${name} at ${at.slice(0, 12)}` }).catch((err: unknown) => console.error(`apps: arming the wait on the deploy of ${name} failed`, err));
+    if (!rows[0]) {
+      if (armed) await endDeployWait(ctx, name, req, superseded);
+      return superseded;
     }
     await ctx.host("apps.deploy_when_built", { name, sha: at, req, attempt: num(rows[0].tries), ...(shorter ? { grace_sec: shorter } : {}) });
     return { ok: true, app: name, building: true, sha: at, detail: `the image of ${at.slice(0, 12)} is still building: it deploys by itself once built (app_status shows the deploy; a build that fails raises an incident)` };
