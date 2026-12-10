@@ -249,3 +249,10 @@ test("a sweep still running at the next disk tick does not postpone the reserve 
   release();
   await sweep;
 });
+
+test("a reserve prune that fails still reads the disk again and raises the low-disk alert", async () => {
+  const w = setup({ free: [5e9, 6e9] });
+  const health = createHealth({ store: w.store, now: () => 1_000_000, disk: async () => ({ free: 5e9, reserve: 15e9, total: 100e9 }), prune: async () => { throw new Error("removing image sha256:x: storage driver failed"); }, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined });
+  await health.tick();
+  expect(await w.alerts()).toEqual(["disk"]);
+});

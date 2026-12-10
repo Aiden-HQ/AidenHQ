@@ -129,7 +129,9 @@ export function createHealth(d: HealthDeps) {
         // The reserve prune runs even while a sweep from an earlier tick is still going: the updater lock makes a busy
         // round skip rather than wait, and a long sweep must not postpone the prune a disk below the reserve needs.
         if (disk.free < disk.reserve) {
-          await d.prune();
+          // A prune that partly failed (one image Docker would not remove, or its time ran out) still lets the disk be read and the
+          // alert below be raised.
+          await d.prune().catch((e: unknown) => console.error("updater: the reserve prune failed", e));
           disk = await d.disk();
           sample.free = disk.free;
           sample.total = disk.total ?? 0;
