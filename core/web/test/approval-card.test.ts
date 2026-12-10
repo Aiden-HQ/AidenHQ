@@ -9,8 +9,9 @@ import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const d: DecisionRow = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: null, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
-const explanation = (partial: boolean) => ({ id: "w1", sentence: "Delete the thread", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "gmail", tool: "delete_thread", account: null, args: { text: '{"thread":"Weekly"}', untrusted: true }, rendered: null, partial }, digest: "sha256:9f2c", outcome: null });
+const d: DecisionRow = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: { id: "t1", identifier: "T-1", title: "Apply a change to the fleet's configuration (commit f9b55c2b5461)" }, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
+const summary = { why: "You must decide this change to your mail settings.", what: "It removes one conversation from your mailbox.", needed: "The message is no longer needed." };
+const explanation = (partial: boolean) => ({ id: "w1", sentence: "Delete the thread", summary, decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "gmail", tool: "delete_thread", account: null, args: { text: '{"thread":"Weekly"}', untrusted: true }, rendered: null, partial }, digest: "sha256:9f2c", outcome: null, row: d });
 
 let root: Root | undefined;
 afterEach(() => {
@@ -44,6 +45,35 @@ it("keeps Approve off until the whole request shows, then enables it", async () 
   expect(paths).toEqual(["/api/writes/w1?full=true"]);
   expect(el.textContent).toContain('{"thread":"Weekly"}');
   expect(approve().disabled).toBe(false);
+});
+
+it("opens a pending card with the machine summary first and the request under collapsed Details", async () => {
+  const { el, release, approve } = await mount(false);
+  await release();
+  expect(el.querySelector(".approval-head .chat-title")?.textContent).toBe(summary.why);
+  const machine = el.querySelector(".approval-summary");
+  expect(machine?.textContent).toContain("Why you are deciding this");
+  expect(machine?.textContent).toContain("What the change does");
+  expect(machine?.textContent).toContain("Why the change is needed");
+  expect(machine?.textContent).not.toMatch(/f9b55c2|sha256|delete_thread|gmail/i);
+  const details = el.querySelector<HTMLDetailsElement>("details.approval-more");
+  expect(details?.open).toBe(false);
+  expect(details?.textContent).toContain("Apply a change to the fleet's configuration (commit f9b55c2b5461)");
+  expect(details?.textContent).toContain('{"thread":"Weekly"}');
+  expect(el.querySelector(".approval-sentence")).toBeNull();
+  expect([...el.querySelectorAll(".approval-summary, details.approval-more")].map((e) => e.matches("details"))).toEqual([false, true]);
+  expect(approve().disabled).toBe(false);
+});
+
+it("renders neutral words when no summary is available", async () => {
+  stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ...explanation(false), summary: null }) })));
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true }))));
+  await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  expect(el.querySelector(".approval-summary")?.textContent).toContain("An agent asks for your approval.");
+  expect(el.querySelector<HTMLButtonElement>("button.approve")?.disabled).toBe(false);
 });
 
 it("shows the ask the request came from, fenced as someone else's words", async () => {

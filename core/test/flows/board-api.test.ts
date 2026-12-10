@@ -2,11 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentPage, connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { AgentPage, connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type BoardDeps, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, drainUnarmed, type AttemptCtx } from "../../src/work/index.ts";
+import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
 import { until } from "../until.ts";
@@ -26,12 +27,49 @@ const gate = () => {
 };
 const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
+// A scripted small model for approval summaries: every answer is the same plain three-part summary, or the call fails.
+function summaryWorld(o: { fail?: boolean; leaky?: boolean } = {}): { calls: string[]; summary: BoardDeps["summary"] } {
+  const calls: string[] = [];
+  const nope = () => {
+    throw new Error("not used by approval summaries");
+  };
+  const models: Models = {
+    resolve: () => ({ model: "cheap/model", effort: "low" }),
+    provider: () => "openrouter",
+    estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
+    turn: async (r) => {
+      calls.push(JSON.stringify(r.input));
+      if (o.fail) throw new Error("the model is down");
+      const why = o.leaky ? "Approve the change in core/src/board/contract.ts for commit f9b55c2b5461 (sha256:9f2c)." : "You must decide whether an agent may remove a message from your account.";
+      return {
+        value: { kind: "final", text: JSON.stringify({ why, what: "It removes one message that the agent selected.", needed: "The message is taking space and the agent needs it gone." }), output: [] },
+        receipt: { model: "cheap/model", tokens: { input: 5, cached: 0, output: 5 }, costUsd: 0.00001 },
+      };
+    },
+    trueUp: nope,
+    generation: nope,
+    embed: nope,
+    resolveAgent: nope,
+    refresh: nope,
+    hydrate: nope,
+    account: () => "",
+    memory: { get: () => undefined, set: () => undefined, remove: () => undefined, clear: () => undefined },
+    catalog: nope,
+    close: () => undefined,
+  };
+  const billing: NonNullable<BoardDeps["summary"]>["billing"] = {
+    reserveKeyed: async () => ({ id: "summary-reservation", fresh: true, status: "reserved" }),
+    settleKeyed: async () => {},
+  };
+  return { calls, summary: { models, billing } };
+}
+
 // A destructive tool that the reviewer escalates: its pending decision is an owner card.
-async function cardWorld(extra: { execute?: Executor["execute"]; ports?: Parameters<typeof boardWorld>[0] extends infer T ? (T extends { ports?: infer P } ? P : never) : never } = {}) {
+async function cardWorld(extra: { execute?: Executor["execute"]; ports?: Parameters<typeof boardWorld>[0] extends infer T ? (T extends { ports?: infer P } ? P : never) : never; summary?: BoardDeps["summary"] } = {}) {
   const calls: unknown[] = [];
   const executor: Executor = { execute: extra.execute ?? (async (c) => (calls.push(c.args), { outcome: "delivered", result: { id: "m1" } })) };
   const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
-  const x = await open({ executor, review, ...(extra.ports ? { ports: extra.ports } : {}) });
+  const x = await open({ executor, review, ...(extra.ports ? { ports: extra.ports } : {}), ...(extra.summary ? { summary: extra.summary } : {}) });
   const agent = await x.agent("mailer");
   await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
@@ -641,6 +679,41 @@ test("an explanation carries the whole digest-bound request, a long one marked p
   expect(whole.partial).toBe(false);
   expect(JSON.parse(whole.args.text)).toEqual({ text: long });
   expect(JSON.parse(whole.rendered?.text ?? "")).toEqual({ body: `Hi, ${long}` });
+});
+
+test("an approval summary is written once, stored, and free of internal detail", async () => {
+  const m = summaryWorld();
+  const { x, task } = await cardWorld({ summary: m.summary });
+  await x.q("update core.tasks set title = $2 where id = $1", [task, "Apply a change to the fleet's configuration (commit f9b55c2b5461)"]);
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  await x.q("update core.writes set args = $2, rendered = $3 where id = $1", [write, JSON.stringify({ path: "core/src/board/contract.ts" }), JSON.stringify({ file: "core/src/board/contract.ts", digest: "sha256:9f2c" })]);
+  const Summary = z.object({ summary: z.object({ why: z.string(), what: z.string(), needed: z.string() }) });
+  const first = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
+  const text = [first.why, first.what, first.needed].join(" ");
+  expect(text).not.toMatch(/f9b55c2|core\/src|\.ts\b|sha256|delete_thread|_|[A-Z]{2,}/);
+  const second = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
+  expect(second).toEqual(first);
+  expect(m.calls).toHaveLength(1);
+  expect(m.calls[0]).toContain("f9b55c2b5461");
+});
+
+test("a failed summary call leaves the card working with neutral words", async () => {
+  const m = summaryWorld({ fail: true });
+  const { x, task } = await cardWorld({ summary: m.summary });
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
+  expect(r.status).toBe(200);
+  expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
+  expect(m.calls).toHaveLength(1);
+});
+
+test("a summary answer with internal detail is rejected for neutral words", async () => {
+  const m = summaryWorld({ leaky: true });
+  const { x, task } = await cardWorld({ summary: m.summary });
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
+  expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
+  expect(m.calls).toHaveLength(1);
 });
 
 test("a write the reviewer rejected is explained as refused, with its reason", async () => {

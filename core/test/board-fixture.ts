@@ -1,8 +1,8 @@
-import { boardRoutes, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type BoardPorts, type Route } from "../src/board/index.ts";
+import { boardRoutes, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type BoardDeps, type BoardPorts, type Route } from "../src/board/index.ts";
 import type { UserId } from "../src/kinds/index.ts";
 import { world } from "./fixture.ts";
 
-type Opts = Parameters<typeof world>[0] & { ports?: BoardPorts };
+type Opts = Parameters<typeof world>[0] & { ports?: BoardPorts; summary?: BoardDeps["summary"] };
 
 /** A running core with the Board's routes composed over it. `call` is the gate without the HTTP: it runs a route's handler and parses the answer with the route's own output schema. */
 export async function boardWorld(o: Opts = {}) {
@@ -14,6 +14,7 @@ export async function boardWorld(o: Opts = {}) {
     writes: w.core.writes,
     work: { engine: w.core.engine, now, attests: () => false },
     ...(o.ports ? { ports: o.ports } : {}),
+    ...(o.summary ? { summary: o.summary } : {}),
   });
   const json = all.filter((r): r is Route => !isRaw(r));
   const find = (method: string, path: string): Route => {

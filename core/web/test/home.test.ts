@@ -57,7 +57,7 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
     if (own !== undefined) return own;
     if (path === "/api/home" && method === "GET") return answer(home());
     if (path.startsWith("/api/tasks/") && method === "GET") return answer({ description: "", parentRef: null, labels: [], createdAt: "2026-12-01T00:00:00Z", assigneeName: "Iris", identifier: "WOR-1" });
-    if (path.startsWith("/api/writes/") && method === "GET") return answer({ id: "w1", sentence: "Merge the PR", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest: "sha256:9f2c", outcome: null });
+    if (path.startsWith("/api/writes/") && method === "GET") return answer({ id: "w1", sentence: "Merge the PR", summary: { why: "You must decide whether your agent may add finished work to the shared main copy.", what: "It adds the work to the main copy.", needed: "The work is ready and waiting to join." }, decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest: "sha256:9f2c", outcome: null, row: decisionRow });
     if (method === "POST") return answer({ ok: true });
     return answer({ code: "not_found", why: "no route" }, 404);
   }));
@@ -146,7 +146,7 @@ describe("Home", () => {
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
     const btn = (t: string) => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t)!;
-    expect(drawer.textContent).toContain("Merge the PR");
+    expect(drawer.textContent).toContain("You must decide whether your agent may add finished work to the shared main copy.");
     await act(async () => btn("Reject…").click());
     const reason = drawer.querySelector<HTMLInputElement>("input.decide-reason")!;
     await act(async () => {

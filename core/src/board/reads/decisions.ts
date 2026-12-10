@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
-import type { Tx } from "../../store/index.ts";
-import { DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
+import type { Store, Tx } from "../../store/index.ts";
+import { ApprovalSummary, DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
+import { summaryFor, type SummaryDeps } from "./summary.ts";
 import { identifier, iso } from "./common.ts";
 
 const Row = z.object({
@@ -98,9 +99,9 @@ const PREVIEW = 2000;
  * the digest covers; a part longer than the preview is cut and marked `partial` unless `full` is asked for.
  */
 export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false): Promise<Explanation | undefined> {
-  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.task_id as origin_task,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
+  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.summary, w.task_id as origin_task,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
   if (!rows[0]) return undefined;
-  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), origin_task: z.string().nullable() }).parse(rows[0]);
+  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), summary: z.unknown(), origin_task: z.string().nullable() }).parse(rows[0]);
   const row = rowOf(r);
   const who = decider(r);
   const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
@@ -121,9 +122,11 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const args = JSON.stringify(r.args, null, 2) ?? "null";
   const rendered = r.rendered === null ? null : (JSON.stringify(r.rendered, null, 2) ?? "null");
   const cut = (t: string) => (full ? t : t.slice(0, PREVIEW));
+  const cached = ApprovalSummary.safeParse(r.summary);
   return {
     id,
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
+    summary: cached.success ? cached.data : null,
     decider: { kind: r.d_state === "pending" ? "pending-owner" : (who ?? "none"), words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
     path,
     review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,
@@ -143,3 +146,12 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   };
 }
 
+/**
+ * The write's explanation with its plain-language summary: the cached one when there is one, otherwise one made now
+ * outside any transaction. A failed or absent summary never fails the card.
+ */
+export async function explainWrite(store: Store, ws: WorkspaceId, id: string, o: { full: boolean; summary?: SummaryDeps }): Promise<Explanation | undefined> {
+  const x = await store.tx((tx) => explain(tx, ws, id, o.full));
+  if (!x) return undefined;
+  return { ...x, summary: x.summary ?? (await summaryFor(store, ws, x, o.summary)) };
+}
