@@ -158,6 +158,8 @@ export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; mark
   return fresh.map((id) => ({ kind: "create_task", markers: [`review:${id}`] }));
 }
 
+// The deadline the kernel gives a subscriber's call: a work pass keeps its reserve out of it, so a shorter one leaves less room.
+const CALL_MS = 30_000;
 let position = 900_000;
 let outcomePosition = 600_000;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
@@ -172,10 +174,10 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
     verdict: o.verdict ?? "pass", ran: true, summary: o.summary ?? (o.verdict === "fail" ? "no finder finished" : "the code review came out"), at: new Date().toISOString(), result: resultHash(text),
   });
   await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: text, log: "" }), JSON.stringify(receipt)]);
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: o.position ?? String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: o.position ?? String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, CALL_MS, {});
   if (!("ok" in res)) throw new Error(res.why);
-  // The handler only records the check: the work pass it asks for settles it and files the post.
-  return workPass(h);
+  // The handler only records the check: the work passes it asks for settle it and file the post.
+  return settle(h);
 }
 
 let ticks = 0;
@@ -183,7 +185,7 @@ let duePosition = 700_000;
 const noEmit = (v: unknown) => (Array.isArray(v) ? v.filter((e) => !(typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")) : v);
 /** One work pass, as a `code-review.due` hands it to the module: what it filed, and whether it asked for another pass. */
 async function pass(h: HostWorld): Promise<{ filed: unknown[]; again: boolean }> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, 20_000, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, CALL_MS, {});
   if (!("ok" in res)) throw new Error(res.why);
   const all = Array.isArray(res.value) ? res.value : [];
   const out = noEmit(all);
@@ -210,25 +212,25 @@ export async function setLive(h: HostWorld, live: Record<number, Record<string, 
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{live}', $1::jsonb)", [JSON.stringify(live)]);
 }
 
-/** A batch of `github.pr_state` snapshots on the state subscription, then the work pass: the effects of both. */
+/** A batch of `github.pr_state` snapshots on the state subscription, then the work passes it asks for: the effects of all. */
 export async function deliverState(h: HostWorld, events: unknown[]): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, 20_000, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, CALL_MS, {});
   if (!("ok" in res)) throw new Error(res.why);
   const first = noEmit(res.value);
-  return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
+  return [...(Array.isArray(first) ? first : []), ...(await settle(h))];
 }
 
-/** A batch of pull request events, then the work pass it asked for: the effects of both, the pass's after the batch's. */
+/** A batch of pull request events, then the work passes it asks for: the effects of all, the passes' after the batch's. */
 export async function deliverPr(h: HostWorld, events: unknown[]): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, CALL_MS, {});
   if (!("ok" in res)) throw new Error(res.why);
   const first = noEmit(res.value);
-  return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
+  return [...(Array.isArray(first) ? first : []), ...(await settle(h))];
 }
 
 /** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed.
- *  `deadlineMs`: how long the tick's call has (the kernel gives 30 s). */
-export async function tick(h: HostWorld, deadlineMs = 20_000): Promise<unknown> {
+ *  `deadlineMs`: how long the tick's call has. */
+export async function tick(h: HostWorld, deadlineMs = CALL_MS): Promise<unknown> {
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, deadlineMs, {});
   if (!("ok" in res)) throw new Error(res.why);
   return res.value;
@@ -237,7 +239,7 @@ export async function tick(h: HostWorld, deadlineMs = 20_000): Promise<unknown> 
 /** A `call.outcome`, the kernel's word on a call the module filed (`body`: its ref, connection, tool, outcome, why), delivered to
  *  the module as the kernel does. Returns what it filed. */
 export async function callOutcome(h: HostWorld, body: { ref: string; connection: string; tool: string; outcome: "delivered" | "failed" | "refused" | "unknown"; why?: string; position?: string }): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(outcomePosition++), kind: "call.outcome", body: { position: "0", ...body } }] }, 20_000, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(outcomePosition++), kind: "call.outcome", body: { position: "0", ...body } }] }, CALL_MS, {});
   if (!("ok" in res)) throw new Error(res.why);
   const out = noEmit(res.value);
   return Array.isArray(out) ? out : [];

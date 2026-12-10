@@ -5,15 +5,16 @@ import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { readConfig } from "../src/config.ts";
 import { CODE_REVIEW_DB } from "../src/legacy-import.ts";
-import { deliverPr, newRuns, reviewWorld, tick } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { deliverPr, newRuns, bootReviewWorld, resetReviewWorld, tick, type ReviewWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
+// One world for the file, put back before each journey (the import reads the module's tables as a fresh install has them).
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld | undefined;
 let mini: LegacyMini | undefined;
-afterEach(async () => {
+afterEach(() => {
   mini?.close();
   mini = undefined;
-  await h?.close();
-  h = undefined;
 });
 
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40), BASE = "e".repeat(40);
@@ -71,7 +72,7 @@ const gate = async (x: HostWorld, head: string) => {
 };
 
 test("an open PR keeps its tier, its reviews, its push rounds and every finding's outcome; a closed PR is history", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   mini = legacy();
   const run = () => legacyInvoke(h!, "code-review", mini!.root, [CODE_REVIEW_DB], { agents: { [AGENT_LEGACY]: AGENT_NEW } });
   expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
@@ -98,7 +99,7 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
 });
 
 test("the imported push round is spent: a new head stands on the PR's earlier reviews", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   mini = legacy();
   expect(await legacyInvoke(h, "code-review", mini.root, [CODE_REVIEW_DB], { agents: { [AGENT_LEGACY]: AGENT_NEW } })).toMatchObject({ ok: true });
   // The PR's opening review and its one push round are spent: a replayed opening and a new push queue no review, and the new head
@@ -111,7 +112,7 @@ test("the imported push round is spent: a new head stands on the PR's earlier re
 });
 
 test("an imported tier whose recorded author kind the row can't reproduce is re-read", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   mini = buildLegacyMini({ stores: [CODE_REVIEW_DB] });
   const cls = JSON.stringify({ head: A, base: BASE, ref: "main", author: "member", association: "NONE", config: ENTRY.hash });
   mini.insert(CODE_REVIEW_DB, "prs", { repo: REPO, number: 9, head: A, base: BASE, updated: "2026-12-01T10:00:00.000Z", author: "dev", open: 1, title: "Small change", tier: "trivial", rule: 0, why: "small", cls });
