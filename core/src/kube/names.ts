@@ -20,9 +20,8 @@ export const NET_LABEL = "aidenhq.ai/net";
 export const APP_ROLE = "app";
 export const CANARY_ROLE = "canary";
 export const RUNNER_ROLE = "runner";
-/** On an app's pods: its run id (the gate's app door admits these). On a job that renders an app: that app's run id. */
+/** On an app's pods: its run id (the gate's app door admits these). */
 export const APP_LABEL = "aidenhq.ai/app";
-export const APP_NET_LABEL = "aidenhq.ai/app-net";
 /** An app generation's wanted state (`up`, `down`): what a pause or a node move stopped comes back only when it was up. */
 export const WANT_ANNOTATION = "aidenhq.ai/want";
 /** Every app generation's Service and Deployment name starts here: the gate reaches an app only at such a name. */

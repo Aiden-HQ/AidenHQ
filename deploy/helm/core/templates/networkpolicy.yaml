@@ -108,7 +108,7 @@ spec:
     - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: app } } }]
       ports: [{ protocol: TCP, port: 5432 }]
 ---
-# An app's pods: reached by the gate (visitors), the host (the kernel's requests and the health look) and a job rendering an app.
+# An app's pods: reached by the gate (visitors) and the host (the kernel's requests and the health look), never by another pod.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -121,7 +121,6 @@ spec:
   ingress:
     - from:
         - podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [host, gate] }] }
-        - podSelector: { matchExpressions: [{ key: aidenhq.ai/app-net, operator: Exists }] }
   # The gate's app door, Postgres and the internet; never another app, the kernel or the host.
   egress:
     - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: gate } } }]
@@ -229,7 +228,5 @@ spec:
   egress:
     - to: [{ podSelector: { matchLabels: { app.kubernetes.io/component: host } } }]
       ports: [{ protocol: TCP, port: 8200 }]
-    # A job rendering an app reaches the app (its pods' own policy admits only such jobs).
-    - to: [{ podSelector: { matchLabels: { aidenhq.ai/role: app } } }]
     - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: {{ toJson .Values.networkPolicies.internalCidrs }} } }]
 {{- end }}

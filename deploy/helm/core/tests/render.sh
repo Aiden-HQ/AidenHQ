@@ -30,8 +30,8 @@ grep -B3 'port: 8300 }]' "$out" | grep -q 'kubernetes.io/metadata.name: aiden-sy
 grep -B2 'port: 3132 }]' "$out" | grep -q 'aidenhq.ai/role: canary' || fail "3132 is open beyond the canary's browser"
 awk '/name: aidenhq-canary$/,/^---/' "$out" | grep -q 'ipBlock' && fail "the canary's browser reaches the internet"
 awk '/name: aidenhq-dns$/,/^---/' "$out" | grep -q 'key: aidenhq.ai/role, operator: NotIn, values: \[canary\]' || fail "the canary's browser looks names up"
-# Apps: reached by the gate, the host and rendering jobs; they reach the gate's app door and Postgres.
-awk '/name: aidenhq-apps$/,/^---/' "$out" | grep -q 'aidenhq.ai/app-net' || fail "no policy admits a rendering job to an app"
+# Apps: reached by the gate and the host alone; they reach the gate's app door and Postgres.
+awk '/name: aidenhq-apps$/,/^---/' "$out" | grep -q 'values: \[host, gate\]' || fail "apps are not reached by the gate and the host"
 awk '/name: aidenhq-postgres$/,/^---/' "$out" | grep -q 'aidenhq.ai/role: app' || fail "apps do not reach Postgres"
 # The host shows the build broker its own token, for the broker's audience alone, and routes apps on the platform's Gateway.
 grep -q 'audience: aidenhq-builds' "$out" || fail "the host has no build token"

@@ -122,6 +122,8 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
 
     async start(id: string, gen: number, spec: AppSpec, i: LaunchInputs) {
       if (spec.services?.length || spec.healthService || spec.needs?.length) throw new Problem(400, "refused", "a multi-service app (compose services beside the main one) does not run on this host yet: deploy its main service alone");
+      // A pod's user is a number here: no image is read to resolve a name.
+      if (spec.user && !/^\d+(:\d+)?$/.test(spec.user)) throw new Problem(400, "refused", `user ${spec.user} is a name: on this host an app's user is a uid (or uid:gid), such as 1000`);
       if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): no app starts until it resumes");
       const name = appObject(id, gen);
       const all = await of(id);
@@ -137,7 +139,7 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
         }
         // The app's folders, writable by whatever user its image runs as (no fsGroup on this host).
         for (const v of i.volumes) {
-          const dir = join(root, appFolder(id), dnsLabel(v.name));
+          const dir = join(root, appFolder(id), v.name);
           mkdirSync(dir, { recursive: true });
           chmodSync(dir, 0o777);
         }
@@ -147,7 +149,8 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
         await k.delete("secrets", secret);
         await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: secret, labels }, type: "Opaque", stringData: spec.secrets });
         const mounts = [
-          ...i.volumes.map((v) => ({ name: "data", mountPath: v.target, subPath: `${appFolder(id)}/${dnsLabel(v.name)}`, readOnly: v.readOnly })),
+          // Each volume's folder is its own name (compose names are already file names: never two volumes in one folder).
+          ...i.volumes.map((v) => ({ name: "data", mountPath: v.target, subPath: `${appFolder(id)}/${v.name}`, readOnly: v.readOnly })),
           { name: "secrets", mountPath: SECRETS, readOnly: true },
         ];
         const { container, volumes } = containerOf(i, { name: "app", registry: o.registry, mounts });

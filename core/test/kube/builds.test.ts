@@ -179,3 +179,22 @@ describe("builds and runners on Kubernetes", () => {
     }
   });
 });
+
+describe("image tags on Kubernetes", () => {
+  test("a compose service's tag is resolved at its registry, signing in anonymously when asked", async () => {
+    const digest = `sha256:${"e".repeat(64)}`;
+    const seen: string[] = [];
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      const u = String(input);
+      seen.push(u);
+      if (u.startsWith("https://auth.docker.io/token")) return Response.json({ token: "anon" });
+      const auth = new Headers(init?.headers).get("authorization");
+      if (!auth) return new Response(null, { status: 401, headers: { "www-authenticate": 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/nginx:pull"' } });
+      return new Response(null, { status: 200, headers: { "docker-content-digest": digest } });
+    }) as typeof fetch;
+    const { registryDigest } = await import("../../src/kube/index.ts");
+    expect(await registryDigest("nginx:1.27", f)).toBe(`docker.io/library/nginx@${digest}`);
+    expect(seen[0]).toBe("https://registry-1.docker.io/v2/library/nginx/manifests/1.27");
+    expect(await registryDigest(`ghcr.io/acme/web@${digest}`, f)).toBe(`ghcr.io/acme/web@${digest}`);
+  });
+});

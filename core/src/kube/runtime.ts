@@ -14,6 +14,7 @@ import { podName, RuntimeFailed, type AppStats, type Box, type Ended, type ExecS
 import { startFile } from "../../launcher/runner.ts";
 import { kubeApps } from "./apps.ts";
 import { kubeAppBuilds, kubeRepoBuilds, type Broker } from "./builds.ts";
+import { registryDigest } from "./registry.ts";
 
 type KubeRuntimeOpts = {
   placement: Placement;
@@ -31,6 +32,8 @@ type KubeRuntimeOpts = {
   now?: () => number;
   /** The platform's build broker; absent, app images and the `build` kind are refused. */
   broker?: Broker;
+  /** The registry lookups (tests answer them themselves). */
+  fetch?: typeof fetch;
   /** An app's health look (tests answer it themselves). */
   probe?: (url: string) => Promise<boolean>;
 };
@@ -156,11 +159,8 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     },
     // No metrics API in the namespace: Platform's Alloy scrapes the boxes' usage.
     stats: async (): Promise<Record<string, AppStats>> => ({}),
-    async resolveDigest(ref) {
-      const at = ref.indexOf("@sha256:");
-      if (at < 0) throw new Error(`${ref} is not pinned by digest: hosted runs only digests`);
-      return ref.slice(at + 1);
-    },
+    // A tag (a compose service's pulled image) resolved at its registry; a pinned reference is its own.
+    resolveDigest: (ref) => registryDigest(ref, o.fetch),
     async *ended(signal) {
       while (!signal?.aborted) {
         // A build that ended is a box that ended (its result names the pushed image).

@@ -2,7 +2,7 @@
 // built from the launcher's structured inputs. A bind is a subPath of the person's `data` claim at the same layout as on a
 // server; a named volume is a folder under `volumes/`; nothing else of the node is reachable.
 import { posix } from "node:path";
-import { APP_NET_LABEL, BOX_ROLE, CANARY_ROLE, RUNNER_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
+import { BOX_ROLE, CANARY_ROLE, RUNNER_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
 import { podName, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { Obj } from "./client.ts";
 import { START_FILE } from "../../launcher/runner.ts";
@@ -68,10 +68,9 @@ const user = (u: string | null) => {
 const KINDS_HERE = new Set(["session", "check", "job", "claude"]);
 
 /** The box's role and network labels: a page canary's browser (its own network on a server) reaches only the gate's test door;
- * a job on an app's network carries that app's run id; every other box is a job. */
+ * every other box is a job. */
 function roleOf(network: string): Record<string, string> {
   if (network.startsWith("aidenhq-canary-")) return { [ROLE_LABEL]: CANARY_ROLE, [NET_LABEL]: "canary" };
-  if (network.startsWith("aidenhq-app-")) return { [ROLE_LABEL]: BOX_ROLE, [NET_LABEL]: "app", [APP_NET_LABEL]: dnsLabel(network.slice("aidenhq-".length)) };
   return { [ROLE_LABEL]: BOX_ROLE, [NET_LABEL]: dnsLabel(network) };
 }
 

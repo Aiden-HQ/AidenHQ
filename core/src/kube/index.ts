@@ -12,3 +12,4 @@ export { STORE_FORMAT, configMapStore, type KubeStore } from "./store.ts";
 export { appFolder, appObject, kubeApps } from "./apps.ts";
 export { BrokerRefused, broker, kubeAppBuilds, kubeRepoBuilds, type Broker } from "./builds.ts";
 export { gateHosts, hostProblem, syncRoutes } from "./routes.ts";
+export { registryDigest } from "./registry.ts";

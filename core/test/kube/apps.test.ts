@@ -190,11 +190,12 @@ describe("apps on Kubernetes", () => {
     expect((await gateHosts({ kernelUrl: `http://127.0.0.1:${kernel.port}`, secretFile: secret })()).sort()).toEqual([`apps.${DOMAIN}`, `door.${DOMAIN}`, `notes.${DOMAIN}`]);
   });
 
-  test("a multi-service app is refused by name; a held instance starts no app", async () => {
+  test("a multi-service app and a named user are refused with their reasons; a held instance starts no app", async () => {
     const k = fakeApi();
     let held = false;
     const a = kubeApps(k, { placement, registry: "", dataRoot: root, held: async () => held });
     await expect(a.start("app-notes", 1, { ...spec, service: "web", services: [{ name: "db", image: IMAGE, env: {} }] } as AppSpec, inputs(1))).rejects.toThrow("multi-service");
+    await expect(a.start("app-notes", 1, { ...spec, user: "node" }, inputs(1))).rejects.toThrow("is a name");
     held = true;
     await expect(a.start("app-notes", 1, spec, inputs(1))).rejects.toThrow("held");
     expect(k.writes).toEqual([]);

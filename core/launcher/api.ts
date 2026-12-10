@@ -495,6 +495,9 @@ export function controlServer(cfg: Config, rt: Runtime) {
     // from a registry. Any other missing image is pulled, and a failed pull is retried.
     // A job joins an app's network only while the app has one: the launcher never makes one for it.
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
+    // A server gives a job on an app's network that app alone; a Kubernetes namespace's static policies cannot pair one job with
+    // one app, so such a job is refused there (a page canary goes through the gate's test door, which works everywhere).
+    if (spec.kind === "job" && spec.network !== "boxes" && "app" in spec.network && rt.networks === false) throw new Problem(400, "refused", "rendering an app at its own address does not run on this host: render its shared address instead");
     if (onApp !== undefined && !(rt.networks === false ? (await rt.list(appRunId(onApp))).some((b) => b.kind === "app" && b.state === "running") : (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode === 0))
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
