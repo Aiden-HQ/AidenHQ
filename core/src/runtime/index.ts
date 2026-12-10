@@ -216,7 +216,8 @@ export async function startCore(
   }
   const view = await startSettingsView(store, settings.catalog);
   // Every limit check reads the kernel's one running total (ADR 0032).
-  const meter = spendMeter(store, readTotals);
+  const meterNow = deps.now;
+  const meter = spendMeter(store, readTotals, meterNow ? { now: () => meterNow().getTime() } : {});
   const limitsFrom = deps.limits ?? settings.limits;
   const limits = async (tx: Tx, ws: WorkspaceId) => ({ ...(await limitsFrom(tx, ws)), meter });
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };

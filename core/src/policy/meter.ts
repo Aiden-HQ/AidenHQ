@@ -18,21 +18,21 @@ export type SpendMeter = {
   add(usd: number): void;
   /** Reads the database's total now, joining one already running. */
   reconcile(l: MeterLimits): Promise<void>;
+  /** Before a refusal: the database's total read again in the caller's transaction, so a stale or over-counted total never refuses alone. */
+  refresh(tx: Tx, l: MeterLimits): Promise<Totals>;
 };
 export type ReadTotals = (tx: Tx, l: MeterLimits) => Promise<Totals>;
 
 const EVERY_MS = 15 * 60_000;
 const NEAR_EVERY_MS = 60_000;
 const NEAR = 0.8;
-// Longer than an admitting transaction: an amount admitted this long before a reconcile's read is committed by then (or
-// rolled back), so the read covers it. A newer one stays local and may count twice until the next reconcile.
-const COMMIT_MS = 60_000;
 const Sums = z.object({ day: z.coerce.number(), month: z.coerce.number(), spent_day: z.coerce.number(), spent_month: z.coerce.number() });
 
 // `date`: the owner-day (YYYY-MM-DD in `zone`) a base or an admitted amount belongs to; a new day or month counts nothing older.
 type Base = Totals & { date: string };
-type Admitted = { at: number; date: string; usd: number };
-type State = { zone: string; base: Base; local: Admitted[]; tried: number; reconciling?: Promise<void> | undefined };
+type Admitted = { seq: number; date: string; usd: number };
+// `byDate`: `local` summed per owner-day, so a check adds up a month's days, not every amount.
+type State = { zone: string; base: Base; local: Admitted[]; byDate: Map<string, number>; from: number; tried: number; reconciling?: Promise<void> | undefined };
 const dateIn = (zone: string, at: number) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 const zoneOf = (l: MeterLimits) => l.timezone ?? "UTC";
 
@@ -41,56 +41,85 @@ export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => numb
   const log = o.log ?? ((msg, err) => console.error(msg, err));
   let state: State | undefined;
   let loading: Promise<State> | undefined;
+  // Amounts in the order they were added: a read covers every one added before it began (`seq` below its `from`).
+  let seq = 0;
 
-  const readBase = async (tx: Tx, l: MeterLimits): Promise<{ base: Base; at: number }> => {
+  const readBase = async (tx: Tx, l: MeterLimits): Promise<{ base: Base; at: number; from: number }> => {
     const at = now();
+    const from = seq;
     const t = await read(tx, l);
-    return { base: { ...t, date: dateIn(zoneOf(l), at) }, at };
+    return { base: { ...t, date: dateIn(zoneOf(l), at) }, at, from };
   };
   // A first read in the caller's transaction (no second connection), shared by every caller that arrives meanwhile.
   const load = (tx: Tx, l: MeterLimits): Promise<State> =>
     (loading ??= readBase(tx, l)
-      .then((got) => (state = { zone: zoneOf(l), base: got.base, local: [], tried: got.at }))
+      .then((got) => (state = { zone: zoneOf(l), base: got.base, local: [], byDate: new Map(), from: got.from, tried: got.at }))
       .finally(() => void (loading = undefined)));
+  // Amounts are added once their transaction committed, so one added before the read began is in the read.
+  // A read that began before the one already applied (a background reconcile overtaken by a refusal's read) is dropped.
+  const apply = (st: State, got: { base: Base; from: number }) => {
+    if (state !== st || got.from < st.from) return;
+    st.base = got.base;
+    st.from = got.from;
+    st.local = st.local.filter((a) => a.seq >= got.from);
+    st.byDate = new Map();
+    for (const a of st.local) st.byDate.set(a.date, (st.byDate.get(a.date) ?? 0) + a.usd);
+  };
   const reconcile = (st: State, l: MeterLimits): Promise<void> =>
     (st.reconciling ??= store
       .tx((tx) => readBase(tx, l))
-      .then((got) => {
-        if (state !== st) return;
-        st.base = got.base;
-        st.local = st.local.filter((a) => a.at > got.at - COMMIT_MS);
-      })
+      .then((got) => apply(st, got))
       // Fail open: the last total and what was admitted since keep deciding, so a database hiccup never stops the fleet.
       .catch((err: unknown) => log("spend: reconciling the spend total failed; the limits keep the last total", err))
       .finally(() => void (st.reconciling = undefined)));
 
+  // base + local for the owner's current day and month; `kick` starts a reconcile when one is due.
+  const sum = (st: State, l: MeterLimits, kick: boolean): Totals => {
+    const t = now();
+    const today = dateIn(st.zone, t);
+    const month = today.slice(0, 7);
+    const sameDay = st.base.date === today;
+    const sameMonth = st.base.date.slice(0, 7) === month;
+    let day = sameDay ? st.base.day : 0;
+    let total = sameMonth ? st.base.month : 0;
+    for (const [date, usd] of st.byDate) {
+      if (date === today) day += usd;
+      if (date.slice(0, 7) === month) total += usd;
+    }
+    const out = { day, month: total, spentDay: sameDay ? st.base.spentDay : 0, spentMonth: sameMonth ? st.base.spentMonth : 0 };
+    const near = out.day >= NEAR * l.dayUsd || out.month >= NEAR * l.monthUsd;
+    // A new owner-day reads again soon too; a failed read is tried again on the same schedule.
+    // A clock that moved back (a test's, a corrected host's) makes a read due at once.
+    if (kick && (t < st.tried || t - st.tried >= (near || !sameDay ? NEAR_EVERY_MS : EVERY_MS))) {
+      st.tried = t;
+      void reconcile(st, l);
+    }
+    return out;
+  };
+
   return {
     async totals(tx, l) {
       const st = state && state.zone === zoneOf(l) ? state : await (loading ?? load(tx, l));
-      const t = now();
-      const today = dateIn(st.zone, t);
-      const month = today.slice(0, 7);
-      const sameDay = st.base.date === today;
-      const sameMonth = st.base.date.slice(0, 7) === month;
-      let day = sameDay ? st.base.day : 0;
-      let total = sameMonth ? st.base.month : 0;
-      for (const a of st.local) {
-        if (a.date === today) day += a.usd;
-        if (a.date.slice(0, 7) === month) total += a.usd;
+      return sum(st, l, true);
+    },
+    async refresh(tx, l) {
+      const st = state && state.zone === zoneOf(l) ? state : await (loading ?? load(tx, l));
+      // A savepoint keeps a failed read from aborting the caller's transaction; the refusal then stands on the last total.
+      await tx.query("savepoint spend_refresh");
+      try {
+        apply(st, await readBase(tx, l));
+        await tx.query("release savepoint spend_refresh");
+      } catch (err) {
+        await tx.query("rollback to savepoint spend_refresh");
+        log("spend: reading the spend total before a refusal failed; the limits keep the last total", err);
       }
-      const out = { day, month: total, spentDay: sameDay ? st.base.spentDay : 0, spentMonth: sameMonth ? st.base.spentMonth : 0 };
-      const near = out.day >= NEAR * l.dayUsd || out.month >= NEAR * l.monthUsd;
-      // A new owner-day reads again soon too; a failed read is tried again on the same schedule.
-      if (t - st.tried >= (near || !sameDay ? NEAR_EVERY_MS : EVERY_MS)) {
-        st.tried = t;
-        void reconcile(st, l);
-      }
-      return out;
+      return sum(st, l, false);
     },
     add(usd) {
       if (!state || !Number.isFinite(usd) || usd === 0) return;
-      const at = now();
-      state.local.push({ at, date: dateIn(state.zone, at), usd });
+      const date = dateIn(state.zone, now());
+      state.local.push({ seq: seq++, date, usd });
+      state.byDate.set(date, (state.byDate.get(date) ?? 0) + usd);
     },
     async reconcile(l) {
       if (state) await reconcile(state, l);

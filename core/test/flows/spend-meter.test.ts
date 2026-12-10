@@ -182,8 +182,9 @@ test("a failed reconcile keeps admitting on the last total and says so", async (
   clock += 16 * 60_000;
   await x.db.store.tx((tx) => meter.totals(tx, l));
   await meter.reconcile(l);
-  expect(logged).toEqual([expect.stringContaining("reconciling the spend total failed")]);
-  // The last total and what was admitted since still decide: open below the limit, closed at it.
+  expect(logged[0]).toContain("reconciling the spend total failed");
+  // The last total and what was admitted since still decide: open below the limit, closed at it (the read a refusal tries
+  // first fails too, and says so).
   expect(await x.keyed("b", 0.4, l)).toMatchObject({ fresh: true });
   expect(await x.keyed("c", 0.4, l)).toMatchObject({ code: "spend_limit" });
 });

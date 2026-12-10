@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { afterCommit, type Store, type Tx } from "../store/index.ts";
 import { held, holds } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
 import type { PolicyInput } from "./decide.ts";
@@ -86,8 +86,14 @@ export async function readTotals(tx: Tx, l: MeterLimits): Promise<Totals> {
   return parseTotals(rows[0]);
 }
 
-// The limits' total: the kernel's meter (base + what it admitted since), or with no meter (a caller outside the kernel) the database's now.
+// The limits' total: the kernel's meter (base + what it admitted since), or with no meter (a caller outside the kernel) the
+// database's now. An amount the meter's total would refuse gets one fresh read first (`refresh`), so only the database's
+// own total refuses.
 const totalsOf = (tx: Tx, l: Limits): Promise<Totals> => (l.meter ? l.meter.totals(tx, l) : readTotals(tx, l));
+async function totalsFor(tx: Tx, l: Limits, usd: number): Promise<Totals> {
+  const t = await totalsOf(tx, l);
+  return fits(t, usd, l) || !l.meter ? t : l.meter.refresh(tx, l);
+}
 
 // Spend for today and this month across the install, as the limits see it: the one reading the caps, the gate and the board share.
 export async function spent(tx: Tx, ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
@@ -125,7 +131,7 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
     // Only an attempt that still holds its task may spend: a superseded worker gets no new paid call.
     if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
     const limits = await limitsOf(tx, ref.ws);
-    if (!fits(await totalsOf(tx, limits), usd, limits)) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
+    if (!fits(await totalsFor(tx, limits, usd), usd, limits)) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const over = await taskOver(tx, ref.ws, ref.task, usd, limits, o.taskSince);
     if (over) throw new PolicyRefused("task_limit", over.why);
     const { rows } = await tx.query(
@@ -278,12 +284,13 @@ export async function reserveKeyed(
   await lockKey(tx, ws, o.key);
   const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
   if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };
-  if (!fits(await totalsOf(tx, l), o.estimateUsd, l)) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
+  if (!fits(await totalsFor(tx, l, o.estimateUsd), o.estimateUsd, l)) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
   const { rows } = await tx.query(
     "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) values ($1, $2, $3, 1, 'reserved', $4, $3) returning id",
     [ws, o.key, o.component, o.estimateUsd],
   );
-  l.meter?.add(o.estimateUsd);
+  const meter = l.meter;
+  if (meter) afterCommit(tx, () => meter.add(o.estimateUsd));
   return { id: z.string().parse(rows[0]?.id), fresh: true, status: "reserved" };
 }
 
@@ -363,7 +370,7 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   // A run starts while at least a cent is left: its envelope is then sized to what is left. Room taken only by reservations
   // still open (a burst of launches) frees as they settle: `spend_held`, worth trying again later (legacy's 503 `spend-held`);
   // spend that has happened is the limit itself.
-  const t = await totalsOf(tx, limits);
+  const t = await totalsFor(tx, limits, CENT);
   if (!fits(t, CENT, limits)) return fits(t, CENT, limits, true) ? refuse("spend_held", "open reservations hold what is left under the spend limits for now") : refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
   if (!("check" in owner)) {
     const over = await taskOver(tx, ws, owner.attempt.task, CENT, limits, owner.since);
@@ -376,7 +383,9 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
     "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', least($5::numeric, $7::numeric), 'sandbox', $6) returning id, reserved_usd",
     [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null), left],
   );
-  limits.meter?.add(z.coerce.number().parse(rows[0]?.reserved_usd));
+  const meter = limits.meter;
+  const hold = z.coerce.number().parse(rows[0]?.reserved_usd);
+  if (meter) afterCommit(tx, () => meter.add(hold));
   return { id: z.string().parse(rows[0]?.id) };
 }
 
@@ -413,8 +422,9 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         await inZone(tx, limits);
         since = z.date().parse((await tx.query("select greatest($1::timestamptz, date_trunc('day', now())) as since", [e.since])).rows[0]?.since);
       }
-      // Read before the child lands, so a meterless total never counts the raise that covers it twice.
-      const t = await totalsOf(tx, limits);
+      // Read before the child lands, so a meterless total never counts the raise that covers it twice; a total the least
+      // raise this charge needs would pass is read again first.
+      const t = await totalsFor(tx, limits, Math.max(0, e.used + estimateUsd - e.reserved_usd));
       const { rows: child } = await tx.query(
         `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,

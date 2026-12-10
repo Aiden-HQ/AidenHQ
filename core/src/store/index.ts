@@ -17,6 +17,14 @@ export type Store = {
 };
 
 // "owner" keeps the login role (migrations, harness DDL); "app" is the kernel's non-bypass role for everything else.
+const committed = new WeakMap<Tx, (() => void)[]>();
+/** Runs `fn` once `tx` commits, never when it rolls back; at once for a client no `Store.tx` opened. */
+export function afterCommit(tx: Tx, fn: () => void): void {
+  const list = committed.get(tx);
+  if (list) list.push(fn);
+  else fn();
+}
+
 export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
   const conn = connection(cfg, o.role);
   const pool = new pg.Pool(conn);
@@ -26,15 +34,20 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
     pool,
     async tx(fn) {
       const client = await pool.connect();
+      const after: (() => void)[] = [];
+      committed.set(client, after);
       try {
         await client.query("begin");
         const out = await fn(client);
         await client.query("commit");
+        committed.delete(client);
+        for (const f of after) f();
         return out;
       } catch (err) {
         await client.query("rollback");
         throw err;
       } finally {
+        committed.delete(client);
         client.release();
       }
     },
