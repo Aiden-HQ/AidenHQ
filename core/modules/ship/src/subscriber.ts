@@ -768,7 +768,8 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   // green, a review verdict not in yet), or the write was stopped on its way. Asked again on the same backoff as GitHub's own
   // refusal, never held: the next round reads the PR as it is then.
   if (o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) {
-    await q(`update adoptions set merge_asked_at = now() + ${refusedWait("merge_asks")} - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n]);
+    // A PR still carrying GitHub's refusal waits it out again, so a move of the default branch may bring its ask forward (`baseMoved`).
+    await q(`update adoptions set merge_asked_at = now() + ${refusedWait("merge_asks")} - interval '${MERGE_WAIT}', refused_at = case when refused is null then null else now() end where repo = $1 and number = $2`, [repo.toLowerCase(), n]);
     return [];
   }
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
