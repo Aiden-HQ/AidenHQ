@@ -79,9 +79,12 @@ async function main(): Promise<{ out: string[]; code: number }> {
   const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : shipBase ? "the PR's head" : "merge base"}) head ${head.slice(0, 12)}`;
   if (git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) return { out: [`self-review: ${at}: incomplete: uncommitted changes (commit them first; the review reads the committed head)`], code: 2 };
   if (from === head) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete: nothing to review`], code: 2 }; }
-  if (runs >= REVIEWS) {
+  // A ship round that merged the base in (a conflict fix, or a head that moved under the fix by a base merge) gets one review: its
+  // merge is mostly the base's own reviewed code, and the PR's own review judges the head it pushes.
+  const reviews = shipBase && isAncestor(tip, head) && !isAncestor(tip, shipBase) ? 1 : REVIEWS;
+  if (runs >= reviews) {
     remember(INCOMPLETE); // a record of this head for aidenhq publish, not a review
-    return { out: [`self-review: ${at}: not reviewed: this branch had its ${REVIEWS} reviews; publish this head and list in the PR body any finding still open`], code: 0 };
+    return { out: [`self-review: ${at}: not reviewed: this branch had its ${reviews} review${reviews === 1 ? "" : "s"}; publish this head and list in the PR body any finding still open`], code: 0 };
   }
 
   // The reviews the gate runs on this change: its tier from the whole change as GitHub lists it (renames detected), asked of code review

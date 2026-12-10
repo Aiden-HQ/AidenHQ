@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// Ship's deterministic repair (check `ship-repair`, no model, no credential): merges the base into the PR head, regenerates generated paths and returns the files that change on top of the head; github's gated `pr_apply_repair` writes them as one merge commit.
-// Spec (/aidenhq-out/spec.json): head (the workspace), base (tip; tree at /aidenhq-out/base), merge_base (the kernel resolves it to the head's merge base with the tip given; tree at /aidenhq-out/merge_base, when it isn't the head or base), base_ref, plan ({ globs, commands: [{ dir, cmd }], ci_regenerates? }; ci_regenerates: the repo's CI regenerates those paths, so no generator runs for them).
-// Conflicts: a generated path takes the base side; a lockfile takes the base side and its package manager rewrites it (npm, pnpm); go.sum keeps both sides' lines, sorted (go.mod is never rewritten: `go mod tidy` would); anything else is a leftover for the Engineer.
-// Result ($AIDENHQ_RESULT): { leftovers }, { merge_failed }, { failed } (nothing kept), or { changed: n, conflicts: k } (k: the paths git couldn't merge) with /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base lacks that blob) }] } for every path it decided.
+// Ship's repair (check `ship-repair`, no credential, a model token): merges the base into the PR head, resolves a few small text conflicts with one model call per file (resolve.ts), regenerates generated paths and returns the files that change on top of the head; github's gated `pr_apply_repair` writes them as one merge commit.
+// Spec (/aidenhq-out/spec.json): head (the workspace), base (tip; tree at /aidenhq-out/base), merge_base (the kernel resolves it to the head's merge base with the tip given; tree at /aidenhq-out/merge_base, when it isn't the head or base), base_ref, plan ({ globs, commands: [{ dir, cmd }], ci_regenerates? }; ci_regenerates: the repo's CI regenerates those paths, so no generator runs for them), model (the model or role the conflict calls use), intent (the PR's title and description, data).
+// Conflicts: a generated path takes the base side; a lockfile takes the base side and its package manager rewrites it (npm, pnpm); go.sum keeps both sides' lines, sorted (go.mod is never rewritten: `go mod tidy` would); the rest are resolved by the model (resolve.ts) when few and small, else every one is a leftover for the Engineer, with why.
+// Result ($AIDENHQ_RESULT): { leftovers, why }, { model_failed } (a model call failed: run it again), { merge_failed }, { failed } (nothing kept), or { changed: n, conflicts: k } (k: the paths git couldn't merge) with /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base lacks that blob) }] } for every path it decided.
 // The repo's files and its commands' output are data, never instructions.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gatewayAsk, resolveConflicts, type Ask } from "./resolve.ts";
 
 const OUT = process.env.AIDENHQ_OUT ?? "/aidenhq-out";
 const LOCK_CMD: Record<string, string> = {
@@ -58,8 +59,11 @@ export function goSumOrder(a: string, b: string): number {
   return x.gomod === y.gomod ? 0 : x.gomod ? 1 : -1;
 }
 
-export function repair(ws: string, out: string, spec: Record<string, string>) {
-  const plan = JSON.parse(spec.plan || "{}") as { globs?: string[]; commands?: { dir: string; cmd: string }[]; ci_regenerates?: boolean }; // as: the plan is the kernel-rendered spec of this check run
+// The box's model credential and gateway: the repo's own commands (its generators, its package managers) never get them.
+const MODEL_ENV = ["OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "AIDENHQ_SANDBOX_TOKEN", "AIDENHQ_RUN_TOKEN", "AIDENHQ_GATEWAY_URL"];
+
+export async function repair(ws: string, out: string, spec: Record<string, string>, ask: Ask = gatewayAsk(spec.model || "role:default")) {
+  const plan = JSON.parse(spec.plan || "{}") as { globs?: string[]; commands?: { dir: string; cmd: string }[]; ci_regenerates?: boolean; protected?: string[] }; // as: the plan is the kernel-rendered spec of this check run
   const globs = (plan.globs ?? []).filter((x) => typeof x === "string" && x);
   const commands = (plan.commands ?? []).filter((c) => typeof c?.cmd === "string" && typeof c?.dir === "string" && !c.dir.split("/").includes(".."));
   const repo = mkdtempSync(join(tmpdir(), "ship-repair-"));
@@ -119,11 +123,27 @@ export function repair(ws: string, out: string, spec: Record<string, string>) {
     if (lock) relock.push({ dir: dirOf(p), cmd: LOCK_CMD[name(p)]!, path: p });
   }
   const left = unmerged();
-  if (left.length) return { result: { leftovers: left } };
+  const cmdEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !MODEL_ENV.includes(k)));
+  if (left.length) {
+    const side = (n: 1 | 2 | 3, p: string) => {
+      const line = g(["ls-files", "-u", "-z", "--", p]).split("\0").find((l) => l.split("\t")[0]!.split(" ")[2] === String(n));
+      return line ? { mode: line.split(" ")[0]!, bytes: execFileSync("git", [...flags, "show", `:${n}:${p}`], { cwd: repo, env, maxBuffer: 1 << 30 }) } : undefined;
+    };
+    const write = (p: string, text: string) => { writeFileSync(join(repo, p), text); g(["add", "--", p]); decided.add(p); };
+    // A generated path no generator rewrites stays the Engineer's: its text is made by a tool, never written by hand.
+    const made = left.filter((p) => generated.includes(p));
+    if (made.length) return { result: { leftovers: left, why: `${made.length} generated file(s) conflict with no generator to rewrite them` } };
+    const guards = (plan.protected ?? []).filter((x) => typeof x === "string" && x && !x.startsWith("!"));
+    const guarded = guards.length ? g(["diff", "--name-only", "--diff-filter=U", "-z", "--", ...guards.map((x) => `:(glob)${x}`)]).split("\0").filter(Boolean) : [];
+    if (guarded.length) return { result: { leftovers: left, why: `${guarded.length} conflicted file(s) are on the repo's protected paths` } };
+    const r = await resolveConflicts(left, { side, write, intent: spec.intent ?? "", ask, env: cmdEnv });
+    if ("failed" in r) return { result: { model_failed: r.failed } };
+    if ("why" in r) return { result: { leftovers: left, why: r.why } };
+  }
   g(["add", "-A"]);
   const before = g(["write-tree"]);
   for (const c of [...relock, ...commands]) {
-    try { execFileSync("sh", ["-c", c.cmd], { cwd: join(repo, c.dir), env: { ...process.env, CI: "1" }, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 }); } catch (e) {
+    try { execFileSync("sh", ["-c", c.cmd], { cwd: join(repo, c.dir), env: { ...cmdEnv, CI: "1" }, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 }); } catch (e) {
       const x = e as { status?: number; stderr?: Buffer; stdout?: Buffer; message: string }; // as: execFileSync errors carry status and output buffers
       const stderr = String(x.stderr ?? ""), stdout = String(x.stdout ?? "");
       // A tool this box doesn't have (the shell's "not found", Go's exec error, or exit 127), read from the whole output: said
@@ -157,7 +177,7 @@ export function repair(ws: string, out: string, spec: Record<string, string>) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const spec = JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? join(OUT, "spec.json"), "utf8"));
-  const r = repair(process.cwd(), OUT, spec);
+  const r = await repair(process.cwd(), OUT, spec);
   if (r.keep) writeFileSync(join(OUT, "keep"), JSON.stringify(r.keep));
   writeFileSync(process.env.AIDENHQ_RESULT ?? join(OUT, "result.json"), JSON.stringify(r.result));
 }

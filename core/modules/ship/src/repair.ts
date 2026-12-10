@@ -1,9 +1,10 @@
 // Ship's conflict repair with no agent run (legacy rounds.ts `repair` and github's `repair` effect): an adopted PR that
-// conflicts with its base first gets Ship's own `ship-repair` check (recipe/repair.ts: no model, no credential), which merges
-// the base's tip into the head and regenerates the generated paths and conflicted lockfiles. What it kept becomes one merge
+// conflicts with its base first gets Ship's own `ship-repair` check (recipe/repair.ts: no credential, a model token), which merges
+// the base's tip into the head, resolves a few small text conflicts with one model call per file, and regenerates the generated
+// paths and conflicted lockfiles. What it kept becomes one merge
 // commit on the PR's branch through the code host's gated `pr_apply_repair` (the kernel's merge, with the check's files only
-// on those paths, bound to the head and base). The Engineer gets only what the repair leaves: conflicts no generator rewrites,
-// or a generator that stopped. A repair that didn't finish, or hasn't landed five minutes after it began, is run again after a
+// on those paths, bound to the head and base). The Engineer gets only what the repair leaves: conflicts the model was unsure
+// of or too many or too large, or a generator that stopped. A repair that didn't finish, or hasn't landed five minutes after it began, is run again after a
 // wait that doubles (round.ts `backoff`): never capped; a definite outcome (the base can't merge, a toolchain missing) is a person's.
 //
 // `repairConflict` is the one entry: the round calls it at each pass of an adopted PR, with `dirty` (GitHub's DIRTY), and acts
@@ -23,6 +24,8 @@ const APPLY = { connection: "github", tool: "pr_apply_repair" } as const;
 /** How long a repair may run, or its merge commit take to land, before it is run again. A repair normally ends in seconds; the
  *  check's own 30-minute limit is the outer bound, not this. */
 const REPAIR_WAIT_MS = 5 * 60_000;
+/** The model the repair's conflict calls use: the install's default pick, whatever its provider. */
+const CONFLICT_MODEL = "role:default";
 
 type RepairPr = { repo: string; number: number; head: string; generation: number };
 export type Repair =
@@ -33,6 +36,7 @@ export type Repair =
 
 const Plan = z.looseObject({
   state: z.string(),
+  intent: z.string().default(""),
   head: z.string(),
   fork: z.boolean(),
   base_ref: z.string(),
@@ -47,7 +51,8 @@ const Verified = z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.li
 const PLAN_MAX = 16_384;
 // The check's own result (recipe/repair.ts); anything else is a run that didn't finish.
 const Result = z.union([
-  z.object({ leftovers: z.array(z.string()).min(1) }),
+  z.object({ leftovers: z.array(z.string()).min(1), why: z.string().optional() }),
+  z.object({ model_failed: z.string() }),
   z.object({ merge_failed: z.string() }),
   z.object({ failed: z.string() }),
   z.object({ changed: z.number().int().min(0), conflicts: z.number().int().min(0) }),
@@ -58,10 +63,12 @@ type Row = z.infer<typeof Row>;
 
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates
  *  those paths, so the box takes their base side and runs no generator for them. */
-export function repairPlan(s: Settings, d: { globs: string[]; commands: { dir: string; cmd: string }[] }): { globs: string[]; commands: { dir: string; cmd: string }[]; ci_regenerates?: true } {
-  if (s.generated?.ci) return { globs: s.generated.globs, commands: [], ci_regenerates: true };
-  if (s.generated) return { globs: s.generated.globs, commands: s.generated.command ? [{ dir: ".", cmd: s.generated.command }] : [] };
-  return { globs: d.globs, commands: d.commands };
+export function repairPlan(s: Settings, d: { globs: string[]; commands: { dir: string; cmd: string }[] }): { globs: string[]; commands: { dir: string; cmd: string }[]; ci_regenerates?: true; protected?: string[] } {
+  // The repo's protected paths bind the model's resolutions as they bind its fix tasks: a conflict there is the Engineer's.
+  const guard = s.protected.length ? { protected: s.protected } : {};
+  if (s.generated?.ci) return { globs: s.generated.globs, commands: [], ci_regenerates: true, ...guard };
+  if (s.generated) return { globs: s.generated.globs, commands: s.generated.command ? [{ dir: ".", cmd: s.generated.command }] : [], ...guard };
+  return { globs: d.globs, commands: d.commands, ...guard };
 }
 
 const quote = (paths: string[]) => paths.slice(0, 20).map((p) => `\`${p.replace(/[`\r\n]/g, "")}\``).join(", ") + (paths.length > 20 ? ` and ${paths.length - 20} more` : "");
@@ -88,7 +95,9 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     if (p.head !== pr.head) return { kind: "wait", why: "the PR moved on: its new head is repaired on its own round" };
     const plan = repairPlan(s, p);
     if (JSON.stringify(plan).length > PLAN_MAX) return hold(`its repair plan is over ${PLAN_MAX} characters: set the repo's \`generated.globs\` to fewer, wider globs`);
-    const spec = { base: p.base, merge_base: p.base, base_ref: p.base_ref, plan: JSON.stringify(plan), attempt: String(attempt) };
+    // `intent` fits the check's text field: no control characters but tab and newline, at most 2,000 characters.
+    const intent = p.intent.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000);
+    const spec = { base: p.base, merge_base: p.base, base_ref: p.base_ref, plan: JSON.stringify(plan), attempt: String(attempt), model: CONFLICT_MODEL, intent };
     const run = Started.parse(await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec }));
     await q(
       `insert into repairs (repo, number, head, generation, attempt, check_id, hash, base, base_ref, plan, phase) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'check')
@@ -144,7 +153,9 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
   const res = Result.safeParse(parsed);
   if (!res.success) return again(row, "its result is out of shape");
   const r = res.data;
-  if ("leftovers" in r) return engineer(`${pr.repo}#${pr.number} conflicts with its base at head ${pr.head}, and ship's repair left ${r.leftovers.length} conflict(s) no generator rewrites: ${quote(r.leftovers)}. Merge the base in, resolve them, regenerate the generated files, one commit.`);
+  if ("leftovers" in r) return engineer(`${pr.repo}#${pr.number} conflicts with its base at head ${pr.head}, and ship's repair left ${r.leftovers.length} conflict(s) no generator rewrites${r.why ? ` (it didn't resolve them itself: ${said(r.why).slice(0, 300)})` : ""}: ${quote(r.leftovers)}. Merge the base in, resolve them, regenerate the generated files, one commit.`);
+  // The model call failed (the provider down, a limit): the repair runs again after its backoff, like any run that didn't finish.
+  if ("model_failed" in r) return again(row, `its model call failed: ${said(r.model_failed).slice(0, 200)}`);
   if ("merge_failed" in r) return hold(`ship's repair couldn't merge the base:\n${said(r.merge_failed)}`);
   if ("failed" in r) {
     // The box lacks the generator's tool: the Engineer's computer is the same image, so the PR holds for a person.

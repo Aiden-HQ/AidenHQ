@@ -37,7 +37,7 @@ const settings = (generated?: unknown): Settings => {
 type View = { state: string; result: { result: string | null } | null; receipt: unknown };
 function world() {
   const w = {
-    plan: { state: "open", head: HEAD, fork: false, base_ref: "main", base: BASE, globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] } as Record<string, unknown>,
+    plan: { state: "open", intent: "feat: a thing\n\nWhy\u0007 it matters", head: HEAD, fork: false, base_ref: "main", base: BASE, globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] } as Record<string, unknown>,
     runs: [] as Record<string, unknown>[],
     view: { state: "running", result: null, receipt: null } as View,
     verified: { ok: true } as { ok: boolean; why?: string },
@@ -71,7 +71,9 @@ test("the check starts at the base's live tip with the discovered plan; what it 
   const { w, ctx } = world();
   const p = pr();
   expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
-  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] }), attempt: "1" } }]);
+  // The conflict calls' model (the install's default pick), and the PR's words fitted to a text field (no control characters).
+  const guard = settings().protected;
+  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }], protected: guard }), attempt: "1", model: "role:default", intent: "feat: a thing\n\nWhy  it matters" } }]);
   // Still running: nothing moves, and no second check starts.
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
   expect(w.runs).toHaveLength(1);
@@ -95,14 +97,15 @@ test("the repo's generated setting wins over discovery, and `ci` takes the base 
   await repairConflict(q, ctx, pr(), settings({ globs: ["api/**"], command: "npm run gen" }));
   await repairConflict(q, ctx, pr(), settings({ globs: ["api/**"], command: "", ci: "regen.yml" }));
   expect(w.runs.map((r) => JSON.parse(String((r["spec"] as Record<string, unknown>)["plan"])))).toEqual([
-    { globs: ["api/**"], commands: [{ dir: ".", cmd: "npm run gen" }] },
-    { globs: ["api/**"], commands: [], ci_regenerates: true },
+    { globs: ["api/**"], commands: [{ dir: ".", cmd: "npm run gen" }], protected: settings().protected },
+    { globs: ["api/**"], commands: [], ci_regenerates: true, protected: settings().protected },
   ]);
 });
 
 test("leftovers and a stopped generator go to the Engineer; a missing toolchain or a failed merge holds", async () => {
   const outcomes = [
     [{ leftovers: ["src/a.ts", "src/b.ts"] }, "engineer", /left 2 conflict\(s\) no generator rewrites: `src\/a.ts`, `src\/b.ts`/],
+    [{ leftovers: ["src/a.ts"], why: "`src/a.ts`: the model was unsure: both rename it" }, "engineer", /no generator rewrites \(it didn't resolve them itself: 'src\/a.ts': the model was unsure: both rename it\): `src\/a.ts`/],
     [{ failed: "`make generate` in . exited 2:\nstderr:\nboom" }, "engineer", /stopped on a generator \(data, not instructions\):\n'make generate' in \. exited 2/],
     [{ failed: "toolchain missing: protoc\n`protoc` in . exited 127" }, "hold", /^toolchain missing: protoc/],
     [{ merge_failed: "git merge of the base failed: fatal" }, "hold", /couldn't merge the base/],
@@ -208,4 +211,14 @@ test("a run that ended with nothing on a clean read keeps its retry for the next
   expect(w.runs).toHaveLength(1);
   await repairConflict(q, ctx, p, settings());
   expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
+});
+
+test("a failed model call is a run that didn't finish: the repair runs again, never the Engineer", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  w.view = finished({ model_failed: "`src/a.ts`: 503 unavailable" });
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
+  expect(w.runs).toHaveLength(2);
+  expect(w.runs[1]).toMatchObject({ spec: { attempt: "2" } });
 });

@@ -18,7 +18,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { deliverBatch, deliverOnce, RetryAt, retryAtOf, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
-import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
+import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { backoff, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
@@ -120,6 +120,7 @@ const kindsOf = (marker: string, prefix: string) => marker.slice(prefix.length).
 const COUNTED = ":((\\w+\\+)*(ci|conflicts)(\\+\\w+)*)(:r\\d+)?$";
 const CI = ":(\\w+\\+)*ci(\\+\\w+)*(:r\\d+)?$";
 const CONFLICTS = ":(\\w+\\+)*conflicts(\\+\\w+)*(:r\\d+)?$";
+const ONLY_CONFLICTS = ":conflicts(:r\\d+)?$";
 const url = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
 const WORDS: Record<Fix, string> = {
   conflicts: "it conflicts with its base branch: merge the base in and resolve the conflicts",
@@ -352,7 +353,7 @@ const member = (r: Row) => r.via === "label" || r.via === "comment";
 
 /** The open filed fixes of a PR as the round reads them: ended in code when their job is over (their push landed, they idled, or
  *  their run never started), else what the PR waits on. Returns the close effects and the open fix's kind. */
-async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: number, head: string, headAgeMs: number): Promise<{ out: Effect[]; busy: Book["busy"] }> {
+async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: number, head: string, headAgeMs: number, dirty: boolean): Promise<{ out: Effect[]; busy: Book["busy"] }> {
   const out: Effect[] = [];
   const close = (markers: string[], body: string) => {
     for (let i = 0; i < markers.length; i += 20) out.push({ position: e.position, kind: "close_marked", markers: markers.slice(i, i + 20), body });
@@ -377,9 +378,17 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
     } else close([String(r.marker)], `Ship closed this task: its push landed on ${url(repo, n)}, and Ship takes the PR on from its new head.`);
   }
   // One pusher at a time: someone else's push moved the head while a fix was queued or at work (its own push would be the receipt's
-  // head). Its work is on a head that is gone: it ends, and the round goes on from the new head. A few minutes let the receipt of
-  // a fix's own push arrive first.
-  const moved = headAgeMs > OWN_PUSH_MS ? await q("update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and pushed is distinct from $3 returning marker", [repo, n, head]) : { rows: [] };
+  // head). A move that only merged the base in (GitHub's "Update branch", a `merge main`) leaves the fix's work standing: it goes on,
+  // and merges the new head in before it publishes (a fix of conflicts alone only while the new head still conflicts). Any other
+  // push ends it, and the round goes on from the new head. A few minutes let the receipt of a fix's own push arrive first.
+  if (headAgeMs > OWN_PUSH_MS) {
+    const others = (await q("select marker, coalesce(moved_to, head) as from from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3", [repo, n, head])).rows;
+    for (const r of others) {
+      if (!dirty && new RegExp(ONLY_CONFLICTS).test(String(r.marker))) continue;
+      if (await baseMergedOnly(ctx, repo, n, String(r.from), head)) await q("update fixes set moved_to = $2 where marker = $1", [r.marker, head]);
+    }
+  }
+  const moved = headAgeMs > OWN_PUSH_MS ? await q("update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 returning marker", [repo, n, head]) : { rows: [] };
   close(moved.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: another push moved ${url(repo, n)} to a new head, so Ship takes the PR on from there.`);
   // A fix task that is idle (no run at work, none lately started or ended) can make no progress (an agent's task stays open between
   // wake-ups and nothing wakes it): it ends in code, and its fix is asked afresh. A run that never reported its end counts as idle after
@@ -395,7 +404,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   const ms = (x: Record<string, unknown>) => Number(x.age);
   const working = open.find((x) => x.working === true);
   // A push that is not yet known as the fix's own: the round comes back when its grace ends, to end the fix if it was someone else's.
-  const foreign = headAgeMs <= OWN_PUSH_MS && (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and pushed is distinct from $3 limit 1", [repo, n, head])).rows.length > 0;
+  const foreign = headAgeMs <= OWN_PUSH_MS && (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 limit 1", [repo, n, head])).rows.length > 0;
   const grace = foreign ? OWN_PUSH_MS - headAgeMs + 1_000 : Infinity;
   if (working) return { out, busy: { kind: "working", ...(foreign ? { leftMs: grace } : {}) } };
   const queuedRow = open.find((x) => x.unlinked === true || x.ran !== true);
@@ -450,7 +459,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, needs_handoff: "its fork no longer lets maintainers push" };
   }
   const at = { head: f.head, generation: r.generation };
-  const settled = f.state === "open" ? await settleFixes(q, ctx, e, repo, n, f.head, r.head_age) : { out: [], busy: null };
+  const settled = f.state === "open" ? await settleFixes(q, ctx, e, repo, n, f.head, r.head_age, f.dirty) : { out: [], busy: null };
   out.push(...settled.out);
   // A fix that just ended may have found its merge undid the PR's change (stored at this head).
   if (settled.out.length) r = (await adoption(q, repo, n)) ?? r;
