@@ -17,6 +17,7 @@ import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
 import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
+import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
@@ -68,6 +69,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return false;
     }
   };
+  // The current and previous releases the updater keeps the rollback images for; the previous manifest is absent on a
+  // first install, and a manifest that exists but does not parse is an error its callers report.
+  const releases = (): CoreManifest[] =>
+    ["manifest.json", "manifest.prev.json"].flatMap((f) => {
+      const p = join(paths.opt, f);
+      return existsSync(p) ? [CoreManifest.parse(JSON.parse(readFileSync(p, "utf8")))] : [];
+    });
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
@@ -324,7 +332,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: reserveBytes(d.total), total: d.total };
+      return { free: d.free, reserve: reserveBytes(d.total), total: d.total, fs: paths.data };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.
@@ -356,24 +364,31 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return diskUsage(exec, folders, (s.blocks - s.bfree) * s.bsize, statSync(paths.data).dev);
     },
     prune: async () => {
-      const keep = ["manifest.json", "manifest.prev.json"].flatMap((f) => (existsSync(join(paths.opt, f)) ? [CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, f), "utf8")))] : []));
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await withLock(dir, () => host.prune(keep)).catch((e: unknown) => {
+      await withLock(dir, () => host.prune(releases())).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
-    cache: async () => {
-      await withLock(dir, () => host.capBuildCache()).catch((e: unknown) => {
+    cache: async (tight?: boolean) => {
+      await withLock(dir, () => host.capBuildCache(tight)).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
-    // The one-off containers and old images legacy's unit reclaimed every four hours; the build cache stays `cache`'s step
-    // above. Under the lock as `prune` is: an upgrade's freshly pulled image is not yet in a container, and its `until` filter
-    // reads the image's build time, so a busy lock skips the round rather than race the upgrade. Written beside state.json for
-    // the reclaim textfile.
-    reclaim: async () => {
+    // The one-off containers and old images legacy's unit reclaimed every four hours, or with no age window while the disk
+    // alert's condition holds; the build cache stays `cache`'s step above. Under the lock as `prune` is: an upgrade's freshly
+    // pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls. Written
+    // beside state.json for the reclaim textfile.
+    reclaim: async (tight?: boolean) => {
       await withLock(dir, async () => {
-        const out = await reclaimDocker({ run: exec, now: Date.now });
+        // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
+        // than the rollback targets going (reclaimDocker reports it).
+        let keep: string[] | undefined;
+        try {
+          keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
+        } catch (e) {
+          console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
+        }
+        const out = await reclaimDocker({ run: exec, now: Date.now, preparing: launcherPreparing(paths.data), ...(tight ? { tight: true } : {}), ...(keep ? { keep } : {}) });
         const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
         writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
       }).catch((e: unknown) => {

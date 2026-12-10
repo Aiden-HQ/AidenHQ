@@ -21,6 +21,15 @@ const codeFrom = (uri: string) => {
   return createOTP(base32.decode(secret)).totp();
 };
 
+const waitFor = async (ok: () => Promise<boolean>, ms = 2000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await ok()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  expect(await ok()).toBe(true);
+};
+
 afterEach(() => setSystemTime());
 
 test("TOTP matches the RFC 6238 SHA-1 vector at t=59", async () => {
@@ -58,6 +67,27 @@ test("owner signs in with password and TOTP", async () => {
 
     await db.owner.tx((tx) => tx.query("update core.users set disabled_at = now() where id = $1", [user]));
     expect(await id.session(first.cookie)).toBeUndefined();
+  } finally {
+    await db.drop();
+  }
+});
+
+test("a revocation in another process clears this process's cached session", async () => {
+  const { db, ws, id } = await setup();
+  // A separate store and listener stand in for the kernel's other process (the owner's `aidenhq reset` runs its own).
+  const other = createIdentity(db.owner, vault);
+  try {
+    const user = await id.signUp(ws, owner);
+    if (typeof user !== "string") throw new Error(user.why);
+    const enrolled = await id.enrollTotp(owner);
+    if (!("uri" in enrolled)) throw new Error(enrolled.why);
+    const first = await id.signIn({ ...owner, totp: await codeFrom(enrolled.uri) });
+    if (!("cookie" in first)) throw new Error(first.why);
+    // Remember it, so only an invalidation that reaches this process can end it.
+    expect(await id.session(first.cookie)).toMatchObject({ user, workspace: ws, role: "owner" });
+
+    expect(await other.resetAuthenticator(owner.email)).toBe(true);
+    await waitFor(async () => (await id.session(first.cookie)) === undefined);
   } finally {
     await db.drop();
   }

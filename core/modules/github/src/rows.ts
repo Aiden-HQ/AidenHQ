@@ -10,7 +10,7 @@ const logins = (xs: unknown): string[] => sorted(list(xs).flatMap((u) => (str(di
 
 // An issue or pull request as the REST search lists it.
 export function issueRow(i: unknown): Row {
-  const repo = str(dig(i, "repository_url")).split("/repos/")[1] ?? "";
+  const repo = (str(dig(i, "repository_url")).split("/repos/")[1] ?? "").toLowerCase();
   const b = capText(strOrNull(dig(i, "body")));
   return {
     repo, number: numOrNull(dig(i, "number")), kind: dig(i, "pull_request") ? "pr" : "issue", title: capText(str(dig(i, "title"))).text, body: b.text, body_truncated: b.truncated, state: strOrNull(dig(i, "state")),
@@ -39,7 +39,7 @@ export function itemRow(project: string, n: unknown, refused = false): Row {
   if (refused) return base;
   const c = dig(n, "content");
   return {
-    project, item_id: base.item_id, content_type: strOrNull(dig(c, "__typename")), title: capText(strOrNull(dig(c, "title"))).text, url: strOrNull(dig(c, "url")), repo: strOrNull(dig(c, "repository", "nameWithOwner")),
+    project, item_id: base.item_id, content_type: strOrNull(dig(c, "__typename")), title: capText(strOrNull(dig(c, "title"))).text, url: strOrNull(dig(c, "url")), repo: lower(dig(c, "repository", "nameWithOwner")),
     number: numOrNull(dig(c, "number")), state: strOrNull(dig(c, "state")), assignees: logins(dig(c, "assignees", "nodes")), labels: sorted(list(dig(c, "labels", "nodes")).map((l) => str(dig(l, "name")))),
     fields, archived: base.archived, removed: false, source_updated_at: base.source_updated_at,
   };
