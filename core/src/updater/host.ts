@@ -42,9 +42,11 @@ const withoutStack = (lines: string[]): string => {
 
 /** A failed command's cause in one line: the end of stderr, then the end of stdout (where a check prints its verdict, after the log
  *  on stderr), within `limit` characters. Docker's `level=warning` lines (compose prints those first; a project shared with legacy
- *  lists every legacy container as an orphan) and stack frames go; the ends stay, since progress and logs come first. */
+ *  lists every legacy container as an orphan), pg_restore's echoed statements and stack frames go; the ends stay, since progress
+ *  and logs come first. */
 export const reason = (r: Pick<Result, "out" | "err">, limit = 400): string => {
-  const flat = (s: string) => withoutStack(s.split("\n").filter((l) => !/\blevel=warning\b/.test(l))).replace(/\s+/g, " ").trim();
+  // pg_restore prints its error, then the whole statement after `Command was:`: the statement goes so the error stays in the tail.
+  const flat = (s: string) => withoutStack(s.replace(/\nCommand was: [\s\S]*?(?=\npg_restore: |$)/g, "").split("\n").filter((l) => !/\blevel=warning\b/.test(l))).replace(/\s+/g, " ").trim();
   const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s);
   const err = flat(r.err);
   const out = flat(r.out);
@@ -388,10 +390,11 @@ export function readSecretsCutover(path: string): SecretsCutoverState | null {
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published; undefined before this process rendered. */ published(): TrustedWeb[] | undefined } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
-  let published: TrustedWeb[] = [];
+  // Unknown until this process renders: the firewall then goes by the enabled modules.
+  let published: TrustedWeb[] | undefined;
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no

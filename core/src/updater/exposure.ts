@@ -109,8 +109,8 @@ export type ExposureOps = {
   door(): boolean;
   /** The enabled foreign modules (the kernel's last push): a module's own web service (monitoring's Grafana) is routed, published and opened only while it is on. */
   enabled?(): string[];
-  /** The web services the last render published (a release without the module's service publishes none); default: those of `enabled`. */
-  published?(): TrustedWeb[];
+  /** The web services the last render published (a release without the module's service publishes none); unknown: those of `enabled`. */
+  published?(): TrustedWeb[] | undefined;
   /** A vault secret by name (the cloudflared credentials), read through the kernel image. */
   vault(name: string): Promise<string | undefined>;
 };

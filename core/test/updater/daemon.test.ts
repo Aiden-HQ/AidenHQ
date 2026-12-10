@@ -140,6 +140,8 @@ test("a failed check's reason names the failing check from stdout's end, after t
   expect(why).toStartWith("vault: opened 41 secrets");
   expect(why).toEndWith("failed: tasks: 12 tasks missing: T-1, T-2");
   expect(why.length).toBeLessThanOrEqual(410);
+  // pg_restore's echoed statement never pushes its error out of the tail.
+  expect(reason({ err: `pg_restore: error: could not execute query: ERROR: relation "t" already exists\nCommand was: CREATE TABLE t (\n${"  c text,\n".repeat(80)});\n`, out: "" })).toBe('pg_restore: error: could not execute query: ERROR: relation "t" already exists');
   // One stream alone keeps its end; Docker's warnings never take the room.
   expect(reason({ err: 'time="x" level=warning msg="orphan"\n'.repeat(20) + "Error: port is already allocated", out: "" })).toBe("Error: port is already allocated");
 });

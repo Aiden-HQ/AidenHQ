@@ -127,7 +127,7 @@ test("an app already shared at Grafana's tunnel name keeps it: Grafana is not pu
   const free = cloudflareHost([]);
   await free.h.rerender({ mode: "cloudflare", domain: "example.test", apps: [] }, ["monitoring"]);
   expect(free.caddyfile()).toContain("@monitoring host grafana.example.test");
-  expect(free.h.published().map((t) => t.port)).toEqual([8444]);
+  expect(free.h.published()?.map((t) => t.port)).toEqual([8444]);
   // An old exposure file (before the kernel has pushed the host list): nothing is published rather than guessed.
   const unknown = cloudflareHost();
   await unknown.h.rerender({ mode: "cloudflare", domain: "example.test" }, ["monitoring"]);
@@ -141,7 +141,7 @@ test("the host removes the old serve rule before Caddy binds 8444, never fails o
   expect(mine.calls).toContain("tailscale serve --https=8444 off");
   expect(mine.caddyfile()).toContain("https://host.tailnet.ts.net:8444 {");
   expect(mine.compose().services.caddy?.ports).toContain("100.64.0.7:8444:8444");
-  expect(mine.h.published().map((t) => t.port)).toEqual([8444]);
+  expect(mine.h.published()?.map((t) => t.port)).toEqual([8444]);
 
   const foreign = tailnetHost(JSON.stringify({ TCP: { "8444": { HTTPS: true } }, Web: { "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } } }));
   await foreign.h.rerender(modes.tailscale!, ["monitoring"]);
@@ -163,4 +163,8 @@ test("the firewall follows what the render published, not what is enabled", asyn
   const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [], vault: async () => undefined };
   await syncFirewall(ops, modes.public!);
   expect(calls).not.toContain("ufw allow 8444/tcp");
+  // An updater that just started has rendered nothing: it goes by what is enabled, so its start never closes a live port.
+  const fresh = tailnetHost("{}");
+  await syncFirewall({ ...ops, published: () => fresh.h.published() }, modes.public!);
+  expect(calls).toContain("ufw allow 8444/tcp");
 });
