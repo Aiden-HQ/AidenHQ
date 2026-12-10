@@ -679,7 +679,8 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
       if (m?.[1] && (b.outcome === "failed" || b.outcome === "unknown"))
         // retryAfterMs's steps: 5 minutes, doubling to an hour.
         await ctx.db.query("update thread_due set tries = tries + 1, ready_at = now() + make_interval(secs => least(3600, 300 * power(2, tries))) where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3]]);
-      else if (m?.[1] && m[4]) await ctx.db.query("update thread_due set settled = settled || to_jsonb($4::bigint) where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3], m[4]]);
+      // The finding is looked at again soon: a thread a later review posted meanwhile is resolved then, not an hour on.
+      else if (m?.[1] && m[4]) await ctx.db.query("update thread_due set settled = settled || to_jsonb($4::bigint), ready_at = least(ready_at, now() + interval '5 minutes') where repo = $1 and number = $2 and finding = $3", [m[1], Number(m[2]), m[3], m[4]]);
     }
   }
   // The work pass runs once a batch, at the first tick or due event, so a retried batch keeps its position; an outcome above
