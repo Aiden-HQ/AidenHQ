@@ -155,7 +155,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
         ) : store.chat === "new" ? (
           <NewChat key={`new:${agent.key}`} agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => show(task)} />
         ) : store.chat ? (
-          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} />
+          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (
           <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}

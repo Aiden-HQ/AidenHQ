@@ -1,0 +1,78 @@
+import { z } from "zod";
+import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
+import type { Tx } from "../../store/index.ts";
+import type { NeedRow, Needs } from "../contract.ts";
+import { decisionRows } from "./decisions.ts";
+import { identifier, iso, Num } from "./common.ts";
+import { blocksAgentWork, unarmedSql } from "../../work/index.ts";
+
+const PER_CARD = 10;
+const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
+
+// Not snoozed: a snooze names `task:<id>` or `decision:<id>` until a time.
+export const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;
+
+// What waits on the owner: asks (a reply wait on the owner), cards (pending decisions), the owner's tasks labelled
+// needs-response, failed work awaiting a retry on owner-created tasks, and handed-back deliveries. A task waiting on a
+// decision shows as its card only, and a task waiting on another agent's reply is that agent's to answer.
+const NEEDS_BODY = `with n as (
+    select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
+      -- The question is the comment the open ask posted (its effect's ref), not whatever an agent said since.
+      (select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
+        where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1) as extra,
+      t.waiting_on->>'wait' as wait
+    from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text, null
+    from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
+      left join core.tasks t on t.workspace_id = d.workspace_id and t.id = coalesce(d.task_id, w.task_id) left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+    where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
+    union all
+    select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null
+    from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and ('needs-response' = any(t.labels) or ${blocksAgentWork("t")}) and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    -- An agent's task of the owner's own that stopped with nothing armed: told here once, with no page (work/unarmed.ts).
+    select 'open', t.id::text, e.at, t.id, t.number, t.title, g.key, g.name, null, null
+    from (${unarmedSql("$1", null, true)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task
+      join core.agents g on g.workspace_id = t.workspace_id and g.id = u.agent
+      join core.effects e on e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || u.item and e.result->>'to' = 'owner'
+    where ${awake("'task:' || t.id")}
+    union all
+    select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why, null
+    from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
+      left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
+    where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write', null
+    from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'delivery' and t.merged_into is null and ${awake("'task:' || t.id")}
+  )`;
+const NEEDS = `${NEEDS_BODY} select *, count(*) over () as total from n where ($6::text is null or agent_key = $6) order by since desc, id offset $4 limit $5`;
+const NEEDS_COUNT = `${NEEDS_BODY} select count(*) as count from n where ($4::text is null or agent_key = $4)`;
+
+/** What waits on the owner. `agentKey` narrows it to the needs the board attributes to one agent, with `total` over all of them. */
+export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, page: { offset: number; limit: number } = { offset: 0, limit: PER_CARD }, agentKey: string | null = null): Promise<Needs> {
+  const { rows } = await tx.query(NEEDS, [ws, user, now, page.offset, page.limit, agentKey]);
+  const list = rows.map((r) => NeedsRow.parse(r));
+  const cards = new Map((await decisionRows(tx, ws, { ids: list.filter((r) => r.kind === "approval" && r.extra).map((r) => z.string().parse(r.extra)), limit: page.limit })).map((d) => [d.id, d]));
+  const out: NeedRow[] = [];
+  for (const r of list) {
+    const task = r.task_id && r.number !== null && r.title !== null ? { id: r.task_id, identifier: identifier(r.number), title: r.title } : null;
+    const agent = r.agent_key && r.agent_name ? { key: r.agent_key, name: r.agent_name } : null;
+    const since = iso(r.since);
+    if (r.kind === "approval") {
+      const decision = r.extra ? cards.get(r.extra) : undefined;
+      if (decision) out.push({ kind: "approval", id: r.id, since, task, agent, decision });
+    } else if (task && r.kind === "answer") {
+      const form = askForm(r.extra ?? "");
+      out.push({ kind: "answer", id: r.id, wait: r.wait ?? "", since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
+    }
+    else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
+    else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });
+    else if (task && r.kind === "delivery" && r.extra) out.push({ kind: "delivery", id: r.id, since, task, agent, write: r.extra });
+  }
+  // Past the last row the window count is gone with the rows: count again so a late page still says how many there are.
+  const total = list[0]?.total ?? (page.offset ? Num.parse((await tx.query(NEEDS_COUNT, [ws, user, now, agentKey])).rows[0]?.count) : 0);
+  return { total, rows: out };
+}

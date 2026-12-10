@@ -312,7 +312,7 @@ describe("Later", () => {
 
 describe("the task drawer", () => {
   const issue = (over: object = {}) => ({
-    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [],
+    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [],
     comments: [{ id: "c1", body: "See https://example.com/a/path\n\n1. one\n2. two", kind: "comment", author: { kind: "agent", name: "Iris" }, untrusted: true, createdAt: "2026-12-06T00:00:00Z" }, { id: "c2", body: "Moved to Today", kind: "notice", author: { kind: "system", name: "Board" }, untrusted: false, createdAt: "2026-12-06T01:00:00Z" }],
     ...over,
   });
@@ -338,6 +338,14 @@ describe("the task drawer", () => {
     expect(document.querySelector(".qform")?.textContent).toContain("Which vendor?");
     await click([...document.querySelectorAll<HTMLButtonElement>(".qform .q-opt")].find((b) => b.textContent?.startsWith("Northwind")));
     expect(posts(sent).find((p) => p.path.endsWith("/comments"))).toEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "Northwind", wait: "w-1" } });
+  });
+
+  it("offers Try again on a failed chat task, which the board's work list leaves out", async () => {
+    const chat = { agent: { key: "iris", name: "Iris" }, settled: false };
+    const attempts = [{ id: "run-1", agent: "Iris", state: "failed", startedAt: "2026-12-06T08:00:00Z", endedAt: "2026-12-06T08:01:00Z", why: "boom" }];
+    const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ assignee: "agent-1", assigneeName: "Iris", failed: true, chat, attempts })) : undefined));
+    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Try again"));
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/retry`, body: {} });
   });
 
   it("stops a working agent task from its page", async () => {

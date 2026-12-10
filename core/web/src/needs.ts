@@ -3,13 +3,29 @@
 // a row; every key is off while typing, with a modifier, or while focus is in Ask Aiden, a drawer, a dialog or the ⌘K palette.
 import { useEffect, useRef, useState } from "react";
 import type { NeedRow } from "./kernel-home";
+import { asks } from "./ApprovalCard";
 
 /** A row's key: ids are task ids for most kinds and a decision's id for an approval, so the kind is part of it. */
 export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
 /** The id of the row's element on the page. */
 export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
+/** Where the row goes: a card to its own page in Home's drawer (which reads the write), every other kind to its task. */
+export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : `#/t/${r.task.id}`);
 /** The row's Later reference: a card is put off by its decision, every other kind by its task. */
 export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : `task:${r.task.id}`);
+
+const firstLine = (s: string) => s.trim().split("\n", 1)[0] ?? "";
+/** An ask with one single-choice question: answered on the row. */
+export const oneTap = (row: Extract<NeedRow, { kind: "answer" }>) => row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
+/** What the row asks, in Home's words; the agent page shows the same line as Home does. */
+export function needText(row: NeedRow): string {
+  return row.kind === "open" ? "Waiting for your reply"
+    // With one-tap options the row says the question they answer, not only the ask's lead-in.
+    : row.kind === "answer" ? (oneTap(row) ? row.questions[0]!.question : firstLine(row.question.text)) || row.task.title
+    : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
+    : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
+    : `Did it arrive? ${row.task.title}`;
+}
 
 /** What E does to a row: mark an open task done, retry failed work; null opens the drawer (a card is approved only where its
  * whole request shows, an answer is words, and a delivery is the owner's check). */

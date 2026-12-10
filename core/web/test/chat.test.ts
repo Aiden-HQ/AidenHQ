@@ -2,11 +2,12 @@
 // live reply text from the task's stream replaced by the journaled comment, @teammate hand-offs, someone else's words
 // fenced, and the chat list with New chat, Settle and Bring back.
 import { afterEach, describe, expect, it } from "bun:test";
-import { act } from "react";
-import { type Root } from "react-dom/client";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
-import { resetEventsForTest } from "../src/events";
+import { AgentChat } from "../src/ChatPane";
+import { refetchMounted, resetEventsForTest } from "../src/events";
 import { answer, home, key, mountApp, settle, unmountApp } from "./app-fixture";
 import { stubGlobal } from "./stubs";
 
@@ -110,6 +111,25 @@ describe("Ask Aiden", () => {
     // The finished chat is under Settled, not in the active list.
     expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Archived (1)");
     expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
+  });
+
+  it("moves a first-message draft into the current chat when it is opened from history", async () => {
+    localStorage.setItem("draft:first:chief-of-staff", "unsent first");
+    const state = { current: null as string | null };
+    const { el } = await open({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer(chats(state.current)) : undefined));
+    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
+    await settle();
+    // Another view made the channel chat while the history is open.
+    state.current = "t-chat";
+    await act(async () => refetchMounted());
+    await settle();
+    const row = el.querySelector<HTMLAnchorElement>('#ask-aiden .ask-row[aria-current="page"]')!;
+    expect(row.getAttribute("href")).toBe("#/agents/t/chief-of-staff/c/t-chat");
+    await act(async () => row.click());
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("unsent first");
+    expect(localStorage.getItem("draft:t-chat")).toBe("unsent first");
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
   });
 
   it("hands '@Max …' to Max's chat and shows it", async () => {
@@ -324,7 +344,7 @@ describe("a chat that doesn't exist yet", () => {
   });
 
   it("keeps the first-message composer, its file and the error when the chat appears mid-upload", async () => {
-    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")] }) };
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the log")] }) };
     let release!: () => void;
     const upload = new Promise<void>((r) => (release = r));
     stubGlobal("EventSource", FakeSource);
@@ -342,12 +362,16 @@ describe("a chat that doesn't exist yet", () => {
     const file = new File(["shot"], "screenshot.png", { type: "image/png" });
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
     await enter(el.querySelector("#ask-aiden textarea")!);
     FakeSource.all.find((s) => s.url === "/api/events")!.emit("chat", { task: "t-chat" });
     await settle(14);
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
     release();
     await settle();
+    // The words are in the chat already, so they are not still an unsent first-message draft.
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
     expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("Ask about anything");
@@ -356,8 +380,32 @@ describe("a chat that doesn't exist yet", () => {
     expect(into).not.toBeNull();
     await act(async () => into.click());
     await settle();
-    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Attached a file");
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("see the log");
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
     expect(el.querySelector("#ask-aiden .attach-chip")).toBeNull();
+  });
+
+  it("keeps the unsent first-message draft when the chat appears", async () => {
+    const state = { current: null as string | null };
+    stubGlobal("EventSource", FakeSource);
+    stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.current));
+      if (path === "/api/tasks/t-chat") return answer(thread());
+      return answer({ error: `no route ${init?.method ?? "GET"} ${path}` }, 404);
+    });
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, onSignIn: () => {}, toast: () => {} })));
+    await settle();
+    await type(el.querySelector<HTMLTextAreaElement>("textarea")!, "keep these words");
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBe("keep these words");
+    // A message from another view made the chat: the pane reloads and shows the conversation.
+    state.current = "t-chat";
+    await act(async () => refetchMounted());
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("keep these words");
+    expect(localStorage.getItem("draft:t-chat")).toBe("keep these words");
   });
 
 });

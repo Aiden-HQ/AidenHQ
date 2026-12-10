@@ -98,6 +98,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
 function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const agent = { key: a.key, name: a.name };
   const mates = useMates(onSignIn);
+  const chats = useQuery(chatsQuery(a.key), onSignIn);
   const props = { agent, mobile, mates, go, onSignIn, toast };
   // A `?text=` prefill fills the box once: consumed when it lands, so the composer the first send mounts doesn't add it again.
   const [prefill, setPrefill] = useState(text ?? "");
@@ -108,7 +109,7 @@ function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAge
         {chat === "new" ? (
           <NewChat key="new" agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
         ) : chat ? (
-          <Conversation key={chat} task={chat} {...props} />
+          <Conversation key={chat} task={chat} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
         ) : (
           <AgentChat {...props} seed={text ? { text: prefill, n: 1 } : undefined} onSeeded={seeded} />
         )}
