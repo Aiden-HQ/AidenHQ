@@ -192,9 +192,8 @@ export function chooseRelease(promoted: CoreManifest[], running: { release: stri
 /** Core migrations were due for this run, so the installed schema says whether the migrator applied them. */
 export const coreDue = (s: UpdaterState): boolean => s.coreDue ?? s.dumpDue;
 
-/** A dump is due when the target's migration count differs from the database's ledger (a module's migration too, found after
- * the pull): a new migration, or the first update onto the baseline, whose ledger rewrite turns the old count into its own. */
-export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema !== installed;
+/** A dump is due when the target packages a migration the database has not applied (a module's too, found after the pull). */
+export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };
 

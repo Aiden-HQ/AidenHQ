@@ -194,7 +194,6 @@
     "test/flows/canary-renderer.test.ts": 219,
     "test/flows/channel-telegram.test.ts": 4585,
     "test/flows/chat.test.ts": 14280,
-    "test/flows/chats-migration.test.ts": 914,
     "test/flows/chats.test.ts": 3576,
     "test/flows/check-heads.test.ts": 1546,
     "test/flows/check-kept.test.ts": 1570,

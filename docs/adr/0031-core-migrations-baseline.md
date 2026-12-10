@@ -19,11 +19,11 @@ so every install's ledger would pin them forever. Projects squash to a baseline 
 - New migrations keep the `YYYYMMDDHHMM_name.sql` convention. The baseline is the only numbered file and sorts first, so a
   file from a lane opened before the squash still runs after it.
 - One-time rule in the runner (`migrate`, `core/src/store`): a ledger without the baseline that holds exactly the 103
-  squashed files (the last one included) gets the baseline recorded in their place, in the same transaction as the files
-  after it. Any other ledger without the baseline is refused with the release to update through. This is Django's rule for
-  a squashed migration (`replaces`), checked by count and last name.
-- The updater's dump rule compares counts for inequality (`dumpDue`): the first update onto the baseline turns 103 ledger
-  rows into 1 plus the later files, and takes the pre-upgrade dump like any migration.
+  squashed files, by name and sha256 (one digest of the sorted pairs), gets the baseline recorded in their place, in the
+  same transaction as the files after it. Any other ledger without the baseline is refused with the release to update
+  through. This is Django's rule for a squashed migration (`replaces`).
+- The updater reads a ledger without the baseline as schema 0 (`installedSchema`), so the first update onto the baseline
+  takes the pre-upgrade dump whatever the counts, and its resume check sees the rewritten ledger's count.
 - The squash release is cut as a stop: `min_from` core-2026.12.10.1 ([R:core.migrations-forward], [R:core.release-stops]).
 - The 103 files move to `core/test/fixtures/squashed-migrations/`. `core/test/updater/baseline.test.ts` proves a baseline
   database equal to one the old files built (pg_dump of schema and rows, the database ACL) and an old-chain install
@@ -35,5 +35,6 @@ so every install's ledger would pin them forever. Projects squash to a baseline 
 - Removed with the squash: the runner's conversion of a ledger keyed by number (every install with the squashed files ran
   it already), the freeze tests of the numbered files, and two tests that replayed squashed data migrations
   (`module_sql_names`, `memory_task_ends`).
+- Removed too: `chats-migration.test.ts`, which replayed the squashed `0087_chats` backfill.
 - Once no install can be below the squash release (every promoted release's `min_from` is at or after it), the one-time
-  rule, its fixture and its test go in one change.
+  rule, the updater's baseline check, the fixture and its test go in one change.

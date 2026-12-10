@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import type { Config } from "../config/index.ts";
+import { BASELINE_MIGRATION } from "../kinds/index.ts";
 
 export { setBySql } from "./set-by.ts";
 export { sourceEmpty, type RowsQuery } from "./source-probe.ts";
@@ -136,10 +137,10 @@ const MIGRATE_LOCK = 7_204_118_001;
  * Both sort by full file name, the numbered ones first. */
 export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 
-/** The baseline: every migration up to core-2026.12.10.1 squashed into one file (ADR 0031). */
-export const BASELINE = "0000_baseline.sql";
-// The ledger of an install from before the squash: exactly the files the baseline replaces, the last of them included.
-const SQUASHED = { count: 103, last: "202612101100_tool_owner_actions.sql", release: "core-2026.12.10.1" };
+// The ledger of an install from before the squash: exactly the 103 files the baseline replaces, by name and sha256 (the
+// sha256 of their sorted `name sha256\n` lines).
+const SQUASHED = { ledger: "c8026fe107223613ae10c03ec149691ef8e7d80b08a186c098e446650e6772f8", release: "core-2026.12.10.1" };
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 // Order and edit refusal [R:core.migration-order]. One run holds one advisory lock and one transaction, so a second
 // runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
@@ -154,16 +155,17 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     const read = await Promise.all(
       files.map(async (name) => {
         const sql = await readFile(new URL(name, dir), "utf8");
-        return { name, sql, sha256: createHash("sha256").update(sql).digest("hex") };
+        return { name, sql, sha256: sha256(sql) };
       }),
     );
     const rows = await tx.query<{ name: string; sha256: string }>("select name, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.name, r.sha256]));
-    const baseline = read.find((m) => m.name === BASELINE);
-    if (baseline && done.size > 0 && !done.has(BASELINE)) {
+    const baseline = read.find((m) => m.name === BASELINE_MIGRATION);
+    if (baseline && done.size > 0 && !done.has(BASELINE_MIGRATION)) {
       // An install the old files built: its schema is the baseline's, so the baseline is recorded as applied in their place.
-      if (done.size !== SQUASHED.count || !done.has(SQUASHED.last)) {
-        throw new Error(`this database has ${done.size} migrations from before the baseline, not the ${SQUASHED.count} it replaces: update through ${SQUASHED.release} first`);
+      const ledger = [...done].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, sha]) => `${name} ${sha}\n`);
+      if (sha256(ledger.join("")) !== SQUASHED.ledger) {
+        throw new Error(`this database's ${done.size} migrations from before the baseline are not the ones it replaces: update through ${SQUASHED.release} first`);
       }
       await tx.query("delete from core_meta.migrations");
       await tx.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [baseline.name, baseline.sha256]);
