@@ -33,7 +33,7 @@ type Out =
   | { kind: "comment"; task: string; body: string; open_only?: true }
   | { kind: "close_keyed"; key: string; as?: "done" | "cancelled"; body: string }
   | { kind: "emit"; event: string; body: Record<string, never> }
-  | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
+  | { kind: "call"; connection: string; tool: string; args: Record<string, unknown>; of?: string[] };
 export type Effect = { position: string } & Out;
 
 /**
@@ -292,7 +292,7 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
     return [];
   }
   if (e.kind !== "task.done" && e.kind !== "task.cancelled") return [];
-  const out: Out[] = [];
+  let owed = false;
   const seen = new Set<string>();
   for (const f of await filingsOf(host, e.taskId)) {
     const c = typeof f.conv === "string" ? f.conv : "";
@@ -300,9 +300,22 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
     seen.add(c);
     // Another open task Intake filed for the same thread still needs the label: its removal would close that one too.
     if ((await find(host, { markers: [`source:${c}`] })).some((t) => t.task !== e.taskId && isOpen(t) && ownFilings(t).length > 0)) continue;
-    out.push({ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: c.slice("gmail:".length), remove: [AIDEN], ...(typeof f.account === "string" ? { account: f.account } : {}) } });
+    await q("insert into label_clears (source, thread_id, account) values ($1, $2, $3) on conflict (source, thread_id) do nothing", [e.position, c.slice("gmail:".length), typeof f.account === "string" ? f.account : null]);
+    owed = true;
   }
-  return out;
+  return owed ? [{ kind: "emit", event: DUE, body: {} }] : [];
+}
+
+/** The label clears a delivery stored as calls before they moved to the work pass: owed from there, once. */
+async function clearsOwed(q: Query, position: string, stored: Out[]): Promise<Out[]> {
+  let owed = false;
+  for (const o of stored) {
+    if (o.kind !== "call" || o.tool !== "gmail_label" || typeof o.args.thread_id !== "string") continue;
+    await q("insert into label_clears (source, thread_id, account) values ($1, $2, $3) on conflict (source, thread_id) do nothing", [position, o.args.thread_id, typeof o.args.account === "string" ? o.args.account : null]);
+    owed = true;
+  }
+  const rest = stored.filter((o) => o.kind !== "call");
+  return owed && !rest.some((o) => o.kind === "emit") ? [...rest, { kind: "emit", event: DUE, body: {} }] : rest;
 }
 
 async function taskConnections(host: HostApi["host"], events: Delivered[]): Promise<string[]> {
@@ -397,6 +410,19 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
     }
     else await q("update items set filings = '[]', fails = 0, next_at = null where id = $1", [r.id]);
   }
+  // The Gmail label a closed task's thread loses (`onTask` recorded each), as the call it acts with the closing event's authority.
+  const clears = (await q("select seq, source, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
+  for (const c of clears) {
+    // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
+    const stillOpen = (await find(host, { markers: [`source:gmail:${String(c.thread_id)}`] })).some((t) => isOpen(t) && ownFilings(t).length > 0);
+    if (stillOpen) {
+      await q("delete from label_clears where seq = $1", [c.seq]);
+      continue;
+    }
+    out.push({ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: String(c.thread_id), remove: [AIDEN], ...(typeof c.account === "string" ? { account: c.account } : {}) }, of: [String(c.source)] });
+    await q("delete from label_clears where seq = $1", [c.seq]);
+  }
+  if (clears.length) again ||= (await q("select 1 from label_clears limit 1")).rowCount === 1;
   // More due than one pass returns, or an ask to read back at once: the next pass is asked for now rather than at the next tick.
   if (again || j.more || (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where state <> 'queued' and next_at <= now() limit 1")).rowCount)) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
@@ -435,7 +461,12 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
         if (!b) return [];
         return handler === "batch" ? onItem(q, host, b, e) : onTask(q, host, b, e);
       };
-      const out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isOut) : []) : await fresh();
+      let out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isOut) : []) : await fresh();
+      // An event delivery returns no call: a stored one (from before they moved to the work pass) is owed from there, and dropped from the record.
+      if (prior && handler === "on_task" && out.some((o) => o.kind === "call")) {
+        out = await clearsOwed(q, e.position, out);
+        await q("update deliveries set effects = $3 where handler = $1 and position = $2", [handler, e.position, JSON.stringify(out)]);
+      }
       if (!prior) await q("insert into deliveries (handler, position, effects) values ($1, $2, $3)", [handler, e.position, JSON.stringify(out)]);
       all.push(...out.map((o) => ({ position: e.position, ...o })));
     }

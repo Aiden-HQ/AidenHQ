@@ -13,7 +13,7 @@ import { DUE, due, type DueEffect } from "./util.ts";
 //   on_previews   the module's tick or `apps-platform.due` (a pass), and the kernel's word on a note (one GitHub didn't take is said again next pass)
 
 type Query = HostApi["db"]["query"];
-export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined } | DueEffect;
+export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined } | DueEffect;
 
 export const PER_APP = 3;
 const SHA = /^[0-9a-f]{40}$/;
@@ -30,7 +30,7 @@ const Previewable = z.object({ apps: z.array(z.object({ app: z.string(), repo: z
 const Live = z.object({ previews: z.array(z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.string(), reason: z.string().optional(), url: z.string().optional() })) });
 const Outcome = z.object({ ref: z.string(), outcome: z.string() }).loose();
 const Stored = z.array(z.union([
-  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
+  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional(), of: z.array(z.string()).optional() }),
   z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal(DUE), body: z.record(z.string(), z.never()) }),
 ]));
 
@@ -154,7 +154,7 @@ export async function previewCheck(input: unknown, ctx: HostApi): Promise<{ ok: 
 }
 
 /** Each event once, by its position, with the effects its first delivery owed; `fn` runs for the batch's new ones. */
-async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer<typeof Delivered>[]) => Promise<Effect[]>): Promise<Effect[]> {
+async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer<typeof Delivered>[]) => Promise<Effect[]>, event = false): Promise<Effect[]> {
   const events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((v) => {
     const e = Delivered.safeParse(v);
     return e.success ? [e.data] : [];
@@ -167,8 +167,19 @@ async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer
     const fresh: z.infer<typeof Delivered>[] = [];
     for (const e of events) {
       const prior = (await q("select effects from preview_deliveries where position = $1", [e.position])).rows[0];
-      if (prior) out.push(...Stored.parse(prior.effects));
-      else fresh.push(e);
+      if (!prior) fresh.push(e);
+      else {
+        const stored = Stored.parse(prior.effects);
+        const calls = stored.filter((x) => x.kind === "call");
+        // An event delivery returns no call: a note stored before event deliveries were database only is owed to the pass, which sends it once.
+        if (!event || !calls.length) out.push(...stored);
+        else {
+          for (const [i, c] of calls.entries()) await q("insert into preview_owed (position, seq, effect) values ($1, $2, $3) on conflict do nothing", [e.position, i, JSON.stringify(c)]);
+          const rest = stored.filter((x) => x.kind !== "call");
+          await q("update preview_deliveries set effects = $2 where position = $1", [e.position, JSON.stringify(rest)]);
+          out.push(...rest, due(e.position));
+        }
+      }
     }
     if (!fresh.length) return out;
     const owed = await fn(q, fresh);
@@ -183,7 +194,7 @@ export const onGithub = (input: unknown, ctx: HostApi) =>
     for (const e of events) await record(q, e.kind, e.body);
     const last = events.at(-1);
     return last ? [due(last.position)] : [];
-  });
+  }, true);
 
 /** `subscriber:apps-platform.on_previews`: the tick or `apps-platform.due` runs a pass; a note that failed to post is said again on the next one. */
 export const onPreviews = (input: unknown, ctx: HostApi) =>
@@ -202,5 +213,9 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
     const tick = events.findLast((e) => e.kind.endsWith(".tick") && z.object({ name: z.string() }).safeParse(e.body).data?.name === "previews");
     if (tick) await pendingDeploys(q, ctx);
     const asked = tick ?? events.findLast((e) => e.kind === DUE);
-    return asked ? pass(q, ctx, asked.position) : [];
+    if (!asked) return [];
+    // The notes an event delivery owes (stored before event deliveries were database only) go out with this pass, once: their rows go in this transaction.
+    const owed = (await q("delete from preview_owed returning position, seq, effect")).rows.sort((a, b) => Number(BigInt(String(a.position)) - BigInt(String(b.position))) || Number(a.seq) - Number(b.seq));
+    const sent = owed.flatMap((r) => Stored.parse([r.effect]).map((c) => ({ ...c, position: asked.position, of: [String(r.position)] })));
+    return [...sent, ...(await pass(q, ctx, asked.position))];
   });

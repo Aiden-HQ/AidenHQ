@@ -164,3 +164,27 @@ test("a fix task's start makes its PR due; a read that fails backs the PR off, a
   if (!("ok" in second)) throw new Error(second.why);
   expect((await h.db.owner.pool.query("select a.state, f.ended from mod_ship.adoptions a join mod_ship.fixes f on f.number = a.number where a.number = 760")).rows).toEqual([{ state: "closed", ended: true }]);
 });
+
+test("the closing words of a quiet PR's watch are owed by the event path and sent by the work pass, once", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
+  await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity, closing_at, close_by) values ($1, 77, 'zed', false, now(), now(), now())", [REPO]);
+  const closed = { position: "80000", source: "github", kind: "pull_request.closed", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 77, merged: false } } };
+  const ev = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [closed] }, 30_000, {});
+  if (!("ok" in ev)) throw new Error(ev.why);
+  const kinds = (v: unknown) => (Array.isArray(v) ? v : []).map((e) => (typeof e === "object" && e !== null && "kind" in e ? e.kind : undefined));
+  expect(kinds(ev.value)).not.toContain("call");
+  expect(kinds(ev.value)).toContain("emit");
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.owed_calls")).rows[0]?.n).toBe(1);
+  // A redelivery owes nothing more and returns no call either.
+  const again = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [closed] }, 30_000, {});
+  if (!("ok" in again)) throw new Error(again.why);
+  expect(kinds(again.value)).not.toContain("call");
+  const pass = await due(h, 80_001);
+  if (!("ok" in pass)) throw new Error(pass.why);
+  const calls = (Array.isArray(pass.value) ? pass.value : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "call");
+  expect(calls).toHaveLength(1);
+  expect(JSON.stringify(calls[0])).toContain("Closing: no activity since the reminder");
+  expect(JSON.stringify(calls[0])).toContain('"of":["80000"]');
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.owed_calls")).rows[0]?.n).toBe(0);
+});

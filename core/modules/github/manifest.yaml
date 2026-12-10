@@ -847,13 +847,13 @@ prompts:
         - github_report_link.github_issue_link
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
 # commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one, and
-# a problem the kernel's check found after an update (`upgrade.problem`) is filed as a product bug.
+# a problem the kernel's check found after an update (`upgrade.problem`) is recorded (database only) and filed as a product bug by the work pass.
 subscribes:
   github:
-    # The feed's events (database only: the waits, and the merges queued for churn) and, as the work pass, `github.tick` (churn counts, re-runs).
+    # The feed's events (database only: the waits, and the merges queued for churn) and, as the work pass, `github.tick` (churn counts, re-runs) and `github.due` (an upgrade problem to file).
     handler: on_wait
     filter:
-      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick]
+      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick, github.due]
       resource: "*"
   core:
     handler: on_deploy
@@ -864,6 +864,7 @@ subscribes:
 events:
   kinds:
     - codehost.pr_changed
+    - github.due
 # A pull request is one journey, correlated by its subject (pr:<repo>#<n>) and head: opened, then closed or merged.
 journeys:
   pull_request:
