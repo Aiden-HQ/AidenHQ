@@ -184,7 +184,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   }
 
   // Each named input the platform provides goes into the vault once: a value already there (rotated with `aidenhq secret put`) stays.
-  // A Secret key cannot hold `/`, so a `__` in the key stands for it: `slack__slack_client_id` is the vault's `slack/slack_client_id`.
+  // A Secret key cannot hold `/`, so a `__` in the key stands for it: `secrets__slack__slack_client_id` is the vault's `secrets/slack/slack_client_id`.
   // Better Auth's signing secret is made here once too: the kernel cannot start without it, and nothing else makes it.
   async function importInputs() {
     const s = await k.get("secrets", o.inputsSecret);

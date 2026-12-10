@@ -19,9 +19,9 @@ const cmds = (w: World) => w.log.filter((l) => !l.startsWith("secret get"));
 
 describe("first install", () => {
   test("a double underscore in an input's key is the vault name's slash", async () => {
-    const w = make({ inputs: { slack__slack_client_id: "id", ops_key: "ops" } });
+    const w = make({ inputs: { secrets__slack__slack_client_id: "id", ops_key: "ops" } });
     await w.rec.reconcile();
-    expect(cmds(w)).toContain("secret put slack/slack_client_id");
+    expect(cmds(w)).toContain("secret put secrets/slack/slack_client_id");
     expect(cmds(w).some((c) => c.includes("slack__"))).toBe(false);
   });
 
