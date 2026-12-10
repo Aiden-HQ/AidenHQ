@@ -55,7 +55,10 @@ describe("a local module's Share", () => {
     // Preview waits for a repository and a branch; nothing offers to publish yet.
     expect(button(el, /^Preview$/)!.disabled).toBe(true);
     expect(button(el, /^Publish/)).toBeUndefined();
-    await type(el, "Public repository (owner/name)", "acme/modules");
+    await type(el, "Public repository (owner/name)", "https://gitlab.com/acme/modules");
+    expect(button(el, /^Preview$/)!.disabled).toBe(true);
+    // The repository's full address is the same repository, sent as owner/name.
+    await type(el, "Public repository (owner/name)", " https://github.com/acme/modules.git ");
     await click(button(el, /^Preview$/));
     expect(sent.at(-1)).toEqual({ path: "/api/library/share/preview", body: { module: "notes", repo: "acme/modules", ref: "main" } });
     // The files are shown whole, with what the folder loses; the one primary action is Publish.

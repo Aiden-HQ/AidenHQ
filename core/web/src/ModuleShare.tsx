@@ -41,7 +41,7 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
     <div className="mod-card mod-share">
       <p>Publish {m.title} to a public GitHub repository, for other AidenHQ installs to add. Its agents, skills, routines and code go; memory, your profile, secrets and setting values never do.</p>
       <div className="mod-share-form">
-        <Field label="Public repository (owner/name or its github.com address)">{(id, d) => <Input id={id} aria-describedby={d} value={repo} placeholder="acme/modules" onChange={edit(setRepo)} />}</Field>
+        <Field label="Public repository (owner/name)">{(id, d) => <Input id={id} aria-describedby={d} value={repo} placeholder="acme/modules" onChange={edit(setRepo)} />}</Field>
         <Field label="Branch">{(id, d) => <Input id={id} aria-describedby={d} value={ref} onChange={edit(setRef)} />}</Field>
         <Button variant={p ? "default" : "primary"} disabled={busy || repoName(repo) === undefined || !ref.trim()} onClick={preview}>{busy && !p ? "Reading…" : "Preview"}</Button>
       </div>
