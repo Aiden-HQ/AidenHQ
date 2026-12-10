@@ -16,9 +16,12 @@ export const GOOGLE: Api = {
 /** A Google answer that was not a success, with its HTTP status (404 gone, 409 an id already taken, 412 a changed ETag). */
 export class GoogleApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** Google's own machine-readable reason (`notFound`, `insufficientFilePermissions`), from the answer's first error. */
+  readonly reason: string | undefined;
+  constructor(message: string, status: number, reason?: string) {
     super(message);
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -29,10 +32,19 @@ const withParams = (url: string, params: Params) => {
   return u.toString();
 };
 
+const Reason = z.looseObject({ error: z.looseObject({ errors: z.array(z.looseObject({ reason: z.string().optional() })).optional() }) });
+function reasonOf(body: string): string | undefined {
+  try {
+    return Reason.parse(JSON.parse(body)).error.errors?.[0]?.reason;
+  } catch {
+    return undefined;
+  }
+}
+
 function problem(status: number, body: string): GoogleApiError {
   // Google's own words for the most common account problems, so the agent can say what the owner should change.
   const hint = status === 401 ? " The Google sign-in lapsed: reconnect the account in Settings → Connections." : status === 403 ? " Google refused: the account may lack the scope, or the API is off in its Cloud project." : "";
-  return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status);
+  return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status, reasonOf(body));
 }
 
 // Every answer is parsed with the caller's schema: Google's documented shape, loose where Google adds fields.

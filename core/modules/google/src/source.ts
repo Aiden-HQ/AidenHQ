@@ -22,6 +22,8 @@ const FETCH_AT_ONCE = 8;
 const LIST_PAGE = 100;
 const HIDDEN = new Set(["DRAFT", "SPAM", "TRASH"]);
 const ICS_MAX = 200_000;
+// A 403 reason that is about the one file: the account lost access to it.
+const FILE_REFUSALS = new Set(["insufficientFilePermissions", "notFound", "forbiddenForNonOrganizer"]);
 const FOLDER = "application/vnd.google-apps.folder";
 const RELIST_EVERY_MS = 15 * 60_000;
 const RELIST_WINDOW_MS = 2 * 3_600_000;
@@ -215,7 +217,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     }
   }
 
-  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean }> {
+  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>, synced: Set<string>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean }> {
     let r: z.infer<typeof History>;
     try {
       r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
@@ -224,7 +226,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
       if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
       throw err;
     }
-    const live = watched.filter((w) => tracked.has(w.id));
+    const live = watched.filter((w) => synced.has(w.id));
     const ids = new Set(live.map((w) => w.id));
     const held = (thread: string) => live.some((w) => tracked.get(w.id)?.has(thread));
     // The threads a record touched, each with the last such record's id: a tracked label changed, new mail that carries one, and
@@ -336,10 +338,15 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const known = async () => (names ??= await labelsOf());
         const watched = await watchedOf(known);
         const tracked = trackedOf(state);
-        // A label no longer declared stops being kept: declared again, it is read in full.
-        const dropped = [...tracked.keys()].filter((id) => !watched.some((w) => w.id === id));
-        for (const id of dropped) tracked.delete(id);
-        if (dropped.length) patch.tracked = trackedJson(tracked);
+        // The labels whose set is current. A label no longer declared leaves it (its set stays, to compare against); declared
+        // again it is read in full.
+        const synced = new Set(Array.isArray(state.synced) ? state.synced.filter((x): x is string => typeof x === "string") : []);
+        const kept = [...synced].filter((id) => watched.some((w) => w.id === id));
+        if (kept.length !== synced.size) {
+          synced.clear();
+          for (const id of kept) synced.add(id);
+          patch.synced = [...synced];
+        }
         const snapState = SnapState.parse(typeof state.snap === "object" && state.snap !== null ? state.snap : {});
         // A scope the old seed pass covered already announced the threads it holds: its first label walk only fills the sets.
         const silent = state.seeded === true;
@@ -351,6 +358,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
             return { items: r.items, next: `snap|${w.id}|${r.next}` };
           }
           patch.tracked = trackedJson(tracked);
+          synced.add(w.id);
+          patch.synced = [...synced];
           const rest = todo.filter((x) => x.id !== w.id);
           if (rest[0]) {
             patch.snap = { seen: [], done: [...done, w.id] };
@@ -385,14 +394,14 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const { reach, patch: reachPatch } = await reachOf(state);
         Object.assign(patch, reachPatch);
         const ref = snapRef(from.page);
-        const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !tracked.has(w.id)) : undefined;
+        const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
         if (first) {
-          const r = await walk(first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !tracked.has(w.id)));
+          const r = await walk(first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !synced.has(w.id)));
           // The label walk is not the poll: the walk goes on into History from the same token, so a poll never ends having read none.
           return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: false });
         }
         // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
-        const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked);
+        const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked, synced);
         if (r.changed) patch.tracked = trackedJson(tracked);
         return out({ items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });
       }, []);
@@ -508,7 +517,7 @@ function docsFns(g: Google, { now }: Deps) {
       return await g.get(DriveFile, `${DRIVE}/files/${encodeURIComponent(fileId)}`, { supportsAllDrives: true, fields: FILE_FIELDS });
     } catch (err) {
       // Only a refusal that names this file is a removal; an account-wide 403 (scope, API off) fails the page to retry.
-      if (gone(err, 404) || (gone(err, 403) && !limited(err) && /insufficientFilePermissions|notFound|forbiddenForNonOrganizer/.test(err instanceof Error ? err.message : ""))) return undefined;
+      if (gone(err, 404) || (gone(err, 403) && !limited(err) && FILE_REFUSALS.has(err instanceof GoogleApiError ? (err.reason ?? "") : ""))) return undefined;
       throw err;
     }
   }

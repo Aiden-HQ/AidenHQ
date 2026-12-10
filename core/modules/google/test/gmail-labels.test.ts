@@ -185,10 +185,12 @@ test("a label declared again after it was dropped is read in full", async () => 
     d.names = [];
     await poll(s);
     gm.seed("d2", "te", ["INBOX", "Label_A"]);
+    gm.arrive("d3", "tq");
+    await poll(s);
     d.names = ["Aiden"];
     await poll(s);
     expect((await crossings(s)).sort()).toEqual(["td+", "te+"]);
-    // The thread announced before is the same receipt (same id), so it is not announced twice.
+    // The thread held all along is not announced again, whatever History did meanwhile.
   });
 }, 60_000);
 
