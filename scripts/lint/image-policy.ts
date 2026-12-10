@@ -13,8 +13,8 @@ const dockerfiles = readdirSync(core, { recursive: true, withFileTypes: true })
   .sort();
 const text = (f: string) => readFileSync(core + f, "utf8").replace(/\\\n/g, " ");
 const code = (f: string) => text(f).split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");
-const UPGRADE = /\b(?:apt-get\s+(?:-y\s+)?upgrade|apk\s+upgrade)\b/;
-const INSTALL = /\b(?:apt-get\s+install|apk\s+add)\b/;
+const UPGRADE = /\b(?:apt-get\s+(?:-\S+\s+)*upgrade|apk\s+upgrade)\b/;
+const INSTALL = /\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b/;
 
 test("the scan finds the images", () => assert.ok(dockerfiles.includes("Dockerfile") && dockerfiles.length >= 14, dockerfiles.join(", ")));
 
@@ -44,7 +44,7 @@ test("no Dockerfile pins an OS package or checks a version floor", () => {
     const t = text(f);
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W|^\s*#\s*apt-source:/m.test(t), `${f}: a version floor or an apt-source line (the security upgrade replaces them)`);
     for (const l of t.split("\n").filter((l) => !l.trimStart().startsWith("#")))
-      assert.ok(!/\b(?:apt-get\s+(?:-y\s+)?install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package: ${l.trim().slice(0, 120)}`);
+      assert.ok(!/\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package: ${l.trim().slice(0, 120)}`);
   }
 });
 
