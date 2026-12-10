@@ -9,7 +9,7 @@ import { CORE_SETTINGS } from "./core-settings.ts";
 import { planUndo, Subject, subjectKey, ModuleValue, type JournalChange } from "./decide.ts";
 import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
 
-export type Via = "board" | "mcp" | "page" | "agent" | "module" | "import" | "updater";
+export type Via = "board" | "mcp" | "page" | "agent" | "module" | "import" | "updater" | "operator";
 /** A refusal with the conflicting subject, its current value and revision, for `stale_base` and `changed_since`. */
 export type SaveRefusal = Refusal & { subject?: string; value?: unknown; rev?: number; errors?: { field: string; message: string }[] };
 export type Change = { subject: Subject; value: unknown; base: number };

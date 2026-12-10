@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileDeploySettled } from "../../src/events/index.ts";
-import { createUpdateLoop, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
+import { createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
 import { Refused, createApi, fileStore, type Available, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
@@ -66,7 +69,7 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
+function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; platform?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
@@ -91,6 +94,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
       clear: async (sha) => void seen.delete(sha),
     },
     autoUpdate: () => o.auto ?? true,
+    platform: () => o.platform ?? false,
     timezone: () => "Asia/Dubai",
     now: () => clock.t,
   });
@@ -226,6 +230,38 @@ test("outside the window, or with auto-update off, nothing is reviewed or starte
     all.push(...started);
   }
   expect(all).toEqual([TARGET.release, TARGET.release]);
+});
+
+test("a platform-managed install finds and files no update, still delivers the updater's alerts, and Update now says who updates it", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started });
+  const x = loop(p, { platform: true });
+  await x.l.tick();
+  await p.api.idle();
+  expect([x.reviewed.length, started.length]).toEqual([0, 0]);
+  expect(await x.l.updateNow()).toBe(PLATFORM_MANAGED);
+  expect(await x.l.retryRefused()).toBe(PLATFORM_MANAGED);
+  expect([x.reviewed.length, started.length]).toEqual([0, 0]);
+});
+
+test("over HTTP the kernel reaches the updater with its key, read per call; without it the updater refuses it", async () => {
+  const p = pair();
+  const dir = mkdtempSync(join(tmpdir(), "updater-key-"));
+  const keyFile = join(dir, "key");
+  writeFileSync(keyFile, "k1\n");
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (req.headers.get("authorization") === "Bearer k1" ? p.api.fetch(req) : Response.json({ error: "unauthorized" }, { status: 401 })) });
+  try {
+    const client = updaterClient(httpCall(`http://127.0.0.1:${server.port}/`, keyFile));
+    expect((await client.state()).running).toBe(PREVIOUS.release);
+    writeFileSync(keyFile, "wrong");
+    await expect(client.state()).rejects.toThrow("refused the kernel's key (401)");
+    // An updater without the instance pause (a self-hosted one) refuses it in words.
+    writeFileSync(keyFile, "k1");
+    expect(await client.hold("platform pause")).toEqual({ refused: "this host's updater has no instance pause" });
+  } finally {
+    await server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("auto-update turned off while the review runs: nothing is started", async () => {

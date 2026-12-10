@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { EXTRA } from "./docker.ts";
+import { dockerArgs, EXTRA } from "./docker.ts";
+import type { Bind, LaunchInputs, NamedVolume } from "./runtime.ts";
 import { canaryNetwork } from "./appnet.ts";
 import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, TRIM_MARKER, type LaunchSpec, type Limits } from "./protocol.ts";
 
@@ -57,48 +58,47 @@ const TAG = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_.-]+)?$/;
 
 export class Refused extends Error {}
 
-const limits = (l: Limits) => ["--memory", `${l.memoryMb}m`, "--memory-swap", `${l.memoryMb}m`, "--cpus", String(l.cpus), "--pids-limit", String(l.pids)];
-
 function planLogin(state: string): string {
   const dir = loginDir(state);
   if (!existsSync(join(dir, ".credentials.json"))) throw new Refused("claude_signed_out: Claude isn't signed in on this server");
   return dir;
 }
 
-// Secrets go in a 0600 env file the launcher deletes once docker has read it, never on the command line.
+// Secrets go in a 0600 env file the launcher deletes once the runtime has read it, never on the command line.
 // `AIDENHQ_RUN_TOKEN`: the name the computer image's toolkits (`ui-review`'s job tools) read the same token by.
 export const sessionSecrets = (token: string): Record<string, string> => ({ AIDENHQ_SANDBOX_TOKEN: token, OPENROUTER_API_KEY: token, AIDENHQ_RUN_TOKEN: token });
 
-// The `docker run` line for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs.
-export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): string[] {
-  const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
-  const labels = (extra: Record<string, string> = {}) =>
-    Object.entries({ [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...extra }).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  const head = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}) => [
-    "run", "-d", "--name", containerName(id, gen), `--runtime=${c.runtime}`, "--init", "--network", o.network ?? c.network, ...limits(l),
-    ...(o.shm === false ? [] : ["--shm-size", "1g"]),
-    ...(o.hardened === false ? [] : ["--security-opt", "no-new-privileges"]),
-    ...(o.user === null ? [] : ["--user", o.user ?? c.user]), ...labels(o.extra),
-  ];
-  const v = (...m: string[]) => m.flatMap((x) => ["-v", x]);
+const bind = (source: string, target: string, readOnly = false): Bind => ({ source, target, readOnly });
+const named = (name: string, target: string, readOnly = false): NamedVolume => ({ name, target, readOnly });
+
+/** The box for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs. */
+export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx): LaunchInputs {
+  const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = bind(join(c.state, "resolv.conf"), "/etc/resolv.conf", true);
+  // Every box: `--init`, the run's labels, no new privileges unless `hardened` is false.
+  const box = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}): LaunchInputs => ({
+    name: containerName(id, gen), image: "", env: {}, binds: [], volumes: [], tmpfs: [], network: o.network ?? c.network, hosts: [],
+    labels: { [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...o.extra },
+    user: o.user === undefined ? c.user : o.user, readOnly: false, command: [], entrypoint: null,
+    resources: { ...l, shm: o.shm !== false }, runtimeClass: c.runtime, securityOpts: o.hardened === false ? [] : ["no-new-privileges"], capDrop: [], capAdd: [],
+  });
 
   if (spec.kind === "session") {
     // A session the kernel marks `ownCache` (the owner's login, or untrusted code) neither reads nor writes what other boxes share.
     const shared = !spec.ownCache;
-    const env = {
-      AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
-      ...(shared ? { BUN_INSTALL_CACHE_DIR: `${PKG_CACHE}/bun`, npm_config_cache: `${PKG_CACHE}/npm` } : {}),
-    };
     // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
     // signing the claude box out (legacy claudeLoginMount). Only such a session or agent run; never before a sign-in (Docker would
     // make the folder as root). [R:core.box-no-credentials]
-    const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
-    return [
-      ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
-      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...(shared ? [`${PKG_CACHE_VOLUME}:${PKG_CACHE}`] : []), ...plan),
-      spec.image,
-    ];
+    const plan = spec.sessionJson.plan ? [bind(planLogin(c.state), PLAN_LOGIN)] : [];
+    return {
+      ...box(spec.limits), image: spec.image, ...(c.envFile ? { envFile: c.envFile } : {}), workdir: "/workspace",
+      env: {
+        AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
+        ...(shared ? { BUN_INSTALL_CACHE_DIR: `${PKG_CACHE}/bun`, npm_config_cache: `${PKG_CACHE}/npm` } : {}),
+      },
+      binds: [resolv, bind(out, "/aidenhq-out"), bind(inn, "/aidenhq-in", true), ...plan],
+      volumes: [...(spec.volume ? [named(spec.volume, "/workspace")] : []), ...(shared ? [named(PKG_CACHE_VOLUME, PKG_CACHE)] : [])],
+    };
   }
 
   if (spec.kind === "check") {
@@ -106,34 +106,38 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     if (spec.judge === "ws") throw new Refused("judge ws is the workspace");
     const [cmd, ...rest] = spec.command;
     // The recipe's spec and result files (legacy checkEnv); a model check's token is in the env file, never on the command line.
-    const env = { HOME: "/aidenhq-out/home", AIDENHQ_SPEC: "/aidenhq-out/spec.json", AIDENHQ_RESULT: "/aidenhq-out/result.json", ...(spec.token ? { OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1` } : {}) };
-    return [
-      ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), ...(spec.token && c.envFile ? ["--env-file", c.envFile] : []),
-      ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
-      ...(spec.repo ? ["-e", `AIDENHQ_REPO=${spec.repo}`] : []), ...(spec.head ? ["-e", `AIDENHQ_HEAD=${spec.head}`] : []),
-      ...(spec.images && spec.productRepo && !spec.scanProduct ? ["-e", `AIDENHQ_REPO_OUT_OF_SCOPE=${PRODUCT_OUT_OF_SCOPE}`] : []),
-      ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : []),
-        ...(spec.images ? [`${imagesDir(c.state, id)}:/aidenhq-images:ro`] : [])),
-      "--entrypoint", cmd ?? "", spec.image, ...rest,
-    ];
+    return {
+      ...box(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), image: spec.image, ...(spec.token && c.envFile ? { envFile: c.envFile } : {}),
+      env: {
+        HOME: "/aidenhq-out/home", AIDENHQ_SPEC: "/aidenhq-out/spec.json", AIDENHQ_RESULT: "/aidenhq-out/result.json", ...(spec.token ? { OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1` } : {}),
+        ...(spec.repo ? { AIDENHQ_REPO: spec.repo } : {}), ...(spec.head ? { AIDENHQ_HEAD: spec.head } : {}),
+        ...(spec.images && spec.productRepo && !spec.scanProduct ? { AIDENHQ_REPO_OUT_OF_SCOPE: PRODUCT_OUT_OF_SCOPE } : {}),
+      },
+      workdir: spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
+      binds: [resolv, bind(join(inn, "ws"), "/workspace", spec.readOnly), bind(out, "/aidenhq-out"), ...(spec.judge ? [bind(join(inn, spec.judge), "/aidenhq-judge", true)] : []),
+        ...(spec.images ? [bind(imagesDir(c.state, id), "/aidenhq-images", true)] : [])],
+      entrypoint: [cmd ?? ""], command: rest,
+    };
   }
 
   if (spec.kind === "build") {
     if (!BUILDER.test(spec.builder)) throw new Refused("builder must be an image pinned by digest");
     if (!TAG.test(spec.tag)) throw new Refused(`tag "${spec.tag}" is not an image tag`);
     // Rootless BuildKit needs SETUID/SETGID for newuidmap, so no-new-privileges stays off; no shm, socket or secret.
-    return [
-      ...head(FIXED, { user: BUILD_USER, shm: false, hardened: false, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs), [EXTRA.tag]: spec.tag } }),
-      "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID",
+    const b = box(FIXED, { user: BUILD_USER, shm: false, hardened: false, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs), [EXTRA.tag]: spec.tag } });
+    return {
+      ...b, image: spec.builder, capDrop: ["ALL"], capAdd: ["SETUID", "SETGID"],
       // Under runc (development and CI; installs run gVisor) rootless BuildKit needs its own user namespace, which Docker's
       // default seccomp and AppArmor profiles refuse, and a /proc of its own, which masked paths refuse.
-      ...(c.runtime === "runc" ? ["--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined"] : []),
-      ...v(resolv, `${inn}:/ctx:ro`, `${out}:/out`, ...(spec.base ? [`${baseDir(c.state, id)}:/base:ro`] : [])),
-      "--entrypoint", "buildctl-daemonless.sh", spec.builder,
-      "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
-      ...(spec.base && c.baseDigest ? ["--oci-layout", "base=/base", "--opt", `context:base=oci-layout://base@${c.baseDigest}`] : []),
-      "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
-    ];
+      securityOpts: c.runtime === "runc" ? ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"] : [],
+      binds: [resolv, bind(inn, "/ctx", true), bind(out, "/out"), ...(spec.base ? [bind(baseDir(c.state, id), "/base", true)] : [])],
+      entrypoint: ["buildctl-daemonless.sh"],
+      command: [
+        "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
+        ...(spec.base && c.baseDigest ? ["--oci-layout", "base=/base", "--opt", `context:base=oci-layout://base@${c.baseDigest}`] : []),
+        "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
+      ],
+    };
   }
 
   if (spec.kind === "app") {
@@ -145,7 +149,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
       ...(spec.healthPort !== undefined ? { [EXTRA.healthPort]: String(spec.healthPort) } : {}), ...(spec.healthService ? { [EXTRA.healthService]: spec.healthService } : {}),
       ...(spec.services?.length ? { [EXTRA.services]: [spec.service ?? "", ...spec.services.map((x) => x.name)].join(",") } : {}),
     };
-    return appArgs(head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra }), { id, gen, spec, isMain: true }, main, c);
+    return appInputs(box(spec.limits, { user: null, network: appNetwork(id), shm: false, extra }), { id, gen, spec, isMain: true }, main, c);
   }
 
   if (spec.kind === "job") {
@@ -155,35 +159,36 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const [cmd, ...rest] = spec.command;
     const canary = spec.network !== "boxes" && "canary" in spec.network;
     const network = spec.network === "boxes" ? c.network : "canary" in spec.network ? canaryNetwork(id) : appNetwork(appRunId(spec.network.app));
-    return [
-      ...head(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }),
-      ...(c.ip ? ["--ip", c.ip] : []),
-      "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp", "-w", "/tmp",
-      ...(canary ? (c.hosts ?? []).flatMap((h) => ["--add-host", h]) : []),
-      ...v(canary ? `${join(c.state, "resolv-none.conf")}:/etc/resolv.conf:ro` : resolv, `${inn}:/aidenhq-in:ro`, `${out}:/aidenhq-out`),
-      "--entrypoint", cmd ?? "", spec.image, ...rest,
-    ];
+    return {
+      ...box(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), image: spec.image,
+      ...(c.ip ? { ip: c.ip } : {}), capDrop: ["ALL"], readOnly: true, tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"], env: { HOME: "/tmp" }, workdir: "/tmp",
+      hosts: canary ? (c.hosts ?? []) : [],
+      binds: [canary ? bind(join(c.state, "resolv-none.conf"), "/etc/resolv.conf", true) : resolv, bind(inn, "/aidenhq-in", true), bind(out, "/aidenhq-out")],
+      entrypoint: [cmd ?? ""], command: rest,
+    };
   }
 
   // A runner is made with `docker create` and its start file copied in before it starts (runner.ts), never `docker run`.
   if (spec.kind === "runner") throw new Refused("a runner is started by startRunner");
 
   // claude: the one kind that holds the owner's login, a standing box the kernel's adapter runs `claude` in.
-  return [
-    ...head(spec.limits), "-e", "HOME=/claude", "-e", "CLAUDE_CONFIG_DIR=/claude", "-w", "/tmp",
-    ...v(resolv, `${loginDir(c.state)}:/claude`), spec.image, "sleep", "infinity",
-  ];
+  return {
+    ...box(spec.limits), image: spec.image, env: { HOME: "/claude", CLAUDE_CONFIG_DIR: "/claude" }, workdir: "/tmp",
+    binds: [resolv, bind(loginDir(c.state), "/claude")], command: ["sleep", "infinity"],
+  };
 }
+
+/** The `docker run` line of one run (`launchInputs` as Docker starts it). */
+export const runArgs = (id: string, gen: number, spec: LaunchSpec, c: Ctx): string[] => dockerArgs(launchInputs(id, gen, spec, c));
 
 type One = Pick<AppService, "name" | "image" | "env" | "restart"> & { readOnly?: true | undefined; tmpfs?: string[] | undefined; command?: string[] | undefined; entrypoint?: string[] | undefined; user?: string | undefined; workdir?: string | undefined; volumes?: AppVolume[] | undefined };
 type AppSpecOf = Extract<LaunchSpec, { kind: "app" }>;
 
-// One service's container of an app: the image's own user, no capability but the ones the app declares, its own network
+// One service's box of an app: the image's own user, no capability but the ones the app declares, its own network
 // and nothing else of the host but its secrets and volumes. The network's members (the gate, Postgres) and the app's own
 // services are named by `hosts`.
-function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf; isMain: boolean }, one: One, c: Ctx): string[] {
+function appInputs(base: LaunchInputs, at: { id: string; gen: number; spec: AppSpecOf; isMain: boolean }, one: One, c: Ctx): LaunchInputs {
   const { id, gen, spec, isMain } = at;
-  const resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
   const key = isMain ? "" : one.name;
   const declared = one.volumes ?? [];
   // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself (legacy's data).
@@ -192,37 +197,36 @@ function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf;
   const tmpfs = (one.tmpfs ?? []).map((t) => t.split(":")[0]);
   const mounts = [...declared, ...(c.imageVolumes ?? []).filter((t) => !declared.some((v) => v.target === t) && !tmpfs.includes(t) && !(data && t === "/data")).map((target) => ({ target }))];
   const h = isMain ? undefined : spec.services?.find((x) => x.name === one.name)?.health;
-  return [
-    ...head, "--restart", isMain ? "unless-stopped" : (one.restart ?? "no"), "--cap-drop", "ALL",
-    ...(spec.caps ?? []).flatMap((cap) => ["--cap-add", cap]),
+  return {
+    ...base, image: one.image, restart: isMain ? "unless-stopped" : (one.restart ?? "no"), capDrop: ["ALL"], capAdd: spec.caps ?? [],
     // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
-    "--log-driver", "local",
-    ...(c.ip ? ["--ip", c.ip] : []),
-    ...(c.hosts ?? []).flatMap((x) => ["--add-host", x]),
-    ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
-    ...Object.entries(c.labels ?? {}).flatMap(([k, x]) => ["--label", `${k}=${x}`]),
-    ...Object.entries(one.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
+    logDriver: "local",
+    ...(c.ip ? { ip: c.ip } : {}), hosts: c.hosts ?? [],
+    labels: { ...base.labels, ...Object.fromEntries((c.blankLabels ?? []).map((k) => [k, ""])), ...c.labels },
+    env: one.env,
     // Another service's own healthcheck (the main service's health is the platform's probe).
-    ...(h ? (h.cmd === null ? ["--no-healthcheck"] : [...(h.cmd ? ["--health-cmd", h.cmd] : []), ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
-    "-v", resolv, "-v", `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(data ? ["-v", `${appVolume(id)}:/data`] : []),
-    ...mounts.flatMap((v) => ["-v", `${composeVolume(id, key, v)}:${v.target}${"readOnly" in v && v.readOnly ? ":ro" : ""}`]),
-    ...(one.readOnly ? ["--read-only"] : []), ...(one.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),
-    ...(one.user ? ["--user", one.user] : []), ...(one.workdir ? ["-w", one.workdir] : []),
-    // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).
-    ...(one.entrypoint ? ["--entrypoint", one.entrypoint[0] ?? ""] : []),
-    one.image,
-    ...(one.entrypoint ?? []).slice(1), ...(one.command ?? []),
-  ];
+    ...(h ? { health: h } : {}),
+    binds: [bind(join(c.state, "resolv.conf"), "/etc/resolv.conf", true), bind(secretsDir(c.state, id, gen), "/run/secrets", true)],
+    volumes: [...(data ? [named(appVolume(id), "/data")] : []), ...mounts.map((v) => named(composeVolume(id, key, v), v.target, "readOnly" in v && v.readOnly === true))],
+    readOnly: one.readOnly === true, tmpfs: one.tmpfs ?? [], user: one.user ?? null, ...(one.workdir ? { workdir: one.workdir } : {}),
+    entrypoint: one.entrypoint ?? null, command: one.command ?? [],
+  };
 }
 
-/** The `docker run` line of one of an app's other services, in its generation (labelled with its service's name). */
-export function serviceArgs(id: string, gen: number, spec: AppSpecOf & { one: AppService }, c: Ctx): string[] {
+/** The box of one of an app's other services, in its generation (labelled with its service's name). */
+export function serviceInputs(id: string, gen: number, spec: AppSpecOf & { one: AppService }, c: Ctx): LaunchInputs {
   const svc = spec.one;
   if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
-  const labels = Object.entries({ [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: "app", [EXTRA.service]: svc.name }).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  const head = ["run", "-d", "--name", serviceContainer(id, gen, svc.name), `--runtime=${c.runtime}`, "--init", "--network", appNetwork(id), ...limits(spec.limits), "--security-opt", "no-new-privileges", ...labels];
-  return appArgs(head, { id, gen, spec, isMain: false }, svc, c);
+  const base: LaunchInputs = {
+    name: serviceContainer(id, gen, svc.name), image: "", env: {}, binds: [], volumes: [], tmpfs: [], network: appNetwork(id), hosts: [],
+    labels: { [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: "app", [EXTRA.service]: svc.name },
+    user: null, readOnly: false, command: [], entrypoint: null, resources: { ...spec.limits, shm: false }, runtimeClass: c.runtime,
+    securityOpts: ["no-new-privileges"], capDrop: [], capAdd: [],
+  };
+  return appInputs(base, { id, gen, spec, isMain: false }, svc, c);
 }
+
+/** The `docker run` line of one of an app's other services. */
 
 // What a closed task's workspace volume drops (launcher api.ts): in each repo clone only git-ignored directories (found by name, checked with git check-ignore) of these unmistakably regenerable names (a dist, build or target folder may hold what an agent wrote) (never
 // a tracked file or an ignored file the agent may have written, such as .env), and the home's package caches. A marker tells the

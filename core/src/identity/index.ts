@@ -43,8 +43,9 @@ const refused = (err: unknown): undefined => {
 const bad = (): Refusal => refuse("invalid_credentials", "the email, password or code is wrong");
 
 // Sign-in is password then TOTP (or a backup code); a user without a confirmed authenticator never holds a session.
-export function createIdentity(store: Store, secret: (name: string) => string) {
-  const auth = makeAuth(store.pool, secret("auth_secret"));
+// `https`: the board is served over https, so its cookies are `__Host-` prefixed.
+export function createIdentity(store: Store, secret: (name: string) => string, https = false) {
+  const auth = makeAuth(store.pool, secret("auth_secret"), https);
   const tokens = agentTokens(secret("agent_token_key"));
   const caps = capTokens(secret("agent_token_key"));
   const boxes = sandboxTokens(secret("agent_token_key"));
@@ -203,7 +204,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   const oauthFor = (origin: string): Oauth => {
     const hit = oauths.get(origin);
     if (hit) return hit;
-    const made = makeOauth(store.pool, secret("auth_secret"), origin);
+    const made = makeOauth(store.pool, secret("auth_secret"), origin, https);
     oauths.set(origin, made);
     return made;
   };
