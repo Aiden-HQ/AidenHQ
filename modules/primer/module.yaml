@@ -6,8 +6,8 @@ requires:
 # Its sign-in on the board (the board's point, modules/board/schemas/signins.json).
 contributes:
   board.signins:
-    # Connect is the device grant (the proxy's POST /auth/device): one approval per instance, and no callback allowlist.
-    - { id: primer, label: Primer, status_url: "http://primer-mcp:8084/auth/status", connect_url: /primer/connect, callback: /primer/callback, mode: device,
+    # Primer's OAuth server takes no device grant and, of the board's addresses, only the loopback callback.
+    - { id: primer, label: Primer, status_url: "http://primer-mcp:8084/auth/status", connect_url: /primer/connect, callback: /primer/callback, redirect: loopback,
         missing: "The agents can't read or publish documents until it is.", stopped: "The agents can't read or publish documents.",
         # self-host is connected from the start (the connector's token is generated); connect asks for the hosted Primer's address.
         secrets: [ { secret: primer_mcp_url, when: { primer_mode: connect } } ] }

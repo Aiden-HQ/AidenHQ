@@ -1760,6 +1760,10 @@
               },
               "loopback_only": {
                 "type": "boolean"
+              },
+              "callback_under": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
               }
             },
             "additionalProperties": false
@@ -3820,5 +3824,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.0.0)"
+  "title": "AidenHQ module manifest (module API 2.1.0)"
 }
