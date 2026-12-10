@@ -177,9 +177,9 @@ test("containers.prom carries the last exit's code, signal, OOMKilled flag, Fini
   const calls: string[][] = [];
   const long = `HEAD${"x".repeat(1_000)}\nvolume "data"\npanic: boom`;
   const text = await renderContainers([
-    inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, oomKilled: true, finishedAt: "2026-12-10T19:09:20Z" }),
+    inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, oomKilled: true, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") }),
     inspect({ id: "c2", name: "never-exited", running: true }),
-    inspect({ id: "c3", name: "clean", running: true, restarting: true, finishedAt: "2026-12-10T18:00:00Z" }),
+    inspect({ id: "c3", name: "clean", running: true, restarting: true, finishedAt: "2026-12-10T18:00:00Z", labels: compose("kernel") }),
   ], async (argv) => {
     calls.push(argv);
     const id = argv[argv.length - 1];
@@ -205,8 +205,8 @@ test("containers.prom carries the last exit's code, signal, OOMKilled flag, Fini
   expect(clean).toContain('signal="0"');
   expect(clean).toContain('tail="clean shutdown"');
   expect(calls).toEqual([
-    ["docker", "logs", "--tail", "20", "--until", "2026-12-10T19:09:20Z", "c1"],
-    ["docker", "logs", "--tail", "20", "--until", "2026-12-10T18:00:00Z", "c3"],
+    ["docker", "logs", "--tail", "20", "--until", "2026-12-10T19:09:20Z", "--timestamps", "c1"],
+    ["docker", "logs", "--tail", "20", "--until", "2026-12-10T18:00:00Z", "--timestamps", "c3"],
   ]);
 });
 
@@ -214,7 +214,7 @@ test("a tail is read once per exit, is stable across rounds, and its cache entry
   let calls = 0;
   const exits: ContainerExits = new Map();
   const run = async () => { calls++; return { code: 0, out: "same tail\n", err: "" }; };
-  const rows = [inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z" })];
+  const rows = [inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })];
   const first = await renderContainers(rows, run, exits);
   const second = await renderContainers(rows, run, exits);
   expect(calls).toBe(1);
@@ -245,10 +245,20 @@ test("a running container keeps the exit facts seen before Docker reset them, an
 });
 
 test("a failed log read leaves the tail out and does not fail the round", async () => {
-  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z" })], async () => ({ code: 1, out: "", err: "boom" }), new Map());
+  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({ code: 1, out: "", err: "boom" }), new Map());
   const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
   expect(crashed).toContain('exit_code="137"');
   expect(crashed).not.toContain("tail=");
+});
+
+test("the tail keeps the latest lines across stdout and stderr", async () => {
+  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
+    code: 0,
+    out: "2026-12-10T19:09:20Z fatal: boom\n",
+    err: `2026-12-10T19:09:19Z ${"e".repeat(800)}\n`,
+  }), new Map());
+  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  expect(crashed).toContain("fatal: boom");
 });
 
 test("reclaim.prom carries the reclaim's last run, and a file exists before it has ever run", async () => {

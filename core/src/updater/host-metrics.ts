@@ -96,10 +96,12 @@ async function tailOf(id: string, finished: string, run: Run, exits: ContainerEx
   if (cached?.finished === finished) return cached.tail;
   let tail: string | null = null;
   try {
-    const read = await run(["docker", "logs", "--tail", "20", "--until", finished, id], { timeoutMs: 10_000 });
-    // The CLI sends the container's stdout and stderr to its own streams; both are the run's log.
-    const out = `${read.out}${read.out && read.err ? "\n" : ""}${read.err}`;
-    if (read.code === 0) tail = out.trim().slice(-TAIL_CHARS) || null;
+    const read = await run(["docker", "logs", "--tail", "20", "--until", finished, "--timestamps", id], { timeoutMs: 10_000 });
+    // The CLI sends the container's stdout and stderr to its own streams; the timestamps put them back in one order.
+    const lines = [...read.out.split("\n"), ...read.err.split("\n")].filter((line) => line.trim() !== "");
+    const stamped = lines.map((line, i) => ({ at: Date.parse(line.split(" ")[0] ?? ""), i, line }));
+    const ordered = stamped.every((l) => Number.isFinite(l.at)) ? stamped.sort((a, b) => a.at - b.at || a.i - b.i) : stamped;
+    if (read.code === 0) tail = ordered.map((l) => l.line).join("\n").trim().slice(-TAIL_CHARS) || null;
   } catch {
     tail = null;
   }
@@ -128,10 +130,10 @@ export async function renderContainers(inspected: unknown, run: Run, exits: Cont
     "# TYPE aidenhq_container_restarts gauge",
     "# HELP aidenhq_container_unhealthy 1 when the container's healthcheck reports unhealthy.",
     "# TYPE aidenhq_container_unhealthy gauge",
-    "# HELP aidenhq_container_last_exit 1 for each container with its last exit's code and signal, the OOMKilled flag, FinishedAt and a bounded log tail; the exit facts are empty when it has not exited or its exit was not seen before Docker reset it, and the tail is absent when the log cannot be read.",
+    "# HELP aidenhq_container_last_exit 1 for each container with its last exit's code and signal, the OOMKilled flag, FinishedAt and, for the aidenhq project's containers, a bounded log tail; the exit facts are empty when it has not exited or its exit was not seen before Docker reset it, and the tail is absent when the log cannot be read.",
     "# TYPE aidenhq_container_last_exit gauge",
   ];
-  const shown: { r: (typeof rows)[number]; l: string }[] = [];
+  const shown: { r: (typeof rows)[number]; l: string; tail: boolean }[] = [];
   for (const r of rows) {
     const labels = r.Config.Labels ?? {};
     const sandbox = labels["aidenhq.sandbox"] ?? "";
@@ -141,16 +143,16 @@ export async function renderContainers(inspected: unknown, run: Run, exits: Cont
     if (r.Config.Image.includes("anchore/syft")) continue;
     if (!r.State.Running && project === "-") continue;
     const l = `id="/system.slice/docker-${clean(r.Id)}.scope",project="${clean(project)}",service="${clean(labels["com.docker.compose.service"] ?? "-")}",name="${clean(r.Name.replace(/^\//, ""))}"`;
-    shown.push({ r, l });
+    shown.push({ r, l, tail: project === PROJECT });
   }
   // A retired container's cache entry goes with it: no round can read its logs again.
   const ids = new Set(shown.map((s) => s.r.Id));
   for (const id of exits.keys()) if (!ids.has(id)) exits.delete(id);
   const read = new Map<string, string | null>();
-  await Promise.all(shown.filter((s) => hasExit(s.r.State.FinishedAt)).map(async (s) => {
+  await Promise.all(shown.filter((s) => s.tail && hasExit(s.r.State.FinishedAt)).map(async (s) => {
     read.set(s.r.Id, await tailOf(s.r.Id, s.r.State.FinishedAt, run, exits));
   }));
-  for (const { r, l } of shown) {
+  for (const { r, l, tail: withTail } of shown) {
     const finished = hasExit(r.State.FinishedAt) ? r.State.FinishedAt : "";
     let exitCode = "";
     let signal = "";
@@ -168,11 +170,11 @@ export async function renderContainers(inspected: unknown, run: Run, exits: Cont
       } else {
         oomKilled = "";
       }
-      const tail = read.get(r.Id) ?? null;
+      const tail = withTail ? read.get(r.Id) ?? null : null;
       exits.set(r.Id, { finished, exitCode, signal, oomKilled, tail });
     }
-    const tail = finished === "" ? "" : read.get(r.Id) ?? null;
-    const tailLabel = finished === "" ? ',tail=""' : tail === null ? "" : `,tail="${labelValue(tail)}"`;
+    const tail = finished === "" ? "" : withTail ? read.get(r.Id) ?? null : null;
+    const tailLabel = finished === "" || !withTail ? ',tail=""' : tail === null ? "" : `,tail="${labelValue(tail)}"`;
     lines.push(`aidenhq_container_running{${l}} ${r.State.Running ? 1 : 0}`);
     lines.push(`aidenhq_container_restarts{${l}} ${r.RestartCount}`);
     lines.push(`aidenhq_container_unhealthy{${l}} ${r.State.Health?.Status === "unhealthy" ? 1 : 0}`);

@@ -62,7 +62,8 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
 - Host: `aidenhq_unit_active|failed{scope,unit}`,
   `aidenhq_unit_declared{scope="user",unit}` (the enabled set an apply keeps running), `aidenhq_fleet_draining`,
   `aidenhq_container_running|restarts|unhealthy{id,project,service,name}`,
-  `aidenhq_container_last_exit{id,project,service,name,exit_code,signal,oom_killed,finished,tail}`, `aidenhq_apply_failed{n,reason,log,health}`,
+  `aidenhq_container_last_exit{id,project,service,name,exit_code,signal,oom_killed,finished,tail}` (the tail only for the `aidenhq`
+  project's own containers, never app or other host logs), `aidenhq_apply_failed{n,reason,log,health}`,
   the Docker disk breakdown `aidenhq_docker_{images,containers,build_cache,volumes}_{size,reclaimable}_bytes` (from
   `docker system df`, capped at 10 s) and `aidenhq_docker_collect_ok`. `docker system df` walks every image, container and
   volume, so the updater caches its answer in memory for 5 minutes: a round inside that window republishes the cache
