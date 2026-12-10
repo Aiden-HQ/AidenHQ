@@ -372,7 +372,10 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           for (const id of kept) synced.add(id);
           patch.synced = [...synced];
         }
-        const snapState = SnapState.parse(typeof state.snap === "object" && state.snap !== null ? state.snap : {});
+        // A recovery walk's label snapshots keep their own progress: it interleaves with the live walk, whose pages carry another.
+        const slot = mode === "history" ? "snapWalk" : "snap";
+        const held = state[slot];
+        const snapState = SnapState.parse(typeof held === "object" && held !== null ? held : {});
         // A scope the old seed pass covered already announced the threads it holds: its first label walk only fills the sets.
         const silent = state.seeded === true;
         // A history read names no token: its label crossings carry the mailbox's history id as of now.
@@ -380,7 +383,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         async function walk(w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
           const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev, w.id)));
           if (r.next) {
-            patch.snap = { seen: r.seen, done };
+            patch[slot] = { seen: r.seen, done };
             return { items: r.items, next: `snap|${w.id}|${r.next}` };
           }
           patch.tracked = trackedJson(tracked);
@@ -388,10 +391,10 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           patch.synced = [...synced];
           const rest = todo.filter((x) => x.id !== w.id);
           if (rest[0]) {
-            patch.snap = { seen: [], done: [...done, w.id] };
+            patch[slot] = { seen: [], done: [...done, w.id] };
             return { items: r.items, next: `snap|${rest[0].id}|` };
           }
-          del.push("snap");
+          del.push(slot);
           if (state.seeded === true) del.push("seeded");
           return { items: r.items };
         }
@@ -415,7 +418,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
             const r = await listing(email, from.since, listToken(from.page), await known(), reach, from.until);
             items = r.items;
             next = r.next ? `m|${r.next}` : watched[0] ? `snap|${watched[0].id}|` : undefined;
-            if (!r.next && watched[0]) patch.snap = { seen: [], done: [] };
+            if (!r.next && watched[0]) patch[slot] = { seen: [], done: [] };
           }
           return out({ items, done: next === undefined, ...(next === undefined ? {} : { next: { kind: "token", token: "history", page: next } }) });
         }
