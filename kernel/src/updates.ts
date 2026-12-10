@@ -140,6 +140,9 @@ export type State = {
   asking?: { release: string; by: string; tries: number; after: number; candidate?: string };
   /** The failed hop retried and the newest release it was retried for (`<hop>><newest>`: once each). */
   hopRetry?: string;
+  /** A release that failed only at the image pull: the night files it again after `after`, up to NIGHT_RETRIES retries.
+   * `attempts` counts failed nightly retries, so the first failure records 0. */
+  pullRetry?: { release: string; attempts: number; after: string };
   /** A release the owner asked for that lost its land to another change on main, and how many times (it is prepared again). */
   moved?: { release: string; n: number };
   /** The core release this host cuts over to, when one names its product; `requested` once the request is written;
@@ -282,6 +285,13 @@ function onMain(d: Pick<Deps, "fetch">, w: Where, what: string): string {
 }
 /** Plain text from a release file or an apply's output: one line, no control or format characters, never an HTML comment, bounded. */
 const plain = (v: unknown, n = 300) => String(v ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/<!/g, "‹!").replace(/-->/g, "--›").trim().slice(0, n);
+/** The apply failed only at the image pull: its record's first line is that reason, or the apply's "Landed … but the apply
+ * failed (generation N: failed, <reason>…)" whose reason starts with it. The journal tail is never read: a later failure can
+ * follow a pull that was retried. */
+const pullFailure = (outcome: string): boolean => {
+  const line = outcome.split("\n")[0] ?? "";
+  return line.startsWith("a release image failed to pull") || /\(generation \d+: (?:failed|refused), a release image failed to pull(?:[;:),]|$)/.test(line);
+};
 
 function newerTags(d: Pick<Deps, "base">, than: string): { name: string; sha: string }[] {
   const tags = new Map<string, string>();
@@ -523,6 +533,7 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
           if (!(e instanceof Refused)) throw e;
           if (e instanceof NeedsHop) hops.add(tag.name);
           if (e instanceof Behind) continue; // older than what runs here (the owner moved to a later main commit), or a hop first: nothing to say
+          if (s.pullRetry?.release === tag.name) delete s.pullRetry;
           s.error = `${tag.name} was refused: ${plain(e.message)}`;
           event(s, `refused:${tag.name}`, `AidenHQ ${tag.name} was published but failed this server's checks (${plain(e.message, 200)}), so it won't be installed. Nothing changed here.`);
         }
@@ -533,6 +544,8 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
       s.error = plain((e as Error).message);
     }
   }
+  // The record belongs to the release on offer: another release, a pin that moved past it, or one that now runs settles it.
+  if (s.pullRetry && (!cur || (s.available && s.available.name !== s.pullRetry.release) || (cur && compareRelease(cur.name, s.pullRetry.release) > 0) || (cur && !s.differs && cur.name === s.pullRetry.release))) delete s.pullRetry;
   const a = s.available;
   const busy = s.ready ?? s.flight;
   if (asked && isMain(asked.release)) {
@@ -560,15 +573,28 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
   // a failure on record, never after the owner's rollback.
   const night = !!s.auto && atNight(now, s.timezone), newestHop = [...hops][0];
   const failedA = !!a && (s.failed ?? []).includes(a.name);
+  const pull = a && s.pullRetry?.release === a.name ? s.pullRetry : undefined;
+  const pullDue = !asked && !!pull && pull.attempts < NIGHT_RETRIES && now.getTime() >= Date.parse(pull.after);
+  // The failed apply lands its pin before it runs, so the release it tried is usually what the instance follows now: the night
+  // gets it back by re-applying that pin, as the page's Install again does.
+  const landedPull = !a && !!cur && !!s.differs && s.pullRetry?.release === cur.name ? s.pullRetry : undefined;
+  const landedPullDue = !asked && !!landedPull && landedPull.attempts < NIGHT_RETRIES && now.getTime() >= Date.parse(landedPull.after);
   const landedFailed = !a && !!cur && !!s.differs && (s.failed ?? []).includes(cur.name);
   const retryKey = !newestHop ? "" : failedA ? `${a!.name}>${newestHop}` : landedFailed ? `${cur!.name}>${newestHop}` : "";
   const retry = night && !asked && !busy && !!retryKey && s.hopRetry !== retryKey;
   const by = !a || busy ? null : asked && (asked.release === a.name || hops.has(asked.release)) ? String(asked.by).slice(0, 100)
-    : night && (!failedA || retry) ? "auto-update" : null;
+    : night && (!failedA || retry || pullDue) ? "auto-update" : null;
   if (retry && landedFailed) {
     try { s.ready = prepareMain(d, await verifyMain(d, text, pinProduct), text, "auto-update"); s.hopRetry = retryKey; } catch (e) {
       if (!(e instanceof Refused)) s.checkFailed = true;
       s.error = plain((e as Error).message);
+    }
+  }
+  if (night && !asked && !busy && landedPullDue && !(retry && landedFailed)) {
+    try { s.ready = prepareMain(d, await verifyMain(d, text, pinProduct), text, "auto-update"); } catch (e) {
+      if (!(e instanceof Refused)) s.checkFailed = true;
+      s.error = plain(message(e));
+      if (e instanceof Refused) delete s.pullRetry;
     }
   }
   if (asked && !by) {
@@ -583,7 +609,10 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
     } catch (e) {
       if (!(e instanceof Refused)) s.checkFailed = true;
       s.error = plain((e as Error).message);
-      if (e instanceof Refused) event(s, `refused:${a.name}`, `AidenHQ ${a.name} failed this server's checks when it was prepared (${plain(e.message, 200)}), so it won't be installed. Nothing changed here.`);
+      if (e instanceof Refused) {
+        if (s.pullRetry?.release === a.name) delete s.pullRetry;
+        event(s, `refused:${a.name}`, `AidenHQ ${a.name} failed this server's checks when it was prepared (${plain(e.message, 200)}), so it won't be installed. Nothing changed here.`);
+      }
       else if (asked) event(s, `now:${now.toISOString()}`, `Update now didn't start: ${plain((e as Error).message, 200)}. Nothing changed; try again in a while.`);
     }
   }
@@ -751,6 +780,8 @@ const ALERT_AFTER = 3, ASK_TRIES = 3, ASK_WAIT = 2 * 60_000;
  * the owner hears of it only once FILE_TELL tries in a row failed. */
 const FILE_WAIT = 5_000, FILE_TELL = 4;
 const MOVED_TRIES = 3;
+/** A release that failed only at the image pull is refiled at night after this delay (past the same night's close), up to NIGHT_RETRIES more nights. */
+const PULL_RETRY_WAIT = 18 * HOUR, NIGHT_RETRIES = 3;
 
 /** Whether filing refused outright (planner rules, the grant), so a retry refuses it again. Anything else is the way failing: the
  * planner's own 503 verification, the control plane restarting. The kernel closes the release task only for a refusal, and the
@@ -800,6 +831,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       if (!isMain(f.release)) s.available = null;
       // A re-apply that installed also settles the release whose landed pin it re-applied.
       s.failed = (s.failed ?? []).filter((n) => n !== f.release && !(f.reapply && n === f.from));
+      if (s.pullRetry && (s.pullRetry.release === f.release || (s.current.name && compareRelease(s.current.name, s.pullRetry.release) >= 0))) delete s.pullRetry;
       delete s.moved;
       event(s, `installed:${f.release}`, `AidenHQ is updated to ${labelOf(f.release)} (from ${f.from}).${f.notes.length ? ` What changed: ${f.notes.slice(0, 5).join("; ")}.` : ""} Every change: ${f.compare}`);
     } else if (moved && (f.by === "auto-update" || times < MOVED_TRIES)) {
@@ -813,12 +845,28 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       const why = !r ? "its record is gone" : r.state === "failed" ? plain(String(r.outcome?.text ?? "").split("\n")[0], 400) || "the apply failed" : `the card was ${r.state}`;
       s.last = { release: f.release, outcome: "failed", why, at, by: f.by };
       s.failed = [...new Set([...(s.failed ?? []), f.release])];
+      // Only a release that failed before anything was switched is safe to retry by itself. The record counts the night's own
+      // retries: the first failure records 0, and each retry that fails again moves it on, capped at NIGHT_RETRIES.
+      // A re-apply names the product commit that is already landed; the release it puts back is the one it came from.
+      const waiting = f.reapply && !isMain(f.from) ? f.from : f.release;
+      let ending = "The night won't file it again; Update now in Settings > Instance does.";
+      const pullOnly = r?.state === "failed" && !isMain(waiting) && pullFailure(String(r.outcome?.text ?? ""));
+      if (pullOnly) {
+        const seen = s.pullRetry?.release === waiting ? s.pullRetry : undefined;
+        const before = seen?.attempts ?? 0;
+        // Only the night's own retry spends one of the cap's nights; the owner's Install again moves the backoff on but never does.
+        const attempts = Math.min(before + (seen && f.by === "auto-update" ? 1 : 0), NIGHT_RETRIES);
+        s.pullRetry = { release: waiting, attempts, after: new Date(Date.parse(at) + PULL_RETRY_WAIT).toISOString() };
+        // The failed apply has already landed its pin, so Install again is what retries it; Update now only while the release is still on offer.
+        if (attempts < NIGHT_RETRIES) ending = `The night tries it again after about 18 hours, up to ${NIGHT_RETRIES} nights; after that, press Install again in Settings > Instance.`;
+        else if (before < NIGHT_RETRIES) alert(`AidenHQ ${labelOf(waiting)} is waiting: the image pull failed on ${NIGHT_RETRIES} nights in a row (${why}). The night won't try it again; press Install again in Settings > Instance.`);
+      } else if (s.pullRetry?.release === waiting) delete s.pullRetry;
       // What the host stays on is what runs (the ledger's newest good generation), not the followed pin: a pin that never landed
       // must not be named as the release the host is held on, and a rollback since the last pass must be read, not the stale
       // value. `f.from` is the fallback only when the ledger has no row.
       const running = s.current ? place(s, runningRelease(generations, s.current, s.current.kernel)).running : s.running;
       const ran = running?.name ?? (running?.generation != null && running.product ? `generation ${running.generation} (product ${running.product.slice(0, 12)})` : null);
-      event(s, `failed:${f.release}:${at}`, `AidenHQ ${labelOf(f.release)} didn't install: ${why}. This server stays on ${ran ?? f.from}: a failed apply puts the host back on it and holds it there (if that revert fails too, a separate apply alert says so). The night won't file it again; Update now in Settings > Instance does.`);
+      event(s, `failed:${f.release}:${at}`, `AidenHQ ${labelOf(pullOnly ? waiting : f.release)} didn't install: ${why}. This server stays on ${ran ?? f.from}: a failed apply puts the host back on it and holds it there (if that revert fails too, a separate apply alert says so). ${ending}`);
     }
     delete s.flight;
     writeState(d, s);
@@ -879,7 +927,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
           const refused = filingRefused(e);
           if (!refused) fileRetry = now() + FILE_WAIT * 2 ** fileFails++;
           if (refused || fileFails === FILE_TELL) event(s, `notfiled:${r.release}`, `AidenHQ ${r.release} couldn't be filed${refused ? "" : " yet"}: ${plain((e as Error).message, 300)}. Nothing changed.`);
-          if (refused) { delete s.ready; s.failed = [...new Set([...(s.failed ?? []), r.release])]; }
+          if (refused) { delete s.ready; s.failed = [...new Set([...(s.failed ?? []), r.release])]; if (s.pullRetry && (s.pullRetry.release === r.release || (r.reapply && s.pullRetry.release === r.from))) delete s.pullRetry; }
           log("release not filed", { release: r.release, err: (e as Error).message.slice(0, 300) });
         }
         writeState(d, s);
