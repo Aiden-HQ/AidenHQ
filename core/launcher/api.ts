@@ -1048,10 +1048,10 @@ export function controlServer(cfg: Config, runtime: string) {
   };
   const term = termProxy(target);
 
-  function progress(b: Box, after: number) {
+  function progress(folder: string, after: number) {
     let fd: number;
     try {
-      fd = openConfined(dir(b), "progress.jsonl");
+      fd = openConfined(folder, "progress.jsonl");
     } catch (e) {
       if (e instanceof Missing) return { lines: [], next: after };
       throw e;
@@ -1260,7 +1260,14 @@ export function controlServer(cfg: Config, runtime: string) {
       const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
       return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
     }
-    if (sub === "logs" || sub === "app" || sub === "progress") {
+    // A generation's progress file, read from its own folder (kept after its container is gone); no `gen`, the latest box's.
+    if (sub === "progress") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      const out = gen === undefined ? (b ? dir(b) : undefined) : outDir(cfg.state, id, gen);
+      if (!out || !existsSync(out)) throw new Problem(404, "not_found");
+      return json(res, 200, progress(out, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
+    if (sub === "logs" || sub === "app") {
       if (!b) throw new Problem(404, "not_found");
       if (sub === "logs") {
         const tail = z.coerce.number().int().min(1).max(1000).catch(400).parse(url.searchParams.get("tail") ?? "400");
@@ -1277,11 +1284,8 @@ export function controlServer(cfg: Config, runtime: string) {
         for (const x of all) parts.push(`== ${x.service} ==\n${await logs(x.name, tail)}`);
         return json(res, 200, { log: parts.join("\n") });
       }
-      if (sub === "app") {
-        if (b.kind !== "app") throw new Problem(404, "not_found");
-        return json(res, 200, await appStatus(b));
-      }
-      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+      if (b.kind !== "app") throw new Problem(404, "not_found");
+      return json(res, 200, await appStatus(b));
     }
     const rel = sub.slice(6);
     const asked = url.searchParams.get("max");
