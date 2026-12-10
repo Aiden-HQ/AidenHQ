@@ -7,7 +7,6 @@ import { loadConfig, readSetting } from "./settings.ts";
 import { announce } from "./status.ts";
 import { factsFor } from "./state.ts";
 import { label } from "./config.ts";
-import { waitsOn } from "./rubric.ts";
 
 const PRS_PER_REPO = 30;
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -20,7 +19,6 @@ export async function overview(_input: unknown, ctx: HostApi) {
   // The setting as saved (a repo's own fields only): the sheet shows which fields differ from the defaults.
   const saved = await readSetting(ctx, "code_review");
   const own = (isMap(saved) && Array.isArray(saved.repos) ? saved.repos : []).filter(isMap);
-  const owed: { repo: string; number: number; head: string; change: string }[] = [];
   const out = await ctx.db.tx(async (tx) => {
     const repos = [];
     // The fleet org's repos with PRs tracked are watched by default, as the subscriber reviews them.
@@ -36,8 +34,6 @@ export async function overview(_input: unknown, ctx: HostApi) {
         const at = { repo: e.repo, number: Number(r.number) };
         const facts = await factsFor(tx, e, at, text(r.head));
         const v = verdict(facts);
-        const missing = facts.tier && facts.seen === facts.head ? waitsOn(facts.tier.cfg, facts.rounds, facts.runs, facts.head).missing : [];
-        if (missing.length && ctx.call.bound) owed.push({ ...at, head: facts.head, change: `owed:${missing.map(label).join(",")}` });
         const open = (await tx.query("select id, severity, path, line, title from findings where repo = $1 and number = $2 and outcome is null order by (severity = 'important') desc, id", [e.repo, at.number])).rows;
         prs.push({ number: at.number, head: text(r.head), title: text(r.title).slice(0, 200), awaits_fork: e.forks === "manual" && unasked.has(at.number), author: text(r.author), draft: r.draft === true, fork: r.fork === true, tier: text(r.tier) || null, why: text(r.tier_why), verdict: v.verdict, blocked: v.open_important > 0, requires_review: v.requires_review, reasons: v.reasons.map((x) => x.text), findings: open });
       }
@@ -53,7 +49,5 @@ export async function overview(_input: unknown, ctx: HostApi) {
     const day = Number((await tx.query("select coalesce(sum((review->>'cost_usd')::float8), 0) as usd from runs where status = 'done' and ended_at > now() - interval '1 day'")).rows[0]?.usd);
     return { repos, errors: cfg.errors, presets: PRESETS, default_rules: DEFAULT_RULES, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])), models: MODELS, week: { reviewed: Number(week?.reviewed), findings: Number(week?.findings), usd: Number(week?.usd) }, day_usd: day, costs };
   });
-  // A head owed an opening review nobody queued (a combo added since) is announced, so the module queues it: the page is where the owner sees the change land.
-  for (const o of owed) await announce(ctx, o, o.change);
   return out;
 }
