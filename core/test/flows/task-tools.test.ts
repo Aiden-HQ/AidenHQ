@@ -349,6 +349,45 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
   await until("kai runs on the owner's words", async () => (await l.attempts(part)).length > 0, 60_000);
 }, 90_000);
 
+test("a check-in run's own task takes one comment, its final message: task_comment there is refused, while another task or a plain routine still takes it", async () => {
+  w = await loopWorld();
+  const l = w;
+  const rhea = await l.agent("rhea");
+  const scheduleFor = async (key: string) => String((await l.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{\"title\":\"run\"}', '0 */4 * * *', 'UTC', now(), $3, $4) returning id", [l.ws, rhea, key, key.split(".")[0]]))[0]?.id);
+  // A run's task points at its schedule, as the scheduler files it; quiet, so the owner's comment is the input that starts it.
+  const runTask = async (key: string) => {
+    const schedule = await scheduleFor(key);
+    const t = await l.tx((x) => createTask(x, { title: key, assignee: { agent: rhea }, by: { kind: "schedule", schedule }, authority: "owner", quiet: true }));
+    await l.q("update core.tasks set schedule_id = $2 where id = $1", [t, schedule]);
+    return t;
+  };
+  const start = (task: TaskId) => l.tx((x) => comment(x, task, { body: "go", by: l.owner })).then(() => task);
+  const other = await ownerTask(l, "Another task");
+  const checkIn = await runTask("kit.rhea-check-in");
+  const n = await numberOf(l, checkIn);
+  const r = await run(l, rhea, () => start(checkIn),
+    ["task_comment", { body: "Own, no number." }],
+    ["task_comment", { task: n, body: "Own, by number." }],
+    ["task_comment", { body: "Own, as a note.", note: true }],
+    ["task_comment", { task: await numberOf(l, other), body: "Another task." }],
+  );
+  // The run's final message is the one comment on its check-in task: the three own-task forms are refused, the other task's is not.
+  expect(r.out.slice(0, 3).every((text) => text.includes("check_in_own_task"))).toBe(true);
+  expect(r.out[3]).toContain("commented");
+  const own = (await l.comments(checkIn)).map((c) => c.body);
+  expect(own).not.toContain("Own, no number.");
+  expect(own).not.toContain("Own, by number.");
+  expect(own).not.toContain("Own, as a note.");
+  expect(own).toContain("Done.");
+  expect((await l.comments(other)).map((c) => c.body)).toContain("Another task.");
+
+  // A run whose own task's schedule is another routine still comments on its own task.
+  const draft = await runTask("release.release-notes-draft");
+  const plain = await run(l, rhea, () => start(draft), ["task_comment", { body: "Own task, not a check-in." }]);
+  expect(plain.out[0]).toContain("commented");
+  expect((await l.comments(draft)).map((c) => c.body)).toContain("Own task, not a check-in.");
+}, 30_000);
+
 test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message", async () => {
   w = await loopWorld();
   const l = w;

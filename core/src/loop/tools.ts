@@ -252,6 +252,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     run: async ({ a, store, ws, name }, p) => {
       const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
       if (!t) return error("unknown_task", `no task #${p.task}`);
+      // A check-in's run task takes one comment, its final message: a separate comment there would post twice.
+      if (t.id === a.task) {
+        const { rowCount } = await store.tx((tx) => tx.query(
+          "select 1 from core.tasks t join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id where t.workspace_id = $1 and t.id = $2 and s.key ~ '-check-in$'",
+          [ws, t.id],
+        ));
+        if (rowCount) return error("check_in_own_task", "a check-in run's own task takes one comment, its final message (the close note): put this update in your reply and do not post a separate task_comment (a note is still a second comment)");
+      }
       // Legacy's `reopen`: a closed task the caller asked for opens again, the comment its new request. One keyed action, the
       // status read under the task's lock, so a retry replays its first answer. [legacy tasks-mcp task_comment]
       if (p.reopen) {
