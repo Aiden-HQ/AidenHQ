@@ -170,13 +170,16 @@ test("close_marked with unarmed_item closes only while that item is still the ta
     // New input starts the next item's run before the module reads anything: the stale report closes nothing.
     const hold = Promise.withResolvers<void>();
     s.w.bodies.set(agent, async () => (await hold.promise, {}));
-    await s.w.tx((x) => enqueue(x, { agent, task: t, key: "more", input: { sender: { kind: "system" }, authority: "owner", body: { more: true } } }));
-    await until("the next run started", async () => (await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [t])).length > 0 || (await s.w.core.pass(), false));
-    await closeWith("g2", first);
-    expect(await status()).toBe("open");
-    expect(await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [t])).toHaveLength(1);
-    expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'closing'", [t])).toEqual([]);
-    hold.resolve();
+    try {
+      await s.w.tx((x) => enqueue(x, { agent, task: t, key: "more", input: { sender: { kind: "system" }, authority: "owner", body: { more: true } } }));
+      await until("the next run started", async () => (await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [t])).length > 0 || (await s.w.core.pass(), false));
+      await closeWith("g2", first);
+      expect(await status()).toBe("open");
+      expect(await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [t])).toHaveLength(1);
+      expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'closing'", [t])).toEqual([]);
+    } finally {
+      hold.resolve();
+    }
     await s.w.settled(t);
     // The newest item, once reported and with nothing armed, closes it.
     const second = await newest();
