@@ -9,6 +9,7 @@ const host = (exec: Exec, data = Paths.data) => {
     paths: { ...Paths, data },
     compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
     exec,
+    apparmorDir: null,
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
 
@@ -34,7 +35,9 @@ test("a restore stops every launcher box and starts only the app boxes again, in
     const apps = await h.stopServices();
     expect(apps).toEqual(["app1", "app2", "app3"]);
     // Postgres stays up; every other service stops.
-    expect(calls).toContainEqual(["docker", "compose", "-p", "test", "-f", "test.yaml", "stop", "kernel", "launcher"]);
+    // The kernel first and alone (it drains while Caddy still answers), then the rest.
+    const compose = ["docker", "compose", "-p", "test", "-f", "test.yaml"];
+    expect(calls.filter((c) => c[3] === "-p" || c[1] === "compose").filter((c) => c.includes("stop"))).toEqual([[...compose, "stop", "kernel"], [...compose, "stop", "launcher"]]);
     // Every launcher box stops, sessions, jobs and runners included.
     expect(calls).toContainEqual(["docker", "stop", "app1", "app2", "app3", "session1", "job1", "runner1"]);
 
@@ -199,5 +202,28 @@ test("an app that does not start stays held, while one that did is held only thr
     expect(held.started?.apps).toEqual(["velocity"]);
   } finally {
     rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a stop loads the AppArmor profile into the running kernel before any service stops", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aidenhq-apparmor-"));
+  const calls: string[][] = [];
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[0] === "apparmor_parser" && argv[1] === "--version") return { code: 0, out: "AppArmor parser version 4.0.1\n", err: "" };
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\ncaddy\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = dockerHost({ paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+    await h.quiesce();
+    const load = calls.findIndex((c) => c[0] === "apparmor_parser" && c[1] === "-r");
+    const stopKernel = calls.findIndex((c) => c.includes("stop") && c.includes("kernel"));
+    expect(load).toBeGreaterThan(-1);
+    expect(stopKernel).toBeGreaterThan(load);
+    // The profile on disk lets runc signal the container: without it `docker stop` is denied and the kernel is killed 20 s later.
+    expect(readFileSync(join(dir, "aidenhq-kernel"), "utf8")).toContain("signal (receive) peer=runc,");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

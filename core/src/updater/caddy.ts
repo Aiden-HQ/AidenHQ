@@ -107,6 +107,8 @@ const GLOBAL = `{
 	admin off
 	persist_config off
 	auto_https disable_redirects
+	# Caddy's default waits forever for open connections (the board's event streams) when it stops: Docker killed it after 10 s.
+	grace_period 2s
 	servers {
 		protocols h1 h2
 		timeouts {

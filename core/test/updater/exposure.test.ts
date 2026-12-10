@@ -28,6 +28,11 @@ test("every mode compresses what the kernel serves, by an allow list of text typ
   }
 });
 
+test("every Caddy stops within two seconds of open connections: the board's event streams never hold it for Docker's kill", () => {
+  const texts = [...Object.values(modes).map((e) => renderCaddy(e)), renderFrontCaddy({ address: "100.64.0.7", port: 8445 })];
+  for (const text of texts) expect(text).toMatch(/^\tgrace_period 2s$/m);
+});
+
 test("every mode forwards every site to the one kernel listener, and keeps the two loopback sites", () => {
   for (const [name, e] of Object.entries(modes)) {
     const text = renderCaddy(e);
