@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readConfig, PRESETS } from "../src/config.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
-import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
+import { statusOf, UNCONFIRMED, verdict, type Facts, type Run } from "../src/rubric.ts";
 import { causeBody } from "../src/status.ts";
 
 const HEAD = "a".repeat(40);
@@ -98,6 +98,11 @@ test("a review of an earlier head still unposted holds the head the PR moved on 
   const waiting = verdict(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), earlier] }));
   expect(waiting.reasons).toEqual([{ code: "running", text: `the mandatory review of ${B.slice(0, 7)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" }]);
   expect(verdict(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
+  // A push review whose post may have landed keeps C gated until C has an attempt of its own, so its findings cannot drop.
+  const lost = { ...earlier, posted: "refused" as const, why: UNCONFIRMED };
+  expect(codes(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), lost] }))).toEqual(["not_posted"]);
+  const atC = run({ head: C, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "queued", posted: null, created: 2 });
+  expect(codes(facts({ tier: standing, head: C, seen: C, rounds: 1, runs: [run(), lost, atC] }))).toEqual(["running"]);
 });
 
 test("the newest attempt of a reviewer combo at a head decides, not an older opening run", () => {

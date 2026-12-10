@@ -5,6 +5,8 @@
 import type { Tier } from "../recipe/tiers.ts";
 import { gated, label, openOnly, sameCombo, type Combo, type TierCfg } from "./config.ts";
 
+/** A post GitHub may have taken though it never said so: never posted again by itself at its head, and it keeps a newer head gated until a review of that head replaces it. */
+export const UNCONFIRMED = "GitHub did not confirm the post";
 export type Reason = { code: string; text: string; unblock?: string };
 export type Run = { id: string; engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
   /** What a finished review left unread: the head still passes, said as partial coverage. */
@@ -75,11 +77,14 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   });
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
+  // An unconfirmed push review at an older head may have landed its findings: the newer head holds until a review of its own
+  // replaces it, where the opening review alone would stand for the head.
+  const unconfirmed = (r: Run) => r.moment === "push" && r.status === "done" && r.posted === "refused" && r.why === UNCONFIRMED;
   // A newer attempt of the same combo at the same head decides it; an opening review the older head kept alive still holds this one until it posts.
   const newerAtHead = (r: Run) => atHead.some((n) => n.head === r.head && sameCombo(n, r) && n.created > r.created);
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) && !newerAtHead(o.r) ? [o.r] : []));
   // Any review of an earlier head still running or being posted holds the head too; one GitHub refused holds nothing, as it is said on that head.
-  const holding = newestCombo(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused"));
+  const holding = newestCombo(runs.filter((r) => r.head !== head && ((unsettled(r) && r.posted !== "refused") || (unconfirmed(r) && !atHead.some((n) => sameCombo(n, r))))));
   const out = [...atHead, ...kept.filter((r) => !atHead.includes(r)), ...holding.filter((r) => !atHead.includes(r) && !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };

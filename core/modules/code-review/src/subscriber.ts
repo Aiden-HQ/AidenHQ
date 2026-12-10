@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { deliverBatch, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
-import { capped, openOnlyPr, verdict, waitsOn, type Facts } from "./rubric.ts";
+import { capped, openOnlyPr, UNCONFIRMED, verdict, waitsOn, type Facts } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
@@ -13,7 +13,7 @@ import { DUE, startQueued, statusFor, storeTail, tickRoom, wake, type Emit } fro
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
-import { expirePost, factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, UNCONFIRMED, type Tx } from "./state.ts";
+import { expirePost, factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);

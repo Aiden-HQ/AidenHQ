@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { label, rowAuthorKind, tierOf, tierStamp, type Combo, type Entry, type Moment } from "./config.ts";
-import type { Facts, OpenFinding, Run } from "./rubric.ts";
+import { UNCONFIRMED, type Facts, type OpenFinding, type Run } from "./rubric.ts";
 
 export type Tx = { query: HostApi["db"]["query"] };
 export type Ref = { repo: string; number: number };
@@ -110,14 +110,19 @@ export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
   await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
 }
 
-/** What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed receipt). Only a review recorded from a verified receipt is posted. */
+/**
+ * What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed
+ * receipt). Only a review recorded from a verified receipt is posted; a delivered outcome that arrives after the unconfirmed bound
+ * still marks it posted, because the post landed and its findings gate.
+ */
 export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<boolean> {
-  const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending' and receipt is not null", [run, state, why?.slice(0, 500) ?? null]);
+  const r = await tx.query(
+    "update runs set posted = $2, why = case when $2 = 'posted' then $3 else coalesce($3, why) end where id = $1 and status = 'done' and receipt is not null and (posted = 'pending' or ($2 = 'posted' and posted = 'refused' and why = $4))",
+    [run, state, why?.slice(0, 500) ?? null, UNCONFIRMED],
+  );
   return r.rowCount > 0;
 }
 
-/** A post GitHub may have taken though it never said so: never posted again by itself (a second review would duplicate it). */
-export const UNCONFIRMED = "GitHub did not confirm the post";
 /** How long a finished review's post waits for the host's word on it: past this the outcome never came, so the run is refused as unconfirmed and stops holding the merge gate. */
 export const POST_CONFIRM_MS = 15 * 60_000;
 

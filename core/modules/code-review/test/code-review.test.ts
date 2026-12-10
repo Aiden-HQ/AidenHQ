@@ -723,6 +723,21 @@ test("a post whose outcome never comes is refused after the bound, so heal revie
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
 });
 
+test("a delivery confirmed after the unconfirmed bound still marks the review posted", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [] });
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond') where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  // At the same head the unconfirmed post never runs again; the gate says so until GitHub's late word arrives.
+  await tick(h);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "GitHub did not confirm the post" }]);
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["not_posted"]);
+  await postOutcome(h, open!, "delivered");
+  await until("the late delivery to mark the review posted", async () => (await rows(h, `select 1 from ${T}.runs where id = '${open}' and posted = 'posted'`)).length > 0 || undefined);
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "posted", why: null }]);
+  expect((await gate(h, A)).ok.verdict).toBe("pass");
+});
+
 const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
   on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
   on_push: [], push_rounds: 0,
