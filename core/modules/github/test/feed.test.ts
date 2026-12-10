@@ -16,7 +16,10 @@ function setup(repo = "o/r", queued: string[] = []) {
   const scope = scopeDriver(source, `feed:${repo}`);
   return { gh, clock, source, scope, repo };
 }
-const events = (p: Page) => p.items.flatMap((i) => i.events ?? []);
+// The edges of a page (what each test below pins); the level snapshot each pass may end with is pinned on its own.
+const all = (p: Page) => p.items.flatMap((i) => i.events ?? []);
+const events = (p: Page) => all(p).filter((e) => e.kind !== "github.pr_state");
+const levels = (p: Page) => all(p).filter((e) => e.kind === "github.pr_state");
 const kinds = (p: Page) => events(p).map((e) => e.kind);
 
 test("the first read of a repo is a baseline: snapshots and a resync, nothing announced", async () => {
@@ -240,34 +243,6 @@ test("with no github_repos, the feed reads the repos code review, Ship and the M
   expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:acme/maintained", "feed:acme/product", "feed:acme/reviewed", "feed:acme/shipped"]);
 });
 
-test("a change of approval-carry's settings for a repo is announced as a resync, once, so the module judges its open PRs again", async () => {
-  const gh = fakeGithub();
-  const clock = { now: T0 };
-  let key: string | null = null;
-  const source = githubSource({ http: gh.http, now: () => clock.now, config: { ...config({ repos: ["o/r"] }), queued: async () => (key === null ? {} : { "o/r": key }) } });
-  const scope = scopeDriver(source, "feed:o/r");
-  gh.quietRepo("o/r", { pulls: [pr(1)] });
-  gh.head("o/r", "b".repeat(40), 1);
-  gh.head("o/r", "a".repeat(40), 0);
-  gh.gql("merge_queue", () => ({ data: { repository: { mergeQueue: null } } }));
-  await scope.pass();
-  const resyncs = async () => kinds(await scope.pass()).filter((k) => k === "github.resync");
-  clock.now += 30_000;
-  expect(await resyncs()).toEqual([]);
-  // Switched on in observe, then to enforce: each is one resync; unchanged, none; switched off, none.
-  key = "observe:m";
-  clock.now += 30_000;
-  expect(await resyncs()).toEqual(["github.resync"]);
-  clock.now += 30_000;
-  expect(await resyncs()).toEqual([]);
-  key = "enforce:m";
-  clock.now += 30_000;
-  expect(await resyncs()).toEqual(["github.resync"]);
-  key = null;
-  clock.now += 30_000;
-  expect(await resyncs()).toEqual([]);
-});
-
 test("a push lists every commit the move brought, page by page", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { branchSha: "a".repeat(40) });
@@ -413,4 +388,166 @@ test("an App PR re-judged from outside to agent at the same head is announced on
   // The same identity next pass has nothing new to say.
   clock.now += 60_000;
   expect(events(await scope.pass()).filter((e) => e.kind === "pull_request.edited")).toEqual([]);
+});
+
+// The level snapshot (`github.pr_state`, the factory contract): every open PR as the pass read it, last in its pass.
+test("a snapshot ends the baseline, each pass whose open PRs changed and, at least, every 15 minutes; a pending check never re-emits", async () => {
+  const s = setup();
+  const H1 = "b".repeat(40);
+  s.gh.quietRepo(s.repo, { pulls: [{ ...pr(1), labels: [{ name: "ship" }, { name: "area:core" }] }] });
+  s.gh.head(s.repo, H1, 1, { runs: [{ id: 1, name: "ci", status: "in_progress", conclusion: null, check_suite: { id: 1 } }], statuses: [{ id: 1, context: "aidenhq/review", state: "pending", created_at: "2026-12-01T11:00:00Z" }], reviews: [{ id: 9, state: "APPROVED", commit_id: H1, submitted_at: "2026-12-01T11:00:00Z", user: { login: "maya" } }] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  const base = await s.scope.pass();
+  expect(all(base).map((e) => e.kind)).toEqual(["github.resync", "github.pr_state"]);
+  const [first] = levels(base);
+  expect(first?.data).toMatchObject({ v: 1, reason: "baseline", default_branch: "main", default_tip: "a".repeat(40), prs: [{ number: 1, head: H1, base_ref: "main", draft: false, fork: false, author: "dev", author_kind: "owner", labels: ["area:core", "ship"], reviews: expect.stringMatching(/^[0-9a-f]{16}$/), checks: { state: "pending", failed: [] }, statuses: { "aidenhq/review": "pending" } }] });
+  // Nothing changed (the check still runs): nothing again within 15 minutes.
+  s.clock.now += 60_000;
+  expect(levels(await s.scope.pass())).toEqual([]);
+  // The check fails: the snapshot changed, after the pass's own edge.
+  s.clock.now += 60_000;
+  s.gh.head(s.repo, H1, 1, { runs: [{ id: 1, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 1 } }], statuses: [{ id: 1, context: "aidenhq/review", state: "pending", created_at: "2026-12-01T11:00:00Z" }], reviews: [{ id: 9, state: "APPROVED", commit_id: H1, submitted_at: "2026-12-01T11:00:00Z", user: { login: "maya" } }] });
+  const failed = await s.scope.pass();
+  expect(all(failed).map((e) => e.kind)).toEqual(["check_run.completed", "github.pr_state"]);
+  expect(levels(failed)[0]?.data).toMatchObject({ reason: "change", prs: [{ checks: { state: "failure", failed: ["ci"] } }] });
+  // Idle: only the heartbeat, with the same fingerprint, at the first five-minute clock tick at least 15 minutes after the
+  // last one (an idle pass between ticks writes nothing).
+  s.clock.now += 14 * 60_000;
+  expect(levels(await s.scope.pass())).toEqual([]);
+  s.clock.now += 60_000;
+  expect(levels(await s.scope.pass())).toEqual([]);
+  s.clock.now += 5 * 60_000;
+  const beat = levels(await s.scope.pass());
+  expect(beat.map((e) => e.data?.reason)).toEqual(["heartbeat"]);
+  expect(beat[0]?.data?.fingerprint).toBe(levels(failed)[0]?.data?.fingerprint);
+  // A closed PR leaves it (absent = not open).
+  s.clock.now += 60_000;
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.set(`/repos/${s.repo}/pulls/1`, { state: "closed", closed_at: "2026-12-01T12:20:00Z", head: { sha: H1 } });
+  const gone = await s.scope.pass();
+  expect(all(gone).map((e) => e.kind)).toEqual(["pull_request.closed", "github.pr_state"]);
+  expect(levels(gone)[0]?.data?.prs).toEqual([]);
+});
+
+test("a loss (a burst past the scan's pages) asks every reader to judge the repo again, once per episode", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  // Every page full of fresh issue events (the fake serves the same 100 on each page): the scan stops at its 10 pages.
+  const burst = (from: number) => s.gh.set(`/repos/${s.repo}/issues/events`, Array.from({ length: 100 }, (_, i) => ({ id: from + i, event: "subscribed", created_at: new Date(s.clock.now).toISOString(), actor: { login: "x" }, issue: { number: 1 } })));
+  s.clock.now += 60_000;
+  burst(1000);
+  const lost = await s.scope.pass();
+  expect(all(lost).map((e) => e.kind)).toEqual(["github.resync", "github.pr_state"]);
+  expect(levels(lost)[0]?.data?.reason).toBe("loss");
+  expect(lost.lost).toBeDefined();
+  // The same burst on the next pass is the same episode: nothing more.
+  s.clock.now += 30_000;
+  burst(2000);
+  const again = await s.scope.pass();
+  expect(kinds(again)).toEqual([]);
+  expect(again.lost).toBeUndefined();
+  // A clean pass ends it; the next burst is a new loss.
+  s.clock.now += 3 * 3600_000;
+  s.gh.set(`/repos/${s.repo}/issues/events`, []);
+  await s.scope.pass();
+  s.clock.now += 30_000;
+  burst(3000);
+  expect(kinds(await s.scope.pass())).toEqual(["github.resync"]);
+});
+
+test("an author judged outside on a failed permission read is judged again, not kept for the PR's life", async () => {
+  const s = setup();
+  const ext = { ...pr(1, { user: "newdev" }), author_association: "NONE" };
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  let down = true;
+  s.gh.failures.push((req) => (down && req.url.includes("/collaborators/newdev/permission") ? { status: 502, headers: {}, body: "{}" } : undefined));
+  s.gh.set(`/repos/${s.repo}/collaborators/newdev/permission`, { permission: "write" });
+  s.gh.quietRepo(s.repo, { pulls: [ext] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.clock.now += 60_000;
+  const opened = events(await s.scope.pass());
+  expect(opened.map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.opened", "outside"]]);
+  // GitHub answers again; the failed read is asked again after 5 minutes, and the change is announced.
+  down = false;
+  s.clock.now += 60_000;
+  expect(kinds(await s.scope.pass())).toEqual([]);
+  s.clock.now += 5 * 60_000;
+  const rejudged = await s.scope.pass();
+  expect(events(rejudged).map((e) => [e.kind, e.data?.changed, e.data?.author_kind])).toEqual([["pull_request.edited", "author", "owner"]]);
+  expect(levels(rejudged)[0]?.data?.prs).toEqual([expect.objectContaining({ number: 1, author_kind: "owner" })]);
+  // Judged on a good answer, it is kept.
+  s.clock.now += 60_000;
+  expect(kinds(await s.scope.pass())).toEqual([]);
+});
+
+test("Ship's fleet entries are watched: an exact repo, and every live repo of an `org/*`; a `*/…` entry names nobody", async () => {
+  const gh = fakeGithub();
+  gh.set("/users/fleet", { type: "Organization" });
+  gh.set("/orgs/fleet/repos?type=all", [{ full_name: "fleet/one" }, { full_name: "fleet/fork", fork: true }]);
+  const settings: Record<string, unknown> = { github_repos: ["o/r"], ship_fleet: ["Acme/Exact", "fleet/*", "*/anything"] };
+  const host = async (fn: string, a: { keys: string[] }) => (fn === "codehost.deploy_branches" ? [] : Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k === "github_fleet_org" ? "" : []), rev: 0 }])));
+  const ctx = { http: { fetch: gh.http }, host } as unknown as HostApi;
+  const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
+  expect(scopes.map((s) => s.scope).filter((s) => s.startsWith("feed:")).sort()).toEqual(["feed:acme/exact", "feed:fleet/one", "feed:o/r"]);
+  // A refused read (a Ship install older than its `read_by`) is exactly what `one()` expects: the other feeds stay.
+  const refused = { ...ctx, host: async (fn: string, a: { keys: string[] }) => (a.keys?.includes("ship_fleet") ? Promise.reject(new Error("module github reads only its own settings, not ship_fleet")) : host(fn, a)) } as unknown as HostApi;
+  expect(z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, refused)).map((s) => s.scope)).toEqual(["feed:o/r"]);
+});
+
+test("a 403 or 404 on a permission read is asked again hourly (the sign-in may later see collaborators), an outage after 5 minutes", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  let reads = 0;
+  let refused = true;
+  s.gh.failures.push((req) => (req.url.includes("/collaborators/drive-by/permission") ? (reads++, refused ? { status: 403, headers: {}, body: "{}" } : undefined) : undefined));
+  s.gh.set(`/repos/${s.repo}/collaborators/drive-by/permission`, { permission: "write" });
+  s.gh.quietRepo(s.repo, { pulls: [{ ...pr(1, { user: "drive-by" }), author_association: "NONE" }] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass()).map((e) => e.data?.author_kind)).toEqual(["outside"]);
+  for (let i = 0; i < 4; i++) {
+    s.clock.now += 6 * 60_000;
+    await s.scope.pass();
+  }
+  expect(reads).toBe(1);
+  // Access restored: within the hour after it, the author is judged again.
+  refused = false;
+  s.clock.now += 40 * 60_000;
+  expect(events(await s.scope.pass()).map((e) => [e.data?.changed, e.data?.author_kind])).toEqual([["author", "owner"]]);
+});
+
+test("text Postgres can't store (a NUL, half an emoji from a clip) is made storable, so the pass's other events commit with it", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  const emoji = "😀";
+  s.gh.set(`/repos/${s.repo}/issues/comments?sort=created&direction=desc`, [{ id: 7, user: { login: "dev" }, author_association: "MEMBER", body: `${"x".repeat(1999)}${emoji}\u0000tail`, created_at: new Date(s.clock.now).toISOString(), html_url: "https://github.com/o/r/issues/1#issuecomment-7", issue_url: "https://api.github.com/repos/o/r/issues/1" }]);
+  s.clock.now += 60_000;
+  const [said] = events(await s.scope.pass());
+  expect(said?.kind).toBe("issue_comment.created");
+  expect(said?.text?.endsWith("�")).toBe(true);
+  expect(said?.text?.includes("\u0000")).toBe(false);
+});
+
+test("whether the feed watches one repo fails loudly when its org can't be listed (a wait never reads an outage as 'not watched')", async () => {
+  const gh = fakeGithub();
+  gh.failures.push((req) => (req.url.includes("/users/fleet") ? { status: 502, headers: {}, body: "{}" } : undefined));
+  const cfg = { ...config({ repos: ["o/r"], fleet: "fleet" }) };
+  const source = githubSource({ http: gh.http, now: () => T0, config: cfg });
+  // The scopes pass carries on without the org's repos; the one-repo question throws.
+  expect((await source.scopes("a")).map((x) => x.scope)).toEqual(["feed:o/r"]);
+  const { watchedRepos } = await import("../src/source.ts");
+  const { client } = await import("../src/api.ts");
+  const { Rates } = await import("../src/rate.ts");
+  const c = client({ http: gh.http, now: () => T0 }, new Rates(), "call");
+  expect(await watchedRepos(c, cfg, undefined, "o/r")).toEqual(["o/r"]);
+  await expect(watchedRepos(c, cfg, undefined, "fleet/x")).rejects.toThrow();
 });

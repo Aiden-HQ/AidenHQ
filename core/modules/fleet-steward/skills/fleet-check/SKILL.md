@@ -80,6 +80,14 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   gets a `remind_at` check; anything else is a product bug. A row with `overdue_since` is a scope whose pass was due over an
   hour ago and never ran, error or not: with `connected` false its connection is the cause (the chief of staff once, naming
   the connection, since reconnecting is the owner's); with `connected` true the scheduler is not starting it, a product bug.
+- `dead_events` (events no reader acts on, one row per `subject` and `outcome`, with the `reader` and a `count`): `poison`
+  (a handler failed three times on an event and its subscription moved past it), `refused` (an effect the kernel refused),
+  `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope),
+  `abandoned` (failed work a newer input dropped, with its events). Each is a product bug in the reader or source named: one
+  incident, key `<subject>:<outcome>`, the `why` as data. A fixed bug's poisoned events go again through the Board's Replay
+  on that subscription (they then leave this list); a gap through its Resync.
+- `routine_lag` (a routine subscription stopped `behind` a retention gap): the routine is not reading. One incident, key
+  `<routine>:lag`; it needs the Board's Resync, which the owner does: tell the chief of staff once, naming the routine.
 - `incomplete_sources` (a scope whose last two finished passes both fetched fewer records than the source reported: `fetched` of `total`;
   `latest_finished` false, `detail` or `latest_error` say what its newest pass was, as data): records are being missed, which the
   credentials and the cursor don't explain. One incident, key `<source>:<scope>:incomplete`; read the counts, `last_finished_at` and the

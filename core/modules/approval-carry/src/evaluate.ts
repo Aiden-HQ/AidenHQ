@@ -58,11 +58,12 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
   if (last?.state === "running") return { kind: "running" };
   if (last && !rerun) return parseJudged(last.result);
   if (!b.approvedBase) return { kind: "error", why: "the base commit the approval was reviewed against is not known" };
+  const attempt = last ? Number(last.attempt) + 1 : 1;
   const claimed = (
     await ctx.db.query(
       `insert into ratings (repo, number, head, approved, base_merged, model, attempt, state, approved_base) values ($1, $2, $3, $4, $5, $6, $7, 'running', $8)
        on conflict do nothing returning id`,
-      [...key, last ? Number(last.attempt) + 1 : 1, b.approvedBase],
+      [...key, attempt, b.approvedBase],
     )
   ).rows[0];
   // Another pass claimed it first: it is running.
@@ -72,7 +73,8 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
     // The PR's words and threads ride in one uploaded file, whole: the judge reads them through its tools.
     const context = contextFile({ number: b.number, title: pr.title, body: pr.body, commits: await gh.commits(ctx, b.repo, b.number), threads: await gh.threads(ctx, b.repo, b.number) });
     const uploaded = z.object({ sha256: z.string() }).parse(await ctx.host("checks.input", { content: context }));
-    const started = z.object({ id: z.string(), hash: z.string() }).parse(await ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 } }));
+    // Keyed by the binding and attempt: a claim rolled back after the launch (a due pass that did not commit) finds the same check.
+  const started = z.object({ id: z.string(), hash: z.string() }).parse(await ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 }, key: `approval-carry:${sha256(`${key.join("|")}|${attempt}`).slice(0, 48)}` }));
     await ctx.db.query("update ratings set check_id = $2, check_hash = $3, context = $4 where id = $1", [id, started.id, started.hash, uploaded.sha256]);
     // The check may have ended before it was linked (its `check.finished` found no row): settled here.
     const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: started.id }));
@@ -268,24 +270,94 @@ export async function outcome(ctx: HostApi, repo: string, number: number, review
   );
 }
 
-/** A `github.resync` pass over one repo: judge runs whose check ended without an event are settled, runs never started are let go, and each PR left pending or in an outage is judged again. */
-export async function resync(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
+export const DUE = "approval_carry.due";
+export type Emit = { position: string; kind: "emit"; event: typeof DUE; body: Record<string, never> };
+const Snapshot = z.object({ at: z.string(), prs: z.array(z.object({ number: z.number(), head: z.string(), base_ref: z.string(), reviews: z.string() })) });
+const BACKOFF_MS = 5 * 60_000;
+const BACKOFF_MAX_MS = 6 * 3_600_000;
+
+/**
+ * A `github.pr_state` snapshot of one repo, DB only: judge runs that ended without an event are settled from the kernel's
+ * record and runs never started are let go; each open PR that drifted from what was last judged (head, target, reviews),
+ * has no verdict, or sits pending or in an outage is marked due (a PR keeps its backoff while its head stays); due rows of
+ * closed PRs go. One `approval_carry.due` is owed when any row is due by the snapshot's time.
+ */
+export async function snapshot(ctx: HostApi, repo: string, data: unknown, position: string): Promise<Emit[]> {
   if (!repoSetting((await readSetting(ctx)).value, repo)?.enabled) return [];
+  const s = Snapshot.safeParse(data);
+  if (!s.success) throw new Error(`approval-carry: a github.pr_state it can't read: ${s.error.issues[0]?.message ?? "invalid"}`);
   await ctx.db.query(`update ratings set state = 'failed', result = '{"kind":"error","why":"the judge run was never started"}' where repo = $1 and state = 'running' and check_id is null and at < now() - interval '${STRANDED}'`, [repo]);
-  const out: CallEffect[] = [];
-  for (const r of (await ctx.db.query("select check_id from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) {
+  const settled = new Set<number>();
+  for (const r of (await ctx.db.query("select id, number, head, check_id, check_hash from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) {
     // A check still launching or running has no receipt yet: its own `check.finished` settles it.
     const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: text(r.check_id) }));
-    if (view.success && view.data.state === "exited") out.push(...(await settle(ctx, text(r.check_id), position)));
+    if (!view.success || view.data.state !== "exited") continue;
+    await finished(ctx, Number(r.id), text(r.check_id), text(r.check_hash), { repo, head: text(r.head) });
+    settled.add(Number(r.number));
   }
-  const open = await ctx.db.query("select distinct on (number) number, reason from verdicts where repo = $1 order by number, at desc", [repo]);
-  const again = new Set(open.rows.filter((x) => x.reason === "pending" || x.reason === "outage").map((x) => Number(x.number)));
-  // A PR whose first attempt failed after its judge run was rated has no verdict yet: it is judged again too.
-  for (const r of (await ctx.db.query("select distinct number from ratings where repo = $1 and state = 'failed' and number not in (select number from verdicts where repo = $1)", [repo])).rows) again.add(Number(r.number));
-  for (const n of again) out.push(...(await evaluate(ctx, repo, n, position)));
-  return out;
+  const open = s.data.prs.map((p) => p.number);
+  await ctx.db.query("delete from due where repo = $1 and not (number = any($2))", [repo, open]);
+  const seen = new Map((await ctx.db.query("select number, head, base_ref, reviews from seen where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const latest = new Map((await ctx.db.query("select distinct on (number) number, head, reason from verdicts where repo = $1 order by number, at desc", [repo])).rows.map((r) => [Number(r.number), r]));
+  for (const p of s.data.prs) {
+    const was = seen.get(p.number);
+    const v = latest.get(p.number);
+    const drift = !was || was.head !== p.head || was.base_ref !== p.base_ref || was.reviews !== p.reviews;
+    const waiting = !v || v.head !== p.head || v.reason === "pending" || v.reason === "outage";
+    if (!drift && !waiting && !settled.has(p.number)) continue;
+    await ctx.db.query(
+      `insert into due (repo, number, head, base_ref, reviews, next_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (repo, number) do update set base_ref = excluded.base_ref, reviews = excluded.reviews,
+         tries = case when due.head = excluded.head then due.tries else 0 end,
+         next_at = case when due.head = excluded.head then due.next_at else excluded.next_at end, head = excluded.head`,
+      [repo, p.number, p.head, p.base_ref, p.reviews, s.data.at],
+    );
+  }
+  // A result settled here is shown at once (its PR due now, whatever backoff it had), and without starting another run first.
+  if (settled.size) await ctx.db.query("update due set next_at = least(next_at, $3), rerun = false where repo = $1 and number = any($2)", [repo, [...settled], s.data.at]);
+  const owed = (await ctx.db.query("select 1 from due where repo = $1 and next_at <= $2 limit 1", [repo, s.data.at])).rows.length > 0;
+  return owed ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
+type DueRow = { repo: string; number: number; head: string; base_ref: string; reviews: string; tries: number; rerun: boolean };
+const Due = z.object({ repo: z.string(), number: z.coerce.number(), head: z.string(), base_ref: z.string(), reviews: z.string(), tries: z.coerce.number(), rerun: z.boolean() });
+
+/** The oldest due PR (deterministic order, so a pass whose judging failed finds the same row again to back it off). */
+export async function oldestDue(q: HostApi["db"]["query"]): Promise<DueRow | undefined> {
+  const row = (await q("select repo, number, head, base_ref, reviews, tries, rerun from due where next_at <= now() order by next_at, repo, number limit 1")).rows[0];
+  return row ? Due.parse(row) : undefined;
+}
+
+/** One due PR waits longer: 5 minutes doubling to 6 hours (no attempt cap); a recovered result just shown is retried at once. */
+export async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<void> {
+  const recovered = !r.rerun;
+  const wait = recovered ? 0 : Math.min(BACKOFF_MS * 2 ** r.tries, BACKOFF_MAX_MS);
+  await q("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head, wait / 1000, recovered ? 0 : 1]);
+}
+
+/** Whether another due PR is due now: one more `approval_carry.due`. */
+export async function moreDue(q: HostApi["db"]["query"], position: string): Promise<Emit[]> {
+  return (await q("select 1 from due where next_at <= now() limit 1")).rows.length ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+
+/**
+ * `approval_carry.due`: the oldest due PR judged by its full binding, in the caller's transaction with the effects it owes, so a
+ * stored verdict never outlives a lost check post. A verdict still pending or in an outage waits longer; any other is done, its
+ * facts kept in `seen`. A judging that throws (GitHub, or a database error that aborts the transaction) is the caller's to back
+ * off after the rollback (`backOff`).
+ */
+export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
+  const q = ctx.db.query;
+  const r = await oldestDue(q);
+  if (!r) return [];
+  const out: (CallEffect | Emit)[] = await evaluate(ctx, r.repo, r.number, position, r.rerun);
+  const v = (await q("select reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [r.repo, r.number])).rows[0];
+  if (v !== undefined && v.reason !== "pending" && v.reason !== "outage") {
+    await q("insert into seen (repo, number, head, base_ref, reviews) values ($1, $2, $3, $4, $5) on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, reviews = excluded.reviews", [r.repo, r.number, r.head, r.base_ref, r.reviews]);
+    await q("delete from due where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head]);
+  } else await backOff(q, r);
+  return [...out, ...(await moreDue(q, position))];
+}
 
 /**
  * Repos whose setting is newly enabled, or whose mode or model changed since last seen: their open PRs are judged once, so switching
