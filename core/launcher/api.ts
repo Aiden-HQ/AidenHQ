@@ -443,10 +443,11 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
-    const done = await beginPreparing(cfg.state);
-    if (!done) throw new Error("an image sweep is running, so the base image was not pulled: it will be staged again");
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Error("an image sweep is running, so the base image was not pulled: it will be staged again");
     try {
       await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
+      hold.touch();
       if (job.cancelled) return;
       const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
       if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
@@ -455,7 +456,7 @@ export function controlServer(cfg: Config, runtime: string) {
       rmSync(join(next, "base.tar"), { force: true });
       if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
     } finally {
-      done();
+      hold.done();
     }
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
@@ -706,12 +707,13 @@ export function controlServer(cfg: Config, runtime: string) {
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
-    const done = await beginPreparing(cfg.state);
-    if (!done) throw new Problem(503, "busy", "an image sweep is running: start the app again");
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the app again");
     try {
       const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
       for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
         await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
+        hold.touch();
         const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
         const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
         const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
@@ -726,9 +728,9 @@ export function controlServer(cfg: Config, runtime: string) {
       for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
         for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
       writeSecrets(id, gen, spec.secrets);
-      return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes, done };
+      return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes, done: hold.done };
     } catch (e) {
-      done();
+      hold.done();
       throw e;
     }
   }

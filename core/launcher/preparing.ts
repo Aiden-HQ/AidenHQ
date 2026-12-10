@@ -12,9 +12,9 @@ const LOCK_EX = 2;
 const LOCK_NB = 4;
 const ATTEMPT_MS = 20;
 const WAIT_MS = 5_000;
-// A launch that fails between pulling and its containers exists may not reach `done`: the marker then goes on its own. A pull
-// may take RUN_MS (10 minutes), so this leaves it room; until it goes, the sweep keeps the images (it only defers cleanup).
-const MARKER_MS = 15 * 60_000;
+// A launch that fails between pulling and its containers exists may not reach `done`: the marker then goes on its own. Each pull
+// refreshes it, and it covers a `docker save`'s own 30-minute limit; until it goes, the sweep only defers cleanup.
+const MARKER_MS = 35 * 60_000;
 
 const openLibc = () => dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
 let libc: ReturnType<typeof openLibc> | null = null;
@@ -41,17 +41,19 @@ function publish(state: string, marker: string): boolean {
  * Holds an image the launcher is about to pull, until the caller removes this marker once the generation's containers exist.
  * `null` when the sweep held the lock for the whole wait: the launch should answer busy and be tried again.
  */
-export async function beginPreparing(state: string): Promise<(() => void) | null> {
+export async function beginPreparing(state: string): Promise<{ done(): void; touch(): void } | null> {
   mkdirSync(markerDir(state), { recursive: true, mode: 0o700 });
   const marker = join(markerDir(state), `${randomBytes(8).toString("hex")}.prep`);
   for (const end = Date.now() + WAIT_MS; Date.now() < end; await Bun.sleep(ATTEMPT_MS)) {
     if (!publish(state, marker)) continue;
-    const timer = setTimeout(() => rmSync(marker, { force: true }), MARKER_MS);
-    timer.unref();
-    return () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
       clearTimeout(timer);
-      rmSync(marker, { force: true });
+      timer = setTimeout(() => rmSync(marker, { force: true }), MARKER_MS);
+      timer.unref();
     };
+    arm();
+    return { done: () => { clearTimeout(timer); rmSync(marker, { force: true }); }, touch: arm };
   }
   return null;
 }
