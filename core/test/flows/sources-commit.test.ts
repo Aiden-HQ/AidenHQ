@@ -4,6 +4,7 @@ import type { SourceKey } from "../../src/kinds/index.ts";
 import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { until } from "../until.ts";
 
 const HOUR = 3_600_000;
 const T = new Date("2026-12-01T12:00:00Z");
@@ -188,6 +189,28 @@ test("warehouse seq follows commit order", () =>
     } finally {
       a.release();
       b.release();
+    }
+  }));
+
+test("a page with nothing to write never waits on the event head; one that can write does", () =>
+  run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
+    const holder = await s.w.db.store.pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from events.heads where workspace_id = $1 for update", [s.w.ws]);
+      // An empty live poll (with its module state) and an empty push commit while another append holds the head.
+      expect(await s.commit([], { page: { next: { kind: "time", high: at(5000) }, done: true, state: { set: { etag: "e" } } } })).toEqual({ rows: 0, events: 0 });
+      expect(await s.commit([], { guard: { kind: "webhook" } })).toEqual({ rows: 0, events: 0 });
+      // A page that reports an uncovered range appends its resync event, so it queues behind the holder.
+      const lostPage = s.commit([], { page: { done: true, lost: { from: at(-HOUR), to: at(0) } } });
+      await until("the page waits on the event head", async () =>
+        (await s.q("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%events.heads%'")).length === 1);
+      await holder.query("commit");
+      expect(await lostPage).toEqual({ rows: 0, events: 0 });
+      expect((await s.q("select kind from events.log where kind like 'source.%'")).map((r) => r.kind)).toEqual(["source.resync_needed"]);
+      expect((await s.q("select module_state from core.source_scopes"))[0].module_state).toEqual({ etag: "e" });
+    } finally {
+      holder.release();
     }
   }));
 

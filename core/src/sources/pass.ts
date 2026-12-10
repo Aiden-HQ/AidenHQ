@@ -5,8 +5,8 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
-import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
-import { accountLimit, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
+import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
+import { accountLimit, emitsEvents, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -85,6 +85,8 @@ const CALL_MS = 5 * 60_000;
 const START_ROW_MS = 10_000;
 const DAY = 86_400_000;
 const RETAIN_DISPOSITIONS_MS = 62 * DAY;
+const RETAIN_INGEST_MS = 14 * DAY;
+const RETAIN_BATCH = 5_000;
 const PassInput = z.object({ ws: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
 const StepOut = z.object({
   walk: z.enum(["live", "history"]).optional(),
@@ -177,6 +179,13 @@ async function passTx<T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promi
     await tx.query(`set local lock_timeout = '${STEP_LOCK_MS} ms'`);
     return fn(tx);
   });
+}
+
+// One transition under the scope's row lock. An event that can append to the log takes the event head first, the order every
+// page takes the two in.
+async function transitionLocked(tx: Tx, ws: WorkspaceId, key: SourceKey, e: ScopeEvent, ctx: Omit<Parameters<typeof transition>[5], "head">) {
+  const head = emitsEvents(e) ? await lockHead(tx, ws) : undefined;
+  return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { ...ctx, ...(head ? { head } : {}) });
 }
 
 // The vendor's rate limit belongs to the account (its credential), not to the scope that met it. It is one write to the account
@@ -394,15 +403,14 @@ export function sourceHandler(deps: SourcesDeps) {
 
 async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, liveDone: boolean, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
-  const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
+  const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
   if (!(await deps.store.tx((tx) => eligible(tx, ws, src, key.account)))) {
     await passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true }, { decl: src.decl, now: deps.now(), startedAt: began }));
     return stop;
   }
   const deadline = () => Math.max(1000, Math.min(CALL_MS, PASS_MS - (deps.now().getTime() - began.getTime())));
-  const apply = (e: ScopeEvent, extra: { moduleState?: Record<string, unknown> } = {}) =>
-    passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), startedAt: began, ...extra }));
+  const apply = (e: ScopeEvent) => passTx(deps, (tx) => transitionLocked(tx, ws, key, e, { decl: src.decl, now: deps.now(), startedAt: began }));
   const fail = async (error: string, retryAfterMs?: number) => {
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
@@ -453,9 +461,10 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
       const r = await passTx(deps, async (tx) => {
+        const head = expired === undefined ? undefined : await lockHead(tx, ws);
         const started = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "started", run: ctx.runId, live, history: history && !("windowExpired" in history) ? history : null, liveSince }, { decl: src.decl, now: deps.now() });
         if ("kind" in started || expired === undefined) return started;
-        return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now() });
+        return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now(), ...(head ? { head } : {}) });
       });
       if ("kind" in r || expired !== undefined) return stop;
       return { done: false, stop: false, rows: 0 };
@@ -527,9 +536,9 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
 // S4: a dead live cursor is replaced from `start` (a token source lists everything since the last good poll before
 // adopting the new token); a dead history listing restarts its page. A second refusal before any page commits, or a
 // vendor that can no longer list that far back, shows the resync action instead (S6).
-async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: LoadedScope, walk: Walk, deadlineMs: number): Promise<StepOut> {
+async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: ScopeState, walk: Walk, deadlineMs: number): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
-  const apply = (e: ScopeEvent) => passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now() }));
+  const apply = (e: ScopeEvent) => passTx(deps, (tx) => transitionLocked(tx, ws, key, e, { decl: src.decl, now: deps.now() }));
   const since = repairSince(s, src.decl);
   const now = deps.now().toISOString();
   if (s.repairedFrom) {
@@ -639,11 +648,33 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   }
 }
 
-// Hourly upkeep beside the due pass: dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
+// Hourly upkeep beside the due pass. Dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
 // still needs it) and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
 // again, which is what the board and the owner's resync read).
-export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">): Promise<void> {
+// The ingest log keeps 14 days, bar each scope's newest row, newest pass and newest retirement; a start marker whose pass never ended ages from
+// its start and goes once any later row of its scope exists. Deleted in batches, so one hour's backlog never holds a long transaction.
+export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
   await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
+  for (;;) {
+    const { rowCount } = await deps.store.pool.query(
+      `delete from src_meta.ingest_run where id = any(array(
+         select i.id from src_meta.ingest_run i where (i.finished_at < $1 or (i.finished_at is null and i.started_at < $1))
+           and (exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope and n.finished_at > coalesce(i.finished_at, i.started_at))
+                or (i.finished_at is null and exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope and n.started_at > i.started_at)))
+           -- The scope's newest pass stays too: the fleet's stall check pairs it with the next one after an outage.
+           and not (i.status is null and i.error is null and i.finished is true
+                    and not exists (select 1 from src_meta.ingest_run p where p.workspace_id = i.workspace_id and p.source = i.source and p.scope = i.scope
+                                      and p.status is null and p.error is null and p.finished is true and p.finished_at > i.finished_at))
+           -- So does its newest retirement, the cutoff that keeps a pass from before it out of the incomplete check.
+           and not (i.status is not distinct from 'retired'
+                    and not exists (select 1 from src_meta.ingest_run r where r.workspace_id = i.workspace_id and r.source = i.source and r.scope = i.scope
+                                      and r.status = 'retired' and r.finished_at > i.finished_at))
+         limit $2))`,
+      [cutoff, batch],
+    );
+    if ((rowCount ?? 0) < batch) return;
+  }
 }
 
 // Applies the scopes the source declares now (hourly, on connect and on reconnect): S1 for a new one, S11 for a retired
