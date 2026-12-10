@@ -50,6 +50,11 @@ describe("kubeRuntime", () => {
     expect(await rt.list("T_42")).toEqual([expect.objectContaining({ name: "aidenhq-sbx-T_42-g3", id: "T_42", gen: 3, kind: "session", state: "running" })]);
   });
 
+  test("while the instance is held no box starts", async () => {
+    const rt = kubeRuntime(fakeApi(), { placement: placement(), registry: "", dataRoot: root, held: async () => true });
+    await expect(rt.start(session())).rejects.toThrow("the instance is held");
+  });
+
   test("a bind outside the data claim is refused, as are the kinds not on this host yet", async () => {
     const rt = kubeRuntime(fakeApi(), { placement: placement(), registry: "", dataRoot: root });
     await expect(rt.start(session({ binds: [{ source: "/etc", target: "/x", readOnly: true }] }))).rejects.toThrow("outside the install's data");

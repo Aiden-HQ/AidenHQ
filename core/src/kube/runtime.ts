@@ -9,7 +9,7 @@ import { LABEL } from "../../launcher/protocol.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { DATA_ROOT, OWNER, OWNER_LABEL, PART_LABEL, PENDING_MS, RUN_ANNOTATION, labelValue } from "./names.ts";
 import { podFor, volumeSubPath } from "./pods.ts";
-import { podName, type AppStats, type Box, type Ended, type ExecStream, type LaunchInputs, type Placement, type Runtime } from "./seam.ts";
+import { podName, RuntimeFailed, type AppStats, type Box, type Ended, type ExecStream, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
 
 type KubeRuntimeOpts = {
   placement: Placement;
@@ -18,6 +18,8 @@ type KubeRuntimeOpts = {
   gen?: () => number;
   /** Where the data claim is mounted in the host (tests: a temporary folder). */
   dataRoot?: string;
+  /** While the instance is held (paused, upgrading, offboarded) no box starts. */
+  held?: () => Promise<boolean>;
   /** How often `ended()` reads the box pods. */
   pollMs?: number;
   now?: () => number;
@@ -76,6 +78,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     // Every pod runs under gVisor: an untrusted app's requirement holds everywhere here.
     runtimeClass: "runsc",
     async start(i) {
+      if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no box starts until it resumes");
       const pod = podName(i.name);
       const envSecret = i.envFile ? envSecretOf(pod) : undefined;
       const spec = podFor(i, { placement: o.placement, gen: o.gen?.() ?? 0, registry: o.registry, ...(envSecret ? { envSecret } : {}) });

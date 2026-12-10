@@ -20,6 +20,8 @@ settings:
   oidc_client_id: "0oa-example"
   oidc_owner_subject: "00u-example"
   oidc_redirect_uri: https://auth.aidenhq.example.com/callback
+  slack_events: http
+  primer_platform_domain: aidenhq.example.com
 paused: true
 gateway:
   namespace: gateway-system

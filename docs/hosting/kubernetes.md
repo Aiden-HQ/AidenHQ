@@ -13,7 +13,7 @@ One install per person: one namespace (`aidenhq-<handle>`), one release, one `da
 | Role, ServiceAccount `host` | chart | the only Kubernetes token in the namespace; this namespace only |
 | NetworkPolicies, board HTTPRoute, quota | chart | `networkPolicies.enabled: false` when the platform brings its own; `networkPolicies.moduleNetworks` lists the modules whose services reach each other (`aidenhq.ai/net`) |
 | Postgres, kernel, gate, module services | host | rendered from the same plan compose writes (`core/src/updater/plan.ts`), labelled `aidenhq.ai/owner=host` |
-| box pods (session, check, job, claude) | host's launcher | `core/src/kube/runtime.ts`; `build`, `app`, `runner` are not on this host yet |
+| box pods (session, check, job, claude) | host's launcher (`core/src/kube/launcher.ts`: the launcher's own control and box servers) | `core/src/kube/runtime.ts`; `build`, `app`, `runner` and the launcher's image scans are not on this host yet; no box starts while the instance is held |
 
 Every tenant pod runs on the ComputeClass in `placement.computeClass` with `placement.runtimeClass` (gVisor), with
 required node affinity to the host's node (the host is the anchor; boxes mount subPaths of the same RWO disk). No pod
@@ -46,7 +46,7 @@ manifest's exact bytes), `release.sha256` (its hash: the host refuses anything e
 (fixed: `aidenhq-postgres` with `POSTGRES_USER/PASSWORD/DB`, `aidenhq-master-key` with `key`; `secrets.inputs` whose every
 key is a vault name imported once: `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
 names); `settings` (core settings saved once with install authority, e.g. `exposure: gateway`, `login: oidc`, `oidc_*`,
-`owner_email`, and official modules' own such as `slack_events: http` and `primer_callback: board`; an owner's later edit
+`owner_email`, and official modules' own such as `slack_events: http` and `primer_platform_domain` (Primer's callback then returns to the board's own https host); an owner's later edit
 is kept); `paused`; `gateway`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container
 the quota's limits when it names none.
 

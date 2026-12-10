@@ -12,7 +12,7 @@ import { apply, type KubeClient, type Obj } from "./client.ts";
 import { COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
 import { annotated, owned, placed, rewriteImage } from "./pods.ts";
 import { HOSTED_PATHS, KERNEL_ENV_SECRET, renderServices, type Rendered } from "./services.ts";
-import type { Placement } from "./seam.ts";
+import type { Placement } from "../../launcher/runtime.ts";
 import type { KubeStore } from "./store.ts";
 
 export type Cli = (args: string[], o?: { stdin?: string; env?: Record<string, string> }) => Promise<{ code: number; out: string; err: string }>;

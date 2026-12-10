@@ -9,7 +9,7 @@ const db = await withDb();
 afterAll(() => db.drop());
 await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [randomUUID()]));
 const env = { DATABASE_URL: db.url };
-const hosted = { exposure: "gateway", login: "oidc", oidc_issuer: "https://idp.example.com", oidc_client_id: "client", oidc_owner_subject: "sub-1", oidc_redirect_uri: "https://auth.example.com/callback", slack_events: "http" };
+const hosted = { exposure: "gateway", login: "oidc", oidc_issuer: "https://idp.example.com", oidc_client_id: "client", oidc_owner_subject: "sub-1", oidc_redirect_uri: "https://auth.example.com/callback", slack_events: "http", primer_platform_domain: "aidenhq.example.com" };
 
 test("seeded once; an owner's later edit is kept; an undeclared key is refused", async () => {
   const first = await seedSettings(env, hosted);

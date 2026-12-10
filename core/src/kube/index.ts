@@ -6,6 +6,6 @@ export { hostApi, hostMain, reconcileOnce, recordPaused } from "./main.ts";
 export { BOX_PORT, LAUNCHER_PORT, PENDING_MS, UPDATER_PORT } from "./names.ts";
 export { hosted, mutex, type Desired, type Hosted } from "./reconcile.ts";
 export { kubeRuntime } from "./runtime.ts";
-export { podName, type LaunchInputs, type Placement, type Runtime } from "./seam.ts";
+export { podName, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
 export { HOSTED_PATHS, renderServices } from "./services.ts";
 export { STORE_FORMAT, configMapStore, type KubeStore } from "./store.ts";

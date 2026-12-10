@@ -8,7 +8,7 @@ import { masterKeyFile, type ComposeDoc, type Paths, type Service } from "../upd
 import type { Obj } from "./client.ts";
 import { DATA_CLAIM, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, NET_LABEL, GATE_PORTS, HOST_KEYS_SECRET, KERNEL_PORT, MASTER_KEY_SECRET, METRICS_PORT, NAME_LABEL, PG_CLAIM, POSTGRES_PORT, POSTGRES_SECRET, SERVER_ONLY, dnsLabel } from "./names.ts";
 import { owned, placed, rewriteImage, subPathOf } from "./pods.ts";
-import type { Placement } from "./seam.ts";
+import type { Placement } from "../../launcher/runtime.ts";
 
 /** The server layout on the hosted claim, with the vault files in the host's in-memory folder. */
 export const HOSTED_PATHS: Paths = { opt: "/opt/aidenhq", data: DATA_ROOT, secrets: FILES_DIR, dumps: `${DATA_ROOT}/dumps`, run: "/run/aidenhq" };

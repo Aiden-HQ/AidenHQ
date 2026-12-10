@@ -3,7 +3,7 @@
 // server; a named volume is a folder under `volumes/`; nothing else of the node is reachable.
 import { posix } from "node:path";
 import { BOX_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
-import { podName, type LaunchInputs, type Placement } from "./seam.ts";
+import { podName, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { Obj } from "./client.ts";
 
 type PodOpts = { placement: Placement; gen: number; registry: string };
@@ -66,7 +66,8 @@ export function podFor(i: LaunchInputs, o: PodOpts & { envSecret?: string }): Ob
   if (!KINDS_HERE.has(kind)) throw new Error(`${kind || "this kind of"} box is not on this host yet`);
   const name = podName(i.name);
   const mounts = [
-    ...i.binds.map((b) => ({ name: "data", mountPath: b.target, subPath: subPathOf(b.source), readOnly: b.readOnly })),
+    // Pod DNS is the kubelet's: a server's resolver file is not mounted.
+    ...i.binds.filter((b) => b.target !== "/etc/resolv.conf").map((b) => ({ name: "data", mountPath: b.target, subPath: subPathOf(b.source), readOnly: b.readOnly })),
     ...i.volumes.map((v) => ({ name: "data", mountPath: v.target, subPath: volumeSubPath(v.name), readOnly: v.readOnly })),
     ...i.tmpfs.map((t, n) => ({ name: `tmp-${n}`, mountPath: t.split(":")[0] ?? t })),
     ...(i.resources.shm ? [{ name: "shm", mountPath: "/dev/shm" }] : []),

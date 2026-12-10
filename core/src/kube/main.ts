@@ -11,6 +11,8 @@ import { reserveBytes } from "../kinds/index.ts";
 import { Conflict, apply, inCluster, type KubeClient } from "./client.ts";
 import { kubeHost, type Cli, type KubeHost } from "./host.ts";
 import { annotated } from "./pods.ts";
+import { startLauncher } from "./launcher.ts";
+import { kubeRuntime } from "./runtime.ts";
 import { HOSTED_RESERVED, HOST_KEYS_SECRET, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
 import { hosted, mutex, type Desired, type Hosted } from "./reconcile.ts";
 import { configMapStore, configMemory, type KubeStore } from "./store.ts";
@@ -174,6 +176,11 @@ export async function hostMain(env: Env): Promise<boolean> {
   await recordPaused(store, env.AIDENHQ_PAUSED === "true");
   const keys = await hostKeys(k, env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE));
   const fetch = hostApi({ k, store, host, rec, desired: () => desired, key: () => keys.updater, opsKey: () => readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim(), disk: () => host.disk() });
+  // The launcher: boxes as pods on this node, refused while the instance is held.
+  const keysDir = env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE);
+  const rt = kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held() });
+  const launcher = startLauncher({ rt, keyFile: join(keysDir, "launcher"), ...(desired.manifest.images.computer ? { claudeImage: desired.manifest.images.computer } : {}) });
+  process.on("SIGTERM", () => (launcher.stop(), process.exit(0)));
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
   Bun.serve({ port: UPDATER_PORT, hostname: "0.0.0.0", development: false, fetch: (req, srv) => (srv.timeout(req, 0), fetch(req)) });
   console.error(`host: serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
