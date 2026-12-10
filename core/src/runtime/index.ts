@@ -357,8 +357,8 @@ export async function startCore(
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
   let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
-  const replayTool = sourceReplayOps({ store, now: deps.now ?? (() => new Date()), sources: () => sourcesDeps });
+  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
+  const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
       c.connection === CORE_CONNECTION

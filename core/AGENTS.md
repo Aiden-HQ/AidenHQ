@@ -157,8 +157,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
   settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`; its `lost_connections` are the optional extras (`core.connections.optional`, from the manifest's `optional: true`) that worked and stopped while an agent holds a tool of one: the owner is never asked to connect an extra, so the stopped ones are the fleet's, and a short-lived one nobody holds, Slack's 12-hour setup token, is no row) and may `task_assign` any open agent task (with
   `comment`, and `unblock` to drop its blockers). Granted `core.fleet_operate` (`src/runtime/fleet-ops.ts`, legacy `fleet_steward.fleet_operate`), the settler stops a
-  task's live run (the task stays open) or restarts one of the modules' own compose services through the updater's `GET /services` and `POST /restart` (under its
-  lock): a destructive write the AI reviewer reads, checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a
+  task's live run (the task stays open), restarts one of the modules' own compose services through the updater's `GET /services` and `POST /restart` (under its
+  lock), or pauses and resumes one source account's scheduled passes (`paused_until`, with a required expiry of at most 24 hours): a destructive write the AI reviewer reads,
+  checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a
   healthy release is never downgraded. Fleet work (`fleetWork`: the settler's run, a task it holds or filed, or any task under
   one, at any depth, short of the owner's own task) reaches the owner only as a typed owner call (`owner` on `ask`, `task_handoff`, `notify` and `task_create` for a task on the owner's board, one gate:
   `ownerGate` in `src/work/owner-call.ts`), checked against live state when sent: `access` (the connection is not connected and no page on its
