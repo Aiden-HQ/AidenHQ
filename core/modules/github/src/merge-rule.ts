@@ -28,8 +28,6 @@ const isPrGateCheck = (name: string | null | undefined): boolean => !!name && PR
 export const HOLD_LABEL = "ship:stop";
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. */
 export const isHold = (name: string): boolean => name.toLowerCase() === HOLD_LABEL;
-/** How long after the head's last check GitHub's BLOCKED may still be its merge state catching up. */
-const SETTLE_MS = 2 * 60_000;
 
 const Node = z.looseObject({
   __typename: z.string().optional(),
@@ -195,8 +193,8 @@ export type Decision =
   | { do: "wait"; why: string; retarget?: string; approval?: true }
   | { do: "done" | "fail"; why: string };
 
-/** The one readiness rule for a merge at `head`. `now` reads GitHub's BLOCKED as still settling just after the last check. */
-export function decide(s: MergeState, head: string, now: number, review: Review, path: Path = { queue: false }): Decision {
+/** The one readiness rule for a merge at `head`. */
+export function decide(s: MergeState, head: string, review: Review, path: Path = { queue: false }): Decision {
   const pr = s.repository?.pullRequest;
   if (!pr) return { do: "fail", why: "not found on GitHub" };
   if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${pr.headRefOid.slice(0, 12)}\`, not the asked head` };
@@ -236,28 +234,24 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
   const method = mergeMethod(s);
   if (!method) return { do: "fail", why: "the repository allows no merge method" };
+  const merge: Decision = review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
   switch (pr.mergeStateStatus) {
-    case "CLEAN":
-    case "HAS_HOOKS":
-    // Only an informational (non-required) or advisory context isn't green: every gating one is, above.
-    case "UNSTABLE":
-      return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
     case "DIRTY":
       return { do: "fail", why: `it conflicts with \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BEHIND":
       return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
-    case "BLOCKED": {
-      // Everything passes and GitHub's rules ask for an approving review: the App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's.
-      if (pr.reviewDecision === "REVIEW_REQUIRED") return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
-      // On a merge-queue branch a direct merge always reads BLOCKED and everything above passed: entering the queue is the
-      // path, and GitHub's refusal of it is its own answer.
-      if (path.queue) return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: "queue" };
-      const landed = Math.max(0, ...(rollup?.contexts.nodes ?? []).map((c) => time(c.completedAt ?? c.createdAt) ?? 0));
-      if (now - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
-      return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
-    }
+    // Only an informational (non-required) or advisory context isn't green: every gating one is, above.
+    case "CLEAN":
+    case "HAS_HOOKS":
+    case "UNSTABLE":
+      return merge;
+    // BLOCKED, or a state GitHub has not worked out (UNKNOWN) with every gate above green. Its rules ask for an approving review: the
+    // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. Otherwise GitHub computes its merge
+    // state lazily and reads it stale while it recomputes after the base moved, so it is advisory: the merge is asked bound to the
+    // head (the merge's `sha`), GitHub enforces its own rules when it answers, and a refusal comes back with its reason.
     default:
-      return { do: "wait", why: "GitHub is still working out whether it can merge" };
+      if (pr.reviewDecision === "REVIEW_REQUIRED" && review !== "unchecked") return { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
+      return merge;
   }
 }
 

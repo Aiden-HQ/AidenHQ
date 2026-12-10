@@ -89,8 +89,10 @@ type Row = z.infer<typeof RowSchema>;
 // A merge asked this recently is waited for; after it the ask is made again at the same head (a refusal such as a pending gate is
 // definite and must not skip the PR for good, and the code host's merge is bound to the head, so a repeat after a merge does nothing).
 export const MERGE_WAIT = "10 minutes";
-/** How long after GitHub refused a direct merge it is asked again. */
-const REFUSED_WAIT = "1 hour";
+/** How long after a merge at a head was refused (by GitHub, or by its own recheck before sending) it is asked again: doubling
+ *  with each ask at that head from a minute, at most an hour. A refusal is often GitHub's merge state catching up after the base
+ *  moved, or two merges landing at once ("base branch was modified"): the next ask a minute later merges it. */
+const refusedWait = (asks: string) => `least(60, power(2, greatest(${asks} - 1, 0)))::int * interval '1 minute'`;
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 const NOTE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
@@ -427,7 +429,6 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     asked: Object.fromEntries(asks.map((a) => [String(a.kind), Number(a.age)])),
     tries: Object.fromEntries(asks.map((a) => [String(a.kind), Number(a.tries)])),
     landed: Object.fromEntries(asks.map((a) => [String(a.kind), a.landed === true])),
-    mergeAsks: r.merge_asked === f.head ? r.merge_asks : 0,
     retargeted: r.retargeted,
     fixAsked: fixRow ? { ended: fixRow.ended === true } : null,
     busy,
@@ -447,7 +448,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, state: "active", held_kind: null, held_why: null, held_for: null };
   }
   // A refusal lasts only while Ship's merge policy still lets it ask again: the owner leaving the merge to a person ends it,
-  // not just the hourly retry (health.ts reports a refusal as work still under way).
+  // not just the retry (health.ts reports a refusal as work still under way).
   if (r.refused !== null && (f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge) !== "ready") {
     await q("update adoptions set refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, refused: null };
@@ -542,7 +543,7 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "s
   const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
   const heldLine = r.held_for === "reapprove" ? statusLine({ kind: "reapprove" }) : r.held_kind !== null ? statusLine({ kind: "hold", hold: r.held_kind, why: r.held_why ?? "" }) : undefined;
   if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
-  // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one
+  // A retried ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one
   // whose post failed is sent again by a later round (a retry's own "asked to merge" line would say the wrong thing).
   const refusal = r.refused === null ? undefined : statusLine({ kind: "refused", why: r.refused });
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
@@ -750,12 +751,26 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
     return hold(q, e, n, row, { kind: "hold", hold: "stall", why: `GitHub refused ship's repair commit: ${o.data.body.why.replace(refused, "").slice(0, 300)}` }, []);
   }
-  if (o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) return [];
+  if (o.data.body.tool !== MERGE.tool) return [];
   const m = MergeRef.exec(o.data.body.ref);
   if (!m) return [];
   const [asStack, repo, n, head] = [m[1] !== undefined, m[2]!, Number(m[3]), m[4]!];
+  // A merge GitHub made ends its refusal, and moved the default branch, as a push to it does (onGithub).
+  if (o.data.body.outcome === "delivered") {
+    await q("update adoptions set refused = null, refused_at = null where repo = $1 and number = $2", [repo.toLowerCase(), n]);
+    await baseMoved(q, repo);
+    return [];
+  }
+  if (o.data.body.outcome === "unknown") return [];
   const row = await adoption(q, repo.toLowerCase(), n);
   if (row?.state !== "active" || row.head !== head || row.merge_asked !== head) return [];
+  // Not sent: the code host's recheck right before sending found the PR no longer ready (a check re-run after the round read it
+  // green, a review verdict not in yet), or the write was stopped on its way. Asked again on the same backoff as GitHub's own
+  // refusal, never held: the next round reads the PR as it is then.
+  if (o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) {
+    await q(`update adoptions set merge_asked_at = now() + ${refusedWait("merge_asks")} - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n]);
+    return [];
+  }
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
   const why = o.data.body.why.replace(refused, "").slice(0, 300);
   // GitHub queues a PR that is part of a stack only through its async merge API: the next round (every gate it has: the switch, the
@@ -766,15 +781,22 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     await q("update adoptions set stack_head = $3, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo.toLowerCase(), n, head]);
     return again(q, ctx, o.data.position, { repo, number: n }, cfg);
   }
-  // GitHub's no to a direct merge may lift with no new commit (an App permission granted, a release that asks for it, a rule
-  // changed): the PR stays Ship's, its merge is asked again in an hour (an ask counts as recent until then), and the fleet hears
-  // of it while it lasts (health.ts). Its words are said on the PR once each.
+  // GitHub's no to a direct merge may lift with no new commit (its merge state caught up, another merge landed first, an App
+  // permission granted, a rule changed): the PR stays Ship's, its merge is asked again on a backoff (an ask counts as recent until
+  // then) or sooner when the default branch moves, and the fleet hears of it while it lasts (health.ts). Its words are said on the
+  // PR once each.
   if (!asStack && !stacked) {
-    await q(`update adoptions set refused = $3, refused_at = now(), merge_asks = 0, merge_asked_at = now() + interval '${REFUSED_WAIT}' - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n, why]);
+    await q(`update adoptions set refused = $3, refused_at = now(), merge_asked_at = now() + ${refusedWait("merge_asks")} - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n, why]);
     return note(q, e, n, row, { kind: "refused", why });
   }
   return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? `it is part of a stack, and GitHub refused to queue it through its stack API too (${why.slice(0, 120)}): a person queues it` : `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
+
+/** The default branch moved (a merge, a push): GitHub's refusal of the repo's longest-refused PR may have lifted (its merge state
+ *  recomputed, the merge it collided with landed), so its merge is due on the next tick. One PR, never a read per PR: the next
+ *  move takes the next. A merge's outcome and its push name the same PR. */
+const baseMoved = (q: Query, repo: string) =>
+  q(`update adoptions set merge_asked_at = now() - interval '${MERGE_WAIT}' where (repo, number) = (select repo, number from adoptions where repo = $1 and state = 'active' and refused is not null and merge_asked_at > now() - interval '${MERGE_WAIT}' order by refused_at, number limit 1)`, [repo.toLowerCase()]);
 
 export type Handlers = { on_ship?: (q: Query, ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]> };
 
@@ -790,6 +812,11 @@ async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise
     const repo = e.repo.toLowerCase();
     for (const p of e.data.open ?? []) if (!/\[bot\]$/i.test(p.author)) await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, p.number, p.author.toLowerCase(), p.draft]);
     await q("update adoptions set rounded_at = null where repo = $1 and state = 'active'", [repo]);
+    return [];
+  }
+  // The feed's push is its default branch's.
+  if (e.kind === "push") {
+    await baseMoved(q, e.repo);
     return [];
   }
   const s = effective(cfg.raw, e.repo, cfg.fleet);
