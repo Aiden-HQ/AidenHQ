@@ -280,15 +280,19 @@ test("the log tail masks credentials and the values a SQL error repeats before i
       "2026-12-10T19:09:20.200000000Z Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456",
       "2026-12-10T19:09:20.300000000Z FATAL password=hunter2hunter2hunter2",
       "2026-12-10T19:09:20.400000000Z 2026-12-10 19:09:20.123 UTC [42] DETAIL:  Key (email)=(alice@example.com) already exists.",
-      "2026-12-10T19:09:20.500000000Z 2026-12-10 19:09:20.123 UTC [42] STATEMENT:  INSERT INTO users (email) VALUES ('alice@example.com')",
-      "2026-12-10T19:09:20.600000000Z keeping this ordinary line",
+      "2026-12-10T19:09:20.500000000Z 2026-12-10 19:09:20.123 UTC [42] STATEMENT:  INSERT INTO users (email) VALUES (",
+      "       'alice@example.com', 'Top secret')",
+      "2026-12-10T19:09:20.600000000Z 2026-12-10 19:09:20.123 UTC [42] DETAIL:  Failing row contains (42, alice@example.com, Top secret).",
+      '2026-12-10T19:09:20.700000000Z serialized error: {\\"password\\":\\"hunter3hunter3\\"}',
+      "2026-12-10T19:09:20.800000000Z keeping this ordinary line",
     ].join("\n"),
     err: "",
   }), new Map());
   const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
   expect(crashed).toContain("[secret masked]");
-  for (const secret of ["sup3rs3cretpw", "abcdefghijklmnopqrstuvwxyz123456", "hunter2hunter2hunter2", "alice@example.com"]) expect(crashed).not.toContain(secret);
+  for (const secret of ["sup3rs3cretpw", "abcdefghijklmnopqrstuvwxyz123456", "hunter2hunter2hunter2", "hunter3hunter3", "alice@example.com", "Top secret"]) expect(crashed).not.toContain(secret);
   expect(crashed).toContain("Key (email)=([secret masked])");
+  expect(crashed).toContain("Failing row contains ([secret masked])");
   expect(crashed).toContain("already exists");
   expect(crashed).toContain("keeping this ordinary line");
 });

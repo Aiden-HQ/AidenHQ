@@ -30,6 +30,8 @@ const USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@"']+:)((?!\[secret masked\])[^
 const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
 const KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
 const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
+// A JSON document serialized inside a log line escapes its members' quotes: `\"password\":\"...\"` is a member too.
+const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")(?=\s*[,}]|$)`, "gi");
 
 // `password=…`, `secret: …`, `api_key = "…"` (16+ characters, quoted values may hold anything but their quote): the value is
 // masked, the name and the delimiters stay. Found in linear time: a single regex retries its leading class at every word
@@ -67,16 +69,33 @@ function maskAssigned(text: string): string {
   return done + text.slice(from);
 }
 
-/** A PostgreSQL error repeats the statement or its bound values in a DETAIL/STATEMENT/HINT/QUERY/CONTEXT line: the error
- *  class and the column names name the cause, the values are private even when the error is not. */
+/** A value a PostgreSQL error repeats: a quoted literal, `Key (col)=(value)`, `$1 = value`, or a whole failing row. The
+ *  error class and the column names name the cause; these values are private even when the error is not. */
+function maskSqlValues(body: string): string {
+  return body
+    .replace(/'([^']|'')*'/g, `'${LOG_MASK}'`)
+    .replace(/(Failing row contains\s*)\([^)]*\)/gi, `$1(${LOG_MASK})`)
+    .replace(/(\)=)\([^)]*\)/g, `$1(${LOG_MASK})`)
+    .replace(/(\$\d+\s*=\s*)(?!\[secret masked\])[^,\s;]+/g, `$1${LOG_MASK}`);
+}
+
+// A STATEMENT may run on past its first line (Docker prefixes one stamp per entry); the lines after a PostgreSQL marker are
+// values too, until the next entry.
+const SQL_MARKER = /\b(?:DETAIL|STATEMENT|HINT|QUERY|CONTEXT):[ \t]+/i;
+const DOCKER_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})[ \t]/;
+
 function maskSql(text: string): string {
-  return text.replace(/\b(DETAIL|STATEMENT|HINT|QUERY|CONTEXT):[ \t]+([^\n]*)/gi, (_m, name: string, body: string) => {
-    const values = body
-      .replace(/'([^']|'')*'/g, `'${LOG_MASK}'`)
-      .replace(/(\)=)\([^)]*\)/g, `$1(${LOG_MASK})`)
-      .replace(/(\$\d+\s*=\s*)(?!\[secret masked\])[^,\s;]+/g, `$1${LOG_MASK}`);
-    return `${name}: ${values}`;
-  });
+  let inSql = false;
+  return text.split("\n").map((line) => {
+    const marker = SQL_MARKER.exec(line);
+    if (marker) {
+      inSql = true;
+      const start = (marker.index ?? 0) + marker[0].length;
+      return `${line.slice(0, start)}${maskSqlValues(line.slice(start))}`;
+    }
+    if (DOCKER_STAMP.test(line)) inSql = false;
+    return inSql ? maskSqlValues(line) : line;
+  }).join("\n");
 }
 
 /** The text a metric label may carry: every credential shape masked, and a SQL error's values masked. */
@@ -87,6 +106,7 @@ export function maskLogText(text: string): string {
     .replace(SIGNED, (_m, name: string) => `${name}${LOG_MASK}`)
     .replace(USERINFO, (_m, lead: string, _pw: string, at: string) => `${lead}${LOG_MASK}${at}`)
     .replace(BEARER, (_m, scheme: string) => `${scheme} ${LOG_MASK}`)
+    .replace(ESCAPED_JSON_SECRET, (_m, name: string, _value: string, close: string) => `${name}${LOG_MASK}${close}`)
     .replace(JSON_SECRET, (_m, name: string) => `${name}"${LOG_MASK}"`);
   return maskSql(maskAssigned(out));
 }

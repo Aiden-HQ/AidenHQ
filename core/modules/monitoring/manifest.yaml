@@ -27,7 +27,9 @@ settings:
 connections:
   monitoring:
     transport: { kind: worker }
-    returns: trusted
+    # Metric and alert text, and the log tail some of it carries, are data: a model provider's words can reach the tail,
+    # so every answer is fenced rather than read as the owner's.
+    returns: untrusted
     tools:
       # The alerts Alertmanager holds now, and a PromQL instant query. The fleet's own numbers (cards, spend, jobs) are kernel status, not scraped.
       read: [alerts, prometheus_query]
