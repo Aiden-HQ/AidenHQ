@@ -112,7 +112,9 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
            and n.kind in ('task.done', 'task.cancelled', 'task.reopened'))) as reopen
      from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
        left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
-     where l.workspace_id = $1 and l.position > $2 and l.kind = any($3) order by l.position desc limit 30`,
+     where l.workspace_id = $1 and l.position > $2 and l.kind = any($3)
+       and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
+     order by l.position desc limit 30`,
     [ws, from, kinds],
   );
   let total = 0;

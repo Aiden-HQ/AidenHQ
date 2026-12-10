@@ -17,6 +17,7 @@ import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
+import { proofWithoutComputers } from "./proof.ts";
 import type { AttemptCtx, ModuleGate } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
@@ -90,6 +91,8 @@ export function createLoop(d: LoopDeps): {
           // same attempt's next wake runs it as a box run. The owner is told once, in Needs you. A question the attempt was
           // suspended on settles after the owner is told, so the wait record is the question's until then.
           (async (a) => {
+            const proof = await proofWithoutComputers(a, store);
+            if (proof) return proof;
             d.log("loop: an agent's run can't start: this kernel runs no agent computers", { task: a.task });
             await a.act("no-computers", (w) => raiseNoComputers(w));
             // A chat says at once why its answer waits, where the owner is looking.

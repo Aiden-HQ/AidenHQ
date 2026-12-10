@@ -1,5 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
+import { endDeployWait } from "./deploy.ts";
 
 // Deploys waiting on a build (deploy.ts): an ask whose build outlasted its call is handed to the kernel, which files it again
 // once built (legacy deployed when its build ended). The kernel's watch lives in memory, so each minute's tick re-arms every
@@ -12,8 +13,11 @@ const isFiled = (v: unknown) => z.object({ filed: z.literal(true) }).safeParse(v
 type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 
 export async function pendingDeploys(q: Query, ctx: HostApi): Promise<void> {
-  const gone = await q("delete from pending_deploys where (sha is null and since < now() - interval '15 minutes') or since < now() - interval '2 hours' returning app, sha");
-  for (const g of gone.rows) if (g.sha) console.error(`apps: the deploy of ${String(g.app)} at ${String(g.sha).slice(0, 12)} waited two hours and was given up`);
+  const gone = await q("delete from pending_deploys where (sha is null and since < now() - interval '15 minutes') or since < now() - interval '2 hours' returning app, sha, req");
+  for (const g of gone.rows) {
+    if (g.sha) console.error(`apps: the deploy of ${String(g.app)} at ${String(g.sha).slice(0, 12)} waited two hours and was given up`);
+    await endDeployWait(ctx, String(g.app), String(g.req), `the deploy of ${String(g.app)} was given up: its build did not finish`);
+  }
   await q("update pending_deploys set handed = true, tries = tries + 1 where not handed and sha is not null and since < now() - interval '6 minutes'");
   const { rows } = await q("select app, req, sha, grace, tries from pending_deploys where handed and sha is not null order by since");
   for (const r of rows) {

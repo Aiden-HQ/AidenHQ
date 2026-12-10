@@ -16,6 +16,7 @@ import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
+import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
@@ -244,6 +245,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
+    const proof = row.executor?.proof;
+    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt }, { once: true }));
 
     // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
@@ -438,7 +442,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+  // `once`: a launch the spend limits hold or refuse comes back as that refusal (a release proof's verdict), never waited out or thrown.
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }, o: { once?: true } = {}): Promise<z.infer<typeof End>> {
     // What the box would serve now, read when the launch happens: a connection's status can change while the attempt waits (a
     // pause, a held launch), and the thread resumes only under the catalog the box's tools/list serves, never the snapshot
     // the attempt began with.
@@ -454,7 +459,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           agentProvider(ask.provider) ? d.runs.launch(a, launchedAsk, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
         ),
       );
-      if (!("kind" in launched) || launched.code !== "spend_held") break;
+      if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;
       // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
       // again, as legacy's spend-held job did on a later tick.
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
@@ -462,7 +467,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     }
     // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
     // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
-    if ("kind" in launched && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
+    if ("kind" in launched && !o.once && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

@@ -196,7 +196,9 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const done = await rows("t.assignee_user_id = $2 and t.status in ('done', 'cancelled') and t.updated_at > $3", [new Date(i.now.getTime() - 2 * 86_400_000)], "order by t.updated_at desc limit 100");
   // A closed agent task stays on the Delegated board for the rest of the owner's day.
   const work = await rows(
-    "t.assignee_agent_id is not null and (t.status in ('open', 'waiting_owner') or (t.updated_at at time zone $3)::date = ($4::timestamptz at time zone $3)::date)",
+    // An internal identity's work (the kernel's release proofs) is nobody's delegated work.
+    `t.assignee_agent_id is not null and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
+     and (t.status in ('open', 'waiting_owner') or (t.updated_at at time zone $3)::date = ($4::timestamptz at time zone $3)::date)`,
     [tz, i.now],
     `order by t.updated_at desc limit ${WORK_MAX}`,
   );

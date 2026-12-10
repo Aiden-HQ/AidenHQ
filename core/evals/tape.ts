@@ -582,6 +582,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const recording = (inner: AgentCalls): AgentCalls => ({
     tools: (caller) => inner.tools(caller),
     listed: (caller, names) => inner.listed(caller, names),
+    released: (caller, name, args) => inner.released(caller, name, args),
     offers: (caller, name) => inner.offers(caller, name),
     async call(caller, name, args) {
       const isShell = name === EVAL_SHELL;
