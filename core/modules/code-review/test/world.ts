@@ -53,7 +53,9 @@ export default { tools: { github: {
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
   pr_facts: async (_a, ctx) => { const x = (await ans(ctx)).pr ?? {}; const pull = x.pull_request ?? {}; return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null }; },
-  github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
+  github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
+  // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
+  pr_setup: async (_a, ctx) => { if ((await ans(ctx)).refuse_setup) throw new Error("nothing to add"); return {}; },
   // The review and line-comment markers on the PR, as the test names them ({ reviews: [{ run, commit }], comments: [...] }); \`fail\` makes the read fail.
   pr_review_runs: async (_a, ctx) => { await ctx.db.query("insert into reads (tool) values ('pr_review_runs')"); const m = (await ans(ctx)).markers ?? { reviews: [], comments: [] }; if (m.fail) throw new Error("GitHub is down"); return m; },
   // The open setup PR the test names (or none): { pr: { number, files } }.
