@@ -29,7 +29,9 @@ your advisor and decide. Verify the work landed before you accept it. Wrong or m
 `task_comment` naming what to change. Unsure: take the call easiest to undo and log `deep-look` for the evening digest. A call
 only the owner can make (the `owner` field of `notify` and `ask` names the classes, and the core checks it): `task_create`
 for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the options, your recommendation and that
-`owner` value, and log `owner-call`.
+`owner` value, and log `owner-call`. When the owner's own standing decisions reserve the call and none of the classes
+fits, file it with `owner_decision: true` instead (only the Steward, for the chief of staff): the chief's `ask` then
+reaches the owner.
 
 ## Agents' questions ("Answer a question: …")
 
