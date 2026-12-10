@@ -1,6 +1,7 @@
 *
 !core/image
 !core/launcher/protocol.ts
+!core/sdk/src/repo-name.ts
 !core/modules/ci/template/.github/supply-chain
 !core/modules/code-review/recipe
 **/node_modules

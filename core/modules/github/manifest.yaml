@@ -959,6 +959,8 @@ settings:
     type: array
     default: []
     pattern: ^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$
+    # A pasted repository address is saved as owner/name; a bare organization or user stays as it is.
+    repo: true
   github_repos:
     title: Watched repositories
     doc: "Repositories whose pull request, issue, check and branch events the change feed reads, for code review, Ship, the Maintainer and the apps' previews. An auto-deploying app's own branch is read without being listed here."
