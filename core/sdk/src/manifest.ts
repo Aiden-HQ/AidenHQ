@@ -766,6 +766,9 @@ export const PageEntry = z.strictObject({
   order: z.number(),
   connection: name,
   view: z.string().startsWith("ui://").optional(),
+  // The view's HTML is the same for every open of one build of the module (its data comes through `tools`): the Board keeps the first
+  // answer until the module's code changes, instead of asking the worker each time.
+  static: z.boolean().optional(),
   tools: z.array(text).default([]),
   settings: z.array(text).optional(),
   secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),

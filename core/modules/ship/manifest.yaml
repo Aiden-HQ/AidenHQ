@@ -66,6 +66,7 @@ pages:
     icon: rocket
     order: 10
     connection: ship
+    static: true
     view: ui://ship/page
     tools: [ship_config, ship_configure, ship_status]
     settings: [ship, ship_paused]

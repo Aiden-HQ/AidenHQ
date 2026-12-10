@@ -66,6 +66,9 @@ kbd {
 .icon-btn.subtle { width: 24px; height: 24px; }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: var(--text-xs); }
 
+.fresh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); color: var(--muted); font-size: var(--text-base); }
+.fresh.warn { background: var(--strip-warn-bg); color: var(--strip-warn-fg); }
+.fresh .btn { margin-left: auto; }
 .offline { padding: 6px 16px; background: var(--strip-warn-bg); color: var(--strip-warn-fg); font-size: var(--text-base); }
 .alert { padding: 8px 16px; background: var(--strip-bad-bg); color: var(--strip-bad-fg); font-size: var(--text-base); display: flex; flex-direction: column; gap: 6px; }
 .alert .btn { background: var(--surface); color: var(--text); text-decoration: none; }
@@ -724,7 +727,7 @@ kbd {
 .run-bad { color: var(--bad-text); }
 .run-meh { background: var(--surface-2); }
 /* The bars keep their height when a page runs long (the page scrolls under them). */
-.topbar, .offline, .alert { flex: none; }
+.topbar, .offline, .fresh, .alert { flex: none; }
 .app > .page { flex: 1 0 auto; }
 
 /* ------------------------------------------------------------ approvals page */

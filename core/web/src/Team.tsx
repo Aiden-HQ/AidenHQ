@@ -6,7 +6,7 @@ import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import { useLive } from "./events";
 import { agentChange, agentRev, agentsApi, enabledRev, takesChat, teammateOf, type RosterAgent } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, useQuery, useHome } from "./queries";
 import { FleetSkeleton } from "./Skeleton";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { APP_QUERIES, usePoll } from "./modules/apps-platform/hooks";
@@ -95,7 +95,7 @@ export function AgentMenu({ agent, roster, live }: { agent: RosterAgent; roster:
 
 export function TeamView({ onSignIn }: { go?: (h: string) => void; onSignIn: () => void }) {
   const rosterQ = useQuery(QUERIES.roster, onSignIn);
-  const home = useQuery(QUERIES.home, onSignIn).data;
+  const home = useHome(onSignIn).data;
   useLive(["fleet"], rosterQ.reload);
   const live = useLiveSave(rosterQ.reload, onSignIn);
   const hires = useQuery(APP_QUERIES.teammateBuilds, onSignIn);

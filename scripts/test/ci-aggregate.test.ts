@@ -13,14 +13,12 @@ type Workflow = { jobs: Record<string, { if?: string; steps?: { run?: string }[]
 const workflow = parse(read(".github/workflows/ci.yml")) as Workflow;
 
 test("ci-required posts nothing for a cancelled run", () => {
-  assert.match(workflow.jobs["ci-required"]!.if!, /^\$\{\{\s*!cancelled\(\) && /);
+  assert.match(workflow.jobs["ci-required"]!.if!, /^\$\{\{\s*!cancelled\(\)\s*\}\}$/);
 });
 
-test("an edit that keeps the PR's base skips every root job and cancels nothing", () => {
-  const keepsBase = "(github.event.action != 'edited' || github.event.changes.base != null)";
-  for (const job of ["suites", "core-pg", "core-tier", "images", "policy", "tiers", "ci-required"]) assert.ok((workflow.jobs[job]!.if ?? "").includes(keepsBase), `${job} gated`);
-  const { concurrency } = parse(read(".github/workflows/ci.yml")) as { concurrency: { group: string; "cancel-in-progress": string } };
-  assert.ok(concurrency.group.includes(keepsBase) && concurrency["cancel-in-progress"].includes(keepsBase));
+test("a PR's title or body edit starts no CI run: an all-skipped newest run would shadow ci-required and leave a green head BLOCKED", () => {
+  const { on } = parse(read(".github/workflows/ci.yml")) as { on: { pull_request: { types: string[] } } };
+  assert.deepEqual(on.pull_request.types, ["opened", "synchronize", "reopened"]);
 });
 
 test("ci-required's gate fails a failed suite and passes skipped ones", () => {

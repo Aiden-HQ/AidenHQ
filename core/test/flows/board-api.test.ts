@@ -463,12 +463,12 @@ test("a task's fields go through plan, and a refused field leaves no task behind
   expect((await x.q("select name from core.labels"))).toEqual([{ name: "ops" }]);
 });
 
-test("Home with its ports: Get started and today, and a failing calendar is left out", async () => {
+test("Home with its ports: Get started and today, and a failing calendar shows its error beside what was read", async () => {
   let calendar: "ok" | "down" = "ok";
   const x = await open({
     ports: {
       status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) },
-      today: { today: async () => (calendar === "down" ? Promise.reject(new Error("calendar down")) : { timezone: "Asia/Dubai", events: [{ id: "e1", start: "2026-12-06T09:00:00.000Z", title: "Standup", all_day: false }] }) },
+      today: { today: async () => ({ read: { at: "2026-12-06T05:00:00.000Z", error: calendar === "down" ? "calendar down" : null }, ...(calendar === "down" ? {} : { today: { timezone: "Asia/Dubai", events: [{ id: "e1", start: "2026-12-06T09:00:00.000Z", title: "Standup", all_day: false }] } }) }) },
     },
   });
   await x.agent("scout");
@@ -482,6 +482,7 @@ test("Home with its ports: Get started and today, and a failing calendar is left
   calendar = "down";
   const down = await x.call("GET", "/api/home");
   expect("today" in (down.body as object)).toBe(false);
+  expect(down.body).toMatchObject({ todayRead: { at: "2026-12-06T05:00:00.000Z", error: "calendar down" } });
   expect(down.status).toBe(200);
 });
 

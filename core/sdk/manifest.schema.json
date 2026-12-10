@@ -3287,6 +3287,9 @@
             "type": "string",
             "pattern": "^ui:\\/\\/.*"
           },
+          "static": {
+            "type": "boolean"
+          },
           "tools": {
             "default": [],
             "type": "array",
