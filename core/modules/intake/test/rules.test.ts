@@ -63,6 +63,14 @@ test("signals: a removed label closes, the task emoji pins, a held item is left 
   // An extra workspace's resource is <team>:<channel>: the pinned message's ts follows it.
   const team: Ev = { connection: "slack", resource: "T2:C2", id: "T2:C2:1700000000.000200:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
   expect(conv(team, { sources: SOURCES })).toBe("slack:pin:T2:C2:1700000000.000200");
+  // A team-prefixed id on the bot workspace's bare channel resource, and an edit's revision after the ts, name the same message.
+  const home: Ev = { connection: "slack", resource: "C2", id: "T1:C2:1700000000.000100:reaction_added:1700000900.000200", kind: "reaction_added", author: "U_OWNER" };
+  expect(conv(home, { sources: SOURCES })).toBe("slack:pin:C2:1700000000.000100");
+  const dm: Ev = { connection: "slack", resource: "D1", id: "T1:D1:1700000000.000100", kind: "message", author: "U1" };
+  const edited: Ev = { ...dm, id: "T1:D1:1700000000.000100:edit:1700000500.000000" };
+  expect(conv(edited, { sources: SOURCES })).toBe(conv(dm, { sources: SOURCES }));
+  expect(messageAt(dm)).toBe(1700000000000);
+  expect(messageAt(edited)).toBe(1700000500000);
   const held: Ev = { connection: "slack", resource: "C1", id: "C1:2.2", kind: "message", author: "U1", held: true };
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });
