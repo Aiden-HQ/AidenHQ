@@ -141,19 +141,18 @@ export class AppsHealth {
   clear(): void {
     this.since.clear();
     this.told = undefined;
-    this.reported = [];
   }
 
-  // The apps last told stuck: ok needs each of them seen connected again.
-  private reported: string[] = [];
+  // The apps told stuck and not yet seen connected again: evidence of recovery needs each of them back (one the owner removed stays
+  // owed, so no later outage's recovery closes its incident).
+  private readonly owed = new Set<string>();
 
-  // `seen`: every app told stuck is in the table again, connected; an app removed instead clears the row with a bare ok, which closes nothing.
-  private async say(ctx: HostApi, stuck: string[], said: string, seen = true): Promise<void> {
+  // With an app still owed (removed before it reconnected), ok is bare: it clears the row and closes nothing.
+  private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : seen ? { state: "ok", evidence: "every agent's own Slack app that worked is connected again" } : { state: "ok" });
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : this.owed.size ? { state: "ok" } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
       this.told = said;
-      // An app told stuck stays owed its reconnection until ok is said.
-      this.reported = stuck.length ? [...new Set([...this.reported, ...stuck])] : [];
+      for (const a of stuck) this.owed.add(a);
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
     }
@@ -169,7 +168,8 @@ export class AppsHealth {
       return console.error(`slack: the agent apps' health could not be read: ${errText(err)}`);
     }
     const lost = new Set(rows.filter((r) => r.state === "disconnected").map((r) => String(r.agent)));
-    const present = new Set(rows.map((r) => String(r.agent)));
+    // An owed app seen in the table and not disconnected has reconnected.
+    for (const r of rows) if (r.state !== "disconnected") this.owed.delete(String(r.agent));
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
@@ -178,7 +178,7 @@ export class AppsHealth {
     // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
     // An app told stuck that is gone from the table was removed, not reconnected: that is no recovery to report.
     if (stuck.length) await this.say(ctx, stuck, said);
-    else if (!lost.size && said !== this.told) await this.say(ctx, stuck, said, this.reported.every((a) => present.has(a)));
+    else if (!lost.size && said !== this.told) await this.say(ctx, stuck, said);
   }
 }
 

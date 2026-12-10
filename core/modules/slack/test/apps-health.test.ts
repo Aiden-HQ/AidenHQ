@@ -93,3 +93,19 @@ test("an app the owner removed is no reconnection: a bare ok clears the row, and
   await h.report(ctx, 13 * MIN);
   expect(told.at(-1)).toEqual({ state: "ok" });
 });
+
+test("each reconnection counts when it is seen, even if that app is removed before the last one comes back", async () => {
+  const lost: { value: string[]; connected?: string[] } = { value: ["ada", "bo"] };
+  const { ctx, told } = world(lost);
+  const h = new AppsHealth();
+  await h.report(ctx, 0);
+  await h.report(ctx, 11 * MIN);
+  lost.value = ["bo"];
+  lost.connected = ["ada"];
+  await h.report(ctx, 12 * MIN);
+  // ada removed after it was seen back; bo then reconnects: both recovered.
+  lost.value = [];
+  lost.connected = ["bo"];
+  await h.report(ctx, 13 * MIN);
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+});

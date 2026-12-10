@@ -71,7 +71,9 @@ test("an alert that went away while Prometheus cannot vouch for it stays open; o
 test("an alert Alertmanager lost while Prometheus still fires it stays open", async () => {
   h = await monitoringWorld();
   const labels = { alertname: "Alertr1", severity: "warning", job: "node" };
-  h.fakes.alerts = [amAlert(fingerprintOf(labels), "warning", { labels })];
+  // Prometheus's own `model.LabelSet.Fingerprint()` of these labels (github.com/prometheus/common v0.62.0), what Alertmanager names it.
+  expect(fingerprintOf(labels)).toBe("c4d6cddef7413b51");
+  h.fakes.alerts = [amAlert("c4d6cddef7413b51", "warning", { labels })];
   await poll(h);
   // Alertmanager restarted and holds nothing yet; Prometheus still fires the rule with the same labels.
   h.fakes.alerts = [];
