@@ -327,13 +327,13 @@ type DueRow = { repo: string; number: number; head: string; base_ref: string; re
 const Due = z.object({ repo: z.string(), number: z.coerce.number(), head: z.string(), base_ref: z.string(), reviews: z.string(), tries: z.coerce.number(), rerun: z.boolean() });
 
 /** The oldest due PR (deterministic order, so a pass whose judging failed finds the same row again to back it off). */
-export async function oldestDue(q: HostApi["db"]["query"]): Promise<DueRow | undefined> {
+async function oldestDue(q: HostApi["db"]["query"]): Promise<DueRow | undefined> {
   const row = (await q("select repo, number, head, base_ref, reviews, tries, rerun from due where next_at <= now() order by next_at, repo, number limit 1")).rows[0];
   return row ? Due.parse(row) : undefined;
 }
 
 /** One due PR waits longer: 5 minutes doubling to 6 hours (no attempt cap); a recovered result just shown is retried at once. */
-export async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<void> {
+async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<void> {
   const recovered = !r.rerun;
   const wait = recovered ? 0 : Math.min(BACKOFF_MS * 2 ** r.tries, BACKOFF_MAX_MS);
   await q("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head, wait / 1000, recovered ? 0 : 1]);
@@ -342,7 +342,7 @@ export async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<voi
 /** Group rechecks and kept dismissals that are due, on repos where the checker App works. */
 const OTHER_DUE = `select 1 from groups g where g.active and g.recheck_at <= now() and not exists (select 1 from needs_app n where n.repo = g.repo)
   union all select 1 from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo)`;
-export const otherDue = async (q: HostApi["db"]["query"]): Promise<boolean> => (await q(`${OTHER_DUE} limit 1`)).rows.length > 0;
+const otherDue = async (q: HostApi["db"]["query"]): Promise<boolean> => (await q(`${OTHER_DUE} limit 1`)).rows.length > 0;
 
 /** Whether more work is due now (a PR, a merge group or a kept dismissal): one more `approval_carry.due`. */
 export async function moreDue(q: HostApi["db"]["query"], position: string): Promise<Emit[]> {
