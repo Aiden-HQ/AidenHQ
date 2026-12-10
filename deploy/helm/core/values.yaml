@@ -43,6 +43,9 @@ networkPolicies:
   platformNamespace: aiden-system   # the provisioner: reads the host's /release
   # Modules whose services reach each other (a module's server and its database), each by its network's name.
   moduleNetworks: [module-monitoring, module-primer]
+  # Addresses public egress never reaches: the private ranges, link-local (metadata) and the cluster's own pod and Service ranges.
+  # A cluster whose pod or Service range lies outside these adds it here.
+  internalCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
 
 quota:
   enabled: true

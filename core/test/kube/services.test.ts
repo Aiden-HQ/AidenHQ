@@ -35,6 +35,8 @@ test("the same settings give the same services on both hosts; node mounts are re
   expect(pg?.spec.template.spec.volumes).toEqual(expect.arrayContaining([{ name: "pg", persistentVolumeClaim: { claimName: "pg" } }]));
   const kernel = r.deployments.find((d: { metadata: { name: string } }) => d.metadata.name === "kernel");
   expect(kernel?.spec.template.spec.volumes).toEqual(expect.arrayContaining([{ name: "master-key", secret: { secretName: "aidenhq-master-key", defaultMode: 0o444 } }]));
+  // The kernel's run folder is its own (it runs as 10001): an init container sets the owner compose's tmpfs option names.
+  expect(kernel?.spec.template.spec.initContainers?.[0]?.command).toEqual(["sh", "-c", "chmod 0700 /run/kernel && chown 10001:10001 /run/kernel"]);
   for (const d of r.deployments) {
     expect(d.metadata.labels?.["aidenhq.ai/gen"]).toBe("4");
     expect(d.spec.template.metadata.labels["aidenhq.ai/gen"]).toBeUndefined();

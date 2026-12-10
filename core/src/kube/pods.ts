@@ -6,7 +6,7 @@ import { BOX_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL
 import { podName, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { Obj } from "./client.ts";
 
-type PodOpts = { placement: Placement; gen: number; registry: string };
+type PodOpts = { placement: Placement; gen: number; registry: string; /** A stop's grace, fixed at creation (a running pod's cannot change). */ graceS?: number };
 
 /** Every tenant pod: the ComputeClass, gVisor, required affinity to the host's node, no service-account token, no service links. */
 export function placed(spec: Record<string, unknown>, p: Placement): Record<string, unknown> {
@@ -96,6 +96,7 @@ export function podFor(i: LaunchInputs, o: PodOpts & { envSecret?: string }): Ob
     spec: placed(
       {
         restartPolicy: "Never",
+        ...(o.graceS ? { terminationGracePeriodSeconds: o.graceS } : {}),
         containers: [container],
         ...(hostAliases.length ? { hostAliases } : {}),
         volumes: [

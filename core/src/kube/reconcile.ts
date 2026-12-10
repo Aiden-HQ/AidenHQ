@@ -9,14 +9,15 @@ import type { KubeStore } from "./store.ts";
 /** One change at a time: `serial` waits its turn, `tryLock` answers null while another holds it. */
 export function mutex() {
   let tail: Promise<unknown> = Promise.resolve();
-  let held = false;
+  // Changes queued or running: counted when queued, so tryLock never slips in behind one that has not started yet.
+  let busy = 0;
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    busy++;
     const run = async () => {
-      held = true;
       try {
         return await fn();
       } finally {
-        held = false;
+        busy--;
       }
     };
     const p = tail.then(run, run);
@@ -26,7 +27,7 @@ export function mutex() {
   return {
     serial,
     async tryLock(): Promise<(() => void) | null> {
-      if (held) return null;
+      if (busy > 0) return null;
       let free!: () => void;
       const gate = new Promise<void>((r) => (free = r));
       void serial(() => gate);
@@ -55,6 +56,8 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
       await host.stopDatabase();
       return s;
     }
+    // Recovery reads the database: Postgres as the interrupted run left it, up again first (a node move scaled it to 0).
+    if (s && (!settled(s) || s.phase === "failed_hard")) await host.startDatabase();
     if (s && !settled(s)) s = await resume(host, store);
     if (s?.phase === "failed_hard") s = await repair(host, store);
     // An upgrade hold an earlier host process left (killed before it could clear it) stays while its run recovers, then goes:

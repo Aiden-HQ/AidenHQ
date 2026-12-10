@@ -1,7 +1,7 @@
 // The hosted host end to end on the fake API: a first install in the installer's order, an upgrade through the updater's own
 // phases, a kill at each step resuming to the same end, holds, node moves and the private API's refusals.
 import { afterEach, describe, expect, test } from "bun:test";
-import { STORE_FORMAT, recordPaused } from "../../src/kube/index.ts";
+import { STORE_FORMAT, mutex, recordPaused } from "../../src/kube/index.ts";
 import { R1, R2, call, world, Killed, type World } from "./world.ts";
 
 let open: World[] = [];
@@ -222,6 +222,33 @@ describe("node moves and restarts", () => {
     expect(moved.log.filter((l) => l.startsWith("migrate"))).toHaveLength(1);
     expect(await moved.store.holds()).toEqual({});
     expect(await status(moved)).toBe(200);
+  });
+
+  test("an upgrade interrupted by a node move starts Postgres again before it resumes", async () => {
+    const w = make();
+    await w.rec.reconcile();
+    const next = w.restart({ desired: R2 });
+    open.push(next);
+    next.killAt = "phase migrated";
+    await expect(next.rec.reconcile()).rejects.toBeInstanceOf(Killed);
+    for (const d of ["postgres", "kernel", "gate"]) {
+      const o = next.k.objects.get(`deployments/${d}`);
+      if (o) next.k.objects.set(`deployments/${d}`, { ...o, spec: { ...o.spec, replicas: 0 } });
+    }
+    const moved = next.restart({ node: "node-b" });
+    open.push(moved);
+    expect(await moved.rec.reconcile()).toMatchObject({ phase: "good", to: { release: R2.release } });
+    expect(await status(moved)).toBe(200);
+  });
+
+  test("a settings push never slips in while a reconcile waits its turn", async () => {
+    const lock = mutex();
+    let release!: () => void;
+    const first = lock.serial(() => new Promise<void>((r) => (release = r)));
+    void lock.serial(async () => undefined);
+    expect(await lock.tryLock()).toBeNull();
+    release();
+    await first;
   });
 
   test("the last settings push and its result survive a host restart", async () => {

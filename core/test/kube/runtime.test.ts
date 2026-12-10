@@ -53,13 +53,14 @@ describe("kubeRuntime", () => {
   test("stop ends a box but keeps its pod for its result; a Pending pod reads as a launch in progress", async () => {
     const k = fakeApi();
     k.podPhase = () => ({ phase: "Pending" });
-    const rt = kubeRuntime(k, { placement: placement(), registry: "", dataRoot: root });
+    const rt = kubeRuntime(k, { placement: placement(), registry: "", dataRoot: root, graceS: 10 });
     await rt.start(session());
     expect((await rt.list("T_42"))[0]?.state).toBe("running");
     k.setPod(POD, "Running");
     await rt.stop("aidenhq-sbx-T_42-g3", 10_000);
     const pod = k.must("pods", POD);
     expect(pod.spec.activeDeadlineSeconds).toBeGreaterThanOrEqual(1);
+    // The launcher's grace, set when the pod was made (a stop changes only the deadline).
     expect(pod.spec.terminationGracePeriodSeconds).toBe(10);
   });
 

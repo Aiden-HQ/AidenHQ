@@ -100,11 +100,22 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
     volumes.set(`extra-${n}`, { name: `extra-${n}`, secret: { secretName: m.secret, defaultMode: 0o444 } });
     mounts.push({ name: `extra-${n}`, mountPath: m.path, subPath: m.key, readOnly: true });
   });
+  // A tmpfs's owner and mode (an emptyDir starts root's): set by an init container, root with only CHOWN (no fsGroup).
+  const owners: string[] = [];
+  const ownerMounts: Record<string, unknown>[] = [];
   (svc.tmpfs ?? []).forEach((t, n) => {
     const [path = "", opts = ""] = t.split(":");
-    const size = /size=([0-9]+[kmg]?)/.exec(opts)?.[1];
+    const opt = (k: string) => new RegExp(`(?:^|,)${k}=([0-9a-z]+)`).exec(opts)?.[1];
+    const size = opt("size");
     volumes.set(`tmp-${n}`, { name: `tmp-${n}`, emptyDir: { medium: "Memory", ...(size ? { sizeLimit: quantity(size.replace(/k$/, "Ki")) } : {}) } });
     mounts.push({ name: `tmp-${n}`, mountPath: path });
+    const [uid, gid, mode] = [opt("uid"), opt("gid"), opt("mode")];
+    if (uid || mode) {
+      ownerMounts.push({ name: `tmp-${n}`, mountPath: path });
+      // The mode first: once root no longer owns the folder, a chmod would need FOWNER.
+      if (mode) owners.push(`chmod ${mode} ${path}`);
+      if (uid) owners.push(`chown ${uid}:${gid ?? uid} ${path}`);
+    }
   });
   if (svc.shm_size) {
     volumes.set("shm", { name: "shm", emptyDir: { medium: "Memory", sizeLimit: quantity(svc.shm_size) } });
@@ -149,6 +160,20 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
       {
         ...(svc.group_add ? { securityContext: { supplementalGroups: svc.group_add.map(Number) } } : {}),
         ...(durationSeconds(svc.stop_grace_period) ? { terminationGracePeriodSeconds: durationSeconds(svc.stop_grace_period) } : {}),
+        ...(owners.length
+          ? {
+              initContainers: [
+                {
+                  name: "tmpfs",
+                  image: container.image,
+                  command: ["sh", "-c", owners.join(" && ")],
+                  volumeMounts: ownerMounts,
+                  resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "64Mi" } },
+                  securityContext: { runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], add: ["CHOWN"] } },
+                },
+              ],
+            }
+          : {}),
         containers: [container],
         volumes: [...volumes.values()],
       },

@@ -70,6 +70,10 @@ export type KubeHost = Host & {
   reconciled(release: string): Promise<string | null>;
   /** Postgres at 0 too (offboarding; its claim is kept). */
   stopDatabase(): Promise<void>;
+  /** Postgres as it was last applied, at 1 again (a node move scaled it to 0): an interrupted run's recovery reads the database. */
+  startDatabase(): Promise<void>;
+  /** One service's vault files again (a value pasted since the last apply) into its Secret, nothing else rewritten. */
+  refreshFiles(release: CoreManifest, service: string): Promise<void>;
   /** Throws unless this host runs `release`'s own `aidenhq` image: checked before anything changes. */
   checkImage(release: CoreManifest): void;
   render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered>;
@@ -367,6 +371,20 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     async stopDatabase() {
       await scale("postgres", 0);
       await rollout(["postgres"]);
+    },
+    async startDatabase() {
+      // As last applied (an interrupted run's own Postgres), placed on this host's node: a node move left it pinned to the old one.
+      const d = await k.get("deployments", "postgres");
+      if (!d) throw new Error("no postgres to start: nothing was applied yet");
+      const t = d.spec?.template ?? {};
+      await k.replace("deployments", { ...d, spec: { ...d.spec, replicas: 1, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } });
+      await rollout(["postgres"]);
+      if (!(await host.dbReady(120_000))) throw new Error("postgres did not accept connections within 120 s");
+    },
+    async refreshFiles(release, service) {
+      await provision(release);
+      const r = await render(release, (await store.host()).gen, (name) => name === service);
+      for (const s of r.secrets) await apply(k, "secrets", s);
     },
     async bootstrap(release) {
       await applyRelease(release, { only: ["postgres"] });

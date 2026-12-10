@@ -10,7 +10,7 @@ import { Hint, LAUNCHER_HEADER } from "../../launcher/protocol.ts";
 import type { Runtime } from "../../launcher/runtime.ts";
 import { BOX_PORT, DATA_ROOT, KERNEL_PORT, LAUNCHER_PORT } from "./names.ts";
 
-export function startLauncher(o: { rt: Runtime; keyFile: string; claudeImage?: string; dataRoot?: string }): { stop(): void } {
+export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile: string; claudeImage?: string; dataRoot?: string }): { stop(): void } {
   const state = join(o.dataRoot ?? DATA_ROOT, "launcher");
   mkdirSync(state, { recursive: true });
   const cfg = loadConfig({
@@ -23,7 +23,8 @@ export function startLauncher(o: { rt: Runtime; keyFile: string; claudeImage?: s
     SANDBOX_RUNTIME: "runsc",
     ...(o.claudeImage ? { LAUNCHER_CLAUDE_IMAGE: o.claudeImage } : {}),
   });
-  const control = controlServer(cfg, o.rt);
+  const rt = o.rt(cfg.stopGraceS);
+  const control = controlServer(cfg, rt);
   const box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key, retryMs: cfg.forwardRetryMs });
   const ended = new AbortController();
   // A box that ended is a hint to the kernel to look now (as on a server); a lost POST is the reconciler's to find.
@@ -31,7 +32,7 @@ export function startLauncher(o: { rt: Runtime; keyFile: string; claudeImage?: s
   void (async () => {
     while (!ended.signal.aborted) {
       try {
-        for await (const e of o.rt.ended(ended.signal)) {
+        for await (const e of rt.ended(ended.signal)) {
           if (e.kind === "app" || e.kind === "job" || e.kind === "claude") continue;
           const hint: Hint = { id: e.id, gen: e.gen, exitCode: e.exitCode };
           // ignore: a hint the kernel misses is found by its reconciler
@@ -46,9 +47,9 @@ export function startLauncher(o: { rt: Runtime; keyFile: string; claudeImage?: s
   // A check or job past its time limit is stopped, and a job long past it removed.
   const timer = setInterval(() => {
     void (async () => {
-      const list = await o.rt.list();
-      for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await o.rt.stop(b.name, 0);
-      await sweepJobs(o.rt, cfg.state, list, Date.now());
+      const list = await rt.list();
+      for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await rt.stop(b.name, 0);
+      await sweepJobs(rt, cfg.state, list, Date.now());
     })().catch((e: unknown) => console.error("launcher: sweep:", e));
   }, cfg.sweepMs);
   control.listen(cfg.control.port, cfg.control.host);

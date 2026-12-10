@@ -20,6 +20,8 @@ type KubeRuntimeOpts = {
   dataRoot?: string;
   /** While the instance is held (paused, upgrading, offboarded) no box starts. */
   held?: () => Promise<boolean>;
+  /** The launcher's stop grace (its LAUNCHER_STOP_GRACE_S), set on each box pod at creation. */
+  graceS?: number;
   /** How often `ended()` reads the box pods. */
   pollMs?: number;
   now?: () => number;
@@ -83,7 +85,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no box starts until it resumes");
       const pod = podName(i.name);
       const envSecret = i.envFile ? envSecretOf(pod) : undefined;
-      const spec = podFor(i, { placement: o.placement, gen: o.gen?.() ?? 0, registry: o.registry, ...(envSecret ? { envSecret } : {}) });
+      const spec = podFor(i, { placement: o.placement, gen: o.gen?.() ?? 0, registry: o.registry, ...(o.graceS ? { graceS: o.graceS } : {}), ...(envSecret ? { envSecret } : {}) });
       prepare(i);
       if (envSecret && i.envFile) {
         await k.delete("secrets", envSecret);
@@ -101,13 +103,14 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       await k.delete("secrets", envSecretOf(pod));
       reported.delete(pod);
     },
-    // Ends the box but keeps its pod (its exit, finish time and logs are read after): the kubelet stops it at its deadline.
-    async stop(name, graceMs) {
+    // Ends the box but keeps its pod (its exit, finish time and logs are read after): the kubelet stops it at its deadline, with the
+    // grace the pod was created with (`graceS`).
+    async stop(name) {
       const p = await k.get("pods", podName(name));
       if (!p || p.status?.phase === "Succeeded" || p.status?.phase === "Failed") return;
       const started = Date.parse(p.status?.containerStatuses?.[0]?.state?.running?.startedAt ?? p.metadata.creationTimestamp ?? new Date(now()).toISOString());
       const deadline = Math.max(1, Math.ceil((now() - started) / 1000));
-      await k.replace("pods", { ...p, spec: { ...p.spec, activeDeadlineSeconds: deadline, terminationGracePeriodSeconds: Math.ceil(graceMs / 1000) } });
+      await k.replace("pods", { ...p, spec: { ...p.spec, activeDeadlineSeconds: deadline } });
     },
     async exec(name, cmd, x): Promise<ExecStream> {
       const env = Object.entries(x.env ?? {}).map(([a, b]) => `${a}=${b}`);

@@ -78,7 +78,12 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
       if (await rec.held()) throw new Refused("the instance is held (paused, upgrading or offboarded)");
       const d = await k.get("deployments", service);
       if (!d) throw new Refused(`no module service ${service}`);
-      await apply(k, "deployments", annotated(d, { "aidenhq.ai/restarted": new Date().toISOString() }));
+      // The vault files again first: a value pasted since the last apply reaches the service's Secret (a mounted Secret file never
+      // changes in a running pod, and the kernel's vault is not shared with it as a server's folder is).
+      await host.refreshFiles(await running(), service);
+      const now = await k.get("deployments", service);
+      if (!now) throw new Refused(`no module service ${service}`);
+      await apply(k, "deployments", annotated(now, { "aidenhq.ai/restarted": new Date().toISOString() }));
     },
   });
   const authed = (req: Request, key = o.key) => {
@@ -178,7 +183,7 @@ export async function hostMain(env: Env): Promise<boolean> {
   const fetch = hostApi({ k, store, host, rec, desired: () => desired, key: () => keys.updater, opsKey: () => readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim(), disk: () => host.disk() });
   // The launcher: boxes as pods on this node, refused while the instance is held.
   const keysDir = env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE);
-  const rt = kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held() });
+  const rt = (graceS: number) => kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held(), graceS });
   const launcher = startLauncher({ rt, keyFile: join(keysDir, "launcher"), ...(desired.manifest.images.computer ? { claudeImage: desired.manifest.images.computer } : {}) });
   process.on("SIGTERM", () => (launcher.stop(), process.exit(0)));
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
