@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Json } from "../../sdk/src/module.ts";
 import type { AuthNeed, Cursor, FetchFrom, Item, Row, SourceEvent, Table } from "../../sdk/src/source.ts";
 
@@ -26,20 +25,19 @@ export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: D
   return { baseline: !news, announce: news && (recovered || (item.events?.length ?? 0) > 0 || up === "new" || up === "changed"), recovered };
 }
 
-// One event per news row of a table that declares `announce`. Its revision is the row's own content, so the same row read by
-// any path (live, a recovery, a replay) has one key and each real change another.
-export function deriveEvent(table: Table, row: Row): SourceEvent | undefined {
+// One event per news row of a table that declares `announce`: a new row by its id, a changed one by its id and the item's
+// time. A recovery re-read of an unchanged row keys as its first announcement did, so the receipt dedupes it.
+export function deriveEvent(table: Table, row: Row, at: string, up: Up): SourceEvent | undefined {
   if (!table.announce) return undefined;
   // Each key part is escaped, so no two keys share an id.
   const id = `${table.name}:${table.key.map((k) => encodeURIComponent(String(row[k] ?? ""))).join("/")}`;
   const resource = row[table.announce.resource];
-  const content = JSON.stringify(Object.keys(table.cols).sort().map((c) => [c, row[c] ?? null]));
   return {
     id,
     kind: table.announce.kind,
     object: table.name,
     ...(resource == null ? {} : { resource: String(resource) }),
-    revision: createHash("sha256").update(content).digest("hex").slice(0, 32),
+    ...(up === "changed" ? { revision: at } : {}),
     data: row,
   };
 }

@@ -65,27 +65,40 @@ test("microsoft: same input, same events as legacy, except an agent's own send",
     expect(await diffLegacy(s.impl.decl, s, { ...legacy, events: legacy.events.filter((k) => k !== echo) })).toEqual(EMPTY);
   }), 30_000);
 
-test("microsoft: a lost mail delta link re-reads since the last poll, then adopts the new link", () =>
+test("microsoft: a lost mail delta link restarts from now and the recovery walk announces the mail since its coverage, once", () =>
   graph("graph-mail-repair", ["mail:inbox"], async (s) => {
     await s.connect();
     await s.settle();
     await s.advance(2 * 60_000);
-    await until("the re-read mail is stored", async () => (await log(s)).length === 1);
-    // Mail received during the outage is one event; mail older than the folder's connect time stays silent.
-    expect((await log(s))[0]?.id).toBe(`msg:${hash(MAIL, "R1")}`);
-    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired"]);
-    expect((await scope(s, "mail:inbox")).live).toMatchObject({ kind: "token", token: expect.stringContaining("r2") });
-  }), 30_000);
+    // The owed window starts one overlap (10 minutes) before the connect time and ends when the walk claimed it: the two messages in
+    // it are announced as recovered, the one older than that stays silent.
+    await until("the recovery walk announces the window's mail", async () => (await log(s)).length === 2);
+    expect((await log(s)).map((e) => e.id).sort()).toEqual([`msg:${hash(MAIL, "R1")}`, `msg:${hash(MAIL, "R2")}`].sort());
+    expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    const row = await scope(s, "mail:inbox");
+    expect(row.live).toMatchObject({ kind: "token", token: expect.stringContaining("r2") });
+    expect(row.state).toBe("live");
+    expect(row.owed_from).toBeNull();
+    expect(row.resync).toBeNull();
+  }), 60_000);
 
-test("microsoft: a lost OneDrive delta link re-lists the drive for changes since the last poll", () =>
+test("microsoft: a lost OneDrive delta link restarts from now and the recovery walk announces the files changed since its coverage", () =>
   graph("graph-drive-repair", ["drive"], async (s) => {
     await s.connect();
     await s.settle();
     await s.advance(2 * 60_000);
-    await until("the re-listed change is an event", async () => (await log(s)).length === 1);
-    expect((await log(s))[0]?.id).toBe(`file:${hash(MAIL, "N1", "n1")}`);
-    expect((await scope(s, "drive")).live).toMatchObject({ kind: "token", token: expect.stringContaining("x2") });
-  }), 30_000);
+    await until("the recovery walk announces the window's files", async () => (await log(s)).length === 2);
+    // The walk lists the drive and keeps the files modified inside the owed window; the one modified a day before stays silent.
+    expect((await log(s)).map((e) => e.id).sort()).toEqual([`file:${hash(MAIL, "N1", "n1")}`, `file:${hash(MAIL, "N2", "n2")}`].sort());
+    expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    const row = await scope(s, "drive");
+    expect(row.live).toMatchObject({ kind: "token", token: expect.stringContaining("x2") });
+    expect(row.state).toBe("live");
+    expect(row.owed_from).toBeNull();
+    expect(row.resync).toBeNull();
+  }), 60_000);
 
 test("microsoft: with bulk ingest off only the mail Intake needs is read", () =>
   graph("graph-live", undefined, async (s) => {

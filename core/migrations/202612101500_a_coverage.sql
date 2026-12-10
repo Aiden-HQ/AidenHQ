@@ -52,3 +52,15 @@ create view src_meta.scopes as
    from core.source_scopes;
 comment on view src_meta.scopes is 'Each source scope''s cursor and state, one row per account and scope: covered_to is where its verified coverage starts, owed_from where the range it still owes (read back by a recovery walk) starts; auth is set while it waits on the owner to authorize.';
 grant select on table src_meta.scopes to aidenhq_app;
+
+-- C2: a source event's receipt is now `ns/id/revision` (each part with `%` and `/` escaped). Every retained connector event is
+-- seeded under that key from its own body, keeping its time, so a re-read across the switch is a duplicate, not news.
+insert into events.keys (workspace_id, source, source_id, at)
+select l.workspace_id, l.source,
+       replace(replace(coalesce(l.body->>'ns', l.body->>'account', ''), '%', '%25'), '/', '%2F') || '/' ||
+       replace(replace(l.body->>'id', '%', '%25'), '/', '%2F') || '/' ||
+       replace(replace(coalesce(l.body->>'revision', ''), '%', '%25'), '/', '%2F'),
+       l.at
+  from events.log l
+ where l.actor->>'kind' = 'connector' and jsonb_typeof(l.body->'id') = 'string'
+on conflict do nothing;

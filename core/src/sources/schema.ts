@@ -107,6 +107,12 @@ function commonDdl(schema: string): string[] {
 const Col = z.object({ table: z.string(), column: z.string(), type: z.string() });
 const Key = z.object({ table: z.string(), cols: z.array(z.string()) });
 
+// The connection a loaded source's events are logged under: the receipt prune keeps a connection's receipts back to the oldest
+// range its sources still owe.
+export async function recordConnection(store: Store, ws: WorkspaceId, source: string, connection: string): Promise<void> {
+  await store.pool.query("update core.source_schemas set connection = $3 where workspace_id = $1 and source = $2 and connection is distinct from $3", [ws, source, connection]);
+}
+
 // Each source has its own schema, owned by its own login that holds no other role: all module-supplied DDL and view SQL
 // runs as that login, so nothing a module writes can reach beyond its schema. Role names are cluster-wide, so they carry
 // a tag of this database, and one workspace claims a source's schema for good.

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import type { AgentId } from "../../src/kinds/index.ts";
 import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
+import { pruneKeys } from "../../src/events/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
@@ -1358,4 +1359,23 @@ test("source_replay while a pass holds the scope owes the range for the pass to 
     const from = new Date(s.now().getTime() - HOUR).toISOString();
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
+  }), 30_000);
+
+test("a receipt inside a range its connection still owes survives the receipt prune, so the walk announces nothing twice", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    v.add("c1", "seen", s.now().getTime() + 1000);
+    await s.nextPass();
+    expect(await s.events()).toEqual(["acct/message:c1/seen"]);
+    // The log forgot the announcement long ago and the receipt is past its own 30 days.
+    await s.w.q("update events.keys set at = at - interval '40 days' where source = 'test'");
+    await s.w.q("delete from events.log where source = 'test'");
+    const from = new Date(s.now().getTime() - 60 * DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    expect(await pruneKeys(s.w.core.store, s.w.ws, new Date(Date.now() - 30 * DAY))).toBe(0);
+    await s.settled();
+    expect(await s.events()).toEqual([]);
+    // Once nothing is owed, the receipt ages out as any other.
+    expect(await pruneKeys(s.w.core.store, s.w.ws, new Date(Date.now() - 30 * DAY))).toBe(1);
   }), 30_000);

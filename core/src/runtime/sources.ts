@@ -2,7 +2,7 @@ import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { applySchema, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
 import { errText } from "../kinds/index.ts";
 
 // The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
@@ -81,7 +81,9 @@ export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: Worksp
         // Checked before any schema exists, so a module gets one only for a source its manifest declares.
         if (!z.object({ name: z.literal(name) }).safeParse(r.decl).success) throw new Error(`the declaration does not name source ${name}`);
         const decl = await applySchema(schema, ws, m.name, r.decl);
-        out.push(loadedSource(m.name, entry, decl, r.listen));
+        const loaded = loadedSource(m.name, entry, decl, r.listen);
+        await recordConnection(schema.store, ws, decl.name, loaded.connection);
+        out.push(loaded);
       } catch (err) {
         console.error(`sources: module ${m.name} source ${name} not loaded`, errText(err));
         failed?.add(`${m.name}/${name}`);

@@ -65,41 +65,42 @@ test("gmail: same input, same events as legacy", () =>
     expect(await diffLegacy(s.impl.decl, s, golden("gmail-live"))).toEqual(EMPTY);
   }), 30_000);
 
-test("gmail: a dead history id lists mail since the last poll, then adopts the new id", () =>
+test("gmail: a dead history id restarts from now and the recovery walk announces the mail since its coverage, once", () =>
   gmail("gmail-repair", async (s) => {
     await s.connect();
     await s.settle();
     expect(await log(s)).toEqual([]);
     await s.advance(2 * 60_000);
-    // Only mail after the connect time is news: the one that arrived in the outage, once; the older two are silent.
-    await until("the repair lists the outage's mail", async () => (await log(s)).length === 1);
-    expect((await log(s)).map((e) => e.id)).toEqual([`${MAIL}:r2`]);
-    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired"]);
+    // The owed window starts one overlap (2 minutes) before the connect time and ends when the walk claimed it: the two mails in it are
+    // announced as recovered, the mail from hours before is not.
+    await until("the recovery walk announces the window's mail", async () => (await log(s)).length === 2);
+    expect((await log(s)).map((e) => e.id)).toEqual([`${MAIL}:r1`, `${MAIL}:r2`]);
+    expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
     const row = await scope(s, "mail");
     expect(row.live).toEqual({ kind: "token", token: "300" });
-    expect(row.repaired_from).toBeNull();
-  }), 30_000);
+    expect(row.state).toBe("live");
+    expect(row.owed_from).toBeNull();
+    expect(row.resync).toBeNull();
+    expect((await s.w.q("select 1 from events.log where kind = 'source.resynced'")).length).toBe(1);
+  }), 60_000);
 
-test("gmail: a repair listing cut short exposes only the unread range", () =>
-  gmail(
-    "gmail-cut",
-    async (s) => {
-      await s.connect();
-      await s.settle();
-      await s.advance(2 * 60_000);
-      await until("the listing's mail is read", async () => (await log(s)).filter((e) => e.kind === "message").length === 4);
-      const lost = (await s.dispositions()).find((d) => d.outcome === "window_expired");
-      // Newest first: what was not read is older than the oldest mail the listing did read, back to its start.
-      expect(lost?.detail).toEqual({ from: "2030-06-01T00:00:00Z", to: "2030-06-01T00:05:00Z" });
-      expect((await s.w.q("select kind from events.log where kind = 'source.resync_needed'")).length).toBe(1);
-      expect((await scope(s, "mail")).state).toBe("live");
-      // The owner's resync reads only that stretch, silently, and closes the gap.
-      await s.api?.resync(s.w.ws, "gmail", "acct", "mail");
-      await until("the range walk ends", async () => (await s.w.q("select 1 from events.log where kind = 'source.resynced'")).length === 1);
-      expect((await log(s)).filter((e) => e.kind === "message").length).toBe(4);
-    },
-    { listPages: 2 },
-  ), 30_000);
+test("gmail: a recovery walk reads every page of its window, with no cap, and loses nothing", () =>
+  gmail("gmail-cut", async (s) => {
+    await s.connect();
+    await s.settle();
+    await s.advance(2 * 60_000);
+    await until("every page of the window is announced", async () => (await log(s)).length === 4);
+    // Both pages of the listing are read (a history read has no page cap), each mail once, all recovered, and nothing is reported lost.
+    expect((await log(s)).map((e) => e.id).sort()).toEqual([`${MAIL}:c1`, `${MAIL}:c2`, `${MAIL}:c3`, `${MAIL}:c4`]);
+    expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    expect((await s.w.q("select 1 from events.log where kind = 'source.resync_needed'")).length).toBe(0);
+    const row = await scope(s, "mail");
+    expect(row.state).toBe("live");
+    expect(row.owed_from).toBeNull();
+    expect(row.resync).toBeNull();
+  }), 60_000);
 
 test("gmail: mail to an agent's own address is that agent's event, and the owner's own mail is both", () =>
   gmail(
@@ -144,7 +145,7 @@ test("gmail: mail to an agent's address opens a task for that agent, with no rea
 const LATE = String(Date.parse("2020-01-01T00:00:00Z") / 1000);
 const rev = (offsetMs: number) => String((AT.getTime() + offsetMs) / 1000);
 
-test("drive: changes become one event per file edit and rows, and history stays silent", () =>
+test("drive: changes become one event per file edit and rows, and the connect's history window is stored with no events", () =>
   drive(
     "drive-live",
     async (s) => {
@@ -155,7 +156,8 @@ test("drive: changes become one event per file edit and rows, and history stays 
       const ev = (await log(s)).find((e) => e.id.includes(":f1:"))?.body;
       expect(ev).toMatchObject({ kind: "drive_file", resource: MAIL, object: "f1", text: "Roadmap", author: "alice@corp.test", thread: "f1", data: { file_id: "f1", account: MAIL, mime_type: "application/vnd.google-apps.document" } });
       const rows = await s.w.q("select doc_id, baseline, trashed, container, owner_email from src_docs.doc order by doc_id");
-      expect(rows.map((r) => [r.doc_id, r.baseline, r.trashed])).toEqual([["f1", false, false], ["f3", false, true], ["h1", true, false], ["h2", true, false], ["late", false, false]]);
+      expect(rows.map((r) => [r.doc_id, r.baseline, r.trashed])).toEqual([["f1", false, false], ["f3", false, true], ["h1", false, false], ["h2", false, false], ["late", false, false]]);
+      // The connect owes its 30-day history window, read back as rows; a listed file is no feed event, so it announces nothing.
       expect(rows[0]).toMatchObject({ container: "folderA", owner_email: "owner@example.com" });
       await s.advance(2 * 60_000);
       expect((await log(s)).length).toBe(2);
@@ -183,20 +185,29 @@ test("drive: with bulk ingest off the events flow and the warehouse copy is not 
     expect(Number((await s.w.q("select count(*) as n from src_docs.doc"))[0].n)).toBe(0);
   }), 30_000);
 
-test("drive: a refused changes token re-lists the files as rows, with no events, and shows the gap", () =>
+test("drive: a refused changes token restarts from now and the recovery walk stores the files modified since its coverage", () =>
   drive(
     "drive-repair",
     async (s) => {
       await s.connect();
       await s.settle();
       await s.advance(2 * 60_000);
-      await until("the re-listed file is stored", async () => Number((await s.w.q("select count(*) as n from src_docs.doc where doc_id = 'r1'"))[0].n) === 1);
+      await until("the recovery walk stores the file", async () => Number((await s.w.q("select count(*) as n from src_docs.doc where doc_id = 'r1'"))[0].n) === 1);
+      await until("the walk ends", async () => (await s.dispositions()).some((x) => x.outcome === "resynced"));
+      // The file modified in the owed window is stored as a row; a history read lists files, it does not replay the feed's events.
       expect(await log(s)).toEqual([]);
-      expect((await s.dispositions()).map((x) => x.outcome).sort()).toEqual(["repaired", "window_expired"]);
-      expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: "30" });
+      // The connect's own 30-day history first, then the repair and the walk of the owed window (the connect time to the claim).
+      const d = await s.dispositions();
+      expect(d.map((x) => x.outcome)).toEqual(["resynced", "repaired", "resynced"]);
+      expect(d[2]?.detail).toEqual({ from: "2030-06-01T00:00:00.000Z", to: "2030-06-01T00:02:00.000Z" });
+      const row = await scope(s, "drive");
+      expect(row.live).toEqual({ kind: "token", token: "30" });
+      expect(row.state).toBe("live");
+      expect(row.owed_from).toBeNull();
+      expect(row.resync).toBeNull();
     },
     { bulk: true },
-  ), 30_000);
+  ), 60_000);
 
 test("docs: the relations match legacy, plus workspace_id on the tables", async () => {
   const s = await sourcesDb();
