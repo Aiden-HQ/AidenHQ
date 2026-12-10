@@ -68,7 +68,7 @@ export const Effect = z.discriminatedUnion("kind", [
   // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
   // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
   // and so is one waiting on a delivery whose outcome is unknown. `unarmed_item` (the `item` of the `task.unarmed` event being
-  // answered): each task closes only while that item is still its newest work item and still unarmed, checked under the task's
+  // answered): each task closes only while that item is still its newest work item and still unarmed (finished idle, or parked), checked under the task's
   // lock; otherwise it stays open (no event, no error: input arrived since, and its run's start reaches the module).
   z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), unarmed_item: z.string().min(1).max(500).optional() }),
   // Ends the open task carrying the filing `key`, when this module filed it (role 'owner') or its manifest's `closes_labelled`
@@ -1206,7 +1206,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           if (e.unarmed_item !== undefined) {
             // The head lock first: it waits out any input another transaction is enqueueing to this task, so the recheck reads it.
             await lockHead(w.tx, w.ws);
-            if ((await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
+            if ((await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)} union all ${unarmedSql("$1", "$2", true, true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
           }
           await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
           await close(w, task, "cancelled", { kind: "system" }, { key: `${k}:close:${task}`, item });

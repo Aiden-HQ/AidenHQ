@@ -2,36 +2,34 @@ import { z } from "zod";
 import { AgentId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { Logged } from "../events/index.ts";
-import { episodeKey } from "./attempt.ts";
-import { unarmedSql } from "./unarmed-sql.ts";
-import { Selector } from "./selector.ts";
-import { moduleSelects } from "./subscribe.ts";
-import { claimOnce, emit, filerModule, lockNumbering, recordEffect, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
+import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
+import { claimOnce, lockNumbering, recordEffect, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+
+export { UNARMED_EVENT };
 
 // Work that stays open with nothing armed to move it is a dead end. One predicate (`UNARMED`) decides, whoever asks: the run end and
 // a dependency's close (each requests a check in its own transaction; `drain` runs it right after commit) and the hourly safety net
 // (every task the predicate finds with no report). One report per episode, under the key a parked failure already uses (`episodeKey`
 // of the task's newest work item), so whichever observer comes first reports and the rest find the claim.
 
-/** The event a module filing the task is told through (core/src/work/subscribe.ts delivers it only to that module). */
-export const UNARMED_EVENT = "task.unarmed";
-
 const UNARMED = unarmedSql("$1", "$2", false);
 
-const Candidate = z.object({ task: TaskId, number: z.coerce.number(), agent: AgentId, item: z.string() });
+const Candidate = z.object({ task: TaskId, number: z.coerce.number(), agent: AgentId, item: z.string(), parked: z.boolean() });
 type Candidate = z.infer<typeof Candidate>;
 
-const candidates = async (tx: Pick<Tx, "query">, ws: WorkspaceId, task: TaskId | null): Promise<Candidate[]> =>
-  (await tx.query(task === null ? unarmedSql("$1", null, false) : UNARMED, task === null ? [ws] : [ws, task])).rows.map((r) => Candidate.parse(r));
+// Finished-and-idle items, and parked ones (a failure or refusal its run left owed): a parked item is told only to a filing module that
+// reads `task.unarmed` (any other route told it when it parked), so both pass the same module-wait check below.
+const candidates = async (tx: Pick<Tx, "query">, ws: WorkspaceId, task: TaskId | null): Promise<Candidate[]> => {
+  const args = task === null ? [ws] : [ws, task];
+  const sql = (parked: boolean) => `select u.*, ${parked} as parked from (${unarmedSql("$1", task === null ? null : "$2", false, parked)}) u`;
+  return (await tx.query(`${sql(false)} union all ${sql(true)}`, args)).rows.map((r) => Candidate.parse(r));
+};
 
-/** Whether an active subscription of `module` selects this event, by the very function delivery uses (an unsubscribed module is no recipient). */
-const reads = async (w: W, module: string, event: Logged): Promise<boolean> => {
-  const { rows } = await w.tx.query("select filter from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and state = 'active'", [w.ws, module]);
-  return rows.some((r) => {
-    const filter = Selector.safeParse(r.filter);
-    return filter.success && moduleSelects(event, filter.data, module) !== undefined;
-  });
+/** How a parked item ended: the newest attempt on it (`refused` with its code, or `parked` with the failure). */
+const parkedWhy = async (w: W, c: Candidate): Promise<{ why: UnarmedWhy; reason?: string }> => {
+  const { rows } = await w.tx.query("select state, why from core.attempts where workspace_id = $1 and task_id = $2 and work_item = $3 order by started_at desc limit 1", [w.ws, c.task, c.item]);
+  return { why: rows[0]?.state === "refused" ? "refused" : "parked", ...(typeof rows[0]?.why === "string" ? { reason: rows[0].why } : {}) };
 };
 
 /**
@@ -40,15 +38,12 @@ const reads = async (w: W, module: string, event: Logged): Promise<boolean> => {
  * claim's `owner` result is the "Needs you" line).
  */
 async function report(w: W, c: Candidate): Promise<void> {
+  const fact = { task: c.task, agent: c.agent, number: c.number, item: c.item, ...(c.parked ? await parkedWhy(w, c) : { why: "idle" as const }) };
+  const module = await unarmedFiler(w, fact);
+  if (c.parked && !module) return;
   if (!(await claimOnce(w, episodeKey(c.item), c.item, "episode"))) return;
   const actor: Actor = { kind: "system" };
-  const module = await filerModule(w, c.task);
-  const body = { module, agent: c.agent, number: c.number, item: c.item };
-  if (module && (await reads(w, module, { position: 0n, source: "core", sourceId: `${UNARMED_EVENT}:${c.item}`, kind: UNARMED_EVENT, actor, taskId: c.task, body, at: w.now() }))) {
-    await emit(w, UNARMED_EVENT, { task: c.task, actor, body, sourceId: `${UNARMED_EVENT}:${c.item}` });
-    await recordEffect(w, episodeKey(c.item), c.task, { to: "module", module });
-    return;
-  }
+  if (module) return tellFiler(w, module, fact);
   // The settler's task is filed here, so the numbering lock comes before the event head (createTask's order).
   await lockNumbering(w.tx, w.ws);
   const earlier = await saidOn(w, c.task);

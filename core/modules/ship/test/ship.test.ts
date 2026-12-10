@@ -2199,6 +2199,35 @@ test("a run that starts after the kernel's word keeps the fix; under the kill sw
   expect(await rows(h, "select ended, unarmed from mod_ship.fixes where number = 134")).toEqual([{ ended: false, unarmed: false }]);
 });
 
+// A run parked at its task's own spend cap (`Task spend cap reached`) is the kernel's to resume once there is room: ending it and
+// asking the fix afresh would give the same work a fresh task budget.
+test("a fix parked at its task's spend cap is kept for the kernel's resume, not ended and asked afresh", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#135:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 135, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t135", [marker]);
+  await taskEvent(h, "attempt.started", "t135");
+  const cap = "Task spend cap reached: this task's settled spend and running calls come to $20.00 of $20.00 (settings.task_usd) and its next call needs $2.00";
+  await taskEventWith(h, "attempt.failed", "t135", { why: cap });
+  expect(await rows(h, "select ended, working, capped from mod_ship.fixes where number = 135")).toEqual([{ ended: false, working: false, capped: true }]);
+  expect(await waitRow(h, 135)).toMatchObject({ wait_code: "fix_capped" });
+  // The kernel's word carries the same reason: it is no close, and no idle grace ends the fix either.
+  const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t135", body: { module: "ship", agent: "a1", number: 135, item: "i1", why: "parked", reason: cap } };
+  expect(((await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[]).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+  expect(await rows(h, "select ended, unarmed, capped from mod_ship.fixes where number = 135")).toEqual([{ ended: false, unarmed: false, capped: true }]);
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '61 minutes' where number = 135");
+  await dueNow(h, 135);
+  expect((await tick(h)).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+  expect(await waitRow(h, 135)).toMatchObject({ wait_code: "fix_capped" });
+  // The kernel resumes it when there is room: its run starts, the task is at work again, and a clean finish ends it as before.
+  await taskEvent(h, "attempt.started", "t135");
+  expect(await rows(h, "select working, capped from mod_ship.fixes where number = 135")).toEqual([{ working: true, capped: false }]);
+  await taskEvent(h, "attempt.done", "t135");
+  expect((await taskEventWith(h, "task.unarmed", "t135", { module: "ship", agent: "a1", number: 135, item: "i2" })).filter((e) => e.kind === "close_marked")).toHaveLength(1);
+});
+
 test("a clean finish whose report never reaches Ship (made before Ship read the event) ends after three quiet hours", async () => {
   h = await fresh();
   await h.setting("ship", ship);
