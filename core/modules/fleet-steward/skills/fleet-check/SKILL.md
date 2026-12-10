@@ -107,7 +107,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   `position`, `waiting`, `state` and `subscription` id): the module is not consuming its events, so its work (a PR review, a message) is
   silently stale. An `active` row has events waiting over 10 minutes: read its `degraded_modules` row and logs, restart a
   hung service with `fleet_operate` (`op: restart_service`), otherwise file a product bug naming the reader, its position
-  and the wait. A `behind` row is retention that overtook it (its missed events are gone): it never drains by itself, so
+  and the wait. A row with `scan: "cut"` stopped at the detector's scan budget: its `waiting` is a lower bound and more
+  events may wait after it. A `behind` row is retention that overtook it (its missed events are gone): it never drains by itself, so
   tell the owner to search its `subscription` id in the Board's "Why didn't it arrive?" and press Resync, and file a product bug when
   a healthy subscription fell behind unnoticed. It recovers when the subscription drains or is resynced and the row leaves.
 - `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):

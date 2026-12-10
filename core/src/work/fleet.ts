@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
+import type { ModuleGate } from "./subscribe.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -165,7 +166,7 @@ const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
   coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev,
   ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by`;
 
-export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
+export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0, o: { gate?: ModuleGate } = {}): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
   const title = `left(t.title, ${TITLE}) as title`;
   return {
@@ -433,7 +434,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by c.last_ok_at, c.name`,
       [ws],
     ),
-    ...(await detectorLists(tx, ws, now)),
+    ...(await detectorLists(tx, ws, now, o)),
   };
 }
 

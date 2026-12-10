@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { read } from "../events/index.ts";
+import { LoggedRow, type Logged } from "../events/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { Selector } from "./selector.ts";
-import { moduleSelects } from "./subscribe.ts";
+import { moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe.ts";
 
 // The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
 // the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
@@ -60,19 +60,87 @@ export type DetectorLists = {
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
-  feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }>;
+  feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
 };
 
 const Sub = z.object({ id: z.string(), module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
-type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null };
+type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null; scan: "complete" | "cut"; cutSince: Date | null };
+
+/** A body `selected()` reads as empty unless every field it knows has the type `Body` declares. */
+const bodyOk = (a: string): string => `(jsonb_typeof(${a}.body) = 'object'
+  and (not (${a}.body ? 'resource') or jsonb_typeof(${a}.body->'resource') = 'string')
+  and (not (${a}.body ? 'kind') or jsonb_typeof(${a}.body->'kind') = 'string')
+  and (not (${a}.body ? 'author') or jsonb_typeof(${a}.body->'author') = 'string')
+  and (not (${a}.body ? 'labels') or (jsonb_typeof(${a}.body->'labels') = 'array' and not exists (select 1 from jsonb_array_elements(case when jsonb_typeof(${a}.body->'labels') = 'array' then ${a}.body->'labels' else '[]'::jsonb end) el where jsonb_typeof(el) <> 'string')))
+  and (not (${a}.body ? 'text') or jsonb_typeof(${a}.body->'text') = 'string')
+  and (not (${a}.body ? 'bot') or jsonb_typeof(${a}.body->'bot') = 'boolean')
+  and (not (${a}.body ? 'data') or jsonb_typeof(${a}.body->'data') = 'object'))`;
+
+/** The connection `connectionOf()`/`moduleSelects()` read an event on, as SQL. */
+const CONNECTION = `(case when e.source = 'core' then 'core' when e.source like 'release:%' then substr(e.source, 9) when e.actor->>'kind' = 'connector' then e.actor->>'connection' else e.source end)`;
+
+/**
+ * SQL conditions every event `moduleSelects()` takes must satisfy, as parameters for `candidates()`. A field condition is
+ * skipped where `Body` would read an out-of-shape body as empty, so the prefilter can over-include but never drop a match:
+ * the exact check is still `moduleSelects()` on the page.
+ */
+function candidateWhere(filter: Selector): { sql: string; params: unknown[]; body: boolean } {
+  const terms: string[] = [];
+  const params: unknown[] = [];
+  const add = (v: unknown): string => `$${4 + params.push(v)}`;
+  const withBody = (expr: string): string => `((e.body_ok and ${expr}) or not e.body_ok)`;
+  let body = false;
+  if (filter.connection !== "*") terms.push(`(${CONNECTION}) = ${add(filter.connection)}`);
+  if (filter.kind?.length) terms.push(`e.kind = any(${add(filter.kind)}::text[])`);
+  if (filter.resource !== "*") {
+    body = true;
+    terms.push(withBody(`lower(case when jsonb_typeof(e.body->'resource') = 'string' then e.body->>'resource' else '' end) = any(${add(filter.resource.map((r) => r.toLowerCase()))}::text[])`));
+  }
+  if (filter.author?.length) {
+    body = true;
+    terms.push(withBody(`case when jsonb_typeof(e.body->'author') = 'string' then e.body->>'author' else '' end = any(${add(filter.author)}::text[])`));
+  }
+  if (filter.label?.length) {
+    body = true;
+    terms.push(withBody(`e.body->'labels' ?| ${add(filter.label)}::text[]`));
+  }
+  if (filter.contains?.length) {
+    body = true;
+    terms.push(withBody(`exists (select 1 from unnest(${add(filter.contains)}::text[]) c where position(lower(c) in lower(case when jsonb_typeof(e.body->'text') = 'string' then e.body->>'text' else '' end)) > 0)`));
+  }
+  if (filter.bot !== undefined) {
+    body = true;
+    terms.push(withBody(`coalesce(case when jsonb_typeof(e.body->'bot') = 'boolean' then (e.body->>'bot')::boolean else false end, false) = ${add(filter.bot)}`));
+  }
+  if (filter.data && Object.keys(filter.data).length) {
+    body = true;
+    terms.push(withBody(`(case when jsonb_typeof(e.body->'data') = 'object' then e.body->'data' else '{}'::jsonb end) @> ${add(JSON.stringify(filter.data))}::jsonb`));
+  }
+  return { sql: terms.join(" and "), params, body };
+}
+
+/** Events after `after` and up to `head` that the selector's necessary conditions admit, oldest first. */
+async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filter: Selector, limit: number): Promise<Logged[]> {
+  const where = candidateWhere(filter);
+  const table = where.body
+    ? `(select l.*, ${bodyOk("l")} as body_ok from events.log l where l.workspace_id = $1 and l.position > $2 and l.position <= $3) e`
+    : "events.log e";
+  const inRange = "e.workspace_id = $1 and e.position > $2 and e.position <= $3";
+  const { rows } = await tx.query(
+    `select e.position, e.source, e.source_id as "sourceId", e.kind, e.actor, e.task_id as "taskId", e.body, e.at from ${table}
+     where ${inRange}${where.sql ? ` and ${where.sql}` : ""} order by e.position limit $4`,
+    [ws, after.toString(), head.toString(), limit, ...where.params],
+  );
+  return rows.map((r) => LoggedRow.parse(r));
+}
 
 /**
  * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
  * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
  * A subscription retention overtook has stopped (`behind`) and keeps its row until it is resynced.
  */
-async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
+async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}): Promise<ModuleReader[]> {
   const { rows } = await tx.query(
     `select s.id, s.module, s.handler, s.position, s.filter, s.state,
        (select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired') as behind_since
@@ -87,25 +155,34 @@ async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
     const reader = `module:${s.module}:${s.handler}`;
     let waiting = 0;
     let oldest: Date | null = null;
+    let cutSince: Date | null = null;
+    let scanState: "complete" | "cut" = "complete";
+    const canRead = new Map<string, boolean>();
     // A subscription retention overtook already stopped on the gap: its row is the incident, and the events that survive
     // after its position are not what it missed, so it is listed without a scan.
     if (s.state === "active" && s.position < head) {
-      // The same selector delivery applies, so an event the subscription would never be handed is not counted as waiting.
-      // Pages keep walking past events the selector does not take, bounded by the number read so a stale cursor stays cheap.
-      for (let after = s.position, scanned = 0; after < head && scanned < WAITING_SCAN; ) {
-        const { rows: page } = await read(tx, wsId, after, { limit: 1_000, through: head, ...(s.filter.kind ? { kinds: s.filter.kind } : {}) });
-        const last = page.at(-1);
-        if (!last) break;
-        for (const e of page) {
-          if (moduleSelects(e, s.filter, s.module) === undefined) continue;
-          waiting += 1;
-          if (oldest === null || e.at < oldest) oldest = e.at;
+      // One bounded read of the selector's possible events: the SQL conditions skip the events it cannot take (50,000
+      // same-kind events with another resource do not fill the budget), and each read row still passes the same selector
+      // and read gate delivery uses. One more candidate than the budget means the scan stopped short: the count is a lower bound.
+      const page = await candidates(tx, ws, s.position, head, s.filter, WAITING_SCAN + 1);
+      scanState = page.length > WAITING_SCAN ? "cut" : "complete";
+      const read = page.length > WAITING_SCAN ? page.slice(0, WAITING_SCAN) : page;
+      if (read.length) cutSince = read.reduce((oldest, e) => (e.at < oldest ? e.at : oldest), read[0]!.at);
+      // Delivery's released-copy gate: only a hand-back the router marked `released` reaches module code.
+      const routes = await routesOf(tx, wsId, read.filter((e) => e.source.startsWith(RELEASE)));
+      for (const e of read) {
+        if (e.source.startsWith(RELEASE) && routes.get(e.position) !== "released") continue;
+        const picked = moduleSelects(e, s.filter, s.module);
+        if (picked === undefined) continue;
+        if (picked.source !== undefined) {
+          if (!canRead.has(picked.source)) canRead.set(picked.source, await moduleReadable(tx, wsId, s.module, picked.source, gate));
+          if (!canRead.get(picked.source)) continue;
         }
-        after = last.position;
-        scanned += page.length;
+        waiting += 1;
+        if (oldest === null || e.at < oldest) oldest = e.at;
       }
     }
-    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since });
+    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since, scan: scanState, cutSince });
   }
   return out;
 }
@@ -114,11 +191,17 @@ async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
  * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
  * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
  */
-function feedLag(readers: ModuleReader[], t: number): { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] {
-  const out: { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] = [];
+function feedLag(readers: ModuleReader[], t: number): { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }[] {
+  const out: { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }[] = [];
   for (const r of readers) {
     if (r.state === "behind") out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
-    else if (r.waiting > 0 && r.oldest !== null && t - r.oldest.getTime() > LAG_MS) out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.oldest });
+    else {
+      // A cut scan is not an empty queue: its `waiting` is a lower bound, and the oldest candidate says how long the
+      // subscription has left events unread even when none of the checked ones matched yet.
+      const since = r.oldest ?? (r.scan === "cut" ? r.cutSince : null);
+      if (!since || (r.waiting === 0 && r.scan !== "cut") || t - since.getTime() <= LAG_MS) continue;
+      out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, ...(r.scan === "cut" ? { scan: r.scan } : {}), since });
+    }
   }
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
 }
@@ -239,7 +322,7 @@ export function spendSpike(byDay: Map<string, number>, now: Date) {
   return worst;
 }
 
-export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<DetectorLists> {
+export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate } = {}): Promise<DetectorLists> {
   const before = (ms: number) => new Date(now.getTime() - ms);
   const ended = async (sinceMs: number, limit: number) =>
     (
@@ -368,7 +451,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
     duplicate_tasks: cut(duplicates),
     blocked_cycles: cut(blockedCycles(edges)),
     unanswered_chats: cut(unanswered),
-    feed_lag: cut(feedLag(await moduleReaders(tx, ws), now.getTime())),
+    feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime())),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };
 }
