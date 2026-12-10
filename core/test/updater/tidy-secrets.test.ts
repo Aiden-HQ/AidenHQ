@@ -226,6 +226,14 @@ test("an unmounted vault under the legacy name is imported from its own cipherte
   expect(existsSync(join(w.home, ".local/share/aidenhq/vault.enc"))).toBe(false);
 });
 
+test("two vaults that both serve this view are left alone for a person to reconcile", async () => {
+  const w = world({ legacy: true });
+  mkdirSync(join(w.home, ".local/share/aidenhq/vault.enc"), { recursive: true });
+  writeFileSync(join(w.home, ".local/share/aidenhq/vault.enc", "gocryptfs.conf"), "x");
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow("more than one vault serves");
+  expect(Object.values(w.gone()).every((g) => !g)).toBe(true);
+});
+
 test("a legacy installer unit on another view is left alone", async () => {
   const w = world({ otherLegacy: true });
   expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");

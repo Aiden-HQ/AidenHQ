@@ -649,6 +649,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       });
       // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
       if (!units.length || !(await vaultTable())) return null;
+      // One view can only be one vault: taking in the mounted one and deleting the other's folder would lose what only it
+      // holds, so a host with two is left alone for a person to reconcile.
+      const ciphers = [...new Set(units.map((u) => u.cipher).filter((c) => existsSync(join(c, "gocryptfs.conf"))))];
+      if (ciphers.length > 1) throw new Error(`more than one vault serves ${paths.secrets}: ${ciphers.join(", ")}; reconcile them before the cutover`);
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
       const s = await o.state();
       const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
