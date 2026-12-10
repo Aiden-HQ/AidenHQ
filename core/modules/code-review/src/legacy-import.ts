@@ -138,6 +138,8 @@ export default legacyImport("code-review", async (run) => {
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (repo, number, id) do nothing`,
           [repo, number, id, str(f.run), ["important", "nit", "pre_existing"].includes(str(f.severity)) ? str(f.severity) : "nit", str(f.path), Number(f.line) || 0, str(f.title).slice(0, 300), opt(f.why), opt(f.evidence), outcome, reason?.slice(0, 1500) ?? null, outcome && said ? agent(str(said.by)).slice(0, 100) : null, outcome ? iso(f.outcome_at) : null],
         );
+        // The gate reads a finding's posted evidence from its run's report (state.ts openImportant).
+        await q.query("insert into run_findings (run, id, severity, path, line, title, why, evidence) select run, id, severity, path, line, title, why, evidence from findings where repo = $1 and number = $2 and id = $3 on conflict do nothing", [repo, number, id]);
         t.carried("findings");
       }
     }

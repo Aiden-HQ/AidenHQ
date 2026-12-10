@@ -111,10 +111,12 @@ calls:
   github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup, pr_review_runs]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
-# The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
+# The module's own events: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts);
+# and a tool asked for the work pass (queued one-offs and audits start there, src/runs.ts askPass).
 events:
   kinds:
     - code_review.head_changed
+    - code-review.due
 subscribes:
   code_review:
     handler: on_head_changed
