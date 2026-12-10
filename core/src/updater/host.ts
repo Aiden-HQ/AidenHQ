@@ -196,7 +196,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   let published: TrustedWeb[] = [];
@@ -414,6 +414,38 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     return failed;
   }
 
+  // The app boxes a restore has stopped and not started yet, one id a line. They are down, so `docker ps` no longer names
+  // them: without this record a failed or crashed restore would never know which apps to bring back.
+  const pendingFile = join(paths.data, "restore-apps.pending");
+  function pendingApps(): string[] {
+    return existsSync(pendingFile) ? readFileSync(pendingFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  }
+  // Add the boxes this attempt stopped to any an earlier attempt left pending, before the database is touched. One Docker no
+  // longer has as an app box (a redeploy or removal since) is dropped, so a stale record never fails a later restore.
+  async function rememberApps(ids: string[]): Promise<string[]> {
+    const all = [...new Set([...pendingApps(), ...ids])];
+    const r = all.length ? await run(["docker", "ps", "-aq", "--no-trunc", "--filter", "label=aidenhq.kind=app"]) : null;
+    const live = r && r.code === 0 ? new Set(r.out.split("\n").map((l) => l.trim()).filter(Boolean)) : null;
+    const keep = live ? all.filter((id) => live.has(id)) : all;
+    if (keep.length) writeWhole(pendingFile, `${keep.join("\n")}\n`);
+    else rmSync(pendingFile, { force: true });
+    return keep;
+  }
+  async function forgetApps(): Promise<void> {
+    rmSync(pendingFile, { force: true });
+  }
+
+  // The app boxes to start once a restore ends. When the database was restored they start now, saved and new together, and
+  // the record goes once every one of them did. When it was not, a half-applied restore may be in the database: its writers
+  // stay stopped, and the record carries them to the retry. Returns the ids that did not start.
+  async function restoreApps(ids: string[], dbRestored: boolean): Promise<string[]> {
+    const all = await rememberApps(ids);
+    if (!dbRestored) return [];
+    const failed = await startApps(all);
+    if (!failed.length) await forgetApps();
+    return failed;
+  }
+
   // Whether the database has the vault's table (made by the release that keeps secrets there).
   async function vaultTable(): Promise<boolean> {
     const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select to_regclass('core.secrets') is not null"`, "reading whether the vault table exists");
@@ -628,6 +660,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     stopServices,
     startApps,
+    pendingApps,
+    rememberApps,
+    forgetApps,
+    restoreApps,
 
     // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
     async restoreRoles() {

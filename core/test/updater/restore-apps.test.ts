@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { dockerHost, Paths, type DockerHostOpts, type Exec } from "../../src/updater/index.ts";
 
-const host = (exec: Exec) => {
+const host = (exec: Exec, data = Paths.data) => {
   const o: DockerHostOpts = {
-    paths: { ...Paths },
+    paths: { ...Paths, data },
     compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
     exec,
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
@@ -41,4 +44,36 @@ test("a restore stops every launcher box and starts only the app boxes again, in
 test("an app box that does not start is reported with docker's reason", async () => {
   const exec: Exec = async (argv) => (argv[1] === "start" && argv[2] === "app2" ? { code: 1, out: "", err: "No such container: app2" } : { code: 0, out: "", err: "" });
   expect(await host(exec).startApps(["app1", "app2"])).toEqual(["app2 (No such container: app2)"]);
+});
+
+test("a failed database restore starts no app writers, and its saved boxes start once a retry succeeds", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-restore-apps-"));
+  const calls: string[][] = [];
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
+    if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\n", err: "" };
+    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app1 0\n", err: "" };
+    if (argv[1] === "ps") return { code: 0, out: "app1\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = host(exec, data);
+    // The restore stops app1 and saves it before the database is touched.
+    const appIds = await h.rememberApps(await h.stopServices());
+    expect(appIds).toEqual(["app1"]);
+    expect(h.pendingApps()).toEqual(["app1"]);
+
+    // pg_restore failed half way: the box must not be started against the partial database, and it stays saved.
+    expect(await h.restoreApps(appIds, false)).toEqual([]);
+    expect(calls.filter((c) => c[1] === "start")).toEqual([]);
+    expect(h.pendingApps()).toEqual(["app1"]);
+
+    // The retry stops nothing (app1 is already down), but starts the saved box once the database is whole, then forgets it.
+    expect(await h.restoreApps([], true)).toEqual([]);
+    expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"]]);
+    expect(h.pendingApps()).toEqual([]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
 });

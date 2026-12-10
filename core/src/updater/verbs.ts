@@ -76,22 +76,30 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const haveRoles = rec.roles !== undefined;
           if (haveRoles && (!existsSync(roles) || (await sha256File(roles)) !== rec.roles)) throw new Error("the roles file on disk is not the one its release record was written for: the dump and its roles are from different backups");
           // Every service but Postgres: none keeps a container file open while the files are replaced. The app boxes among them
-          // are remembered and started again once the restore is done (sessions, jobs and runners stay stopped).
+          // are remembered and started again once the restore is done (sessions, jobs and runners stay stopped). The list is
+          // saved before the database is touched, so a crash or a failed restore leaves it for the next attempt.
           const apps = await w.host.stopServices();
+          const appIds = await w.host.rememberApps(apps);
+          let dbRestored = false;
           try {
             await w.host.restoreDump({ roles: haveRoles });
+            // From here the database is whole again: a start below this line writes to the restored one.
+            dbRestored = true;
             // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
             // The old encrypted vault, while it is still mounted, is that release's own and stays.
             if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
             // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
             if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
           } catch (e) {
-            // A failed restore does not leave the apps it stopped down for the next attempt, which would not know they ran.
-            const notStarted = await w.host.startApps(apps);
-            if (notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+            // A failed database restore may have half applied the dump: starting an app then lets it write into what the retry
+            // drops. Its boxes stay stopped, and the saved list starts them once a restore succeeds; a later failure still
+            // brings them back because the database is already whole.
+            const notStarted = await w.host.restoreApps(appIds, dbRestored);
+            if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+            else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
             throw e;
           }
-          const notStarted = await w.host.startApps(apps);
+          const notStarted = await w.host.restoreApps(appIds, true);
           if (notStarted.length) throw new Error(`the dump is restored, but these app boxes did not start: ${notStarted.join("; ")}; run \`${restart}\` and redeploy each one that did not start`);
         });
         console.log(`the pre-upgrade dump is restored and the services are stopped (the apps that were running are started again); start ${release} again with \`${restart}\``);
@@ -134,12 +142,17 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const running = s && settled(s) ? runningOf(s) : null;
           if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
           // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
-          // The app boxes are remembered and started again once the restored release is up (sessions, jobs and runners stay stopped).
+          // The app boxes are remembered and started again once the restored release is up (sessions, jobs and runners stay
+          // stopped). The list is saved before the database is touched, so a crash or a failed restore leaves it for the next attempt.
           const apps = await w.host.stopServices();
+          const appIds = await w.host.rememberApps(apps);
+          let dbRestored = false;
           try {
             // Restored straight from the backup's folder: this server's dump, roles and record stay in place until the database is in,
             // so a restore that fails leaves its own release's files (and the key they belong to) untouched and a rerun possible.
             await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
+            // From here the database is whole again: a start below this line writes to the restored one.
+            dbRestored = true;
             // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
             // else can fail.
             writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
@@ -153,12 +166,15 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             await w.host.up(running, { force: true });
             await w.host.ready(180_000);
           } catch (e) {
-            // A failed restore does not leave the apps it stopped down for the next attempt, which would not know they ran.
-            const notStarted = await w.host.startApps(apps);
-            if (notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+            // A failed database restore may have half applied the dump: starting an app then lets it write into what the retry
+            // drops. Its boxes stay stopped, and the saved list starts them once a restore succeeds; a later failure still
+            // brings them back because the database is already whole.
+            const notStarted = await w.host.restoreApps(appIds, dbRestored);
+            if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+            else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
             throw e;
           }
-          const notStarted = await w.host.startApps(apps);
+          const notStarted = await w.host.restoreApps(appIds, true);
           if (notStarted.length) throw new Error(`the database and secrets are restored and the board is up, but these app boxes did not start: ${notStarted.join("; ")}; redeploy each one that did not start`);
         });
         console.log(`restored ${dumped.release}'s database and secrets; the board is up`);
