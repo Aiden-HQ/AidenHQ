@@ -152,9 +152,9 @@ test("a reconnect gap with a brand-new DM: every missed message is announced onc
   withWorld(suite, async (w, v) => {
     await suite.play(w, v);
     // Two messages from a chat the account has never held arrived while TDLib was away; one live message comes through the queue as well.
-    v.history.push(dm("1", 20), dm("2", 21));
-    v.gap();
-    v.push({ ...dm("3", 22), message_id: "9" }); // a live one, in the same stretch
+    v.history.push(dm("1", 1), dm("2", 1.2));
+    v.gap(ms(0.5));
+    v.push({ ...dm("3", 1.5), message_id: "9" }); // a live one, in the same stretch
     await w.advance(MIN);
     await w.advance(MIN);
     let events = await announced(w);
@@ -165,9 +165,9 @@ test("a reconnect gap with a brand-new DM: every missed message is announced onc
     expect(of("70:9")[0]).not.toHaveProperty("recovered");
     // The walk read what it was owed: a window from the gap on, never a fixed floor.
     const read = v.reads.at(-1)!;
-    expect(Date.parse(read.since)).toBeGreaterThan(T0.getTime() - 86_400_000);
+    expect(Date.parse(read.since)).toBeGreaterThanOrEqual(T0.getTime());
     // A second gap over the same stretch re-reads the same messages: nothing is announced again.
-    v.gap(ms(19));
+    v.gap(ms(0.5));
     await w.advance(MIN);
     await w.advance(MIN);
     events = await announced(w);
@@ -178,9 +178,9 @@ test("a reconnect gap with a brand-new DM: every missed message is announced onc
 test("a walk that waits (a flood wait on a chat) is not done, and finishes when the wait is over", () =>
   withWorld(suite, async (w, v) => {
     await suite.play(w, v);
-    v.history.push(dm("5", 20));
+    v.history.push(dm("5", 1));
     v.yieldOnce = 3_000;
-    v.gap();
+    v.gap(ms(0.5));
     await w.advance(MIN);
     await w.advance(MIN);
     await w.advance(MIN);
@@ -191,11 +191,21 @@ test("a walk that waits (a flood wait on a chat) is not done, and finishes when 
 test("a stretch the adapter could not reach closes as a visible window_expired with its bounds, never as covered", () =>
   withWorld(suite, async (w, v) => {
     await suite.play(w, v);
-    v.lost.push({ from: ms(10), to: ms(30), why: "chat 8: CHAT_NOT_FOUND" });
-    v.gap();
+    v.lost.push({ from: ms(0.5), to: ms(1.5), why: "chat 8: CHAT_NOT_FOUND" });
+    v.gap(ms(0.5));
     await w.advance(MIN);
     await w.advance(MIN);
     const gone = (await w.dispositions()).filter((d) => d.outcome === "window_expired");
     expect(gone.length).toBeGreaterThan(0);
     expect(JSON.stringify(gone[0]?.detail)).toContain("2026-12-06T");
   }), 120_000);
+
+test("an event names whom the message concerns: the other person in a private chat; in a group, who it replies to and who it tags", async () => {
+  const base = { kind: "message", at: T0.toISOString(), outgoing: true, from_owner: true, bot: false, text: "please send me the deck", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false };
+  const dmMsg = { ...base, seq: 1, chat: { id: "7", type: "dm", title: "Sam", muted: false, folders: [], archived: false }, message_id: "1", sender_id: "42" };
+  const group = { ...base, seq: 2, chat: { id: "-100", type: "group", title: "Crew", muted: false, folders: [], archived: false }, message_id: "2", sender_id: "42", reply_to_sender: "31", mentioned: ["32"] };
+  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [dmMsg, group], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
+  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
+  const parties = p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties]);
+  expect(parties).toEqual([["7:1", ["7"]], ["-100:2", ["31", "32"]]]);
+});

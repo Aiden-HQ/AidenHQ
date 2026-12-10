@@ -60,3 +60,12 @@ test("the chats the release passes in TELEGRAM_EXCLUDE_CHATS are never stored: t
   expect(w.updates().map((u) => (u as { chat: { id: string } }).chat.id)).toEqual(["13"]);
   expect(w.store.db.prepare("select chat_id from msg order by chat_id").all()).toEqual([{ chat_id: 13 }]);
 });
+
+test("a reply names whom it replies to, and the users the text tags by name, never the owner", async () => {
+  const w = world();
+  w.td.on("getMessageLocally", (r: { message_id: number }) => ({ ...msg(r.message_id), sender_id: { _: "messageSenderUser", user_id: r.message_id === 1 ? 31 : ME.user_id } }));
+  const tagged = { _: "messageText", text: { _: "formattedText", text: "ask them", entities: [{ offset: 0, length: 3, type: { _: "textEntityTypeMentionName", user_id: 32 } }, { offset: 4, length: 4, type: { _: "textEntityTypeMentionName", user_id: ME.user_id } }] } };
+  await w.emit({ _: "updateNewMessage", message: msg(5, { reply_to: { _: "messageReplyToMessage", chat_id: 7, message_id: 1 }, content: tagged }) });
+  await w.emit({ _: "updateNewMessage", message: msg(6, { reply_to: { _: "messageReplyToMessage", chat_id: 7, message_id: 2 } }) });
+  expect(w.updates()).toMatchObject([{ message_id: "5", reply_to_sender: "31", mentioned: ["32"] }, { message_id: "6", reply_to_sender: null, mentioned: [] }]);
+});

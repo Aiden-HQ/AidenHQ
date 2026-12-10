@@ -109,7 +109,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       // ignore: a failed read reads as none
       const read = await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: m.chat_id, message_id: r.message_id }).catch(() => undefined);
       replies = parent ? parent.outgoing === 1 : Boolean(read?.is_outgoing);
-      repliedTo = read?.sender_id._ === "messageSenderUser" && read.sender_id.user_id !== me.user_id ? String(read.sender_id.user_id) : null;
+      repliedTo = read?.sender_id?._ === "messageSenderUser" && read.sender_id.user_id !== me.user_id ? String(read.sender_id.user_id) : null;
       root = parent?.root_id ?? r.message_id;
     }
     // Whose an outgoing message is: the agent's (its final id was confirmed), unresolved (an agent send is still open in this chat) or the owner's.
