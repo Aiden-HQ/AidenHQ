@@ -279,10 +279,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     // A never-started task on a busy team member goes to a free one.
     await rebalance(store, deps);
     // A routine that moved to another agent hands its former standing task over.
-    const moved = await store.pool.query(
-      `select distinct s.workspace_id from core.subscriptions s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
-       where s.owner_kind = 'agent' and s.routine is not null and t.status in ('open', 'waiting_owner') and t.assignee_agent_id <> s.agent_id`,
-    );
+    const moved = await store.pool.query("select distinct workspace_id from core.subscriptions where handoff_from is not null");
     for (const r of moved.rows) await inWs(WorkspaceId.parse(r.workspace_id), (w) => handOverRoutines(w));
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(

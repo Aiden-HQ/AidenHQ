@@ -9,8 +9,8 @@ delete from core.wakes w using core.tasks t
 where t.workspace_id = w.workspace_id and t.id = w.task_id and not w.chat
   and (t.status in ('done', 'cancelled') or t.assignee_agent_id is distinct from w.agent_id);
 
--- The body's own retry wake is gone (a run the machinery lost resumes its kept item); one still armed fires once as a reminder.
-update core.wakes set kind = 'reminder', note = 'Your last run on this task ended before finishing. Carry on from where it stands.' where kind = 'retry';
+-- A routine whose agent changes hands its standing task over (`routineTask`): the task the move left behind, until it is handed over.
+alter table core.subscriptions add column handoff_from uuid;
 
 -- A parked item is reported once per episode (`failed:<item>`, claimed before routing). Items already parked were reported under
 -- their attempt's key: their episode is claimed here, so an upgrade never tells anyone (the owner included) again.

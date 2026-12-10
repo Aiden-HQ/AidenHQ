@@ -186,8 +186,9 @@ const failedNotice = (number: number, agent: string, state: "refused" | "failed"
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery }): Promise<Outcome> {
   const { state, why, actor } = o;
   await lockTask(w.tx, ref);
-  // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order).
-  await lockNumbering(w.tx, w.ws);
+  // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
+  // refusal files nothing but the owner's own limit.
+  if (state === "failed" || OWNER_REFUSALS.has(why)) await lockNumbering(w.tx, w.ws);
   const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
   const ended = await w.tx.query(
     "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3",
@@ -202,11 +203,13 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
   const recovery: Recovery = o.recovery ?? (state === "refused" && why === "stale_authority" ? { kind: "resume" } : { kind: "park" });
-  await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
+  const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
   if (before.rows[0]?.live_run !== ref.attempt) return outcome;
   const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-  if (state === "failed" && recovery.kind === "park") await report(w, ref, item, why, actor);
+  // Reported only when it really parked: input already owed runs it again at once, and that run reports if it parks.
+  const parked = after.failedRev !== null;
+  if (state === "failed" && parked) await report(w, ref, item, why, actor);
   // An install limit is the owner's own to raise: page them, and tell an agent that asked.
   if (state === "refused" && OWNER_REFUSALS.has(why)) {
     const number = await numberOf(w, ref.task);
@@ -215,7 +218,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     if (told.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
-  const reply = state === "failed" && recovery.kind === "park" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
+  const reply = state === "failed" && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
   if (reply) {
     const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
     await comment(w, ref.task, { body: reply, by, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
@@ -231,8 +234,8 @@ export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run
   await lockNumbering(w.tx, w.ws);
   const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
   const item = z.string().nullable().optional().parse(held.rows[0]?.item);
-  await applyPending(w, { agent: o.agent, task: o.task }, { kind: "failed", run: o.run, now: w.now(), recovery: { kind: "park" } });
-  if (item) await report(w, { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" }, item, o.why, { kind: "system" });
+  const after = await applyPending(w, { agent: o.agent, task: o.task }, { kind: "failed", run: o.run, now: w.now(), recovery: { kind: "park" } });
+  if (item && after.failedRev !== null) await report(w, { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" }, item, o.why, { kind: "system" });
 }
 
 const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, agent])).rows[0]?.name ?? "its agent");
@@ -349,7 +352,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
             if (out.unfinished) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
-            const unread = (await w.tx.query("select p.revision > wi.to_rev as unread from core.pending p join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = $4 where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3", [w.ws, i.agent, i.task, i.item])).rows[0]?.unread === true;
+            // Read under the pending row's lock (after the head, the usual order), so input enqueued after it waits for this finish.
+            await lockHead(w.tx, w.ws);
+            const unread = (await w.tx.query("select p.revision > wi.to_rev as unread from core.pending p join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = $4 where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 for no key update of p", [w.ws, i.agent, i.task, i.item])).rows[0]?.unread === true;
             // The run is still recorded as not finished, but its close stands: the work is the closed task's, not a parked item.
             const unfinished = out.unfinished && !(out.close && !unread) ? out.unfinished : undefined;
             // What the child said on its task before this run's answer: the requester hears it with the close or failure.
@@ -377,9 +382,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
             const answer = out.reply || out.note;
             if (unfinished) {
-              const recovery = recoveryOf(unfinished);
-              await applyPending(w, { agent: i.agent, task: i.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
-              if (recovery.kind === "park") await report(w, ref, i.item, unfinished.why, actor, answer);
+              const after = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: recoveryOf(unfinished) });
+              // Reported only when it really parked (input already owed runs it again at once).
+              if (after.failedRev !== null) await report(w, ref, i.item, unfinished.why, actor, answer);
               await emit(w, "attempt.failed", { actor, task: i.task, body: { why: unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
               return ended;
             }
@@ -544,7 +549,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           await auth(w.tx, ref);
           // The note is context on the task, in the close's own step: it wakes nobody, so the close starts no run.
           if (note) await notice(w, task, { body: note, by: actor, effectKey: key(`close:${name}:note`).key, item: i.item });
-          await close(w, task, status, actor, key(`close:${name}`));
+          // The closer's note is the answer the task's requester hears with the close, after what the task's own runs said.
+          await close(w, task, status, actor, key(`close:${name}`), note ? { reply: note, earlier: await saidOn(w, task) } : undefined);
         }),
       )),
     ask: (name, question, route) => ask(name, question, route),

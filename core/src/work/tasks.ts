@@ -144,7 +144,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       // Its context is rendered again for the new range (its tools narrowed by the input added), and a box an earlier execution left
       // running is stopped: it never acts for the new one.
       await w.tx.query("delete from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, fx.item.id]);
-      await w.tx.query("update core.sandboxes set stop_reason = 'superseded', updated_at = now() where workspace_id = $1 and work_item = $2 and kind = 'session' and state in ('launching', 'running') and stop_reason is null", [w.ws, fx.item.id]);
+      await w.tx.query("update core.sandboxes set stop_reason = 'superseded', updated_at = now() where workspace_id = $1 and work_item = $2 and kind = 'session' and state in ('launching', 'running')", [w.ws, fx.item.id]);
     } else if (fx.kind === "end_item") {
       await w.tx.query("update core.work_items set state = $3, ended_at = $4 where workspace_id = $1 and id = $2 and state = 'open'", [w.ws, fx.item, fx.as, w.now()]);
     } else if (fx.kind === "spawn") {
@@ -840,7 +840,7 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
   return true;
 }
 
-const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean(), kind: z.literal("reminder"), due_at: z.date() });
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean(), kind: z.enum(["reminder", "retry"]), due_at: z.date() });
 
 /**
  * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
