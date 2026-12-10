@@ -48,9 +48,8 @@ export function setup(o: { exclude?: string[]; store?: Store; answers?: Paramete
   const wa = scriptedWa(o.answers);
   const excluded = exclusions(o.exclude ?? [], names.canon);
   const feed = updateFeed(store.db);
-  const agentSends = new Set<string>();
-  const handle = createEvents({ store, feed, agentSends, aliases: names, excluded, me: () => ME, wa: () => wa.client, now: () => NOW_MS, log });
-  return { store, names, wa, excluded, handle, feed, agentSends };
+  const handle = createEvents({ store, feed, aliases: names, excluded, me: () => ME, wa: () => wa.client, now: () => NOW_MS, log });
+  return { store, names, wa, excluded, handle, feed };
 }
 
 type MsgOpts = { id: string; sender?: string; from_me?: boolean; text?: string | null; ts?: number; quoted_id?: string; sender_alt?: string; chat_alt?: string; media_kind?: string };
