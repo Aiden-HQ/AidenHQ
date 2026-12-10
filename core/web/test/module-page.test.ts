@@ -10,6 +10,7 @@ import { ModuleSettings } from "../src/module-settings";
 import { ModulesView } from "../src/Modules";
 import { LibraryView } from "../src/Library";
 import type { PageRow } from "../src/kernel-modules";
+import { resetModelCatalogForTest } from "../src/useModelCatalog";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -121,6 +122,24 @@ describe("module page", () => {
     await act(async () => fromFrame({ jsonrpc: "2.0", id: "r3", method: "tools/call", params: { name: "notes", arguments: {} } }));
     await settle();
     expect(answer("r3").structuredContent).toEqual({ content: [] });
+  });
+
+  it("answers a page's model catalog request with the board's own catalog read, and an empty list when it can't be read", async () => {
+    resetModelCatalogForTest();
+    const luna = { id: "~openai/gpt-luna-latest", name: "OpenAI: GPT Luna", in: 1, cachedIn: 0, out: 4, output: 1000, context: 400000, created: null, tools: true, reasoning: true };
+    let ok = true;
+    const { fake, fromFrame, sent } = await mountView((p) => (p === "/api/models" ? (ok ? { provider: "openrouter", models: [luna] } : answer({ code: "not_ready", why: "loading" }, 503)) : undefined));
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
+    await settle();
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "c1", method: "aidenhq/models", params: {} }));
+    await settle();
+    expect((fake.posts.find((m) => m.id === "c1") as { result: unknown }).result).toEqual({ models: [luna] });
+    expect(sent.filter((s) => s.path === "/api/models").length).toBe(1);
+    resetModelCatalogForTest();
+    ok = false;
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "c2", method: "aidenhq/models", params: {} }));
+    await settle();
+    expect((fake.posts.find((m) => m.id === "c2") as { result: unknown }).result).toEqual({ models: [] });
   });
 
   it("Save asks the page to flush first and saves its newest proposal", async () => {
