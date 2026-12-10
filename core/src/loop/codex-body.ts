@@ -56,6 +56,9 @@ const AGAIN = "Say **continue** to pick up where it stopped.";
 const HELD = { base: 30_000, max: 5 * 60_000 };
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
 const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
+// Legacy dispatch's retry of a run the progress watchdog cut off (loop.ts RETRY, MAX_RAN_TRIES).
+const RETRY = { base: 2 * 60_000, max: 30 * 60_000 };
+const MAX_RAN_TRIES = 6;
 // Why the progress watchdog stopped the run, as its attempt records it.
 const stalledWhy = (state: RunState) => `stopped for making no progress${state.stalled ? `: ${head(state.stalled, 300)}` : ""}`;
 
@@ -201,7 +204,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
   // A close the run already asked for goes with how it stopped: finish honours it while nothing unread arrived.
-  if (end.stopReason === "progress" && end.exit !== "done") return { failed: stalledWhy(state), cause: "interrupted", ...close };
+  // The notice is said only when the body parks it (legacy's last try); before that it resumes unsaid.
+  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state), cause: "interrupted", ...close };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out", ...close };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
@@ -411,8 +415,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // Lost to the machinery: the item runs again by itself, so this run answers nothing (a tool's own note still stands).
         if (out.failed && out.cause === "interrupted") {
+          const closing = out.close ? { close: out.close } : {};
+          // Legacy's watchdog retries (loop.ts RETRY, MAX_RAN_TRIES): a progress stop resumes later each time, until this many of
+          // the agent's runs on the task in a row ended so; then the notice goes out and the item parks.
+          const retry = end.stopReason === "progress" ? await progressRetry(a, T(turn)) : undefined;
+          if (retry === null) {
+            await a.notice(`outcome:${T(turn)}`, out.notice ?? stalledWhy(state));
+            return { ...closing, unfinished: { why: out.failed, cause: "failed" as const } };
+          }
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
-          return { ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, cause: "interrupted" as const } };
+          return { ...closing, unfinished: { why: out.failed, cause: "interrupted" as const, ...(retry ? { resumeAt: retry } : {}) } };
         }
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
@@ -452,6 +464,28 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       }
     }
   };
+
+  // When a progress-stopped run resumes (legacy's doubling from 2 minutes to 30), or null once MAX_RAN_TRIES of the agent's runs
+  // on the task in a row ended so, this one included.
+  async function progressRetry(a: AttemptCtx, name: string): Promise<Date | null> {
+    const seen = await a.step(`${name}:retry`, () =>
+      store.tx(async (tx) => {
+        const { rows } = await tx.query(
+          `select stop_reason from core.sandboxes where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent' and state in ('exited', 'collected')
+           order by coalesce(ended_at, created_at) desc, created_at desc limit $4`,
+          [a.ws, a.agent, a.task, MAX_RAN_TRIES],
+        );
+        let tries = 0;
+        for (const r of rows) {
+          if (r.stop_reason !== "progress") break;
+          tries++;
+        }
+        return { tries, at: d.now().getTime() };
+      }),
+    );
+    const { tries, at } = z.object({ tries: z.number(), at: z.number() }).parse(seen);
+    return tries >= MAX_RAN_TRIES ? null : new Date(at + Math.min(RETRY.base * 2 ** Math.max(0, tries - 1), RETRY.max));
+  }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
   async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {

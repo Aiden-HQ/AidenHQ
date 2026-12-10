@@ -125,7 +125,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
 }, 20_000);
 
-test("a reminder on a closed task is dropped", async () => {
+test("a reminder on a closed task is deleted with the close, and never fires", async () => {
   w = await fresh();
   const agent = await w.agent("aria");
   const at = new Date(Date.now() + 3_600_000);
@@ -139,7 +139,6 @@ test("a reminder on a closed task is dropped", async () => {
   expect((await w.attempts(task)).length).toBe(1);
   expect(await w.q("select kind, body->>'why' as why from events.log where workspace_id = $1 and kind like 'wake.%' order by position", [w.ws])).toEqual([
     { kind: "wake.set", why: null },
-    { kind: "wake.dropped", why: "task_closed" },
   ]);
 }, 20_000);
 

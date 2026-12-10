@@ -424,7 +424,7 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
   // Which ends the machinery owns (they resume by themselves, unsaid) and which park: a proven fault parks, never loops.
-  expect(codexOutcome(end("stopped", "", null, "progress"), s)).toEqual({ failed: "stopped for making no progress", cause: "interrupted" });
+  expect(codexOutcome(end("stopped", "", null, "progress"), s)).toMatchObject({ failed: "stopped for making no progress", cause: "interrupted" });
   expect(codexOutcome(end("lost", "", "unobserved"), s)).toMatchObject({ cause: "interrupted" });
   expect(codexOutcome(end("lost", "", "no_computer"), s).cause).toBeUndefined();
   expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).cause).toBeUndefined();

@@ -252,7 +252,7 @@ async function report(w: W, ref: AttemptRef, item: string, why: string, actor: A
   const body = { kind: "child.failed", child: ref.task, number, why, ...(reply ? { reply } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
   const text = failedNotice(number, await agentName(w, ref.agent), "failed", why);
   const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
-  await tellRequester(w, ref.task, { key: episodeKey(item), item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: false });
+  await tellRequester(w, ref.task, { key: episodeKey(item), item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: false, answer: true });
 }
 
 export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {

@@ -192,7 +192,9 @@ test("stalled filed work is reported after 30 minutes, and chat messages never c
   const notes = (await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("still open"));
   expect(notes.length).toBe(1);
   expect((await w.attempts(check)).length).toBe(1);
-  expect((await w.attempts(chat)).length).toBe(4);
+  // The check's close reaches the chat once as `child.done` (P5: every real close tells its requester).
+  await w.settled(chat, 5);
+  expect((await w.attempts(chat)).length).toBe(5);
 }, 20_000);
 
 test("a finished child's check posts nothing", async () => {
@@ -242,7 +244,9 @@ test("unknown delivery never parks chat", async () => {
   await w.tx((x) => w?.core.writes.resolveUnknown(x.tx, x.ws, String(write?.id), "delivered", { user }) ?? Promise.resolve(undefined));
   await w.settled(self);
   expect((await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("delivered")).length).toBe(1);
-  expect((await w.attempts(chat)).length).toBe(3);
+  // The follow-up's close reaches the chat once as `child.done` (P5: every real close tells its requester).
+  await w.settled(chat, 4);
+  expect((await w.attempts(chat)).length).toBe(4);
   expect(vendor).toBe(1);
   expect((await w.q("select effect_key from core.writes where id = $1", [write?.id]))[0]?.effect_key).toBe(write?.effect_key);
 });

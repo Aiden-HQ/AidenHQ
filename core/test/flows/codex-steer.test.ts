@@ -378,7 +378,7 @@ test("a box that shows no progress is stopped, its task told why; steps that mov
   expect(notice).toContain("Rethink the approach, or say **continue** to pick up where it stopped.");
 }, 40_000);
 
-test("a run the watchdog stopped comes back as a retry on legacy's backoff, saying nothing, until the sixth stop", async () => {
+test("a run the watchdog stopped resumes its item on legacy's backoff, saying nothing, until the sixth stop", async () => {
   const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
@@ -390,19 +390,18 @@ test("a run the watchdog stopped comes back as a retry on legacy's backoff, sayi
   launcher.progress.set(b.id, lines);
   await until("the box is stopped", async () => (await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason === "progress");
   await l.settled(task);
-  const wakes = await l.q("select kind, extract(epoch from due_at - now()) as secs from core.wakes where task_id = $1", [task]);
-  expect(wakes).toHaveLength(1);
-  expect(wakes[0]?.kind).toBe("retry");
-  expect(Number(wakes[0]?.secs)).toBeGreaterThan(7 * 60);
-  expect(Number(wakes[0]?.secs)).toBeLessThanOrEqual(8 * 60);
+  // The same item is due again, not parked, with no wake of its own.
+  const due = await l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [task]);
+  expect([due[0]?.failed_rev, due[0]?.item !== null]).toEqual([null, true]);
+  expect(Number(due[0]?.secs)).toBeGreaterThan(7 * 60);
+  expect(Number(due[0]?.secs)).toBeLessThanOrEqual(8 * 60);
+  expect(await l.q("select 1 from core.wakes where task_id = $1", [task])).toHaveLength(0);
   // Nothing is said until the last try.
   expect((await l.comments(task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
-  // Due, it runs again on the task as a retry, in legacy's words.
-  await l.q("update core.wakes set due_at = now() where task_id = $1", [task]);
+  // Due, the same item runs again on a new box.
+  await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
   const again = await until("the retry runs", async () => (await l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 and id not like 'old%' limit 1", [task, b.id]))[0]);
   expect(again).toBeTruthy();
-  const input = await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'retry'", [task]);
-  expect(input).toHaveLength(1);
 }, 60_000);
 
 test("a box that went away is replaced by one that resumes the thread its volume holds", async () => {
