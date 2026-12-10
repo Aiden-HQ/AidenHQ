@@ -502,6 +502,25 @@ test("a group DM stays a group DM: its type comes from the conversation, once, a
   expect(rowsOf((await walk(groupEnv("private"), "G9")).items, "message")[0]).toMatchObject({ channel_type: "private" });
 });
 
+test("an MPIM mention reaches its agent with no bot entry, so the owner's account answers", async () => {
+  forgetDms();
+  const app = { agent: "ada", app_id: "A2APP", bot_user: "UADABOT" };
+  const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT", apps: [app] };
+  // The bot can describe its own DM; a group DM's members are not readable by it, as in Slack.
+  const ask: ReturnType<Push["ask"]> = async (reader, method, p) =>
+    reader === "bot" && p.channel === "D5" ? { ok: true, channel: { id: "D5", is_im: true, user: "UBOT" } } : Promise.reject(new SlackError(method, "channel_not_found"));
+  const live = async (channel: string, channel_type: string, text: string) => {
+    const r = await webhook(pushOf({ owner, ask }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel, channel_type, user: "UOTHER", text, ts: "1701000900.000100" } } });
+    if (!("items" in r)) throw new Error("refused");
+    return r.items[0]?.events?.[0];
+  };
+  // A bot cannot be in a group DM: the agent is still named, without its bot's entry.
+  expect(await live("G9", "mpim", "<@UADABOT> can you look?")).toMatchObject({ to_agent: "ada", entry: "" });
+  // The same message in a channel or a DM keeps the bot's entry.
+  expect(await live("C1", "channel", "<@UBOT> can you look?")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
+  expect(await live("D5", "im", "hello bot")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
+});
+
 test("from.until bounds a resync: history and replies ask Slack for nothing newer", async () => {
   const env = homeEnv(tapeEnv());
   const until = ISO(NOW - 1000);

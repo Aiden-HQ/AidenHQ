@@ -117,7 +117,8 @@ export function addressedTo(text: string, type: string | undefined, channel: str
   if (type === "im") return channel === route.ownerChannel ? undefined : route.dm;
   for (const m of text.matchAll(MENTION)) {
     const t = route.bots?.[m[1] ?? ""];
-    if (t) return t;
+    // A bot cannot be in a group DM: its agent is reached, and the owner's account answers.
+    if (t) return type === "mpim" ? { to: t.to, entry: "" } : t;
   }
   return undefined;
 }
