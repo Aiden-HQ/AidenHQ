@@ -7,14 +7,15 @@
 //   round      an adopted PR's facts decide (round.ts): code-made writes go as Ship's own calls, a fix is a keyed task for the
 //              Engineer (box work, one at a time per PR), a green PR is merged through the code host's gated `pr_merge`, a
 //              hold tells a person. A member's PR gets a new status note each time its status changes; none is edited.
-//   re-round   a fix task's push, run end or close, a resync of the repo, or the code host's own PR change makes the PR due now.
+//   re-round   a fix task's push, run end or close, the code host's own PR change, or the feed's snapshot showing the PR changed
+//              or gone (`onState`) makes the PR due now.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs that are due (duties.ts).
 //   work pass  the event handlers are database work only: an event that reads GitHub (an opening, a hand-off) is kept as an intent in
 //              `pending` with its PR's later events, and the PR is due; the pass (the tick, or `ship.due`, which a handler emits when it
 //              left work) takes each due PR in its own transaction: its intents in log order, then its round (`workPr`). Each round
-//              stores what the PR waits on and when it is next due (`next_at`), so every wait is re-read on time.
+//              stores what the PR waits on and when it is next due (`next_at`: when the wait says, or at its bound).
 import type { HostApi } from "@aidenhq/core-sdk";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { deliverBatch, deliverOnce, RetryAt, retryAtOf, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
@@ -98,9 +99,6 @@ const RowSchema = z.object({
 type Row = z.infer<typeof RowSchema>;
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 const NOTE_WAIT = "10 minutes";
-/** How long a round may go before the PR's facts are read again, whatever it waits on: what changes with no event of its own (a
- *  branch rule, a verdict, a check) is seen within it. */
-export const RECHECK_MS = 30 * 60_000;
 /** After an action (a write asked, a fix filed), when the PR is looked at again if no event of its own comes first. */
 const AFTER_ACTION_MS = 10 * 60_000;
 /** How long a filed fix may wait for its run to start before it is filed afresh: no run event is relied on (a wake may be dropped). */
@@ -610,7 +608,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision,
     if (left <= 0) {
       const tries = await upsertAsk(q, repo, n, f.head, "review");
       out.push(call(e.position, REQUEST_REVIEW, { repo: e.repo, number: n, head: f.head }, askRef("review", e.repo, n, f.head, tries)));
-    } else if (book?.refusedAsk.review) decided = { ...d, why: `${d.why} (Ship could not ask for a review: ${book.refusedAsk.review})`, in: Math.min(d.in ?? RECHECK_MS, left) };
+    } else if (book?.refusedAsk.review) decided = { ...d, why: `${d.why} (Ship could not ask for a review: ${book.refusedAsk.review})`, in: Math.min(d.in ?? left, left) };
   }
   // An action starts the wait it is for (kept across its retries, so a wait that never ends still reaches its bound).
   const waiting = decided.kind === "wait" ? decided
@@ -620,13 +618,15 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision,
   const code = waiting?.code ?? null;
   const w = code ? waitOf(code) : null;
   const owner = w?.owner ?? "ship";
-  // A sticky state, or a person's wait with nothing on time, is still re-read on the recheck: a missed event never strands it.
-  const inMs = decided.kind === "wait" ? Math.min(decided.in ?? RECHECK_MS, RECHECK_MS) : decided.kind === "ask" && decided.ask === "settle" ? refusedWait(1) : AFTER_ACTION_MS;
-  const sticky = code === "paused" || code === "off";
+  // A wait is read again at the soonest of when it says, its recheck and its bound, or sooner when an event of its PR or the feed's
+  // snapshot (`onState`) shows it changed. Only the kill switch and a repo turned off wait with no deadline.
+  const soonest = decided.kind === "wait" ? Math.min(decided.in ?? Infinity, w?.recheck ?? Infinity, w?.bound ?? Infinity) : Infinity;
+  const inMs = decided.kind === "wait" ? (Number.isFinite(soonest) ? soonest : null) : decided.kind === "ask" && decided.ask === "settle" ? refusedWait(1) : AFTER_ACTION_MS;
+  const sticky = code === "paused" || code === "off" || inMs === null;
   const stored = await q(
     `update adoptions set wait_code = $3, wait_why = $4, wait_since = case when wait_key is distinct from $5 then now() else wait_since end, wait_key = $5, fails = 0,
        next_at = case when $6 then null else now() + $7 * interval '1 millisecond' end where repo = $1 and number = $2 returning (extract(epoch from now() - wait_since) * 1000)::float8 as age`,
-    [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${owner}`, sticky, Math.max(0, Math.round(inMs))],
+    [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${owner}`, sticky, Math.max(0, Math.round(inMs ?? 0))],
   );
   // A machine's wait past its bound (GitHub's merge state still stale, checks or a fix running long): said on the PR.
   const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why, head: f.head } : undefined;
@@ -793,13 +793,14 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
   if (!o.success) return [];
   const { ref, outcome, why: said } = o.data.body;
   // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said. Any other end keeps the line as
-  // said-in-flight, so the status is asked again only once NOTE_WAIT has passed (the next round inside it sends nothing).
+  // said-in-flight, so the status is asked again only once NOTE_WAIT has passed (the next round inside it sends nothing): the PR is
+  // due by then, whatever it waits on.
   const nt = NoteRef.exec(ref);
   if (nt) {
     const kept = outcome === "delivered" || outcome === "unknown";
     await q(kept
       ? "update adoptions set said = saying, saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3"
-      : "update adoptions set saying_ref = null where repo = $1 and number = $2 and saying_ref = $3", [nt[1]!, Number(nt[2]), ref]);
+      : `update adoptions set saying_ref = null, next_at = least(coalesce(next_at, 'infinity'), now() + interval '${NOTE_WAIT}') where repo = $1 and number = $2 and saying_ref = $3`, [nt[1]!, Number(nt[2]), ref]);
     return [];
   }
   const k = AskRef.exec(ref);
@@ -904,8 +905,6 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
 async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect[]> {
   const e = parseEvent(raw);
   if (!e) return [];
-  // After a gap or a first read the feed may have missed a PR's own events: every PR Ship holds in the repo is due a round now.
-  // A person's PR open at the first read starts its quiet watch now (the fleet's own leave it at the duty's first read).
   // The default branch moved (the feed's push: a merge, anyone's push): GitHub's refusal of the repo's longest-waiting PR may have
   // lifted, or its stale merge state been worked out (the merge it collided with landed), so it is asked or read again now. One PR a
   // move, no read per PR; never one whose merge ask is in flight.
@@ -917,12 +916,6 @@ async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect[]> {
       [e.repo.toLowerCase()],
     );
     for (const r of rows) await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'settle'", [r.repo, r.number, r.head]);
-    return [];
-  }
-  if (e.kind === "github.resync") {
-    const repo = e.repo.toLowerCase();
-    for (const p of e.data.open ?? []) if (!/\[bot\]$/i.test(p.author)) await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, p.number, p.author.toLowerCase(), p.draft]);
-    await q("update adoptions set next_at = now() where repo = $1 and state <> 'closed'", [repo]);
     return [];
   }
   const s = effective(cfg.raw, e.repo, cfg.fleet);
@@ -942,6 +935,63 @@ async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect[]> {
 /** What the current work pass left (one pass at a time runs on Ship's own subscription): a full page asks for another pass at
  *  once, unless something in it failed (the tick then tries again, so a failing read never loops). Reset as each pass starts. */
 export const pass = { more: false, failed: false };
+
+const Snapshot = z.object({
+  position: z.string(),
+  body: z.object({
+    resource: z.string(),
+    data: z.object({
+      reason: z.string(),
+      default_branch: z.string(),
+      default_tip: z.string(),
+      prs: z.array(z.object({ number: z.number().int(), head: z.string(), base_ref: z.string(), draft: z.boolean(), author: z.string(), labels: z.array(z.string()), reviews: z.string(), checks: z.unknown(), statuses: z.unknown() }).loose()),
+    }).loose(),
+  }).loose(),
+}).loose();
+
+/**
+ * `github.pr_state`, the feed's snapshot of every open PR of a repo (DB only). It only marks PRs due; the round's live read
+ * decides and writes. A PR Ship holds is due now when it is no longer open, when its entry changed since the last snapshot
+ * (head, draft, base, labels, reviews, checks, statuses), when it targets a default branch that moved, or, after the feed lost
+ * events, whatever it shows (a state that went and came back in the gap may have been read meanwhile). A snapshot at or
+ * before the last one seen (a replay) is skipped. The baseline and a loss start the quiet watch of the people's PRs open then,
+ * since no opening of theirs was announced (the fleet's own leave it at the duty's first read).
+ */
+async function onState(q: Query, raw: unknown): Promise<void> {
+  const p = Snapshot.safeParse(raw);
+  if (!p.success) throw new Error(`ship: a github.pr_state it can't read: ${p.error.issues[0]?.message ?? "invalid"}`);
+  const repo = p.data.body.resource.toLowerCase();
+  const s = p.data.body.data;
+  const prior = (await q("select position, tip from snapshots where repo = $1 for update", [repo])).rows[0];
+  if (prior && BigInt(String(prior.position)) >= BigInt(p.data.position)) return;
+  await q("insert into snapshots (repo, position, tip) values ($1, $2, $3) on conflict (repo) do update set position = excluded.position, tip = excluded.tip", [repo, p.data.position, s.default_tip]);
+  // The first snapshot Ship sees of a repo counts as its baseline (a baseline logged before Ship read snapshots is never delivered).
+  const baseline = !prior || s.reason === "baseline" || s.reason === "loss";
+  if (baseline) {
+    for (const pr of s.prs) if (!/\[bot\]$/i.test(pr.author)) await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, pr.number, pr.author.toLowerCase(), pr.draft]);
+  }
+  const open = s.prs.map((pr) => pr.number);
+  const was = new Map((await q("select number, fp from seen where repo = $1", [repo])).rows.map((r) => [Number(r.number), String(r.fp)]));
+  const changed: number[] = [];
+  for (const pr of s.prs) {
+    const fp = createHash("sha256").update(JSON.stringify([pr.head, pr.draft, pr.base_ref, pr.labels, pr.reviews, pr.checks, pr.statuses])).digest("hex").slice(0, 32);
+    if (was.get(pr.number) === fp) continue;
+    changed.push(pr.number);
+    await q("insert into seen (repo, number, fp) values ($1, $2, $3) on conflict (repo, number) do update set fp = excluded.fp", [repo, pr.number, fp]);
+  }
+  await q("delete from seen where repo = $1 and not (number = any($2))", [repo, open]);
+  const moved = prior && String(prior.tip) !== s.default_tip ? s.prs.filter((pr) => pr.base_ref === s.default_branch).map((pr) => pr.number) : [];
+  const { rows } = await q(
+    `update adoptions set next_at = now() where repo = $1 and state <> 'closed' and (next_at is null or next_at > now())
+       and ($4 or not (number = any($2)) or number = any($3)) returning number`,
+    [repo, open, [...changed, ...moved], s.reason === "loss"],
+  );
+  // Each mark is said, so a feed whose edges keep missing what its snapshot shows is visible.
+  for (const r of rows) {
+    const n = Number(r.number);
+    console.log(`ship: github.pr_state made ${repo}#${n} due: ${!open.includes(n) ? "no longer open" : changed.includes(n) ? "its entry changed" : moved.includes(n) ? "the default branch moved" : "the feed lost events"}`);
+  }
+}
 
 /**
  * One due PR's work in the pass, in its own transaction (`workPass`): its intents in log order with one read of GitHub shared by them,
@@ -997,6 +1047,18 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
   // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
   const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
   const last = events.at(-1)?.position;
+  if (handler === "on_state") {
+    // State only: DB work in one transaction, nothing owed on a replay but the wake.
+    await ctx.db.tx(async ({ query: q }) => {
+      for (const e of events) {
+        await deliverOnce(q, e.position, stored, async () => {
+          await onState(q, e.raw);
+          return [];
+        });
+      }
+    });
+    return wake(ctx.db.query, last, cfg);
+  }
   if (handler === "on_github" || handler === "on_task") {
     // The event handlers are database work only: one transaction.
     const out = await ctx.db.tx(async ({ query: q }) => {
