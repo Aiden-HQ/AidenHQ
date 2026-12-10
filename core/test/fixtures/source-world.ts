@@ -167,7 +167,7 @@ export async function sourceWorld(o: {
       if (o.failures && rows.some((s) => s.last_error !== null && s.live_run === null)) return rows;
       const failed = rows.find((s) => s.last_error !== null && s.live_run === null && s.next_at !== null && new Date(String(s.next_at)).getTime() > t);
       // The clock moves only while no pass is running: a pass the clock jumps under has outlived its 10-minute deadline (the product's
-      // rule, on the real clock) and ends failed, which is not the failure the test staged.
+      // rule, on the real clock) and ends failed or, on a history walk, unfinished; neither is the failure the test staged.
       if (failed && rows.every((s) => s.live_run === null)) bump(new Date(String(failed.next_at)).getTime() - t + 1000);
       const t2 = now().getTime();
       const owed = rows.some((s) => s.live_run === null && s.state !== "retired" && s.next_at !== null && new Date(String(s.next_at)).getTime() <= t2);

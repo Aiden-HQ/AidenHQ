@@ -1,21 +1,48 @@
 // The move off the old encrypted vault folder, once a release keeps its secrets in the database: the order of the host steps (on a
 // recording exec), never deleting the old vault before the release runs again on the files the database vault writes.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
-function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean; legacy?: boolean; otherLegacy?: boolean; legacyCipher?: boolean; legacyConfig?: boolean; trailingExec?: boolean; mountChecks?: number; failed?: boolean; startFails?: boolean } = {}) {
+function world(o: {
+  table?: boolean;
+  provisionFails?: boolean;
+  pruneFails?: boolean;
+  unmounted?: boolean;
+  legacy?: boolean;
+  otherLegacy?: boolean;
+  legacyCipher?: boolean;
+  legacyConfig?: boolean;
+  legacyVault?: boolean;
+  trailingExec?: boolean;
+  trailingSlash?: boolean;
+  quoted?: boolean;
+  viewAlias?: boolean;
+  noView?: boolean;
+  noUnit?: boolean;
+  cipherOnly?: boolean;
+  mountChecks?: number;
+  failed?: boolean;
+  startFails?: boolean;
+  mountedCipher?: "core" | "legacy";
+  parentMount?: boolean;
+} = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const etc = join(tmp, "etc");
   const home = join(tmp, "root");
   for (const d of [paths.opt, paths.secrets, join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
-  const cipher = o.legacyCipher ? join(home, ".local/share/aidenhq/vault.enc") : join(paths.data, "vault.enc");
+  const legacyCipher = join(home, ".local/share/aidenhq/vault.enc");
+  const cipher = o.legacyCipher ? legacyCipher : join(paths.data, "vault.enc");
   mkdirSync(cipher, { recursive: true });
   writeFileSync(join(cipher, "gocryptfs.conf"), "x");
+  if (o.legacyVault) {
+    mkdirSync(legacyCipher, { recursive: true });
+    writeFileSync(join(legacyCipher, "gocryptfs.conf"), "x");
+  }
   writeFileSync(join(paths.opt, "manifest.json"), JSON.stringify(manifest({ images: { ...manifest().images, gate: `ghcr.io/aiden-hq/gate@sha256:${"9".repeat(64)}` } })));
   writeFileSync(join(paths.data, "master.key"), "k");
   const files = {
@@ -27,12 +54,21 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
     legacyDropIn: join(etc, "systemd/system/docker.service.d/aidenhq-vault.conf"),
     legacyConfig: join(etc, "gocryptfs.conf"),
   };
-  writeFileSync(files.unit, o.trailingExec
+  const alias = join(tmp, "secrets-alias");
+  if (o.viewAlias) symlinkSync(paths.secrets, alias);
+  const viewToken = o.viewAlias ? alias : o.trailingSlash ? `${paths.secrets}/` : paths.secrets;
+  const quote = (text: string) => (o.quoted ? `"${text}"` : text);
+  if (!o.noUnit) writeFileSync(files.unit, o.trailingExec
     ? "[Service]\nExecStart=/usr/bin/gocryptfs \\"
-    : `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}\n`);
+    : o.noView
+      ? "[Service]\nExecStart=/usr/bin/gocryptfs --help\n"
+      : o.cipherOnly
+        ? `[Service]\nExecStart=/usr/bin/gocryptfs ${quote(`${paths.data}/vault.enc`)} ${quote(join(tmp, "elsewhere"))}\n`
+        : `[Service]\nExecStart=/usr/bin/gocryptfs ${quote(`${paths.data}/vault.enc`)} ${quote(viewToken)}\n`);
   for (const f of [files.dropIn, files.sealed, files.recovery]) writeFileSync(f, "x");
   if (o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig) {
     const view = o.otherLegacy ? join(home, ".config/aidenhq") : paths.secrets;
+    mkdirSync(view, { recursive: true });
     if (o.legacyConfig) writeFileSync(files.legacyConfig, "x");
     writeFileSync(files.legacyUnit, o.legacyConfig
       ? `[Service]\nExecStart=/usr/bin/gocryptfs -config ${files.legacyConfig} ${view}\n`
@@ -42,6 +78,7 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
   const units = o.legacy || o.legacyCipher || o.legacyConfig ? ["aidenhq-core-vault.service", "aidenhq-vault.service"] : ["aidenhq-core-vault.service"];
   let mounted = !o.unmounted;
   const active = new Set<string>(o.unmounted ? [] : ["aidenhq-core-vault.service"]);
+  if (!o.unmounted && (o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig)) active.add("aidenhq-vault.service");
   const failed = new Set<string>(o.failed ? ["aidenhq-core-vault.service"] : []);
   if (o.failed) active.delete("aidenhq-core-vault.service");
   let pendingUnmount = -1;
@@ -51,6 +88,12 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
   const log: string[] = [];
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
+    if (argv[0] === "findmnt") {
+      if (!mounted) return { code: 1, out: "", err: "" };
+      const source = o.mountedCipher === "legacy" ? legacyCipher : cipher;
+      return { code: 0, out: JSON.stringify({ filesystems: [{ target: o.parentMount ? dirname(paths.secrets) : paths.secrets, fstype: "fuse.gocryptfs", source }] }), err: "" };
+    }
+    if (argv[0] === "fuser") return { code: 0, out: "4242\n", err: "" };
     const step = line.includes(" provision ") ? `provision${line.includes("--prune") ? " --prune" : ""}` : line.includes("to_regclass") ? "table?" : line.startsWith("mountpoint") ? "mounted?" : line.replace(/^docker compose -p \S+ -f \S+ /, "compose ");
     log.push(`${step}${step === "compose up -d --remove-orphans" ? ` vault.enc=${existsSync(join(paths.data, "vault.enc"))}` : ""}`);
     if (step === "table?") return { code: 0, out: o.table === false ? "f\n" : "t\n", err: "" };
@@ -108,7 +151,10 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
 test("the old vault goes only after the release runs again on the database vault's files", async () => {
   const w = world();
   const backup = async () => void w.log.push("backup");
-  expect(await w.host.tidySecrets(backup)).toContain("removed");
+  const line = await w.host.tidySecrets(backup);
+  expect(line).toContain("removed");
+  // Every path reports: the line names the unit, the ciphertext it served and what happened to them.
+  expect(line).toMatch(/aidenhq-core-vault\.service from .*vault\.enc/);
   expect(w.log.filter((l) => !["mounted?", "table?"].includes(l))).toEqual([
     // Everything of the old vault taken in while it is still mounted (no prune), then every service but Postgres stopped.
     "provision",
@@ -134,16 +180,17 @@ test("the old vault goes only after the release runs again on the database vault
   w.log.length = 0;
   expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
-  // A run cut short after the unmount has its dump (marked): it starts the services again without making another.
-  const resumed = world({ unmounted: true });
-  writeFileSync(join(resumed.paths.opt, "secrets-moved.dumped"), "");
-  expect(await resumed.host.tidySecrets(async () => void resumed.log.push("backup"))).toContain("removed");
-  expect(resumed.log).not.toContain("backup");
-  expect(resumed.log).toContain("compose up -d --remove-orphans vault.enc=true");
-  expect(resumed.log).not.toContain("systemctl enable --now aidenhq-core-vault.service");
+  // An empty marker from an older updater does not name what it dumped: the vault left behind is opened and taken in again before
+  // it goes, since the parser that wrote the marker may not have recognized it (a view spelled with a trailing slash).
+  const oldMarker = world({ unmounted: true });
+  writeFileSync(join(oldMarker.paths.opt, "secrets-moved.dumped"), "");
+  expect(await oldMarker.host.tidySecrets(async () => void oldMarker.log.push("backup"))).toContain("removed");
+  expect(oldMarker.log).toContain("systemctl enable --now aidenhq-core-vault.service");
+  expect(oldMarker.log).toContain("backup");
+  expect(oldMarker.log.indexOf("systemctl enable --now aidenhq-core-vault.service")).toBeLessThan(oldMarker.log.indexOf("backup"));
   // Its Docker requirement is removed even though the view was already unmounted at the start.
-  expect(resumed.gone().dropIn).toBe(true);
-  expect(existsSync(join(resumed.paths.opt, "secrets-moved.dumped"))).toBe(false);
+  expect(oldMarker.gone().dropIn).toBe(true);
+  expect(existsSync(join(oldMarker.paths.opt, "secrets-moved.dumped"))).toBe(false);
   // A vault unmounted before this cutover opened it, with no marker: it is mounted and taken in before the dump, so nothing it
   // alone holds is deleted unseen.
   const bare = world({ unmounted: true });
@@ -161,9 +208,11 @@ test("a vault that cannot be opened, or a release without the table, leaves ever
   await expect(bad.host.tidySecrets(none)).rejects.toThrow("does not decrypt");
   expect(bad.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
   expect(Object.values(bad.gone()).every((g) => !g)).toBe(true);
+  // The release has no secrets table, so the vault cannot be taken in: that is said, never silently skipped.
   const old = world({ table: false });
-  expect(await old.host.tidySecrets(none)).toBeNull();
+  await expect(old.host.tidySecrets(none)).rejects.toThrow(/core\.secrets table.*aidenhq-core-vault\.service.*ExecStart/);
   expect(Object.values(old.gone()).every((g) => !g)).toBe(true);
+  expect(old.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
   // Files that cannot be written once the old vault is gone: it is mounted again and everything starts on it, nothing removed.
   const half = world({ pruneFails: true });
   await expect(half.host.tidySecrets(none)).rejects.toThrow("the database went away");
@@ -233,7 +282,7 @@ test("an unmounted vault under the legacy name is imported from its own cipherte
 });
 
 test("two vaults that both serve this view are left alone for a person to reconcile", async () => {
-  const w = world({ legacy: true });
+  const w = world({ legacy: true, unmounted: true });
   mkdirSync(join(w.home, ".local/share/aidenhq/vault.enc"), { recursive: true });
   writeFileSync(join(w.home, ".local/share/aidenhq/vault.enc", "gocryptfs.conf"), "x");
   await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow("more than one vault serves");
@@ -259,7 +308,110 @@ test("the final cleanup leaves a path one unit's ExecStart names as an option", 
   expect(existsSync(join(w.paths.data, "vault.enc"))).toBe(false);
 });
 
-test("a unit whose ExecStart continues past the file's last line names no vault", async () => {
+test("a unit whose ExecStart continues past the file's last line raises with its text", async () => {
   const w = world({ trailingExec: true });
-  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow(/aidenhq-core-vault\.service.*ExecStart/);
+  expect(Object.values(w.gone()).every((g) => !g)).toBe(true);
+});
+
+test("a view written with a trailing slash or through a symlink still matches its unit", async () => {
+  for (const options of [{ trailingSlash: true, quoted: true }, { viewAlias: true, quoted: true }]) {
+    const w = world(options);
+    expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+    expect(w.gone()).toMatchObject({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
+  }
+});
+
+test("a core unit that names no vault view raises instead of doing nothing", async () => {
+  const w = world({ noView: true });
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow(/aidenhq-core-vault\.service.*ExecStart.*--help/);
+  expect(Object.values(w.gone()).every((g) => !g)).toBe(true);
+});
+
+test("with two vaults, the cipher mounted at the view is chosen and the other is left", async () => {
+  const w = world({ legacy: true, legacyVault: true, mountedCipher: "legacy" });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  const chosen = join(w.home, ".local/share/aidenhq/vault.enc");
+  const left = join(w.paths.data, "vault.enc");
+  // The legacy unit serves the mounted cipher; the core unit and its ciphertext stay for their own view, but stop so it cannot
+  // remount the view while the selected vault is unmounted, and no longer hold Docker to a unit that can never mount again.
+  expect(w.log).toContain("systemctl disable --now aidenhq-vault.service");
+  expect(w.log).toContain("systemctl disable --now aidenhq-core-vault.service");
+  expect(w.active.has("aidenhq-core-vault.service")).toBe(false);
+  expect(existsSync(w.files.legacyUnit)).toBe(false);
+  expect(existsSync(chosen)).toBe(false);
+  expect(existsSync(w.files.unit)).toBe(true);
+  expect(existsSync(w.files.dropIn)).toBe(false);
+  expect(existsSync(left)).toBe(true);
+  // The marker names the dumped ciphertext, so a later start cannot read the other vault as already taken in.
+  expect(existsSync(join(w.paths.opt, "secrets-moved.dumped"))).toBe(true);
+
+  // A run cut short after the selected unit went resumes on the other unit: its vault is not in the dump, so it stays whole.
+  const again = await w.host.tidySecrets(async () => undefined);
+  expect(again).toContain("left");
+  expect(again).toMatch(/aidenhq-core-vault\.service.*vault\.enc/);
+  expect(existsSync(w.files.unit)).toBe(true);
+  expect(existsSync(join(left, "gocryptfs.conf"))).toBe(true);
+  expect(existsSync(join(w.paths.opt, "secrets-moved.dumped"))).toBe(true);
+});
+
+test("a two-vault cutover cut short after the unmount resumes on the vault its marker holds", async () => {
+  const w = world({ legacy: true, legacyVault: true, unmounted: true });
+  const legacyCipher = join(w.home, ".local/share/aidenhq/vault.enc");
+  const coreCipher = join(w.paths.data, "vault.enc");
+  // The first run backed up the legacy vault and was interrupted after its unmount, before its unit and folder went.
+  writeFileSync(join(w.paths.opt, "secrets-moved.dumped"), `${JSON.stringify({ ciphers: [legacyCipher] })}\n`);
+  const line = await w.host.tidySecrets(async () => void w.log.push("backup"));
+  // Both ciphertext folders were still there on restart: the dump's vault goes, the other stays whole.
+  expect(line).toMatch(/removed 1 vault unit \(aidenhq-vault\.service from .*vault\.enc\)/);
+  expect(line).toMatch(/left aidenhq-core-vault\.service/);
+  expect(existsSync(legacyCipher)).toBe(false);
+  expect(existsSync(join(coreCipher, "gocryptfs.conf"))).toBe(true);
+  expect(existsSync(w.files.legacyUnit)).toBe(false);
+  expect(existsSync(w.files.unit)).toBe(true);
+  // The services the interrupted run stopped come back up, and the marker's dump is not made again.
+  expect(w.log).toContain("compose up -d --remove-orphans vault.enc=true");
+  expect(w.log).not.toContain("backup");
+});
+
+test("a view mounted from a cipher no unit names is refused with its holder", async () => {
+  const w = world({ mountedCipher: "legacy" });
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow(/mounted from .*vault\.enc.*open handles: 4242/);
+  expect(Object.values(w.gone()).every((g) => !g)).toBe(true);
+});
+
+test("a parent mount at the view's path is not mistaken for its holder", async () => {
+  const w = world({ parentMount: true });
+  expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+});
+
+test("an unmount that never settles names the holder in its timeout error", async () => {
+  const w = world({ mountChecks: 1000 });
+  const error = await w.host.tidySecrets(async () => undefined).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(Error);
+  const message = (error as Error).message;
+  expect(message).toContain("still mounted");
+  expect(message).toContain("aidenhq-core-vault.service");
+  expect(message).toContain("vault.enc");
+  expect(message).toContain("4242");
+});
+
+test("a unit that names the mounted cipher is the holder, whatever it wrote for the view", async () => {
+  const w = world({ cipherOnly: true });
+  const line = await w.host.tidySecrets(async () => undefined);
+  expect(line).toMatch(/removed 1 vault unit \(aidenhq-core-vault\.service from .*vault\.enc\)/);
+  expect(w.log).toContain("systemctl disable --now aidenhq-core-vault.service");
+  expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("a vault left with no unit that serves it is reported, never silently done", async () => {
+  // The unit is gone but the core's ciphertext folder still holds a vault: there is nothing here that could take it in, so it is named.
+  const w = world({ noUnit: true });
+  await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow(/an old vault is still at .*vault\.enc.*aidenhq-core-vault\.service \(absent\)/);
+  expect(existsSync(join(w.paths.data, "vault.enc", "gocryptfs.conf"))).toBe(true);
+  expect(w.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
+  // The same for the legacy folder, which no unit names: its secrets are not in the database either.
+  const legacy = world({ noUnit: true, legacyVault: true });
+  await expect(legacy.host.tidySecrets(async () => undefined)).rejects.toThrow(/\.local\/share\/aidenhq\/vault\.enc/);
+  expect(existsSync(join(legacy.home, ".local/share/aidenhq/vault.enc", "gocryptfs.conf"))).toBe(true);
 });

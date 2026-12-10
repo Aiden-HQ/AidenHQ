@@ -189,6 +189,14 @@ export type ScopeEvent =
 
 export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: string };
 
+// Whether a scope event can append to the event log (a resync's events): its shell takes the workspace's event head before
+// the scope row, the order every page takes them in. A finished history walk counts whether or not it was a resync, because
+// that is known only once the scope is read.
+export function emitsEvents(e: Pick<ScopeEvent, "kind"> & { walk?: Walk; done?: boolean; lost?: unknown }): boolean {
+  if (e.kind === "expired") return true;
+  return e.kind === "committed" && (e.lost !== undefined || (e.walk === "history" && e.done === true));
+}
+
 const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live" || s.state === "needs_authorization";
 // A scope past the bound: it waits on the owner and retries only on the backoff (or when they reconnect or reset it).
 const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;

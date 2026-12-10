@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
+import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionRow } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
@@ -16,7 +16,7 @@ import { branchName } from "./session.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
-import { serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
+import { inputWakes, serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -93,12 +93,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       }
       if (c.kind !== "session") return { c, spec: undefined };
       const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
-      const spec = SessionSpec.safeParse(rows[0]?.spec);
+      const spec = SessionRow.safeParse(rows[0]?.spec);
       // A session whose record does not parse speaks for nothing.
       return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider), agentId: typeof rows[0]?.agent_id === "string" ? rows[0].agent_id : undefined } : undefined;
     });
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
+  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await caller(req);
@@ -106,7 +106,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return h(who, req, params);
   };
   // An agent run on a plan calls its box tools' models (self-review) on that plan; a coding session on the Claude plan calls none here.
-  const boxProvider = (s: { spec: SessionSpec; provider?: string | undefined }): BoxProvider | undefined =>
+  const boxProvider = (s: { spec: SessionRow; provider?: string | undefined }): BoxProvider | undefined =>
     s.provider === "openrouter" ? "openrouter" : (s.provider === "chatgpt" || s.provider === "claude") && s.spec.mode === "agent" ? s.provider : undefined;
   const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId } : undefined);
 
@@ -279,11 +279,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   });
 
   // An agent run's inbox: only an agent box asks, as the attempt that holds its work item now.
+  const wakes = inputWakes(store);
   const input = (ack: boolean) =>
     box(async (who, req) => {
       if (who.spec?.mode !== "agent") return status(403, "forbidden");
       if (!d.agentInbox) return status(503, "this kernel answers no agent box");
-      return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, again: async () => (await caller(req))?.c });
+      return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, wakes, again: async () => (await caller(req))?.c });
     });
 
   // Whether this box is the first generation of the first box on its workspace volume: nothing ran there before it.

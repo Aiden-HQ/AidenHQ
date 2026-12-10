@@ -58,6 +58,26 @@ test("a 304 replays the cached page with the cursor kept", async () => {
   expect(moved[0]?.data).toMatchObject({ before: "b".repeat(40), head: SHA2 });
 });
 
+test("an idle pass leaves the saved feed state as it was; its clocks move once every five minutes", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  // Past the heads' young age, the pass that settles them is the last one to change the state.
+  s.clock.now += 11 * 60_000;
+  await s.scope.pass();
+  const settled = JSON.stringify(s.scope.state()["feed"]);
+  for (let i = 0; i < 9; i++) {
+    s.clock.now += 30_000;
+    expect(events(await s.scope.pass())).toEqual([]);
+    expect(JSON.stringify(s.scope.state()["feed"])).toBe(settled);
+  }
+  s.clock.now += 60_000;
+  await s.scope.pass();
+  expect(JSON.stringify(s.scope.state()["feed"])).not.toBe(settled);
+});
+
 test("a transition across a 304 is detected once", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
