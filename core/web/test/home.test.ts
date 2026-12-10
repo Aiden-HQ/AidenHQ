@@ -265,6 +265,10 @@ describe("Home", () => {
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
     const tips = el.querySelector("[aria-label=Tips]")!;
     expect([...tips.querySelectorAll(".gs-tip-text b")].map((b) => b.textContent)).toEqual(["Talk to Aiden", "cc an agent", "Others can reach your agents too", "Decide from your phone", "Search everything"]);
+    // The top-bar button always opens Ask Aiden; a browser extension can claim the chord before the page does.
+    const talk = [...tips.querySelectorAll(".gs-tip")].find((tip) => tip.querySelector("b")?.textContent === "Talk to Aiden")!;
+    expect(talk.textContent).toContain("Ask Aiden");
+    expect(talk.textContent).not.toContain("on any page");
     // Only a channel the owner chose is named, and the teammate is named in the cc tip.
     expect(tips.textContent).toContain("message them on Telegram");
     expect(tips.textContent).toContain("cc Rhea");
