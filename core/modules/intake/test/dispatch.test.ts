@@ -107,6 +107,8 @@ test("waiting files the owner's obligation once per thing owed; the same promise
   const read = (await call(x, "intake_items", {}, ref2)) as { items: { item: string; open_waiting?: { key: string }[] }[] };
   const listed = read.items.find((i) => i.item === item("m5"))?.open_waiting ?? [];
   expect(listed.map((o) => o.key)).toEqual([obKey(item("m4"), 1)]);
+  // `same` joins an obligation only with the party who owes it.
+  expect(await call(x, "intake_decide", { decisions: [{ item: item("m5"), outcome: "waiting", waiting: [{ party: "unknown", title: "The contract", text: "The contract again.", same: obKey(item("m4"), 1) }] }] }, ref2)).toMatchObject({ decided: 0, refused: [{ item: item("m5") }] });
   expect(await call(x, "intake_decide", { decisions: [{ item: item("m5"), outcome: "waiting", waiting: [{ party: "dana@acme.com", title: "Dana: the contract", text: "Dana restated the contract for Friday.", same: obKey(item("m4"), 1) }] }] }, ref2)).toMatchObject({ decided: 1 });
   await settledOn(x, "the later origin joins the obligation as evidence", async () => (await x.q("select 1 from core.task_markers where marker = $1 and role = 'evidence'", [obKey(item("m5"), 1)])).length === 1);
   expect(await x.q("select count(*)::int as n from core.tasks where 'waiting-on' = any(labels)")).toEqual([{ n: 2 }]);

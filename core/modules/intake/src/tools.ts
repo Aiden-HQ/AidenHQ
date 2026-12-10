@@ -65,7 +65,8 @@ async function waitingOn(host: HostApi["host"], ev: Ev): Promise<{ key: string; 
   return out;
 }
 
-const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Set((await waitingOn(host, ev)).map((w) => w.key));
+// Each open obligation's key with the party who owes it: `same` names one, and the same party.
+const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Map((await waitingOn(host, ev)).map((w) => [w.key, w.party]));
 
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
@@ -213,9 +214,15 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       if (kept === "waiting" && d.waiting) {
         const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
         const open = await waitingOnKeys(ctx.host, ev);
-        const bad = d.waiting.find((w) => (w.party !== "unknown" && !known.has(w.party)) || (w.same !== undefined && !open.has(w.same)));
+        const why = (w: Waiting) =>
+          w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
+          : w.same === undefined ? undefined
+          : !open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
+          : open.get(w.same) !== w.party ? `${w.same} is owed by ${open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
+          : undefined;
+        const bad = d.waiting.map(why).find((x) => x !== undefined);
         if (bad) {
-          (out.refused ??= []).push({ item: d.item, why: bad.same !== undefined && !open.has(bad.same) ? `${bad.same} is not one of this item's open_waiting keys: decide the item again` : `${bad.party} is not one of this item's parties: name its author, one of its parties, or "unknown"` });
+          (out.refused ??= []).push({ item: d.item, why: bad });
           continue;
         }
         const origin = evidenceOf(ev, c, cv);
