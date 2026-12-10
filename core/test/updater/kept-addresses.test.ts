@@ -274,16 +274,18 @@ test("legacy's apps node is read from its serve config: apps only, previews and 
   expect(legacyAppsNode("https://aidenhq-owner-apps.tail1234.ts.net", "not json", dir)).toBeNull();
 });
 
-test("the apps node starts over a copy of legacy's state, clears the carried serve config, and retries each serve while it comes up", async () => {
+test("the apps node starts over a copy of legacy's state, replaces the carried serve config, and retries it while it comes up", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-node-"));
   const state = join(root, "legacy-state");
   mkdirSync(join(state, "certs"), { recursive: true });
   writeFileSync(join(state, "tailscaled.state"), "identity");
   const calls: string[] = [];
+  const fed: string[] = [];
   let busy = 2;
-  const run: Exec = async (argv) => {
+  const run: Exec = async (argv, o) => {
     calls.push(argv.join(" "));
-    if (argv.includes("--https=8001") && busy-- > 0) return { code: 1, out: "", err: "no socket yet" };
+    if (o?.stdinFile) fed.push(readFileSync(o.stdinFile, "utf8"));
+    if (argv.includes("set-raw") && busy-- > 0) return { code: 1, out: "", err: "no socket yet" };
     return { code: 0, out: "", err: "" };
   };
   const dir = join(root, "apps-node");
@@ -294,11 +296,18 @@ test("the apps node starts over a copy of legacy's state, clears the carried ser
   expect(unit).toContain(`--state=${dir}/tailscaled.state`);
   // A userspace daemon hands unserved ports to 127.0.0.1: the unit may not reach loopback.
   expect(unit).toContain("\nIPAddressDeny=localhost\n");
-  const sock = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock serve";
-  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, `${sock} reset`, ...Array(3).fill(`${sock} --bg --https=8001 http://100.64.0.7:3300`), `${sock} --bg --https=8002 http://100.64.0.7:3301`]);
+  const raw = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock serve set-raw";
+  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, raw, raw, raw]);
+  // The node's own name (not legacy's container placeholder), each port to its redirect site on the tailnet address.
+  expect(JSON.parse(fed.at(-1) ?? "")).toEqual({
+    TCP: { "8001": { HTTPS: true }, "8002": { HTTPS: true } },
+    Web: {
+      [`${NODE.name}:8001`]: { Handlers: { "/": { Proxy: "http://100.64.0.7:3300" } } },
+      [`${NODE.name}:8002`]: { Handlers: { "/": { Proxy: "http://100.64.0.7:3301" } } },
+    },
+  });
   // A rerun never copies over the node's own state.
   writeFileSync(join(state, "tailscaled.state"), "older");
   await startAppsNode({ run, node: { ...NODE, state }, ip: ts.ip, dir, unitDir: root, sleep: async () => undefined });
   expect(readFileSync(join(dir, "tailscaled.state"), "utf8")).toBe("identity");
 });
-

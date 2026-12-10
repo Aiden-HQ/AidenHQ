@@ -61,17 +61,21 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 `;
 
-/** The serve commands: the carried config cleared (it still names legacy's app containers), then each old port sent to its redirect
- * site on the host's tailnet address `ip`. */
-export const appsServeArgs = (ports: AppPort[], ip: string): string[][] => [
-  ["tailscale", "--socket", SOCKET, "serve", "reset"],
-  ...ports.map((p, i) => ["tailscale", "--socket", SOCKET, "serve", "--bg", `--https=${p.port}`, `http://${ip}:${appsNodePort(i)}`]),
-];
+/** The node's whole serve config: each old port over HTTPS on the node's own name, to its redirect site on the host's tailnet address
+ * `ip`. It replaces the carried one (which still names legacy's app containers, previews included). Set raw, as legacy's container set
+ * it: the CLI's per-port form refuses a non-loopback target before tailscale 1.92. */
+export function appsServeConfig(node: Pick<LegacyAppsNode, "name" | "ports">, ip: string): string {
+  const port = (p: AppPort) => String(p.port);
+  return JSON.stringify({
+    TCP: Object.fromEntries(node.ports.map((p) => [port(p), { HTTPS: true }])),
+    Web: Object.fromEntries(node.ports.map((p, i) => [`${node.name}:${port(p)}`, { Handlers: { "/": { Proxy: `http://${ip}:${appsNodePort(i)}` } } }])),
+  });
+}
 
 /**
  * Runs legacy's apps node as the redirecting node: its state copied once (never over one already there), the unit enabled and started,
- * and every old port served. Idempotent: a rerun converges. `enable --now` returns before the daemon has its socket and identity, so each
- * serve is retried for up to a minute.
+ * and its serve config set. Idempotent: a rerun converges. `enable --now` returns before the daemon has its socket and identity, so the
+ * serve config is retried for up to a minute.
  */
 export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: string; dir: string; unitDir?: string; sleep?: (ms: number) => Promise<void> }): Promise<void> {
   const ok = async (argv: string[], what: string) => {
@@ -82,17 +86,14 @@ export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: st
   writeWhole(join(o.unitDir ?? "/etc/systemd/system", APPS_NODE_UNIT), appsNodeUnit(o.dir));
   await ok(["systemctl", "daemon-reload"], "reloading systemd");
   await ok(["systemctl", "enable", "--now", APPS_NODE_UNIT], `starting ${APPS_NODE_UNIT}`);
+  const config = join(o.dir, "serve.json");
+  writeWhole(config, appsServeConfig(o.node, o.ip), 0o600);
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (const argv of appsServeArgs(o.node.ports, o.ip)) {
-    for (let tries = 1; ; tries++) {
-      try {
-        await ok(argv, `the apps node's ${argv.slice(4).join(" ")}`);
-        break;
-      } catch (e) {
-        if (tries >= 30) throw e;
-        await sleep(2_000);
-      }
-    }
+  for (let tries = 1; ; tries++) {
+    const r = await o.run(["tailscale", "--socket", SOCKET, "serve", "set-raw"], { stdinFile: config, timeoutMs: 60_000 });
+    if (r.code === 0) return;
+    if (tries >= 30) throw new Error(`setting the apps node's serve config failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    await sleep(2_000);
   }
 }
 
