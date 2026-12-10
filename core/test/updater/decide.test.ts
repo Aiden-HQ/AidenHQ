@@ -15,8 +15,9 @@ describe("resumeAction: from the recorded phase only", () => {
   test("the resume table", () => {
     for (const p of ["verified", "preflight", "pulled", "started", "prepared", "reopening", "rollback", "restored", "reverting"] as const) expect(resumeAction(state(p), 0)).toBe(p);
     expect(resumeAction(state("good"), 19)).toBe("reopening");
-    expect(resumeAction(state("stopped"), 19)).toBe("reverting");
-    expect(resumeAction(state("dumped"), 19)).toBe("reverting");
+    // Nothing migrated yet: the stop and the dump run again, forward.
+    expect(resumeAction(state("stopped"), 19)).toBe("stopped");
+    expect(resumeAction(state("dumped"), 19)).toBe("dumped");
     expect(resumeAction(state("migrated"), 19)).toBe("started");
     expect(resumeAction(state("migrated", { dumpDue: false }), 17)).toBe("migrated");
     expect(resumeAction(state("migrated"), 17)).toBe("reverting");

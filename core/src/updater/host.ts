@@ -10,7 +10,8 @@ import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCa
 import { CoreManifest } from "./decide.ts";
 import { launcherPreparing, pruneUnusedImages, releaseDigests } from "./images.ts";
 import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
-import { HEADER, PROJECT, Paths, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
@@ -304,7 +305,7 @@ export type DockerHostOpts = {
   /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
   sleep?: (ms: number) => Promise<void>;
   now?(): number;
-} & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
+} & Pick<Host, "verifyRoute" | "selfReplace">;
 
 const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
@@ -567,7 +568,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
   // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
   // database is back (sessions, jobs and runners stay stopped).
-  async function stopServices(): Promise<string[]> {
+  // `apps`: only the app boxes among the launcher's (an update's quiesce: checks, builds and sessions reach the database only through
+  // the kernel, which is stopped, so they keep running and their results stand).
+  async function stopServices(o: { apps?: boolean } = {}): Promise<string[]> {
     await stopCompose();
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
     // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
@@ -585,8 +588,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       .sort((a, b) => a.order - b.order)
       .map((a) => a.id)
       .filter(Boolean);
-    const boxes = await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers");
-    const ids = boxes.out.split("\n").map((l) => l.trim()).filter(Boolean);
+    const ids = o.apps ? running : (await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers")).out.split("\n").map((l) => l.trim()).filter(Boolean);
     // Saved before the stop: a `docker stop` that fails part way has already stopped some of them, and without a record the
     // retry would not know to start those.
     await rememberApps(running);
@@ -774,7 +776,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return true;
     },
     verifyRoute: o.verifyRoute,
-    exposeLocal: o.exposeLocal,
     selfReplace: o.selfReplace,
 
     async selfDigest() {
@@ -803,6 +804,57 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         if (failed) throw failed;
         console.error(`updater: pulled ${image}`);
       }
+    },
+
+    // Every database writer down before a dump a rollback may restore: the services but Postgres, and the app boxes (they hold their
+    // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). `all`: every launcher box too, as
+    // the manual restore does, before the database is dropped and restored under them. Already stopped is fine: a replay does it again.
+    async quiesce(o = {}) {
+      await stopServices({ apps: !o.all });
+    },
+
+    // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.
+    async resumeApps() {
+      const ids = pendingApps();
+      return ids.length ? restoreApps(ids, true) : [];
+    },
+
+    async dbReady(timeoutMs) {
+      return poll("postgres to accept connections", timeoutMs, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0).then(
+        () => true,
+        () => false,
+      );
+    },
+
+    // A restore an earlier (killed) attempt started may still run inside the Postgres container: its `dropdb` or `pg_restore` ends
+    // before another starts.
+    async restoreEnded() {
+      await poll("an earlier restore to end", 30 * 60_000, async (left) => (await run([...compose, "exec", "-T", pgService, "sh", "-c", "grep -sqxE 'pg_restore|dropdb' /proc/[0-9]*/comm; [ $? -ne 0 ]"], { timeoutMs: left })).code === 0);
+    },
+
+    // What can run while the new kernel is held (some module services start only once it opens, so they are not asked here): the
+    // launcher and every reserved service this release rendered are running, and the board's loopback site (Caddy, 127.0.0.1:3121, in
+    // every mode) answers with this release's held identity, so the route reaches the candidate before anything opens. A force run's
+    // kernel opened from its existing row: its ready identity counts.
+    async heldChecks(release, force) {
+      const rendered = new Set(await services());
+      const ps = await ok([...compose, "ps", "--all", "--format", "json"], "listing the release's containers");
+      const want = [...RESERVED].filter((n) => n !== "kernel" && rendered.has(n));
+      const down = composeServices(ps.out, want).filter((x) => want.includes(x.name) && !x.running).map((x) => x.name);
+      if (down.length) throw new Error(`${down.join(", ")} ${down.length === 1 ? "is" : "are"} not running while ${release} is held`);
+      const held = `aidenhq-held prepared ${release}`;
+      const ready = `aidenhq-ready ${release}`;
+      let last = "no answer";
+      await poll(`the board's loopback route to reach ${release}`, 60_000, async () => {
+        const r = await fetch("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(5_000) }).then(
+          async (x) => ({ status: x.status, body: (await x.text()).trim() }),
+          (e: unknown) => ({ status: 0, body: errText(e) }),
+        );
+        last = `${r.status} ${r.body.slice(0, 120)}`;
+        return r.body === held || (force && r.status === 200 && (r.body === ready || r.body.startsWith(`${ready} `)));
+      }).catch(() => {
+        throw new Error(`the board's loopback route did not reach the held ${release} (last answer: ${last})`);
+      });
     },
 
     async stop() {
@@ -1314,12 +1366,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return n;
     },
 
-    async up(release: CoreManifest, x: { force?: boolean } = {}) {
+    async up(release: CoreManifest, x: { force?: boolean; core?: boolean } = {}) {
       const s = await o.state();
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", "--remove-orphans", ...(x.force ? ["--force-recreate"] : [])], `starting ${release.release}`);
+      // `core`: only the release's own services; the modules' stay down until the reopen decision (writers quiesced for a dump).
+      const only = x.core ? (await services()).filter((n) => RESERVED.has(n)) : [];
+      await ok([...compose, "up", "-d", ...(x.core ? [] : ["--remove-orphans"]), ...(x.force ? ["--force-recreate"] : []), ...only], `starting ${release.release}`);
       // The health tick joins again within a minute, so an upgrade is not held on it.
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },
@@ -1393,10 +1447,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
     // launcher's warmed images); other unused images go, then the build cache over its cap.
-    async prune(keep) {
+    async prune(keep, x = {}) {
       const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)), { preparing: launcherPreparing(paths.data) });
       if (out.listing) throw failure("listing images", out.listing);
-      await capBuildCache();
+      if (x.cache !== false) await capBuildCache();
       if (out.problems.length) throw new Error(out.problems.join("; "));
     },
     capBuildCache,
