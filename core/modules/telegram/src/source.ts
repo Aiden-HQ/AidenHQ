@@ -103,7 +103,8 @@ export function telegram(now: () => Date = callNow): SourceImpl {
         const h = await (from.page === undefined ? ask({ plan: true }).then((p) => ask({ chats: (p.chats ?? []).filter((c) => stores({ type: c.type, muted: c.muted }, muted)).map((c) => c.id) })) : ask({ page: from.page }));
         const done = h.next_page === undefined;
         // A walk waits on its own clock (`yieldMs`: a chat's flood wait or retry), never the account's: live reads go on.
-        return { ...(await mapAll(ctx, h.updates, { muted, at })), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.yield_ms ? { yieldMs: h.yield_ms } : {}), ...(h.lost?.length ? { lost: h.lost } : {}) };
+        // What a walk read back carries no queue number: the feed's record shape is kept with a place of zero.
+        return { ...(await mapAll(ctx, h.updates.map((u) => ({ seq: 0, ...(u as object) /* as: an update is an object */ })), { muted, at })), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.yield_ms ? { yieldMs: h.yield_ms } : {}), ...(h.lost?.length ? { lost: h.lost } : {}) };
       }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
       const f = await feedPage(ctx, CONNECTION, "telegram_updates", from.token);

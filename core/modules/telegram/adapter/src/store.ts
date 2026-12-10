@@ -53,7 +53,8 @@ export function openStore(path: string): Store {
     if (!have.has(col)) db.exec(`alter table msg add column ${col} ${ddl}`);
   // Updates queued by an earlier adapter that the source would now reject (an edit had no edit time or revision): completed, so nothing unread is lost in the upgrade.
   for (const r of db.prepare("select seq, body from updates").all() as { seq: number; body: string }[]) { // as: the queue's own columns
-    const b = JSON.parse(r.body) as Record<string, unknown>; // as: a queued update
+    // A corrupt body is left for the feed, which reports it as an invalid item and moves past it.
+    const b = (() => { try { return JSON.parse(r.body) as Record<string, unknown>; } catch { return {}; } })(); // as: a queued update
     if (b.kind === "edit" && b.revision === undefined) db.prepare("update updates set body = ? where seq = ?").run(JSON.stringify({ ...b, edit_date: new Date().toISOString(), revision: `queued-${r.seq}` }), r.seq);
   }
   const get = db.prepare("select v from kv where k = ?");

@@ -2,7 +2,9 @@
 // once the session's offline sync is; a deleted message replays as a revoke, never as lost; rows from before the original update was kept are lost.
 import { expect, test } from "bun:test";
 import { historyPage, type HistoryPage } from "../src/history.js";
-import { message, NOW_S, setup } from "./helpers.js";
+import { openStore } from "../src/store.js";
+import { message, NOW_S, setup, tmp } from "./helpers.js";
+const tmpPath = () => tmp("c.sqlite");
 
 const CHAT = "5551@s.whatsapp.net";
 const GROUP = "1203-1@g.us";
@@ -21,30 +23,50 @@ test("a session start and a dropped link each leave a gap marker, the second nam
   expect(gaps[1]).toMatchObject({ from: new Date((NOW_S - 900) * 1000).toISOString() });
 });
 
-test("a range is served from the retained updates, original routing intact, and the walk waits for the session's offline sync before it is done", () => {
+test("nothing is read until the session's offline sync is done; then the range is served from the retained updates, original routing intact", () => {
   const s = setup();
   s.handle({ event: "connected" });
   s.handle(message(CHAT, { id: "A1", text: "first" }));
   s.handle(message(GROUP, { id: "G1", sender: "5552@s.whatsapp.net", text: "tagged" }));
-  const first = read(s);
-  expect(first.updates.filter((u) => u.kind === "message").map((u) => (u as { message_id: string }).message_id)).toEqual(["G1", "A1"]);
-  // Not synced: the same position again, with a wait, never done.
-  expect(first.next_page).toBeDefined();
-  expect(first.yield_ms).toBeGreaterThan(0);
+  const waiting = read(s);
+  expect(waiting.updates).toEqual([]);
+  expect(waiting.next_page).toBeDefined();
+  expect(waiting.yield_ms).toBeGreaterThan(0);
   s.handle({ event: "offline_sync", data: { count: 0, done: true } });
-  const done = read(s, first.next_page);
+  const done = read(s, waiting.next_page);
+  expect(done.updates.filter((u) => u.kind === "message").map((u) => (u as { message_id: string }).message_id)).toEqual(["G1", "A1"]);
   expect(done.next_page).toBeUndefined();
-  expect(done.updates).toEqual([]);
+});
+
+test("a scan that began before a later sync starts over, so what that sync delivered behind its position is read", () => {
+  const s = setup();
+  s.handle({ event: "offline_sync", data: { done: true } });
+  for (let i = 0; i < 250; i++) s.handle(message(CHAT, { id: `M${String(i).padStart(3, "0")}`, ts: NOW_S - 1000 + i }));
+  const first = read(s);
+  expect(first.next_page).toBeDefined();
+  // The link drops and returns; its sync redelivers a message older than the scan's position.
+  s.handle({ event: "disconnected" });
+  s.handle({ event: "connected" });
+  s.handle(message(CHAT, { id: "LATE", ts: NOW_S - 990 }));
+  s.handle({ event: "offline_sync", data: { done: true } });
+  const ids: string[] = [];
+  let page = first.next_page;
+  for (let n = 0; n < 10 && page; n++) {
+    const r = read(s, page);
+    ids.push(...r.updates.map((u) => (u as { message_id: string }).message_id));
+    page = r.next_page;
+  }
+  expect(ids).toContain("LATE");
 });
 
 test("a new session is not synced until its own offline sync is, however many sessions came before", () => {
   const s = setup();
   s.handle({ event: "connected" });
   s.handle({ event: "offline_sync", data: { count: 0, done: true } });
-  expect(s.handle.synced()).toBe(true);
+  expect(s.handle.synced()).toBeDefined();
   s.handle({ event: "disconnected" });
   s.handle({ event: "connected" });
-  expect(s.handle.synced()).toBe(false);
+  expect(s.handle.synced()).toBeUndefined();
 });
 
 test("a deleted message replays as a revoke, not as lost; a row stored before the original update was kept is lost for its own span", () => {
@@ -81,4 +103,19 @@ test("a message names whom it concerns: who it replies to and who it tags, never
   s.handle(message(GROUP, { id: "G1", sender: "5552@s.whatsapp.net" }));
   s.handle({ event: "message", data: { chat: GROUP, id: "G2", sender: "5553@s.whatsapp.net", from_me: false, ts: NOW_S - 30, text: "see this", quoted_id: "G1", mentions: ["5554@s.whatsapp.net", "111@s.whatsapp.net"] } });
   expect(updates(s).find((u) => u.message_id === "G2")).toMatchObject({ reply_to_sender: "5552@s.whatsapp.net", mentions: ["5554@s.whatsapp.net"] });
+});
+
+test("an agent send to an unpaired LID is still the agent's when its echo arrives under the phone number", () => {
+  const s = setup();
+  s.store.sends.begin("abc@lid", "S1");
+  s.handle(message("abc@lid", { id: "S1", from_me: true, sender: "abc@lid", sender_alt: "5551@s.whatsapp.net", chat_alt: "5551@s.whatsapp.net", text: "hi -- Aiden" }));
+  expect(updates(s).filter((u) => u.kind === "message")).toMatchObject([{ message_id: "S1", agent_sent: true }]);
+});
+
+test("a corrupt unread queue entry does not stop the adapter from starting", () => {
+  const path = tmpPath();
+  const first = setup({ store: openStore(path) });
+  first.store.db.prepare("INSERT INTO updates (body) VALUES (?)").run("{corrupt");
+  first.store.db.close();
+  expect(() => openStore(path)).not.toThrow();
 });

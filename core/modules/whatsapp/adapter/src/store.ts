@@ -66,19 +66,23 @@ export function openStore(path: string): Store {
   // The normalized update a stored message was queued as, so a later replay carries its original routing and provenance (additive: an older file is upgraded in place).
   const have = (db.prepare("PRAGMA table_info(message)").all() as { name: string }[]).map((c) => c.name); // as: the pragma's columns
   for (const col of ["update_body", "key"]) if (!have.includes(col)) db.exec(`ALTER TABLE message ADD COLUMN ${col} TEXT`);
+  // A stored message keeps the routing key it was queued under (a later merge of two chat pins must not move its edits and reactions).
+  db.exec("UPDATE message SET key = json_extract(update_body, '$.chat.key') WHERE key IS NULL AND update_body IS NOT NULL AND json_valid(update_body)");
   const sendQ = {
     begin: db.prepare("INSERT OR IGNORE INTO agent_send (chat, id) VALUES (?, ?)"),
-    take: db.prepare("DELETE FROM agent_send WHERE chat = ? AND id = ?"),
+    take: db.prepare("DELETE FROM agent_send WHERE id = ?"),
   };
   const sends: AgentSends = {
     begin: (chat, id) => void sendQ.begin.run(chat, id),
-    take: (chat, id) => Number(sendQ.take.run(chat, id).changes) > 0,
-    drop: (chat, id) => void sendQ.take.run(chat, id),
+    // By the message id alone: the id was allocated for this send, and the chat under which the echo arrives may be another address of the same chat (a LID, then its phone number).
+    take: (_chat, id) => Number(sendQ.take.run(id).changes) > 0,
+    drop: (_chat, id) => void sendQ.take.run(id),
   };
   db.exec(UPDATES_TABLE);
   // Updates queued by an earlier adapter that the source would now reject (a chat without its key, an edit without a revision): completed, so nothing unread is lost in the upgrade.
   for (const r of db.prepare("SELECT seq, body FROM updates").all() as { seq: number; body: string }[]) { // as: the queue's own columns
-    const b = JSON.parse(r.body) as { kind?: string; revision?: string; chat?: { key?: string; jid: string } }; // as: a queued update, any version
+    // A corrupt body is left for the feed, which reports it as an invalid item and moves past it.
+    const b = (() => { try { return JSON.parse(r.body) as { kind?: string; revision?: string; chat?: { key?: string; jid: string } }; } catch { return {}; } })(); // as: a queued update, any version
     const chat = b.chat && typeof b.chat === "object" ? b.chat : undefined;
     if (!(chat && chat.key === undefined) && !(b.kind === "edit" && b.revision === undefined)) continue;
     if (chat && chat.key === undefined) chat.key = chat.jid;

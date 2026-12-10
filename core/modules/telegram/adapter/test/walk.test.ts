@@ -166,11 +166,26 @@ test("an edit and new reactions inside the span are read, a delete only when TDL
   expect(asked).toBeGreaterThan(0); // 100 sits inside the span the answer skipped: confirmed to exist, so it stays
   w.td.on("getMessages", (x: { message_ids: number[] }) => ({ messages: x.message_ids.map((id) => (id === 100 ? null : msg(7, id, NOW - 250))) }));
   expect((await w.all(NOW - 500, NOW)).updates.filter((u) => u.kind === "delete")).toMatchObject([{ message_ids: ["100"] }]);
-  // Once told, it is not asked about again.
-  asked = 0;
-  w.td.on("getMessages", () => { asked++; return { messages: [] }; });
-  await w.all(NOW - 500, NOW);
-  expect(asked).toBe(0);
+  // What a page learned is kept until the kernel has committed it: a read that never came back for its next page finds the same delete again.
+  w.td.on("getMessages", (x: { message_ids: number[] }) => ({ messages: x.message_ids.map((id) => (id === 100 ? null : msg(7, id, NOW - 250))) }));
+  expect((await w.all(NOW - 500, NOW)).updates.filter((u) => u.kind === "delete")).toMatchObject([{ message_ids: ["100"] }]);
+  expect(w.store.db.prepare("select gone from msg where message_id = 100").get()).toEqual({ gone: 0 });
+});
+
+test("an edit and a reaction a page found are stored as seen once the walk comes back for the next page, and not before", async () => {
+  const w = world([{ id: 7, history: ids(7, 1, 1200) }]);
+  for (const id of [1150, 1151]) await w.emit({ _: "updateNewMessage", message: msg(7, id, NOW - DAY - (1200 - id)) });
+  const edited = { ...msg(7, 1151, NOW - DAY - 49), edit_date: NOW - 50, content: text("edited later") };
+  w.td.on("getChatHistory", (r: { from_message_id: number; limit: number }) => ({ messages: ids(7, 1, 1200).map((m) => (m.id === 1151 ? edited : m)).filter((m) => r.from_message_id === 0 || m.id <= r.from_message_id).slice(0, r.limit) }));
+  const first = await w.walk(NOW - DAY * 2, NOW);
+  expect(first.updates.filter((u) => u.kind === "edit")).toHaveLength(1);
+  expect(w.store.db.prepare("select edit_date from msg where message_id = 1151").get()).toEqual({ edit_date: 0 });
+  // The same page again (it never committed): the same edit.
+  const again = await w.walk(NOW - DAY * 2, NOW);
+  expect(again.updates.filter((u) => u.kind === "edit")).toHaveLength(1);
+  // Back for the next page: now it is stored, and a further read finds nothing new.
+  await w.walk(NOW - DAY * 2, NOW, first.next_page);
+  expect(w.store.db.prepare("select edit_date from msg where message_id = 1151").get()).toEqual({ edit_date: NOW - 50 });
 });
 
 test("a chat whose history begins inside the range completes: the server's empty answer, asked twice, is the start; a group's creation message is too", async () => {
@@ -202,4 +217,30 @@ test("the walk can name its member chats without reading any, and read only the 
   const got = await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { since: new Date((NOW - 1000) * 1000).toISOString(), until: new Date(NOW * 1000).toISOString(), chats: ["8"] } });
   expect(got.updates.map((u) => (u.kind === "message" ? u.chat.id : u.kind))).toEqual(["8"]);
   expect(w.td.calls.filter((c) => c._ === "getChatHistory").map((c) => (c as { chat_id?: number }).chat_id).filter((id) => id !== 8)).toEqual([]);
+});
+
+test("a message of the owner's account that Telegram reports as incoming (Saved Messages) is matched to the agent's send by its final id", async () => {
+  const w = world([{ id: 7, history: [] }]);
+  const id = w.store.sends.begin(7, "k1", "note -- Aiden");
+  w.store.sends.sent(id, 900);
+  const mine = (t: string, mid: number) => msg(7, mid, NOW - 100, { is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: ME.user_id }, content: text(t) });
+  await w.emit({ _: "updateMessageSendSucceeded", old_message_id: 900, message: mine("note -- Aiden", 5) });
+  expect(w.feedKinds().filter((u) => u.kind === "message")).toMatchObject([{ message_id: "5", agent_sent: true }]);
+});
+
+test("another person's message with the open intent's text neither consumes it nor makes the agent's echo the owner's", async () => {
+  const w = world([{ id: 7, history: [] }]);
+  w.store.sends.begin(7, "k2", "same words");
+  await w.emit({ _: "updateNewMessage", message: msg(7, 5, NOW - 100, { content: text("same words") }) }); // incoming
+  await w.emit({ _: "updateNewMessage", message: msg(7, 6, NOW - 90, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id }, content: text("same words") }) });
+  const out = w.feedKinds().filter((u) => u.kind === "message");
+  expect(out[1]).toMatchObject({ message_id: "6", attribution: "unresolved", from_owner: false });
+});
+
+test("a message an open send claimed as unresolved stays unresolved when it is read back later", async () => {
+  const w = world([{ id: 7, history: [msg(7, 6, NOW - 90, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id }, content: text("agent words") })] }]);
+  w.store.sends.begin(7, "k3", "agent words");
+  await w.emit({ _: "updateNewMessage", message: msg(7, 6, NOW - 90, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id }, content: text("agent words") }) });
+  const r = await w.all(NOW - 1000, NOW);
+  expect(r.updates.filter((u) => u.kind === "message")).toMatchObject([{ message_id: "6", attribution: "unresolved", from_owner: false }]);
 });

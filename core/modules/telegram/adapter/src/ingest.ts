@@ -34,6 +34,8 @@ type ChatState = { id: number; type: Td.ChatType; title: string; notif: Td.chatN
 const fromTd = (c: Td.chat): ChatState => ({ id: c.id, type: c.type, title: c.title, notif: c.notification_settings, lists: [...(c.chat_lists ?? [])], ...(c.last_message ? { last: { id: c.last_message.id, date: c.last_message.date } } : {}) });
 
 export type Ingest = ReturnType<typeof createIngest>;
+/** What a walk page learned about a stored message, kept until that page has committed. */
+export type Write = { k: "edit" | "react" | "gone"; chat: number; id: number; v: number | string };
 
 export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; now?: () => number; log: { warn(f: object, m: string): void } }) {
   const { td, store, feed } = o;
@@ -113,8 +115,12 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       root = parent?.root_id ?? r.message_id;
     }
     // Whose an outgoing message is: the agent's (its final id was confirmed), unresolved (an agent send is still open in this chat) or the owner's.
-    const who = m.is_outgoing ? (known(m.chat_id, m.id)?.agent === 1 ? "agent" : store.sends.attribute(m.chat_id, m.id)) : "owner";
     const user = m.sender_id._ === "messageSenderUser" ? m.sender_id.user_id : undefined;
+    // The owner's account wrote it: an outgoing message, or one Telegram reports as incoming from the owner's own user id (Saved Messages). Whose it is: the agent's (kept
+    // from when its final id was confirmed), unresolved (kept from when an open send claimed it) or the owner's.
+    const mine = m.is_outgoing || user === me.user_id;
+    const had = known(m.chat_id, m.id)?.agent;
+    const who = !mine ? "owner" : had === 1 ? "agent" : had === 2 ? "unresolved" : store.sends.attribute(m.chat_id, m.id);
     const topic = m.topic_id?._ === "messageTopicForum" ? m.topic_id.forum_topic_id : m.topic_id?._ === "messageTopicThread" ? m.topic_id.message_thread_id : undefined;
     return {
       kind: "message", chat: await facts(c), message_id: String(m.id), at: iso(m.date), sender_id: String(user ?? (m.sender_id._ === "messageSenderChat" ? m.sender_id.chat_id : "")),
@@ -126,9 +132,9 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
   }
 
   type Seen = Extract<Update, { kind: "message" }>;
-  const remember = (up: Seen) => void q.put.run(Number(up.chat.id), Number(up.message_id), Number(up.thread_root_id ?? up.message_id), up.outgoing ? 1 : 0, Math.floor(Date.parse(up.at) / 1000), up.edit_date, up.agent_sent ? 1 : 0);
+  const remember = (up: Seen) => void q.put.run(Number(up.chat.id), Number(up.message_id), Number(up.thread_root_id ?? up.message_id), up.outgoing ? 1 : 0, Math.floor(Date.parse(up.at) / 1000), up.edit_date, up.agent_sent ? 1 : up.attribution === "unresolved" ? 2 : 0);
   /** A live message: remembered and queued in one transaction, so a crash between them loses neither. */
-  const emit = (up: Update | undefined) => up && store.tx(() => (up.kind === "message" && (remember(up), store.sends.consume(Number(up.chat.id), Number(up.message_id), up.text)), feed.push(up)));
+  const emit = (up: Update | undefined) => up && store.tx(() => (up.kind === "message" && (remember(up), store.sends.consume(Number(up.chat.id), Number(up.message_id), up.outgoing ? up.text : null)), feed.push(up)));
 
   async function chatUpdate(c: ChatState): Promise<void> {
     if (stored(c) && member(c)) feed.push({ kind: "chat", chat: await facts(c) });
@@ -277,44 +283,54 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     gap,
     /**
      * One message read back from TDLib's history, with what changed on it since it was stored: its own update (always: a recovery announces what was
-     * never announced, and the receipts keep what was), an edit when its edit time moved, and its reactions when they differ (rows only).
+     * never announced, and the receipts keep what was), an edit when its edit time moved, and its reactions when they differ (rows only). What this
+     * learned about a stored message comes back as `writes`, applied only once the page that carried the updates has committed (`apply`): a page
+     * that fails to commit is read again and finds the same changes.
      */
-    async read(m: Td.message): Promise<Update[]> {
+    async read(m: Td.message): Promise<{ updates: Update[]; writes: Write[] }> {
       const prev = known(m.chat_id, m.id);
       const up = await message(m);
-      if (up?.kind !== "message") return [];
+      if (up?.kind !== "message") return { updates: [], writes: [] };
       const out: Update[] = [up];
+      const writes: Write[] = [];
       const list = reactionList(m.interaction_info);
       const hash = JSON.stringify(list);
-      store.tx(() => {
-        remember(up);
-        if (prev && m.edit_date > prev.edit_date) {
-          q.setEdit.run(m.edit_date, m.chat_id, m.id);
-          out.push({ kind: "edit", chat: up.chat, message_id: up.message_id, text: up.text, media: up.media, edit_date: iso(m.edit_date), revision: revisionOf(m.edit_date, up.text) });
-        }
-        if ((prev?.react_hash || "[]") !== hash && !(prev === undefined && list.length === 0)) {
-          q.setReact.run(hash, m.chat_id, m.id);
-          out.push({ kind: "reaction", chat: up.chat, message_id: up.message_id, reactions: list });
-        }
-      });
-      return out;
+      store.tx(() => remember(up));
+      if (prev && m.edit_date > prev.edit_date) {
+        writes.push({ k: "edit", chat: m.chat_id, id: m.id, v: m.edit_date });
+        out.push({ kind: "edit", chat: up.chat, message_id: up.message_id, text: up.text, media: up.media, edit_date: iso(m.edit_date), revision: revisionOf(m.edit_date, up.text) });
+      }
+      if ((prev?.react_hash || "[]") !== hash && !(prev === undefined && list.length === 0)) {
+        writes.push({ k: "react", chat: m.chat_id, id: m.id, v: hash });
+        out.push({ kind: "reaction", chat: up.chat, message_id: up.message_id, reactions: list });
+      }
+      return { updates: out, writes };
     },
     /**
      * Messages this feed holds strictly between `lo` and `hi` that a read of that span did not return (`present` is what it did): each is asked of
      * TDLib by id, and only an answer that it no longer exists makes it a delete, since a delete blanks the stored text.
      */
-    async gone(chat: number, lo: number, hi: number, present: ReadonlySet<number>): Promise<Update[]> {
+    async gone(chat: number, lo: number, hi: number, present: ReadonlySet<number>): Promise<{ updates: Update[]; writes: Write[] }> {
+      const none = { updates: [], writes: [] };
       const c = await chatOf(chat);
-      if (!stored(c)) return [];
+      if (!stored(c)) return none;
       const candidates = (q.span.all(chat, lo, hi) as { message_id: number }[]).map((r) => r.message_id).filter((id) => !present.has(id)); // as: the column selected
-      if (!candidates.length) return [];
+      if (!candidates.length) return none;
       const got = await td.invoke<{ messages: (Td.message | null)[] }>({ _: "getMessages", chat_id: chat, message_ids: candidates });
-      if (got.messages.length !== candidates.length) return [];
+      if (got.messages.length !== candidates.length) return none;
       const ids = candidates.filter((_, i) => got.messages[i] == null);
-      if (!ids.length) return [];
-      const facts_ = await facts(c);
-      store.tx(() => ids.forEach((id) => q.setGone.run(chat, id)));
-      return [{ kind: "delete", chat: facts_, message_ids: ids.map(String) }];
+      if (!ids.length) return none;
+      return { updates: [{ kind: "delete", chat: await facts(c), message_ids: ids.map(String) }], writes: ids.map((id) => ({ k: "gone" as const, chat, id, v: 1 })) };
+    },
+    /** The writes a committed walk page carried: what each message's stored copy now matches. */
+    apply(writes: Write[]): void {
+      store.tx(() => {
+        for (const w of writes) {
+          if (w.k === "edit") q.setEdit.run(w.v, w.chat, w.id);
+          else if (w.k === "react") q.setReact.run(w.v, w.chat, w.id);
+          else q.setGone.run(w.chat, w.id);
+        }
+      });
     },
   };
 }

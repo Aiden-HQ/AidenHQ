@@ -9,16 +9,22 @@ import type { Update } from "./updates.js";
 
 const LIMIT = 200;
 const WAIT_MS = 15_000;
-const Pos = z.strictObject({ ts: z.number(), chat: z.string(), id: z.string() });
+// `sync` names the offline sync the scan began after: what a later sync delivers can sit before the scan's position, so a scan from before it starts over.
+const Pos = z.strictObject({ ts: z.number(), chat: z.string(), id: z.string(), sync: z.string().optional() });
 export type HistoryArgs = { since: string; until: string; page?: string };
 export type HistoryPage = { updates: Update[]; next_page?: string; yield_ms?: number; lost?: { from: string; to: string; why: string }[] };
 type Row = { chat: string; id: string; ts: number; update_body: string | null; deleted: number };
 
-export function historyPage(o: { store: Store; revoked: (chat: string, id: string) => Update; synced: () => boolean; args: HistoryArgs }): HistoryPage {
+export function historyPage(o: { store: Store; revoked: (chat: string, id: string) => Update; synced: () => string | undefined; args: HistoryArgs }): HistoryPage {
   const since = Math.floor(Date.parse(o.args.since) / 1000);
   const until = Math.ceil(Date.parse(o.args.until) / 1000);
-  const first = o.args.page === undefined;
-  const pos = first ? { ts: since - 1, chat: "", id: "" } : Pos.parse(JSON.parse(o.args.page!));
+  const sync = o.synced();
+  const start = { ts: since - 1, chat: "", id: "" };
+  // Nothing is read until the session's offline sync is done (what it redelivers lands in the retained messages), and a scan that began before the current sync starts over.
+  if (sync === undefined) return { updates: [], next_page: JSON.stringify(start), yield_ms: WAIT_MS };
+  const given = o.args.page === undefined ? undefined : Pos.parse(JSON.parse(o.args.page));
+  const first = given === undefined || given.sync !== sync;
+  const pos = first ? start : given;
   const updates: Update[] = [];
   if (first) {
     for (const r of o.store.db.prepare("SELECT body FROM owner_line").all() as { body: string }[]) { // as: the column selected
@@ -38,8 +44,7 @@ export function historyPage(o: { store: Store; revoked: (chat: string, id: strin
   const lost = unserved.length ? [{ from: new Date(Math.min(...unserved) * 1000).toISOString(), to: new Date(Math.max(...unserved) * 1000).toISOString(), why: "stored before the adapter kept each message's original update: its routing and provenance cannot be replayed" }] : [];
   const last = rows.at(-1);
   const base = { updates, ...(lost.length ? { lost } : {}) };
-  if (rows.length === LIMIT && last) return { ...base, next_page: JSON.stringify({ ts: last.ts, chat: last.chat, id: last.id }) };
-  // Everything held is served: done once WhatsApp has redelivered what queued while the link was down.
-  if (!o.synced()) return { ...base, next_page: JSON.stringify(last ? { ts: last.ts, chat: last.chat, id: last.id } : pos), yield_ms: WAIT_MS };
+  if (rows.length === LIMIT && last) return { ...base, next_page: JSON.stringify({ ts: last.ts, chat: last.chat, id: last.id, sync }) };
+  // Everything held is served after a completed sync: but a sync that ends later (a reconnect) sends the scan back to its start.
   return base;
 }

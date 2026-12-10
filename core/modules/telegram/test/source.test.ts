@@ -220,3 +220,15 @@ test("the walk reads only the chats the storage policy keeps: a muted channel is
     expect(v.selected).toEqual(["7", "8", "9"]);
   }, {});
 }, 120_000);
+
+test("a recovery walk's edit, reaction and delete carry no queue number and are applied, not discarded as invalid", async () => {
+  const chat = { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false };
+  const updates = [
+    { kind: "edit", chat, message_id: "5", text: "edited", media: null, edit_date: T0.toISOString(), revision: "1:abcd1234" },
+    { kind: "reaction", chat, message_id: "5", reactions: [{ reaction: "+", count: 1, mine: false }] },
+    { kind: "delete", chat, message_ids: ["4"] },
+  ];
+  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates }));
+  expect(p.invalid ?? []).toEqual([]);
+  expect(p.items.map((i) => i.table)).toEqual(["message", "reaction", "message"]);
+});

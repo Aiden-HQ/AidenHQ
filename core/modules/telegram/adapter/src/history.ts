@@ -8,7 +8,7 @@
 // is retired from the walk. A flood wait or a failed read parks that one chat; the others go on, and a call with only parked chats left answers
 // `yield_ms` and the same walk, never `done`.
 import { z } from "zod";
-import type { Ingest } from "./ingest.js";
+import type { Ingest, Write } from "./ingest.js";
 import { loadChatList, TdError, type TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import type { Update } from "./updates.js";
@@ -29,7 +29,8 @@ export const backoffMs = (fails: number, retryAfterS?: number): number => Math.m
 
 // One chat's place: the anchor (the oldest message read, 0 before the first page), whether the last answer was empty, and failures in a row.
 const Cur = z.strictObject({ id: z.number().int(), from: z.number().int(), empty: z.number().int(), fails: z.number().int() });
-const Walk = z.strictObject({ todo: z.array(z.number().int()), cur: Cur.optional(), parked: z.array(Cur.extend({ at: z.number() })) });
+// `pend`: what the previous page learned about stored messages, applied now that the kernel has come back for the next page (it committed the last one).
+const Walk = z.strictObject({ todo: z.array(z.number().int()), cur: Cur.optional(), parked: z.array(Cur.extend({ at: z.number() })), pend: z.array(z.strictObject({ k: z.enum(["edit", "react", "gone"]), chat: z.number().int(), id: z.number().int(), v: z.union([z.number(), z.string()]) })).default([]) });
 type Walk = z.infer<typeof Walk>;
 /** `plan`: answer the member chats with the facts the source's storage policy reads, reading none. `chats`: read only these (the ones the policy keeps). */
 export type HistoryArgs = { since: string; until: string; page?: string; plan?: true; chats?: string[] };
@@ -63,7 +64,10 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
     return { updates: [], chats: chats.map((c) => ({ id: c.id, type: c.type, muted: c.muted })) };
   }
   const keep = args.chats === undefined ? undefined : new Set(args.chats);
-  const w: Walk = args.page === undefined ? { todo: (await plan(td, since, o.excluded)).filter((id) => keep === undefined || keep.has(String(id))), parked: [] } : Walk.parse(JSON.parse(args.page));
+  const w: Walk = args.page === undefined ? { todo: (await plan(td, since, o.excluded)).filter((id) => keep === undefined || keep.has(String(id))), parked: [], pend: [] } : Walk.parse(JSON.parse(args.page));
+  ingest.apply(w.pend);
+  w.pend = [];
+  const writes: Write[] = [];
   const updates: Update[] = [];
   const lost: NonNullable<HistoryPage["lost"]> = [];
   const park = (c: z.infer<typeof Cur>, err: unknown) => {
@@ -100,9 +104,16 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
       }
       const ids = new Set(page.map((m) => m.id));
       const lo = Math.min(...ids);
-      for (const m of page.sort((a, b) => a.id - b.id)) if (m.date >= since && m.date <= until) updates.push(...(await ingest.read(m)));
+      for (const m of page.sort((a, b) => a.id - b.id)) {
+        if (m.date < since || m.date > until) continue;
+        const r = await ingest.read(m);
+        updates.push(...r.updates);
+        writes.push(...r.writes);
+      }
       // Deletes are read only inside the contiguous span the server just answered: above this page's oldest message and below the anchor.
-      updates.push(...(await ingest.gone(c.id, lo, c.from === 0 ? Infinity : c.from, ids)));
+      const g = await ingest.gone(c.id, lo, c.from === 0 ? Infinity : c.from, ids);
+      updates.push(...g.updates);
+      writes.push(...g.writes);
       const reached = page.some((m) => m.date <= since || SERVICE_CREATED.has(m.content._));
       w.cur = reached ? undefined : { id: c.id, from: lo, empty: 0, fails: 0 };
     } catch (err) {
@@ -120,5 +131,6 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
   const base: HistoryPage = { updates, ...(lost.length ? { lost } : {}) };
   if (!more) return base;
   const wait = w.cur === undefined && w.todo.length === 0 ? Math.max(0, Math.min(...w.parked.map((p) => p.at)) - now()) : undefined;
+  w.pend = writes;
   return { ...base, next_page: JSON.stringify(w), ...(wait ? { yield_ms: wait } : {}) };
 }

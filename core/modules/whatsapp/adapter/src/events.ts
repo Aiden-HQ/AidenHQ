@@ -48,7 +48,8 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
   // The link's session: a gap marker names what it could not prove (from the last moment it was alive: a dropped link still answers the feed, so
   // core's own coverage cannot say where the silence began), and the vendor's redelivery of what queued while it was down is complete once its
   // offline sync is done. The last is memory: every start is a new session.
-  let synced = false;
+  let synced: string | undefined;
+  let syncs = 0;
   let lastAlive = 0;
   const alive = (): string | null => {
     const at = Number(store.getKv("alive_at"));
@@ -240,17 +241,17 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     switch (e.event) {
       case "paired":
       case "connected":
-        synced = false;
+        synced = undefined;
         gap();
         lastAlive = 0;
         touch();
         return false;
       case "disconnected":
-        synced = false;
+        synced = undefined;
         gap();
         return false;
       case "offline_sync":
-        if (d.done === true) synced = true;
+        if (d.done === true) synced = `${now()}:${++syncs}`;
         return false;
       case "message":
         return message(d as Msg); // as: wa's message event carries a Msg (wa/events.go)
@@ -299,5 +300,5 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     const at = factsOf(chat, id);
     return { kind: "revoke", chat: at, message_id: id, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) };
   };
-  return Object.assign(handle, { sent, revoked, synced: () => synced });
+  return Object.assign(handle, { sent, revoked, /** Names the session's completed offline sync, or none while it is not done. */ synced: () => synced });
 }
