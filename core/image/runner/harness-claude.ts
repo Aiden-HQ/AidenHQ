@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { PLAN_LOGIN, type AgentSessionSpec, type CodeSessionSpec, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
 import { redact, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
-import { clip, withArg } from "./steps.ts";
+import { clip, sameOf, withArg } from "./steps.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
@@ -62,7 +62,7 @@ export const claudeEnv = (base: NodeJS.ProcessEnv, spec: Pick<SessionSpec, "kern
   return { ...env, CLAUDE_CONFIG_DIR: base.AIDENHQ_CLAUDE_LOGIN || PLAN_LOGIN };
 };
 
-type Content = { type?: string; id?: string; tool_use_id?: string; is_error?: boolean; name?: string; text?: string; input?: Record<string, unknown> };
+type Content = { type?: string; id?: string; tool_use_id?: string; is_error?: boolean; name?: string; text?: string; input?: Record<string, unknown>; content?: unknown };
 export type Event = {
   type?: string; subtype?: string; session_id?: string; result?: string; is_error?: boolean; errors?: unknown[]; total_cost_usd?: number; message?: { content?: Content[] };
   rate_limit_info?: { status?: string; resetsAt?: unknown };
@@ -100,7 +100,7 @@ export function claudeFacts() {
         asked.delete(c.tool_use_id);
         // A shell command that ended is progress whatever its exit; any other call that failed (an edit not applied, an MCP error) is not.
         if (!call || (c.is_error === true && call.name !== "Bash")) continue;
-        out.push({ line: claudeStep(call.name, call.input), step: true });
+        out.push({ line: claudeStep(call.name, call.input), step: true, ...(call.name === "Bash" ? { same: sameOf(call.input?.["command"], c.is_error, JSON.stringify(c.content ?? "")) } : {}) });
       }
       return out;
     },

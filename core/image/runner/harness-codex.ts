@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
-import { clip, withArg } from "./steps.ts";
+import { clip, sameOf, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
@@ -33,7 +33,7 @@ const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { id?: string; type?: string; status?: string; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
+type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; itemId?: string; delta?: unknown } };
 // A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
 const BUSY_EVERY_MS = 60_000;
@@ -49,8 +49,8 @@ const finished = (item: Item) => item.type === "webSearch" || (item.type === "co
 
 /**
  * The liveness facts of Codex's app-server messages (0.166.0's protocol, `codex app-server generate-ts`): a tool call that ended as
- * progress is a step, as is an agent message; output from a command or MCP tool still running is `busy`, at most once a minute per
- * call. A start, and a call that failed or was declined, are none.
+ * progress is a step, as is an agent message; output from a command or MCP tool that has run a minute and still runs is `busy`, at
+ * most once a minute per call. A start, and a call that failed or was declined, are none.
  */
 export function codexFacts(now: () => number = Date.now) {
   const running = new Map<string, string>();
@@ -58,7 +58,11 @@ export function codexFacts(now: () => number = Date.now) {
   return {
     read(m: Message): ProgressFact[] {
       const item = m.params?.item;
-      if (m.method === "item/started" && item?.id && CALLS.has(item.type ?? "")) running.set(item.id, labelOf(item));
+      if (m.method === "item/started" && item?.id && CALLS.has(item.type ?? "")) {
+        running.set(item.id, labelOf(item));
+        // A call's output is a sign of life only once it has run a while: a quick command's output says nothing its end won't.
+        lastBusy.set(item.id, now());
+      }
       if (m.method === "item/completed" && item) {
         if (item.type === "agentMessage" && item.text?.trim()) return [{ line: `Said: ${clip(item.text, 120)}`, step: true }];
         if (!CALLS.has(item.type ?? "")) return [];
@@ -66,7 +70,9 @@ export function codexFacts(now: () => number = Date.now) {
           running.delete(item.id);
           lastBusy.delete(item.id);
         }
-        return finished(item) ? [{ line: labelOf(item), step: true }] : [];
+        if (!finished(item)) return [];
+        const line = labelOf(item);
+        return [{ line, step: true, ...(item.type === "commandExecution" ? { same: sameOf(item.command, item.exitCode, item.aggregatedOutput) } : {}) }];
       }
       const id = m.params?.itemId;
       if ((m.method === "item/commandExecution/outputDelta" || m.method === "item/mcpToolCall/progress") && id) {

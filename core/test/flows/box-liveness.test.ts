@@ -74,11 +74,51 @@ for (const harness of ["codex", "claude"] as const) {
   });
 }
 
+const read = (n: number, command: string, output: string): Episode => ({
+  min: n,
+  codex: [
+    { method: "item/started", params: { item: { id: `r${n}`, type: "commandExecution", command, status: "inProgress" } } },
+    { method: "item/completed", params: { item: { id: `r${n}`, type: "commandExecution", command, status: "completed", exitCode: 0, aggregatedOutput: output } } },
+  ],
+  claude: [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: `r${n}`, name: "Bash", input: { command } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `r${n}`, content: output }] } },
+  ],
+});
+
+for (const harness of ["codex", "claude"] as const) {
+  test(`${harness}: the same shell read with the same result counts once; a read whose result changed is progress`, () => {
+    // `git status` every 5 minutes, always the same answer: progress once, then the window runs out.
+    const loop = stallJudge({ start: min(0) });
+    loop.add(facts(Array.from({ length: 12 }, (_, i) => read(5 * i + 1, "git status", "nothing to commit")), harness));
+    expect(loop.check(min(37))).toBe("no progress for 35 min; last activity: Running git status");
+    // CI polled until it finishes: each answer is new, so each is progress.
+    const ci = stallJudge({ start: min(0) });
+    ci.add(facts(Array.from({ length: 12 }, (_, i) => read(5 * i + 1, "gh pr checks 7", `pending ${i}`)), harness));
+    expect(ci.check(min(60))).toBeUndefined();
+  });
+}
+
 test("codex: output from a running command is a sign of life, the words staying its last finished step", () => {
   const j = stallJudge({ start: min(0) });
   const output = (n: number): Episode => ({ min: n, codex: [{ method: "item/commandExecution/outputDelta", params: { itemId: "c-bun test", delta: "." } }], claude: [] });
   j.add(facts([mcp(1, "completed"), runs(2, "bun test"), ...Array.from({ length: 10 }, (_, i) => output(5 * i + 5)), ends(51, "bun test")], "codex"));
   expect(j.check(min(80))).toBeUndefined();
+});
+
+test("codex: a quick command's output is no sign of life, so a repeated read with output still counts once", () => {
+  const j = stallJudge({ start: min(0) });
+  const quick = (n: number): Episode => ({
+    min: n,
+    codex: [
+      { method: "item/started", params: { item: { id: `q${n}`, type: "commandExecution", command: "git status", status: "inProgress" } } },
+      { method: "item/commandExecution/outputDelta", params: { itemId: `q${n}`, delta: "nothing to commit" } },
+      { method: "item/completed", params: { item: { id: `q${n}`, type: "commandExecution", command: "git status", status: "completed", exitCode: 0, aggregatedOutput: "nothing to commit" } } },
+    ],
+    claude: [],
+  });
+  j.add(facts(Array.from({ length: 12 }, (_, i) => quick(5 * i + 1)), "codex"));
+  expect(j.check(min(37))).toBe("no progress for 35 min; last activity: Running git status");
 });
 
 test("a kernel restart rebuilds the same verdict: a judge fed the generation's file from its first byte judges as the first did", () => {

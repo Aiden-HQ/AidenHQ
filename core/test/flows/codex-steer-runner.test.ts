@@ -83,11 +83,12 @@ test("a comment that arrives mid-turn is steered into it and acknowledged once i
   // The message's text streams on as it comes, for the kernel's live preview.
   expect(r.deltas.join("")).toBe("all done");
   // The steps are work that finished, in legacy's words: what the progress judge reads. A failed MCP call and a command that only
-  // started (`sleep 3600`) are none; a running command's output says it is alive, once a minute at most.
+  // started (`sleep 3600`) are none.
   expect(r.steps).toEqual(expect.arrayContaining(["Running bun test src/a.test.ts", expect.stringMatching(/^aidenhq · gh_read: pr 7$/), "Editing src/a.ts", "Reading a new comment"]));
   expect(r.steps.join("\n")).not.toContain("pr 8");
   expect(r.steps.join("\n")).not.toContain("sleep 3600");
-  expect(r.facts.filter((f) => f.busy).map((f) => f.line)).toEqual(["Running bun test src/a.test.ts"]);
+  // Its output came within its first minute: a quick command's output is no sign of life beyond its end.
+  expect(r.facts.filter((f) => f.busy)).toEqual([]);
   expect(r.said.join("\n")).not.toContain("Running");
 });
 

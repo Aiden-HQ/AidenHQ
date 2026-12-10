@@ -591,9 +591,16 @@ export const SANDBOX_ENDED = "sandbox_ended";
 /**
  * One line of a runner's `progress.jsonl` beside its time: the liveness contract both harness adapters write and the kernel's judge
  * reads (src/sandbox/stall.ts). `step`: work that finished (a command that ended, an applied edit, an MCP call that succeeded, a web
- * search, a message). `busy`: output from work still running. A line with neither is the runner's own words.
+ * search, a message). `busy`: output from work still running. `same`: a shell command's fingerprint, so a read repeated with the
+ * same result counts once. A line with neither `step` nor `busy` is the runner's own words.
  */
-export const ProgressFact = z.object({ line: z.string(), step: z.literal(true).optional(), busy: z.literal(true).optional() });
+export const ProgressFact = z.object({
+  line: z.string(),
+  step: z.literal(true).optional(),
+  busy: z.literal(true).optional(),
+  // A finished shell command's fingerprint (its command, exit and output): the same one again in a generation is no progress.
+  same: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+});
 export type ProgressFact = z.infer<typeof ProgressFact>;
 // Label names: the launcher's only memory.
 export const LABEL = { sandbox: "aidenhq.sandbox", gen: "aidenhq.gen", kind: "aidenhq.kind" } as const;
