@@ -75,7 +75,7 @@ export const MergeState = z.looseObject({
           // The PR's node id: what GitHub's enqueue names.
           id: z.string().optional(),
           reviewDecision: z.string().nullish(),
-          reviewRequests: z.looseObject({ totalCount: z.number() }).nullish(),
+          reviewRequests: z.looseObject({ totalCount: z.number(), nodes: z.array(z.looseObject({ asCodeOwner: z.boolean().nullish() })).nullish() }).nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
           // The open threads: the first hundred, and whether more follow (then the full read is made).
           reviewThreads: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean().optional(), path: z.string().nullish(), comments: z.looseObject({ nodes: z.array(z.looseObject({ fullDatabaseId: z.string().nullish(), author: z.looseObject({ login: z.string() }).nullish() })) }).optional() })) }).nullish(),
@@ -249,7 +249,9 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
     // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. On a merge-queue branch a direct merge
     // always reads BLOCKED: entering the queue is the path, and GitHub's refusal of it is its own answer.
     default:
-      if (pr.reviewDecision === "REVIEW_REQUIRED" && review !== "unchecked") return { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
+      // A code-owner request alone is not a branch requirement: GitHub's BLOCKED state with no review decision says one is required, outside the queue path.
+      const codeOwnerReview = !path.queue && pr.mergeStateStatus === "BLOCKED" && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
+      if ((pr.reviewDecision === "REVIEW_REQUIRED" || codeOwnerReview) && review !== "unchecked") return { do: "wait", why: codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED" ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };
       if (path.queue) return merge;
       // Otherwise GitHub computes its merge state lazily and reads it stale for a while after the base moved: a wait that clears by
       // itself (`settling`, read again on a short backoff), never a failure. Not a merge either: a merge sent as an identity that

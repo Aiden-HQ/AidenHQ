@@ -79,6 +79,7 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null; req
           isInMergeQueue: o.queued ?? false,
           mergeStateStatus: o.merge ?? "CLEAN",
           reviewDecision: null,
+          reviewRequests: { totalCount: 0, nodes: [] },
           labels: { nodes: (o.labels ?? []).map((name) => ({ name })) },
           latestOpinionatedReviews: { nodes: [] },
           files: { pageInfo: { hasNextPage: o.filesCut ?? false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
@@ -709,6 +710,37 @@ test("a PR everything passes on that the branch rules still need a review for sa
   expect(sent(w)).toHaveLength(0);
   w.vendor.state.answer = () => ({ status: 200, body: mergeState() });
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+}, 60_000);
+
+test("a code-owner review rule with no approving-review count says it needs an approval, never that GitHub is settling", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  // GitHub leaves reviewDecision null when only a code owner's review is requested, so the request itself is the signal.
+  const needs = mergeState({ merge: "BLOCKED" });
+  Object.assign(needs.data.repository.pullRequest, { reviewRequests: { totalCount: 1, nodes: [{ asCodeOwner: true }] } });
+  w.vendor.state.answer = () => ({ status: 200, body: needs });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", approval: true, why: expect.stringContaining("code owner's approving review") } } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).not.toMatchObject({ result: { merge: { settling: true } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
+  expect(sent(w)).toHaveLength(0);
+}, 60_000);
+
+test("a merge-queue branch with a code-owner review request still enters the queue, since its BLOCKED state is the queue's", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const queued = mergeState({ merge: "BLOCKED", queue: true });
+  Object.assign(queued.data.repository.pullRequest, { reviewRequests: { totalCount: 1, nodes: [{ asCodeOwner: true }] } });
+  w.vendor.state.answer = () => ({ status: 200, body: queued });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
+}, 60_000);
+
+test("a code-owner request on a state GitHub has not worked out settles, since an optional request is no branch requirement", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const stale = mergeState({ merge: "UNKNOWN" });
+  Object.assign(stale.data.repository.pullRequest, { reviewRequests: { totalCount: 1, nodes: [{ asCodeOwner: true }] } });
+  w.vendor.state.answer = () => ({ status: 200, body: stale });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", settling: true } } });
 }, 60_000);
 
 test("GitHub's BLOCKED or UNKNOWN on a head every gate passes is a wait that clears by itself, never a failure, and nothing is sent", async () => {
