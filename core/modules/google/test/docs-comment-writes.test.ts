@@ -82,7 +82,7 @@ test("the comment writes sign their content and declare the optional drive scope
   for (const tool of ["docs_reply", "docs_comment_create"]) {
     const send = m.connections?.[CONNECTION]?.sends?.[tool];
     expect(send?.signs).toBe("content");
-    expect(send?.requires_scope).toEqual({ group: "drive", detail: "Docs AidenHQ created or uploaded work without it" });
+    expect(send?.requires_scope).toEqual({ group: "drive", detail: "Docs AidenHQ created or uploaded work without it, but the grant cannot tell whether this Doc is one" });
     expect(send?.verify?.content).toEqual({ arg: "content", at: "/content" });
   }
 });
