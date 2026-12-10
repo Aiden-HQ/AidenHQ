@@ -1,6 +1,8 @@
-// The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (a prune, then an alert
-// if still low), the Docker reclaim and the build cache every 4 hours (legacy prune-docker.timer), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
-// when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
+// The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (the reserve prune,
+// then the monitoring module's DiskSpaceLow condition runs the no-age reclaim, then the reserve alert if still low), the Docker
+// reclaim and the build cache every 4 hours (legacy prune-docker.timer), `/live` watched continuously (an alert after 5 minutes
+// down; Docker's restart policy does the restarting) and, when the owner gave a dead-man URL, a GET every 5 minutes while
+// `/ready` is ok. It works while the kernel is down.
 import { z } from "zod";
 import { RESERVED } from "./compose.ts";
 import { publicIPv4Problem } from "./caddy.ts";
@@ -9,6 +11,12 @@ import type { StateStore } from "./state.ts";
 const DISK_MS = 15 * 60_000;
 /** The share of the disk used from which the breakdown is measured: where the monitoring module's DiskSpaceLow also fires on a disk that is filling fast. */
 const CROWDED = 0.5;
+/** DiskSpaceLow's clauses: over this share used, or a 6 h fit predicting no free space in 24 h while free is under half. */
+const DISK_USED_ALERT = 0.8;
+const FORECAST_FREE_LIMIT = 0.5;
+const FORECAST_MS = 24 * 60 * 60_000;
+/** One sample per disk tick; 24 ticks cover the 6 h the alert's forecast reads. */
+const DISK_SAMPLES = 24;
 const USAGE_MS = 2 * 60_000;
 const CACHE_MS = 4 * 60 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
@@ -21,15 +29,16 @@ export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.
 export type HealthDeps = {
   store: StateStore;
   now(): number;
-  disk(): Promise<{ free: number; reserve: number; total?: number }>;
+  /** The data folder's filesystem: `fs` names it (its mount), so each filesystem's low-disk episode is its own alert. */
+  disk(): Promise<{ free: number; reserve: number; total?: number; fs?: string }>;
   /** Where the used disk goes, by product area (`diskUsage`), so a disk alert names the area that grew. */
   usage?(): Promise<string>;
   /** Frees unused images and build cache outside the running and previous releases. */
   prune(): Promise<void>;
-  /** Caps the build cache (app images build on the host daemon). */
-  cache?(): Promise<void>;
-  /** The periodic Docker reclaim (one-off containers, images unused for 48 h): never throws, its failure is logged and the other steps still run. */
-  reclaim?(): Promise<void>;
+  /** Caps the build cache (app images build on the host daemon); `tight` skips the age window and the ceiling. */
+  cache?(tight?: boolean): Promise<void>;
+  /** The periodic Docker reclaim (one-off containers, images unused for 48 h); `tight` removes stopped one-offs and unused images regardless of age. Never throws, its failure is logged and the other steps still run. */
+  reclaim?(tight?: boolean): Promise<void>;
   live(): Promise<boolean>;
   ready(): Promise<boolean>;
   deadman(): Promise<string | null>;
@@ -42,12 +51,51 @@ export type HealthDeps = {
   canary?(): Promise<z.infer<typeof CanaryReport> | undefined>;
 };
 
+/**
+ * The monitoring module's DiskSpaceLow condition for the filesystem `disk()` reports: over 80% used, or a least-squares fit
+ * over the last 6 h predicting no free space in 24 h while free is under half. Fewer than 24 samples leave the forecast inert
+ * after a restart; the 80% clause needs no history.
+ */
+function diskAlerting(samples: { at: number; free: number; total: number }[], now: number): boolean {
+  const last = samples[samples.length - 1];
+  if (!last || last.total <= 0) return false;
+  if (1 - last.free / last.total > DISK_USED_ALERT) return true;
+  if (samples.length < DISK_SAMPLES || last.free / last.total >= FORECAST_FREE_LIMIT) return false;
+  const first = samples[0];
+  if (!first) return false;
+  const n = samples.length;
+  let sumX = 0;
+  let sumY = 0;
+  for (const s of samples) {
+    sumX += (s.at - first.at) / 3_600_000;
+    sumY += s.free;
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let cov = 0;
+  let varX = 0;
+  for (const s of samples) {
+    const x = (s.at - first.at) / 3_600_000 - meanX;
+    cov += x * (s.free - meanY);
+    varX += x * x;
+  }
+  if (varX === 0) return false;
+  const slope = cov / varX;
+  const predicted = meanY + slope * ((now - first.at) / 3_600_000 + FORECAST_MS / 3_600_000 - meanX);
+  return predicted <= 0;
+}
+
 export function createHealth(d: HealthDeps) {
   let diskAt = Number.NEGATIVE_INFINITY;
   let cacheAt = Number.NEGATIVE_INFINITY;
   let reclaimAt = Number.NEGATIVE_INFINITY;
+  // One no-age sweep at a time: a disk tick that arrives while it runs starts no second one.
+  let sweeping = false;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
+  // When each filesystem went below the reserve: one alert per episode, told again only after it recovered and ran low again.
+  const lowSince = new Map<string, number>();
+  const diskSamples: { at: number; free: number; total: number }[] = [];
   const stopped = new Map<string, number>();
   const told = new Set<string>();
   // The last breakdown of a crowded disk (null while the disk is not crowded or it could not be read).
@@ -58,7 +106,11 @@ export function createHealth(d: HealthDeps) {
   const once = async (id: string, text: string) => {
     if (told.has(id)) return;
     told.add(id);
-    await d.store.alert(id, text);
+    // One that could not be recorded is tried again on the next tick (an episode keeps its id while it lasts).
+    await d.store.alert(id, text).catch((e: unknown) => {
+      told.delete(id);
+      throw e;
+    });
   };
   const mb = (n: number) => `${Math.round(n / 1e6)} MB`;
   return {
@@ -68,9 +120,37 @@ export function createHealth(d: HealthDeps) {
       if (t - diskAt >= DISK_MS) {
         diskAt = t;
         let disk = await d.disk();
+        // This tick's own sample: a sweep that outlasts the next tick updates its own reading rather than overwriting the
+        // newer one that tick appended (the array's last element is no longer this tick's once another tick has run).
+        const sample = { at: t, free: disk.free, total: disk.total ?? 0 };
+        diskSamples.push(sample);
+        // Only the last 6 h: missed ticks or a suspended host must not fit a trend to old readings.
+        while (diskSamples.length > DISK_SAMPLES || (diskSamples[0] && diskSamples[0].at < t - DISK_SAMPLES * DISK_MS)) diskSamples.shift();
+        // The reserve prune runs even while a sweep from an earlier tick is still going: the updater lock makes a busy
+        // round skip rather than wait, and a long sweep must not postpone the prune a disk below the reserve needs.
         if (disk.free < disk.reserve) {
-          await d.prune();
+          // A prune that partly failed (one image Docker would not remove, or its time ran out) still lets the disk be read and the
+          // alert below be raised.
+          await d.prune().catch((e: unknown) => console.error("updater: the reserve prune failed", e));
           disk = await d.disk();
+          sample.free = disk.free;
+          sample.total = disk.total ?? 0;
+        }
+        if (!sweeping && diskAlerting(diskSamples, t)) {
+          // The same steps as the 4 h reclaim with no age window, plus the build cache, whether or not the reserve prune
+          // above ran; they stand in for this slot's routine runs, so those do not repeat them.
+          reclaimAt = t;
+          cacheAt = t;
+          sweeping = true;
+          try {
+            await d.reclaim?.(true).catch((e: unknown) => console.error("updater: reclaiming Docker failed", e));
+            await d.cache?.(true).catch((e: unknown) => console.error("updater: capping the build cache failed", e));
+          } finally {
+            sweeping = false;
+          }
+          disk = await d.disk();
+          sample.free = disk.free;
+          sample.total = disk.total ?? 0;
         }
         const low = disk.free < disk.reserve;
         // Measured whenever the disk is crowded, so the fleet's operator reads where it goes (`usedBy`, the fleet read) whatever raised the alarm.
@@ -82,14 +162,16 @@ export function createHealth(d: HealthDeps) {
             : Promise.resolve(null);
           usedBy = (await Promise.race([measuring, Bun.sleep(USAGE_MS).then(() => null)])) ?? null;
         } else usedBy = null;
-        const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
-        if (low && !told.has(id)) await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        const fs = disk.fs ?? "data";
+        if (!low) lowSince.delete(fs);
+        else if (!lowSince.has(fs)) lowSince.set(fs, t);
+        if (low) await once(`disk:${fs}:${lowSince.get(fs)}`, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
       }
-      if (d.cache && t - cacheAt >= CACHE_MS) {
+      if (d.cache && !sweeping && t - cacheAt >= CACHE_MS) {
         cacheAt = t;
         await d.cache().catch((e: unknown) => console.error("updater: capping the build cache failed", e));
       }
-      if (d.reclaim && t - reclaimAt >= CACHE_MS) {
+      if (d.reclaim && !sweeping && t - reclaimAt >= CACHE_MS) {
         reclaimAt = t;
         await d.reclaim().catch((e: unknown) => console.error("updater: reclaiming Docker failed", e));
       }

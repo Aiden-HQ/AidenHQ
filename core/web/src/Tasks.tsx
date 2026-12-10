@@ -548,7 +548,6 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
         </div>
         {found.note && <p className="search-note">{NOTE_TEXT[found.note]}</p>}
       </header>
-      {t.error && <div className="offline">Offline: {t.error}. Retrying…</div>}
       <main className={`tk${mode === "board" ? " tk-board" : ""}`} aria-label={tab === "mine" ? "Mine" : tab === "delegated" ? "Delegated" : "All"}>
         {board.incomplete && <p className="tk-incomplete" role="status">Showing the newest tasks only: the board holds more than it lists. Search finds the rest.</p>}
         {empty ? <div className="tk-empty"><b>Nothing is delegated yet.</b><span>Ask Aiden to take a task and it shows up here.</span></div> : mode === "board" ? boardView : list}

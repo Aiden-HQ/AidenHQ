@@ -340,6 +340,35 @@ test("a pinned module installs from its sha", async () => {
   expect(await install(w, "gadget")).toMatchObject({ status: 422, body: { why: expect.stringContaining("40-character sha") } });
 }, 30_000);
 
+test("what a marketplace lists is read from git once per pin: a second read spawns nothing, a moved pin reads again", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  let spawns = 0;
+  w.fetch.run = async (argv, o) => {
+    spawns++;
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const first = await w.call("GET", "/api/modules");
+  expect(first.body).toMatchObject({ library: [{ name: "gadget" }] });
+  const cold = spawns;
+  expect(cold).toBeGreaterThan(0);
+  const second = await w.call("GET", "/api/modules");
+  expect(spawns).toBe(cold);
+  expect(second.body).toEqual(first.body);
+  // An install's own check of the listing is the same kept read.
+  const shown = (first.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
+  await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
+  // The marketplace moves on: its new pin is read.
+  const next = mkt.commit({ "extra/manifest.yaml": manifest("extra") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: next }]);
+  const before = spawns;
+  await w.call("GET", "/api/modules");
+  expect(spawns).toBeGreaterThan(before);
+}, 60_000);
+
 test("a saved marketplace at its sha lists its modules", async () => {
   const w = await modulesWorld();
   const mkt = fakeMarketplace();

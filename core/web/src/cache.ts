@@ -6,7 +6,7 @@
 import { QueryClient, hydrate, notifyManager, useQuery, type Query as RQuery } from "@tanstack/react-query";
 import { persistQueryClientSubscribe } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 // A 401 from api.ts (its SignInRequired, message "sign in"); matched by message so this module needs no app imports.
 const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
@@ -15,7 +15,7 @@ const PREFIX = "aidenhq.cache.";
 const ACCOUNT_KEY = `${PREFIX}account`;
 const DATA_KEY = `${PREFIX}data`;
 /** The shape of what is kept: an entry written by a board whose responses had another shape is never painted (the persister's buster). Bump it when a cached response changes shape. */
-const SCHEMA = 7;
+const SCHEMA = 8;
 /** Per entry: a larger response just isn't persisted (memory still holds it). */
 const MAX_BYTES = 1_500_000;
 /** A response the server marked stale is asked for again after this, backing off while the answers stay stale. */
@@ -232,4 +232,26 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
     error: q.error && !signedOut(q.error) ? q.error.message : "",
     reload,
   };
+}
+
+/**
+ * How fresh what the mounted views show is, for the shell's one strip: `failedSince` is the oldest read among those whose latest refresh
+ * failed (they keep their last good data), `oldest` the oldest read of any mounted view. Null when nothing is mounted or nothing failed.
+ */
+type FrameHealth = { failedSince: number | null; oldest: number | null };
+function frameHealth(): string {
+  let failedSince = "";
+  let oldest = "";
+  for (const q of queryClient.getQueryCache().findAll({ type: "active" })) {
+    if (q.state.data === undefined) continue;
+    const at = q.state.dataUpdatedAt;
+    oldest = oldest === "" ? String(at) : String(Math.min(Number(oldest), at));
+    if (q.state.status === "error" && !signedOut(q.state.error)) failedSince = failedSince === "" ? String(at) : String(Math.min(Number(failedSince), at));
+  }
+  return `${failedSince}|${oldest}`;
+}
+const subscribeFrame = (notify: () => void) => queryClient.getQueryCache().subscribe(notify);
+export function useFrameHealth(): FrameHealth {
+  const [failed = "", oldest = ""] = useSyncExternalStore(subscribeFrame, frameHealth).split("|");
+  return { failedSince: failed === "" ? null : Number(failed), oldest: oldest === "" ? null : Number(oldest) };
 }

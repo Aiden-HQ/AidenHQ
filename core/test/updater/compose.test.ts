@@ -131,10 +131,23 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
 });
 
 test("postgres follows the host's RAM (pgtune's mixed profile) and keeps its query statistics; logs outlive a recreate", () => {
-  const pg = (memoryBytes?: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, ...(memoryBytes ? { memoryBytes } : {}) }).slice(HEADER.length)) as { services: Record<string, { command: string[]; logging: { driver: string } }> }).services.postgres;
-  expect(pg(64 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=16384MB", "-c", "effective_cache_size=49152MB", "-c", "maintenance_work_mem=2048MB", "-c", "work_mem=75MB"]);
+  const pg = (memoryBytes?: number, dataBytes?: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, ...(memoryBytes ? { memoryBytes } : {}), ...(dataBytes ? { dataBytes } : {}) }).slice(HEADER.length)) as { services: Record<string, { command: string[]; logging: { driver: string } }> }).services.postgres;
+  expect(pg(64 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=16384MB", "-c", "effective_cache_size=49152MB", "-c", "maintenance_work_mem=2048MB", "-c", "work_mem=75MB", "-c", "jit=off", "-c", "wal_compression=lz4", "-c", "track_io_timing=on"]);
   // A small host never goes below Postgres's own defaults.
-  expect(pg(2 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "maintenance_work_mem=128MB", "-c", "work_mem=4MB"]);
+  expect(pg(2 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "maintenance_work_mem=128MB", "-c", "work_mem=4MB", "-c", "jit=off", "-c", "wal_compression=lz4", "-c", "track_io_timing=on"]);
   expect(pg()?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]);
   expect(pg()?.logging.driver).toBe("journald");
+});
+
+test("postgres's WAL limits follow the size of the data disk and never its free space", () => {
+  const pg = (dataBytes: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, memoryBytes: 8 * 2 ** 30, dataBytes }).slice(HEADER.length)) as { services: Record<string, { command: string[] }> }).services.postgres?.command ?? [];
+  const wal = (c: string[]) => Object.fromEntries(c.flatMap((a, i) => (c[i - 1] === "-c" && /^(max_wal_size|checkpoint_timeout)=/.test(a) ? [a.split("=") as [string, string]] : [])));
+  // A big disk: capped at 8 GiB.
+  expect(wal(pg(450 * 2 ** 30))).toEqual({ max_wal_size: "8192MB", checkpoint_timeout: "15min" });
+  // A mid disk: 5% of it (10% of what the reserve leaves is larger).
+  expect(wal(pg(100 * 2 ** 30))).toEqual({ max_wal_size: "5120MB", checkpoint_timeout: "15min" });
+  // A tight disk keeps Postgres's defaults for both.
+  expect(wal(pg(30 * 2 ** 30))).toEqual({});
+  // Free space is not an input: the same render for the same disk.
+  expect(pg(450 * 2 ** 30)).toEqual(pg(450 * 2 ** 30));
 });

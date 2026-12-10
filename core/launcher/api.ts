@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
+import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
@@ -444,14 +445,21 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
-    await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
-    if (job.cancelled) return;
-    const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
-    if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
-    if (job.cancelled) return;
-    const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
-    rmSync(join(next, "base.tar"), { force: true });
-    if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Error("an image sweep is running, so the base image was not pulled: it will be staged again");
+    try {
+      await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
+      hold.touch();
+      if (job.cancelled) return;
+      const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
+      if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+      if (job.cancelled) return;
+      const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
+      rmSync(join(next, "base.tar"), { force: true });
+      if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    } finally {
+      hold.done();
+    }
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
@@ -462,11 +470,17 @@ export function controlServer(cfg: Config, runtime: string) {
     return serial(id, async () => {
       // Another launcher's claude box on this Docker is no caller's either.
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(400, "refused", "the claude box is the launcher's own");
-      return launch(id, run);
+      // A marker a launch took goes whatever ends it, so a failed launch never keeps the image sweep waiting.
+      const release = new Set<() => void>();
+      try {
+        return await launch(id, run, release);
+      } finally {
+        for (const done of release) done();
+      }
     });
   }
 
-  async function launch(id: string, { gen, spec }: PutRun) {
+  async function launch(id: string, { gen, spec }: PutRun, release = new Set<() => void>()) {
     const have = await boxes(id);
     if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
     const same = have.find((b) => b.gen === gen && b.service === null);
@@ -485,7 +499,12 @@ export function controlServer(cfg: Config, runtime: string) {
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
     if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
+    let prepared: { done(): void } | undefined;
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
+      const hold = await beginPreparing(cfg.state);
+      if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the run again");
+      release.add(hold.done);
+      prepared = hold;
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
         if ((await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
@@ -506,7 +525,7 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (spec.kind === "app") checkServices(spec);
     // A running app keeps serving until its replacement's images, network, volumes and secrets are ready.
-    const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
+    const app = spec.kind === "app" ? await prepareApp(id, gen, spec, release) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
     // A generation that will not stop never runs beside the next (an app's would share its volumes). A stopped app (every
     // container of it) is kept until its replacement starts, and started again if it does not; anything else goes now.
@@ -595,6 +614,9 @@ export function controlServer(cfg: Config, runtime: string) {
       claim?.release();
       cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
+      // The generation's containers exist now, so the sweep may take its images once it no longer needs them.
+      prepared?.done();
+      if (app && "done" in app) app.done();
     }
     for (const b of kept) await rmBox(b.name);
     const now = latest(await boxes(id));
@@ -694,29 +716,38 @@ export function controlServer(cfg: Config, runtime: string) {
     return view(made);
   }
 
-  async function prepareApp(id: string, gen: number, spec: AppSpec) {
+  async function prepareApp(id: string, gen: number, spec: AppSpec, release: Set<() => void>) {
     // Every service's image: pulled when missing (a sidecar's pinned by digest, as the kernel resolved it). A container
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
-    const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
-    for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
-      await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
-      const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
-      const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
-      const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
-      if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
-      blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
-      // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
-      const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
-      volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+    const hold = await beginPreparing(cfg.state);
+    if (!hold) throw new Problem(503, "busy", "an image sweep is running: start the app again");
+    release.add(hold.done);
+    try {
+      const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
+      for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
+        await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
+        hold.touch();
+        const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
+        const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
+        const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
+        if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
+        blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
+        // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
+        const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
+        volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
+      }
+      const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+      if (spec.stateful) await ensureVolume(id, appVolume(id));
+      for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
+        for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
+      writeSecrets(id, gen, spec.secrets);
+      return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes, done: hold.done };
+    } catch (e) {
+      hold.done();
+      throw e;
     }
-    const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
-    if (spec.stateful) await ensureVolume(id, appVolume(id));
-    for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
-      for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
-    writeSecrets(id, gen, spec.secrets);
-    return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes };
   }
 
   // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for

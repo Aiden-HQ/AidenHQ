@@ -17,11 +17,25 @@ const APP_BUILD_MS = 30 * 60_000;
 const LOG_MAX = 64 * 1024;
 export const LABELS = { keep: "aidenhq.keep", app: "aidenhq.app-image", build: "aidenhq.app-build" } as const;
 
+/** The UTC ISO week (`2026-W50`): the value release images build with (SECURITY_REFRESH). An app Dockerfile that declares
+ * `ARG SECURITY_REFRESH` before its security upgrade (the starter does) rebuilds that layer at its first build each week
+ * rather than reusing it from the build cache; a Dockerfile that does not declare the ARG ignores the value. */
+export function securityRefresh(at: number): string {
+  const d = new Date(at);
+  const day = d.getUTCDay() || 7;
+  const thursday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 4 - day));
+  const year = thursday.getUTCFullYear();
+  const week = Math.ceil(((thursday.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
 // The exact argv: of the app's choosing only the bytes of its context folder (its `.dockerignore` included) and the
 // validated options, each its own element.
-const buildArgs = (app: string, id: string, ctx: string, o: AppBuildOptions) => [
+// The platform's SECURITY_REFRESH comes last, so an app's own args cannot pin it.
+const buildArgs = (app: string, id: string, ctx: string, o: AppBuildOptions, at: number) => [
   "buildx", "build", "--progress", "plain", "--file", join(ctx, o.dockerfile ?? "Dockerfile"), "--tag", appImageTag(app, id),
   ...(o.target ? ["--target", o.target] : []), ...Object.entries(o.args).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]),
+  "--build-arg", `SECURITY_REFRESH=${securityRefresh(at)}`,
   "--label", `${LABELS.keep}=1`, "--label", `${LABELS.app}=${app}`, "--label", `${LABELS.build}=${id}`, ctx,
 ];
 
@@ -91,7 +105,7 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
     const done = (async () => {
       let r: Result;
       try {
-        r = await run(buildArgs(app, id, context(id), o), APP_BUILD_MS, buildx);
+        r = await run(buildArgs(app, id, context(id), o, now()), APP_BUILD_MS, buildx);
       } finally {
         rmSync(context(id), { recursive: true, force: true });
       }

@@ -345,6 +345,11 @@ Two tools for moving an instance onto the new core, both inert unless used:
   an idle folder keeps its files: delete the folder once the capture is done. The folders: `data/modules/slack/slack-live/`,
   `data/modules/telegram/telegram-live/`, `data/modules/channel-telegram/telegram/`, `data/modules/whatsapp/whatsapp-live/` and
   the vault's `modules/primer/`. Create the folder owned by the container's user to start capturing, delete it to stop.
+- **Retire cutover data.** `ops/retire-cutover-data.sh` (a dry run by default; `--run` acts) archives and drops the
+  `cutover_pc` snapshot once the recorded verification passed, the gate task closed, the owner profile repair ran, the snapshot
+  went unread over a window, and the cutover settled `good` at least 7 days ago; it also archives then deletes the old data
+  directory (`--no-legacy-data` keeps it). `cutover.runs`, `cutover.seqmap`, `cutover.obligations` and `cutover.report` stay:
+  `aidenhq verify` and `aidenhq import --report` still read them.
 
 ## Logs and debugging a run
 

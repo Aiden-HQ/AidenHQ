@@ -318,6 +318,11 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   await a.write("source_ack", { view: "src_test.messages", cursor: c1.cursor }, owner);
   expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, owner))).toContain("nothing ingested for C9");
   expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", q: "words" }, owner))).toContain("no full-text column");
+  // A view that keeps a null tsv only for compatibility refuses q the same way, instead of reading nothing.
+  await a.db.owner.pool.query("create view src_test.nulltsv as select seq, null::tsvector as tsv from src_test.message");
+  await a.db.owner.pool.query("grant select on src_test.nulltsv to agents_open");
+  expect(await a.fails(() => a.read("source_new", { view: "src_test.nulltsv", q: "words" }, owner))).toContain("no full-text column");
+  await a.db.owner.pool.query("drop view src_test.nulltsv");
   expect(await a.fails(() => a.read("source_new", { view: "src_test.nope" }, owner))).toContain("unknown view src_test.nope");
   // A page stays within what the model keeps of a tool result, even for one huge row, and its cursor is the last row returned.
   await message(a, "C3", "5", "x".repeat(19_000));

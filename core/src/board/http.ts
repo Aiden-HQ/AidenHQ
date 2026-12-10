@@ -1,3 +1,4 @@
+import { labelRoute } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
 import { InputError, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type Ctx } from "./route.ts";
@@ -129,6 +130,7 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     if (shut) return refused(shut.status, shut);
     const hit = match(routes, req.method, url.pathname);
     if (!hit) return json(404, { code: "not_found", why: "no such route" });
+    labelRoute(req, `${hit.route.method} ${hit.route.path}`);
     const w = await who(req, hit, origin);
     if (w instanceof Response) return w;
     const via = hit.route.auth === "bearer" ? "mcp" : "board";

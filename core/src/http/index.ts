@@ -1,4 +1,7 @@
 import { join, normalize, resolve, sep } from "node:path";
+import { routeOf, serverTiming, timings } from "./timings.ts";
+
+export { labelRoute } from "./timings.ts";
 
 // The kernel's one HTTP listener (one origin): modules register routes on it (sign-in, webhooks in phase 4, the
 // sandbox's box routes), then the web's static files answer, then the Board's handler takes everything else. It binds
@@ -38,6 +41,8 @@ export type Http = {
   readonly port: number;
   // The listener's origin, e.g. `http://127.0.0.1:3121`.
   readonly url: string;
+  /** Prometheus text of the time every route took to answer (`aidenhq_http_request_duration_seconds`). */
+  metrics(): string;
   stop(): Promise<void>;
 };
 
@@ -91,6 +96,18 @@ async function capped(req: Request, max: number): Promise<Request | Response> {
   return new Request(req.url, { method: req.method, headers: req.headers, body: Buffer.concat(chunks), signal: req.signal });
 }
 
+// `Server-Timing` on the answer; a response whose headers are fixed (a redirect, a fetched one) is copied first.
+function stamp(res: Response, value: string): Response {
+  try {
+    res.headers.set("server-timing", value);
+    return res;
+  } catch {
+    const headers = new Headers(res.headers);
+    headers.set("server-timing", value);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }
+}
+
 export function startHttp(o: HttpOptions): Http {
   const routes: Route[] = [];
   let rest: CatchAll | undefined;
@@ -106,49 +123,65 @@ export function startHttp(o: HttpOptions): Http {
     }
     if (!file.startsWith(root + sep)) return undefined;
     const f = Bun.file(file);
-    return (await f.exists()) ? new Response(f, { headers: { ...(o.headers ?? {}), ...(file === join(root, "index.html") ? (o.pageHeaders?.(req) ?? {}) : {}) } }) : undefined;
+    if (!(await f.exists())) return undefined;
+    // The web's fingerprinted files never change under their name; every other file (the page, the service worker) is checked again each
+    // time, which costs a 304 because Bun adds no validators to a file response.
+    const etag = `W/"${f.size.toString(36)}-${Math.floor(f.lastModified).toString(36)}"`;
+    const headers = { ...(o.headers ?? {}), ...(file === join(root, "index.html") ? (o.pageHeaders?.(req) ?? {}) : {}), "cache-control": file.startsWith(join(root, "assets") + sep) ? "public, max-age=31536000, immutable" : "no-cache", etag };
+    return req.headers.get("if-none-match") === etag ? new Response(null, { status: 304, headers }) : new Response(f, { headers });
   };
   const small = o.maxBodyBytes ?? CATCH_ALL_BODY;
   const large = o.largeBodies ?? [];
   const slow = o.slowPaths ?? [];
   const hostname = o.hostname ?? "127.0.0.1";
+  const seen = timings();
+  // The answer and the route template it matched (a label from the route tables, never from the path).
+  const answer = async (req: Request, srv: { timeout(req: Request, seconds: number): void }): Promise<{ res: Response; label: string }> => {
+    const path = new URL(req.url).pathname;
+    if (o.held?.() && !ALWAYS_UP.has(path)) return { res: new Response("aidenhq-held", { status: 503 }), label: "other" };
+    try {
+      // Set before the handler runs: the idle cut also counts while a reply is being worked out.
+      const seconds = slow.find((l) => l.path.test(path))?.seconds;
+      if (seconds !== undefined) srv.timeout(req, seconds);
+      for (const r of routes) {
+        if (r.method !== req.method) continue;
+        let params;
+        try {
+          params = match(r.parts, path);
+        } catch {
+          return { res: new Response("bad path", { status: 400 }), label: "other" };
+        }
+        if (!params) continue;
+        const label = `${r.method} ${r.parts.join("/")}`;
+        const held = await capped(req, r.maxBody);
+        if (held instanceof Response) return { res: held, label };
+        if (r.stream) srv.timeout(req, 0);
+        return { res: await r.h(held, params), label };
+      }
+      const held = await capped(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
+      if (held instanceof Response) return { res: Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 }), label: "other" };
+      const file = await asset(held, path);
+      const res = file ?? (rest ? await rest(held) : new Response("not found", { status: 404 }));
+      // Its own pings keep it alive; the listener's idle cut would end it before the first.
+      if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
+      return { res, label: file ? "static" : (routeOf(held) ?? "other") };
+    } catch (err) {
+      // A one-time address carries its credential in the path (`/mcp/files/<token>`): the log never holds it.
+      console.error(`http: ${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, err instanceof Error ? err.message : err);
+      return { res: Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 }), label: "other" };
+    }
+  };
   const server = Bun.serve({
     port: o.port,
     hostname,
     maxRequestBodySize: Math.max(SERVER_MAX, small, ...large.map((l) => l.maxBytes)),
     ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
     async fetch(req, srv) {
-      const path = new URL(req.url).pathname;
-      if (o.held?.() && !ALWAYS_UP.has(path)) return new Response("aidenhq-held", { status: 503 });
-      try {
-        // Set before the handler runs: the idle cut also counts while a reply is being worked out.
-        const seconds = slow.find((l) => l.path.test(path))?.seconds;
-        if (seconds !== undefined) srv.timeout(req, seconds);
-        for (const r of routes) {
-          if (r.method !== req.method) continue;
-          let params;
-          try {
-            params = match(r.parts, path);
-          } catch {
-            return new Response("bad path", { status: 400 });
-          }
-          if (!params) continue;
-          const held = await capped(req, r.maxBody);
-          if (held instanceof Response) return held;
-          if (r.stream) srv.timeout(req, 0);
-          return await r.h(held, params);
-        }
-        const held = await capped(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
-        if (held instanceof Response) return Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 });
-        const res = (await asset(held, path)) ?? (rest ? await rest(held) : new Response("not found", { status: 404 }));
-        // Its own pings keep it alive; the listener's idle cut would end it before the first.
-        if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
-        return res;
-      } catch (err) {
-        // A one-time address carries its credential in the path (`/mcp/files/<token>`): the log never holds it.
-        console.error(`http: ${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, err instanceof Error ? err.message : err);
-        return Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 });
-      }
+      const started = performance.now();
+      const { res, label } = await answer(req, srv);
+      const ms = performance.now() - started;
+      seen.record(label, ms);
+      return stamp(res, serverTiming(ms, label));
     },
   });
   const port = server.port ?? o.port;
@@ -166,6 +199,7 @@ export function startHttp(o: HttpOptions): Http {
     },
     port,
     url: server.url.origin,
+    metrics: () => seen.render(),
     async stop() {
       await server.stop(true);
     },

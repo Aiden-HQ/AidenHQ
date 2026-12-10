@@ -1,8 +1,8 @@
 import { isoZ, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
-import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
+import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { emailsFetch } from "./emails.ts";
-import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
+import { eventOf, feedPass, parseState, storable, tokenOf } from "./feed.ts";
 import { dig, isRec, list, str } from "./json.ts";
 import { orgFetch } from "./org.ts";
 import { Rates } from "./rate.ts";
@@ -40,17 +40,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
-      for (const repo of await deps.config.repos()) if (REPO.test(repo)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
-      // The fleet org's repos each get a feed too (legacy listed them itself): code review reviews them with its default settings.
-      const fleetOrg = (await deps.config.fleetOrg?.()) ?? "";
-      if (NAME.test(fleetOrg)) {
-        try {
-          const have = new Set(out.map((s) => s.scope));
-          for (const repo of await coveredRepos(gh, fleetOrg, [])) if (!have.has(`feed:${repo.toLowerCase()}`)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
-        } catch (err) {
-          deps.warn?.(`github: no feeds for the fleet org ${fleetOrg} this time: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
+      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {
@@ -120,6 +110,8 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     if (r.mode === "history") return { page: { items: [], done: true } };
     const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
     const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin);
+    // The host drops an item it refuses whole and still commits the state: an event it would refuse fails the pass instead (eventOf).
+    const events = pass.events.map(eventOf);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();
     const lost = pass.loss ? { lost: { from: isoZ(pass.state.base), to: isoZ(t) } } : {};
@@ -127,10 +119,13 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     const position = tokenOf(pass.state);
     return {
       page: {
-        items: pass.events.map((e) => ({ at, events: [eventOf(e)] })),
+        // One item for the whole pass: the host commits items in chunks and the feed's state only with the last one, so the
+        // pass's edges, its `github.pr_state` (last) and the state that produced them must share one item to commit together.
+        items: events.length ? [{ at, events }] : [],
         next: { kind: "token", token: position },
         done: true,
-        state: { set: { feed: json(pass.state) } },
+        // Stored as jsonb too: the PR texts it caches are made storable like the events.
+        state: { set: { feed: storable(json(pass.state)) } },
         ...lost,
       },
     };
@@ -209,8 +204,25 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
   return [...repos.values()];
 }
 
-// Whether the fleet org's feed lists `full`: the same listing and rule `scopes()` declares the fleet-org `feed:` scopes from.
-// That listing goes as the owner's sign-in, so an App-covered repository read is no evidence the feed watches it.
-export async function fleetRepoListed(gh: Gh, fleetOrg: string, full: string): Promise<boolean> {
-  return (await coveredRepos(gh, fleetOrg, [])).some((repo) => repo.toLowerCase() === full.toLowerCase());
+/**
+ * The repos the change feed watches: the one definition `scopes()` declares feeds from and `feedWatches` answers with. The
+ * repos the settings name, and every live, non-fork repo of each watched org (listed as the owner's sign-in, so an
+ * App-covered repository read is no evidence the feed watches it). An org that can't be listed costs only its own repos this
+ * time (warned; `keep` holds their scopes). `only`: the one repo asked about, so an org is listed only when it owns it.
+ */
+export async function watchedRepos(gh: Gh, config: Config, warn: ((m: string) => void) | undefined, only?: string): Promise<string[]> {
+  const out = new Map<string, string>();
+  for (const repo of await config.repos()) if (REPO.test(repo)) out.set(repo.toLowerCase(), repo);
+  const owner = only?.split("/")[0]?.toLowerCase();
+  for (const org of (await config.watchedOrgs?.()) ?? []) {
+    if (!NAME.test(org) || (owner !== undefined && org.toLowerCase() !== owner) || (only !== undefined && out.has(only.toLowerCase()))) continue;
+    try {
+      for (const repo of await coveredRepos(gh, org, [])) if (!out.has(repo.toLowerCase())) out.set(repo.toLowerCase(), repo);
+    } catch (err) {
+      // One repo asked about gets the failure (a wait must not read "not watched" from an outage); the scopes pass carries on.
+      if (only !== undefined) throw err;
+      warn?.(`github: no feeds for the org ${org} this time: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return [...out.values()];
 }
