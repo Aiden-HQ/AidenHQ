@@ -163,7 +163,7 @@ devPgTest("the snapshot archive restores with its schema into an empty database"
   const scratch = `retire_restore_${randomBytes(6).toString("hex")}`;
   await w.q(`create database ${scratch}`);
   cleanups.push(() => w.q(`drop database if exists ${scratch} with (force)`));
-  const restored = spawnSync("docker", [...compose.slice(1), "exec", "-T", "postgres", "pg_restore", "--dbname", scratch, "--no-owner"], { input: readFileSync(join(w.dumps, snapshot)) });
+  const restored = spawnSync("docker", [...compose.slice(1), "exec", "-T", "postgres", "pg_restore", "-U", "postgres", "--dbname", scratch, "--no-owner"], { input: readFileSync(join(w.dumps, snapshot)) });
   expect(restored.stderr.toString()).toBe("");
   expect(restored.status).toBe(0);
   const url = new URL(w.d.url);
