@@ -351,6 +351,13 @@ describe("a chat that doesn't exist yet", () => {
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
     expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("Ask about anything");
+    // The words made the chat even though the file did not attach: the owner can step into it instead of being held here.
+    const into = [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "Open the chat")!;
+    expect(into).not.toBeNull();
+    await act(async () => into.click());
+    await settle();
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Attached a file");
+    expect(el.querySelector("#ask-aiden .attach-chip")).toBeNull();
   });
 
 });

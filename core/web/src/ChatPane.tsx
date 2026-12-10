@@ -320,7 +320,7 @@ export function AgentChat({ agent, ...rest }: Chat) {
         {chats.error ? (
           <div className="alert">Couldn't open {agent.name}'s chat: {chats.error} <button className="link-btn" onClick={() => void chats.reload()}>Retry</button></div>
         ) : chats.data ? (
-          <FirstMessage agent={agent} {...rest} onOpening={setOpening} started={(task) => (setMade(task), void chats.reload())} />
+          <FirstMessage agent={agent} {...rest} onOpening={setOpening} started={(task) => (setMade(task), setOpening(false), void chats.reload())} />
         ) : (
           <div className="sk-conv" role="status" aria-label="Opening the chat"><SkeletonLines lines={3} /></div>
         )}
@@ -335,19 +335,29 @@ const filesOnly = (n: number) => (n === 1 ? "Attached a file" : `Attached ${n} f
 /** A chat that doesn't exist yet: the composer alone. Its first message makes the chat, then the pane shows the thread. */
 function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeeded, starters, empty, started, onOpening }: Chat & { started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening: (opening: boolean) => void }) {
   const requests = useRef(sendRequests());
+  // The chat the words made when an attachment after it failed: the composer keeps the file and the error, and this offers
+  // a way into the chat instead of leaving the owner on a composer whose chat already exists.
+  const [unattached, setUnattached] = useState<string | null>(null);
   const send = async (text: string, files: File[]) => {
     if (intercept && (await intercept(text, files))) return;
     if (!text.trim() && !files.length) return;
     const body = text.trim() || filesOnly(files.length);
     onOpening(true);
+    setUnattached(null);
+    let task: string | null = null;
     try {
       const r = await chatApi.send(agent.key, body, requests.current.idFor(body));
+      task = r.task;
       for (const f of files) await chatApi.attach(r.task, f);
       requests.current.landed();
       onOpening(false);
       started(r.task);
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
+      // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it. A
+      // send that failed outright may still have made a chat, so stop holding the pane on the composer in that case.
+      if (task) setUnattached(task);
+      else onOpening(false);
       throw e;
     }
   };
@@ -356,6 +366,9 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
       <div className="conv-scroll">
         <div className="conv-inner"><p className="conv-empty muted">{empty ?? `Say hello to ${agent.name}: the first message starts your chat.`}</p></div>
       </div>
+      {unattached && (
+        <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => started(unattached)}>Open the chat</button></div>
+      )}
       <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:first:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} />
     </>
   );
