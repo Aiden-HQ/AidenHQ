@@ -72,6 +72,11 @@ export function tools(root: string, base: string): Record<string, Tool> {
   // Pathspecs are literal: a file the PR names `:(glob)*` or `:!x` is that file, never a pattern.
   const env = { PATH: process.env.PATH, HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1" };
   const git: Git = (...args) => (execFileSync("git", ["--no-pager", ...args], { cwd: root, encoding: "utf8", maxBuffer: 1 << 30, env }));
+  // An absent object is an expected miss: this probe's stderr must not reach the check log, whose tail is the failure's summary.
+  const has = (rev: string) => {
+    try { execFileSync("git", ["--no-pager", "cat-file", "-e", rev], { cwd: root, encoding: "utf8", maxBuffer: 1 << 30, env, stdio: ["ignore", "pipe", "ignore"] }); return true; }
+    catch { return false; }
+  };
   const str = { type: "string" };
   return {
     diff: {
@@ -110,7 +115,11 @@ export function tools(root: string, base: string): Record<string, Tool> {
       required: ["sha"],
       run: ({ sha, path }) => {
         if (!/^[0-9a-f]{7,40}$/.test(String(sha))) throw new Error("sha: a commit sha (7-40 hex characters)");
-        return path ? git("show", `${sha}:${String(path).replace(/^\/+/, "")}`) : git("show", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", sha);
+        if (!path) return git("show", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", sha);
+        const rel = String(path).replace(/^\/+/, "");
+        // A file absent at a commit is a normal finding for a reviewer, never a failed tool call the finder must recover from.
+        if (!has(`${sha}^{commit}`)) throw new Error(`no such commit: ${sha}`);
+        return has(`${sha}:${rel}`) ? git("show", `${sha}:${rel}`) : `no such file: ${rel} at ${sha}`;
       },
     },
     list_files: {
