@@ -361,6 +361,9 @@ connections:
           format: json
       docs_reply:
         signs: content
+        requires_scope:
+          group: drive
+          detail: Docs AidenHQ created or uploaded work without it, but the grant cannot tell whether this Doc is one
         verify:
           routes:
           - "POST /drive/v3/files/[^/]+/comments/[^/]+/replies"
@@ -370,6 +373,9 @@ connections:
             at: /content
       docs_comment_create:
         signs: content
+        requires_scope:
+          group: drive
+          detail: Docs AidenHQ created or uploaded work without it, but the grant cannot tell whether this Doc is one
         verify:
           routes:
           - "POST /drive/v3/files/[^/]+/comments"
