@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { DOCKER_DF_TIMEOUT_MS, Paths, TEXTFILE_VOLUME, moduleVolume, refreshDockerDf, renderCompose, renderContainers, textfileDir, writeAtomic, writeHostMetrics, type ContainerTails, type DockerDfState, type Exposure, type Result } from "../../src/updater/index.ts";
+import { DOCKER_DF_TIMEOUT_MS, Paths, TEXTFILE_VOLUME, moduleVolume, refreshDockerDf, renderCompose, renderContainers, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState, type Exposure, type Result } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const monitoring = new URL("../../modules/monitoring/", import.meta.url).pathname;
@@ -50,12 +50,13 @@ function needed(): Map<string, Set<string>> {
   return out;
 }
 
-const inspect = (o: { id: string; name: string; running: boolean; restarts?: number; health?: string; image?: string; labels?: Record<string, string>; exitCode?: number; oomKilled?: boolean; finishedAt?: string }) => ({
+const inspect = (o: { id: string; name: string; running: boolean; restarting?: boolean; restarts?: number; health?: string; image?: string; labels?: Record<string, string>; exitCode?: number; oomKilled?: boolean; finishedAt?: string }) => ({
   Id: o.id,
   Name: `/${o.name}`,
   RestartCount: o.restarts ?? 0,
   State: {
     Running: o.running,
+    Restarting: o.restarting ?? false,
     ...(o.health ? { Health: { Status: o.health } } : {}),
     ExitCode: o.exitCode ?? 0,
     OOMKilled: o.oomKilled ?? false,
@@ -101,7 +102,7 @@ function host(
   const calls: Call[] = [];
   const caps: { key: string; timeoutMs?: number }[] = [];
   const cache: DockerDfState = {};
-  const containerTails: ContainerTails = new Map();
+  const containerExits: ContainerExits = new Map();
   const run = async (argv: string[], opts?: { timeoutMs?: number }) => {
     calls.push(argv);
     caps.push({ key: argv.slice(0, 3).join(" "), ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) });
@@ -133,7 +134,7 @@ function host(
     calls,
     caps,
     state: cache,
-    tails: containerTails,
+    exits: containerExits,
     refresh: () => refreshDockerDf({ run, state: cache, ...(o.now ? { now: o.now } : {}) }),
     round: () =>
       writeHostMetrics({
@@ -141,7 +142,7 @@ function host(
         dir: textfileDir(run),
         write: writeAtomic,
         cache,
-        containerTails,
+        containerExits,
         ...(o.prune ? { prune: o.prune } : {}),
         ...(o.now ? { now: o.now } : {}),
         ...(o.reclaim ? { reclaim: async () => o.reclaim?.() ?? null } : {}),
@@ -178,7 +179,7 @@ test("containers.prom carries the last exit's code, signal, OOMKilled flag, Fini
   const text = await renderContainers([
     inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, oomKilled: true, finishedAt: "2026-12-10T19:09:20Z" }),
     inspect({ id: "c2", name: "never-exited", running: true }),
-    inspect({ id: "c3", name: "clean", running: true, finishedAt: "2026-12-10T18:00:00Z" }),
+    inspect({ id: "c3", name: "clean", running: true, restarting: true, finishedAt: "2026-12-10T18:00:00Z" }),
   ], async (argv) => {
     calls.push(argv);
     const id = argv[argv.length - 1];
@@ -211,17 +212,36 @@ test("containers.prom carries the last exit's code, signal, OOMKilled flag, Fini
 
 test("a tail is read once per exit, is stable across rounds, and its cache entry goes with the container", async () => {
   let calls = 0;
-  const tails: ContainerTails = new Map();
+  const exits: ContainerExits = new Map();
   const run = async () => { calls++; return { code: 0, out: "same tail\n", err: "" }; };
   const rows = [inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z" })];
-  const first = await renderContainers(rows, run, tails);
-  const second = await renderContainers(rows, run, tails);
+  const first = await renderContainers(rows, run, exits);
+  const second = await renderContainers(rows, run, exits);
   expect(calls).toBe(1);
   expect(second).toBe(first);
-  await renderContainers([], run, tails);
-  expect(tails.size).toBe(0);
-  await renderContainers(rows, run, tails);
+  await renderContainers([], run, exits);
+  expect(exits.size).toBe(0);
+  await renderContainers(rows, run, exits);
   expect(calls).toBe(2);
+});
+
+test("a running container keeps the exit facts seen before Docker reset them, and says when it never saw the exit", async () => {
+  const exits: ContainerExits = new Map();
+  const run = async () => ({ code: 0, out: "panic: boom\n", err: "stderr: boom\n" });
+  const finished = "2026-12-10T19:09:20Z";
+  await renderContainers([inspect({ id: "c1", name: "crashed", running: false, exitCode: 137, finishedAt: finished, labels: compose("kernel") })], run, exits);
+  const running = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, finishedAt: finished, labels: compose("kernel") })], run, exits);
+  const cached = containerLine(running, "aidenhq_container_last_exit", "c1");
+  expect(cached).toContain('exit_code="137"');
+  expect(cached).toContain('signal="9"');
+  expect(cached).toContain("stderr: boom");
+  const unseen = await renderContainers([inspect({ id: "c2", name: "missed", running: true, finishedAt: finished, labels: compose("kernel") })], run, exits);
+  const unknown = containerLine(unseen, "aidenhq_container_last_exit", "c2");
+  expect(unknown).toContain('exit_code=""');
+  expect(unknown).toContain('signal=""');
+  expect(unknown).toContain('oom_killed=""');
+  expect(unknown).toContain(`finished="${finished}"`);
+  expect(unknown).toContain("panic: boom");
 });
 
 test("a failed log read leaves the tail out and does not fail the round", async () => {

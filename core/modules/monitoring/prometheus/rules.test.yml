@@ -221,6 +221,31 @@ tests:
         alertname: ContainerRestarting
         exp_alerts: []
 
+  # An exit Docker reset before the next metrics round names its time and tail, and says the code was not captured.
+  - name: an exit whose code was not captured says so
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0 0 1 2 3 3 3 3 3 3 3 3'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x12'
+      - series: 'aidenhq_container_last_exit{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1",exit_code="",signal="",oom_killed="",finished="2026-12-10T19:09:20Z",tail="panic: boom"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-aaa.scope
+              project: aidenhq
+              service: kernel
+              name: aidenhq-kernel-1
+              finished: "2026-12-10T19:09:20Z"
+              tail: "panic: boom"
+            exp_annotations:
+              summary: "container aidenhq-kernel-1 (aidenhq/kernel) is restarting or unhealthy; last exit at 2026-12-10T19:09:20Z (exit code not captured); log tail: panic: boom"
+
   # An unhealthy container that has not exited still fires, and says there is no exit recorded.
   - name: a running unhealthy container still fires
     interval: 1m

@@ -68,6 +68,7 @@ const Inspect = z.array(
     RestartCount: z.number(),
     State: z.object({
       Running: z.boolean(),
+      Restarting: z.boolean(),
       Health: z.object({ Status: z.string() }).nullish(),
       ExitCode: z.number(),
       OOMKilled: z.boolean(),
@@ -84,24 +85,32 @@ const hasExit = (finished: string) => finished !== "" && !finished.startsWith(NE
 const signalOf = (code: number) => (code > 128 ? code - 128 : 0);
 const TAIL_CHARS = 600;
 
-/** The log tail read for one exit, kept across rounds by container id so the label is identical each time. */
-export type ContainerTail = { finished: string; tail: string | null };
-export type ContainerTails = Map<string, ContainerTail>;
+/** The last exit read for a container, kept across rounds: Docker resets ExitCode and OOMKilled on start, so a running container
+ *  reports the facts captured while it was stopped or restarting, and no facts when that exit was never seen. */
+export type ContainerExit = { finished: string; exitCode: string; signal: string; oomKilled: string; tail: string | null };
+export type ContainerExits = Map<string, ContainerExit>;
 
 /** The last logs of the run that exited, not the current run; a failed read leaves no tail and never fails the round. */
-async function tailOf(id: string, finished: string, run: Run, tails: ContainerTails): Promise<string | null> {
-  const cached = tails.get(id);
+async function tailOf(id: string, finished: string, run: Run, exits: ContainerExits): Promise<string | null> {
+  const cached = exits.get(id);
   if (cached?.finished === finished) return cached.tail;
   let tail: string | null = null;
   try {
     const read = await run(["docker", "logs", "--tail", "20", "--until", finished, id], { timeoutMs: 10_000 });
-    if (read.code === 0) tail = read.out.trim().slice(-TAIL_CHARS) || null;
+    // The CLI sends the container's stdout and stderr to its own streams; both are the run's log.
+    const out = `${read.out}${read.out && read.err ? "\n" : ""}${read.err}`;
+    if (read.code === 0) tail = out.trim().slice(-TAIL_CHARS) || null;
   } catch {
     tail = null;
   }
-  tails.set(id, { finished, tail });
+  exits.set(id, { finished, exitCode: "", signal: "", oomKilled: "", tail });
   return tail;
 }
+
+/** While stopped or restarting Docker keeps the exit's code and OOM flag; once running again it has reset both, so only a
+ *  non-zero code or OOM flag can be trusted from a running container (and then only before its next start). */
+const exitObserved = (r: { State: { Running: boolean; Restarting: boolean; ExitCode: number; OOMKilled: boolean } }) =>
+  !r.State.Running || r.State.Restarting || r.State.ExitCode !== 0 || r.State.OOMKilled;
 
 /**
  * `containers.prom`: every container on the host, whatever started it. A compose service carries its project and service; an app is the
@@ -110,7 +119,7 @@ async function tailOf(id: string, finished: string, run: Run, tails: ContainerTa
  * when it is a compose service or an app (a down service reads as down, not as missing); the finished one-offs the updater and the launcher
  * run (`docker run --rm`) have no identity worth a series, and the security scan's syft runs for a whole batch and is no part of the fleet.
  */
-export async function renderContainers(inspected: unknown, run: Run, tails: ContainerTails): Promise<string> {
+export async function renderContainers(inspected: unknown, run: Run, exits: ContainerExits): Promise<string> {
   const rows = Inspect.parse(inspected);
   const lines = [
     "# HELP aidenhq_container_running 1 when the compose container is running.",
@@ -119,7 +128,7 @@ export async function renderContainers(inspected: unknown, run: Run, tails: Cont
     "# TYPE aidenhq_container_restarts gauge",
     "# HELP aidenhq_container_unhealthy 1 when the container's healthcheck reports unhealthy.",
     "# TYPE aidenhq_container_unhealthy gauge",
-    "# HELP aidenhq_container_last_exit 1 for each container with its last exit's code and signal, the OOMKilled flag, FinishedAt and a bounded log tail; the exit facts are empty when it has not exited and the tail is absent when the log cannot be read.",
+    "# HELP aidenhq_container_last_exit 1 for each container with its last exit's code and signal, the OOMKilled flag, FinishedAt and a bounded log tail; the exit facts are empty when it has not exited or its exit was not seen before Docker reset it, and the tail is absent when the log cannot be read.",
     "# TYPE aidenhq_container_last_exit gauge",
   ];
   const shown: { r: (typeof rows)[number]; l: string }[] = [];
@@ -136,21 +145,38 @@ export async function renderContainers(inspected: unknown, run: Run, tails: Cont
   }
   // A retired container's cache entry goes with it: no round can read its logs again.
   const ids = new Set(shown.map((s) => s.r.Id));
-  for (const id of tails.keys()) if (!ids.has(id)) tails.delete(id);
+  for (const id of exits.keys()) if (!ids.has(id)) exits.delete(id);
   const read = new Map<string, string | null>();
   await Promise.all(shown.filter((s) => hasExit(s.r.State.FinishedAt)).map(async (s) => {
-    read.set(s.r.Id, await tailOf(s.r.Id, s.r.State.FinishedAt, run, tails));
+    read.set(s.r.Id, await tailOf(s.r.Id, s.r.State.FinishedAt, run, exits));
   }));
   for (const { r, l } of shown) {
     const finished = hasExit(r.State.FinishedAt) ? r.State.FinishedAt : "";
+    let exitCode = "";
+    let signal = "";
+    let oomKilled = "0";
+    if (finished !== "") {
+      const cached = exits.get(r.Id);
+      if (exitObserved(r)) {
+        exitCode = String(r.State.ExitCode);
+        signal = String(signalOf(r.State.ExitCode));
+        oomKilled = r.State.OOMKilled ? "1" : "0";
+      } else if (cached?.finished === finished) {
+        exitCode = cached.exitCode;
+        signal = cached.signal;
+        oomKilled = cached.oomKilled;
+      } else {
+        oomKilled = "";
+      }
+      const tail = read.get(r.Id) ?? null;
+      exits.set(r.Id, { finished, exitCode, signal, oomKilled, tail });
+    }
     const tail = finished === "" ? "" : read.get(r.Id) ?? null;
     const tailLabel = finished === "" ? ',tail=""' : tail === null ? "" : `,tail="${labelValue(tail)}"`;
-    const exitCode = finished === "" ? "" : String(r.State.ExitCode);
-    const signal = finished === "" ? "" : String(signalOf(r.State.ExitCode));
     lines.push(`aidenhq_container_running{${l}} ${r.State.Running ? 1 : 0}`);
     lines.push(`aidenhq_container_restarts{${l}} ${r.RestartCount}`);
     lines.push(`aidenhq_container_unhealthy{${l}} ${r.State.Health?.Status === "unhealthy" ? 1 : 0}`);
-    lines.push(`aidenhq_container_last_exit{${l},exit_code="${exitCode}",signal="${signal}",oom_killed="${r.State.OOMKilled ? 1 : 0}",finished="${labelValue(finished)}"${tailLabel}} 1`);
+    lines.push(`aidenhq_container_last_exit{${l},exit_code="${exitCode}",signal="${signal}",oom_killed="${oomKilled}",finished="${labelValue(finished)}"${tailLabel}} 1`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -294,8 +320,8 @@ export type HostMetricsDeps = {
   write(dir: string, name: string, text: string): void;
   /** The last `docker system df` rows and attempt, filled by the background reader and read here (wire keeps one across loops). */
   cache: DockerDfState;
-  /** The last log tail read for each container's exit, kept across rounds so its label never changes (wire keeps one across loops). */
-  containerTails: ContainerTails;
+  /** The last exit read for each container, kept across rounds so its labels never change (wire keeps one across loops). */
+  containerExits: ContainerExits;
   /** The clock the freshness window and the reader's cadence read (tests inject one). */
   now?(): number;
   /** The build-cache prune's recorded outcome, if `capBuildCache` has run. */
@@ -331,7 +357,7 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
     const gone = inspected.err.split("\n").map((l) => l.trim()).filter(Boolean).every((l) => /^Error: No such (object|container)/i.test(l));
     if (inspected.code !== 0 && !(gone && inspected.out.trimStart().startsWith("["))) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
     else {
-      d.write(dir, "containers.prom", await renderContainers(JSON.parse(inspected.out), d.run, d.containerTails));
+      d.write(dir, "containers.prom", await renderContainers(JSON.parse(inspected.out), d.run, d.containerExits));
       wrote.push("containers.prom");
     }
   }
