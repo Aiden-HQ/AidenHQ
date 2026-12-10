@@ -1,4 +1,4 @@
-import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { NeedsAuthorization, z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
 
 // Google's REST APIs as module code reaches them: reads through the kernel's `http.fetch` with the invocation's own
 // credential, writes as planned requests the kernel sends. The worker never holds a token.
@@ -60,6 +60,8 @@ export type Google = {
 export function client(ctx: Pick<HostApi, "http">, api: Api): Google {
   const call = async (url: string, method: "GET" | "POST", body?: unknown, extra: Record<string, string> = {}) => {
     const res = await ctx.http.fetch({ url, method, credential: true, headers: { accept: "application/json", ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    // A 401 is a sign-in only the owner can renew: a source's pass waits on it instead of retrying every hour.
+    if (res.status === 401) throw new NeedsAuthorization({ cause: "expired", message: problem(res.status, res.body).message.slice(0, 1000) });
     if (res.status < 200 || res.status > 299) throw problem(res.status, res.body);
     return res.body;
   };

@@ -475,17 +475,25 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_facts: read(
-    "A pull request by number, over a REST read the App can serve: its state, head commit, base branch, whether it merged and, for a merged PR, the first parent of its merge commit (the base it merged onto).",
+    "A pull request by number, over a REST read the App can serve: its state, head commit, base branch and commit, whether it is a draft or from a fork, its author's login, whether it merged and, for a merged PR, the first parent of its merge commit (the base it merged onto).",
     z.object({ repo: repoArg, number }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
-      const pr = z.looseObject({ state: z.string(), merged: z.boolean().optional(), commits: z.number().optional(), merge_commit_sha: z.string().nullable().optional(), head: z.looseObject({ sha: z.string() }), base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      const pr = z.looseObject({
+        state: z.string(), merged: z.boolean().optional(), commits: z.number().optional(), merge_commit_sha: z.string().nullable().optional(), draft: z.boolean().optional(),
+        user: z.looseObject({ login: z.string() }).nullable().optional(),
+        head: z.looseObject({ sha: z.string(), repo: z.looseObject({ full_name: z.string() }).nullable().optional() }), base: z.looseObject({ ref: z.string(), sha: z.string().optional() }),
+      }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
       if (!SHA.test(pr.head.sha)) throw new Refused(`${owner}/${name}#${a.number}'s head commit can't be read`);
       // As github_issue_read reads it: a fast-forward's only parent is a PR commit, so its base is not the merge parent.
       const merge = pr.merged === true && pr.merge_commit_sha && (pr.merge_commit_sha !== pr.head.sha || pr.commits === 1) ? pr.merge_commit_sha : undefined;
       const parents = merge ? z.looseObject({ parents: z.array(z.looseObject({ sha: z.string() })).optional() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${merge}`)).parents : undefined;
       const parent = parents?.[0]?.sha;
-      return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
+      // As the feed reads a PR: a head in another repository (or one deleted) is a fork's, and a deleted account is "ghost".
+      return {
+        state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, base: pr.base.sha && SHA.test(pr.base.sha) ? pr.base.sha : null, draft: pr.draft === true,
+        fork: (pr.head.repo?.full_name ?? "").toLowerCase() !== `${owner}/${name}`.toLowerCase(), author: pr.user?.login || "ghost", merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null,
+      };
     },
   ),
   pr_review_runs: read(

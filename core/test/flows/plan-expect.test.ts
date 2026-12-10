@@ -6,7 +6,7 @@ import { checkPlan } from "../../src/modhost/index.ts";
 type PlanRequest = Extract<Parameters<typeof checkPlan>[1]["plan"], { requests: unknown }>["requests"][number];
 const parsed = parseManifest(
   {
-    protocol: 2, version: "1.0.0", core: "^1.0.0",
+    protocol: 2, version: "1.0.0", core: "^2.0.0",
     name: "demo",
     title: "Demo",
     description: "A demo module",

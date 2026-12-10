@@ -79,7 +79,7 @@ function realModule(name: string, base: string): { root: string; connections: st
     }
     connections[c] = { transport: { kind: "mcp", url: `${base}/mcp`, auth }, accounts: obj(def).accounts ?? "one", tools: { read: ["ping"] } };
   }
-  const manifest = { protocol: 2, version: "1.0.0", core: "^1.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
+  const manifest = { protocol: 2, version: "1.0.0", core: "^2.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
   writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
@@ -271,7 +271,7 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   const secrets = { tok: { header: "authorization", prefix: "Bearer ", hosts: ["example.test"], shape: { pattern: "^tok-[a-z]{8}$" } } };
   const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
   const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
-  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, version: "1.0.0", core: "^1.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
+  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
   h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   const w = h;
   const http = w.core.http;

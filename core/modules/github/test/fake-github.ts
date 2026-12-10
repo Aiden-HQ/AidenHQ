@@ -102,7 +102,7 @@ export function scopeDriver(source: ReturnType<typeof githubSource>, scope: stri
   let cursor: Cursor | undefined;
   const walk = async (from: (c: Cursor) => FetchFrom): Promise<Page> => {
     const started = await source.start(scope, "now");
-    if ("windowExpired" in started) throw new Error("window expired");
+    if ("windowExpired" in started || "needsAuthorization" in started) throw new Error(`start answered ${JSON.stringify(started)}`);
     cursor ??= started;
     const res: FetchResult = await source.fetch(scope, from(cursor), mode, state);
     if (!("page" in res)) throw new Error(`fetch answered ${JSON.stringify(res)}`);

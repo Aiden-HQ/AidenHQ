@@ -122,7 +122,8 @@ test("a dead history id: the repair reads every page, finds labels changed in th
     for (let i = 0; i < 5100; i++) gm.seed(`g${i}`, `tg${i}`, ["TRASH"]);
     gm.expire();
     await poll(s);
-    await until("the repair ends", async () => (await crossings(s)).length === 4, 55_000);
+    // The recovery walk reads the gap's mail; its end leaves the labels unsynced, and the next live polls read their sets again.
+    await until("the repair ends", async () => (await crossings(s)).length === 4 || (await poll(s), false), 55_000);
     expect((await crossings(s)).sort()).toEqual(["t1+", "t1-", "t2+", "t3+"].sort());
     expect((await s.dispositions()).map((d) => d.outcome)).not.toContain("window_expired");
     expect((await s.w.q("select 1 from events.log where kind = 'source.resync_needed'")).length).toBe(0);

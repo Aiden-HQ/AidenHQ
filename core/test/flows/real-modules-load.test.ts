@@ -183,8 +183,8 @@ describe("on the real modules' boot", () => {
     expect(rows.map((r) => String(r.name)).sort()).toEqual(folders);
     // The 4-hourly check-ins are gone: unarmed work is reported by code, once.
     expect(await h.q("select 1 from core.schedules where key like '%-check-in%'")).toEqual([]);
-    // A routine's `slack?` is waited on because the slack module is loaded: owner-triage passes its slots while Slack is down.
-    expect((await h.q("select needs from core.schedules where key = 'fleet-steward.owner-triage'"))[0]?.needs).toEqual(["slack"]);
+    // Only a required need holds a routine: owner-triage's `slack?` is never waited on, the slack module loaded or not.
+    expect((await h.q("select needs from core.schedules where key = 'fleet-steward.owner-triage'"))[0]?.needs).toEqual([]);
     // chief-of-staff's optional grants on google's tools hold on the first start, and the meetings agent carries the tasks skill.
     expect((await h.q("select skills from core.agents where key = 'meetings'"))[0]?.skills).toContain("tasks.owner-triage");
   }, 120_000);

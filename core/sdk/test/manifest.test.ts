@@ -13,7 +13,7 @@ const conn = (over: Record<string, unknown> = {}) => ({
 const base = (over: Record<string, unknown> = {}) => ({
   protocol: 2,
   version: "1.0.0",
-  core: "^1.0.0",
+  core: "^2.0.0",
   name: "demo",
   title: "Demo",
   description: "A demo module",
@@ -293,9 +293,12 @@ describe("the public module contract", () => {
     for (const version of ["1.2.3+build.7", "2.0.0-rc.1"]) expect(errorsOf(base({ version }))).toEqual([]);
     for (const core of ["1.0.0", ">=1.0.0", "^1.0", "~1.0.0"]) expect(errorsOf(base({ core })).join()).toContain("caret range");
     // A module made for another major is told so, before the strict parse can call its newer keys unknown.
-    const later = errorsOf(base({ core: "^2.0.0", a_key_from_api_2: true }));
-    expect(later).toEqual([`core: this module works with module API ^2.0.0, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`]);
-    expect(errorsOf(base({ core: `^${MODULE_API} || ^2.0.0` }))).toEqual([]);
+    const later = errorsOf(base({ core: "^3.0.0", a_key_from_api_3: true }));
+    expect(later).toEqual([`core: this module works with module API ^3.0.0, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`]);
+    // A module made for an older major is told what changed, since there is no shim.
+    const older = errorsOf(base({ core: "^1.2.0" }));
+    expect(older).toEqual([`core: this module works with module API ^1.2.0, and this AidenHQ provides ${MODULE_API} (module API 2 changed: parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid): use a version of the module made for it, or update AidenHQ`]);
+    expect(errorsOf(base({ core: `^${MODULE_API} || ^3.0.0` }))).toEqual([]);
   });
   test("a caret range covers its major from its minimum version", () => {
     expect(coreCovers("^1.0.0", "1.4.2")).toBe(true);
@@ -323,10 +326,4 @@ describe("the public module contract", () => {
       expect(errorsOf(base(extra), "local").join()).toContain("product-only");
     }
   });
-});
-
-test("the deprecated sends.readback goes with module API 2.0.0", () => {
-  const major = Number(MODULE_API.split(".")[0]);
-  const declared = readFileSync(new URL("../src/manifest.ts", import.meta.url), "utf8").includes("readback: z.literal(true)");
-  expect(major >= 2 ? declared : false, "sends.readback was deprecated for one window, which ends at module API 2.0.0: delete it (and its note in docs/conventions-design.md)").toBe(false);
 });

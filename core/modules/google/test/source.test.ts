@@ -80,7 +80,7 @@ test("gmail: mail to an agent's address opens a task for that agent, with no rea
 const LATE = String(Date.parse("2020-01-01T00:00:00Z") / 1000);
 const rev = (offsetMs: number) => String((AT.getTime() + offsetMs) / 1000);
 
-test("drive: changes become one event per file edit and rows, and history stays silent", () =>
+test("drive: changes become one event per file edit and rows; Day 0 history is stored as recovered rows, with no events", () =>
   drive(
     "drive-live",
     async (s) => {
@@ -91,7 +91,7 @@ test("drive: changes become one event per file edit and rows, and history stays 
       const ev = (await log(s)).find((e) => e.id.includes(":f1:"))?.body;
       expect(ev).toMatchObject({ kind: "drive_file", resource: MAIL, object: "f1", text: "Roadmap", author: "alice@corp.test", thread: "f1", data: { file_id: "f1", account: MAIL, mime_type: "application/vnd.google-apps.document" } });
       const rows = await s.w.q("select doc_id, baseline, trashed, container, owner_email from src_docs.doc order by doc_id");
-      expect(rows.map((r) => [r.doc_id, r.baseline, r.trashed])).toEqual([["f1", false, false], ["f3", false, true], ["gone", false, true], ["h1", true, false], ["h2", true, false], ["late", false, false]]);
+      expect(rows.map((r) => [r.doc_id, r.baseline, r.trashed])).toEqual([["f1", false, false], ["f3", false, true], ["gone", false, true], ["h1", false, false], ["h2", false, false], ["late", false, false]]);
       expect(rows[0]).toMatchObject({ container: "folderA", owner_email: "owner@example.com" });
       await s.advance(2 * 60_000);
       expect((await log(s)).length).toBe(2);
@@ -121,21 +121,24 @@ test("drive: with bulk ingest off the events flow and the warehouse copy is not 
     expect(Number((await s.w.q("select count(*) as n from src_docs.doc"))[0].n)).toBe(0);
   }), 30_000);
 
-test("drive: a refused changes token re-lists the files as rows, with no events, and shows the gap", () =>
+test("drive: a refused changes token restarts from now and the recovery walk stores the files modified since its coverage", () =>
   drive(
     "drive-repair",
     async (s) => {
       await s.connect();
       await s.settle();
       await s.advance(2 * 60_000);
-      await until("the re-listed file is stored", async () => Number((await s.w.q("select count(*) as n from src_docs.doc where doc_id = 'r1'"))[0].n) === 1);
+      await until("the recovered file is stored", async () => Number((await s.w.q("select count(*) as n from src_docs.doc where doc_id = 'r1'"))[0].n) === 1);
+      await s.settle();
+      // Drive's history read stores rows only: what the feed would have announced in the gap is not invented.
       expect(await log(s)).toEqual([]);
-      expect((await s.dispositions()).map((x) => x.outcome).sort()).toEqual(["repaired", "window_expired"]);
-      expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: "30" });
+      expect((await s.dispositions()).map((x) => x.outcome)).toContain("repaired");
+      const sc = await scope(s, "drive");
+      expect(sc.live).toEqual({ kind: "token", token: "30" });
+      expect([sc.owed_from, sc.resync]).toEqual([null, null]);
     },
     { bulk: true },
   ), 30_000);
-
 test("docs: the relations match legacy, plus workspace_id on the tables", async () => {
   const s = await sourcesDb();
   try {

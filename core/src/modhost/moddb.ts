@@ -23,6 +23,14 @@ const MAX_ROWS = 10_000;
 const LEDGER = "aidenhq_migrations";
 // A migration waits at most this long, for a lock or a statement, then the module is refused and the rest load on.
 const MIGRATION_MS = 60_000;
+// A file may declare, beside it in `<file>.accepted`, its own sha first and then the ledger shas a shipped release left
+// for it in another form (one sha256 per line; blank and `#` lines skipped). Only that file, at that sha, accepts them.
+function acceptedLedgerShas(dir: string, file: string, sha: string): Set<string> {
+  const at = join(dir, `${file}.accepted`);
+  if (!existsSync(at)) return new Set();
+  const [current, ...before] = readFileSync(at, "utf8").split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  return current === sha ? new Set(before) : new Set();
+}
 // Statements that would end or split a host-managed transaction or change the login's identity.
 const TX_CONTROL = /^(begin|commit|rollback|end|abort|start|savepoint|release|prepare|set (session |local )?(role|session authorization)|reset (role|session))( |$)/;
 
@@ -221,7 +229,11 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       const sha = createHash("sha256").update(sql).digest("hex");
       const was = done.get(file);
       if (was === sha) continue;
-      if (was !== undefined) return { refused: `migration ${file} was edited after it was applied` };
+      if (was !== undefined) {
+        // A declared predecessor already built this file's shape: treat it as applied and let later files converge.
+        if (acceptedLedgerShas(dir, file, sha).has(was)) continue;
+        return { refused: `migration ${file} was edited after it was applied` };
+      }
       const c = await pool.connect();
       try {
         await c.query("begin");

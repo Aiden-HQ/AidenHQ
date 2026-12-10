@@ -136,6 +136,11 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     if (taken.rows[0]) refuse(`contribution ${c.id} to ${c.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
   }
   await recheckPointEntries(tx, ws, m);
+  const adopted = adoptedContributions(m, admitted, contributions);
+  for (const a of adopted) {
+    const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4 and contributor <> $5", [ws, a.point, a.id, a.contributor, m.name]);
+    if (taken.rows[0]) refuse(`module ${a.contributor}'s contribution ${a.id} to ${a.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
+  }
   const skills = skillsOf(all, m);
   // Skills other modules add to an agent by key (a local `library` module's `agent_skills`), alongside the agent's own module's list.
   const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
@@ -206,6 +211,11 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   for (const c of contributions) {
     await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, c.point, m.name, c.id, JSON.stringify(c.entry)]);
   }
+  // What admitted modules contribute to this module's points (their `<module>.<point>?` ones skipped while it was absent).
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and starts_with(point, $2 || '.') and contributor = any($3)", [ws, m.name, [...new Set(adopted.map((a) => a.contributor))]]);
+  for (const a of adopted) {
+    await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, a.point, a.contributor, a.id, JSON.stringify(a.entry)]);
+  }
 
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
@@ -219,23 +229,23 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
 // ---- Routines ----
 
 
-// A recipe's `needs` name connections or the modules that declare them (`name?` drops while absent): the connections a
-// slot waits on.
+// A recipe's required `needs` name connections or the modules that declare them: the connections a slot waits on. An
+// optional one (`name?`) never holds a routine.
 async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]> {
   const out: string[] = [];
   for (const raw of man.needs ?? []) {
+    if (optional(raw)) continue;
     const n = bare(raw);
     // A connection counts only while an admitted module declares it: a removed or refused one's row stays behind.
     if ([...admitted.values()].some((a) => a.manifest.connections?.[n] !== undefined)) out.push(n);
     else if (admitted.get(n)?.manifest.connections) out.push(...Object.keys(admitted.get(n)?.manifest.connections ?? {}));
-    else if (!optional(raw)) refuse(`needs ${n}, which is no loaded connection or connection module (write ${n}? when optional)`);
+    else refuse(`needs ${n}, which is no loaded connection or connection module (write ${n}? when optional)`);
   }
   return out;
 }
 
-// A `name?` need counts while a module declaring that connection is admitted; mid-load `all` also holds the modules still to publish.
-const routineNeeds = ({ all, admitted, settled }: Load, listed: readonly string[] | undefined): string[] =>
-  (listed ?? []).flatMap((raw) => (!optional(raw) ? [raw] : [...(settled ? admitted : all).values()].some((a) => a.manifest.connections?.[bare(raw)] !== undefined) ? [bare(raw)] : []));
+// Only a routine's required needs hold it: a `name?` need never does.
+const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
 const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 
@@ -286,16 +296,9 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
   return [...out].sort();
 }
 
-// Each routine's `needs` resolves again now admission is final: one published before its optional provider was refused must not wait on it.
-export async function settleRoutineNeeds({ tx, ws, admitted }: Load) {
-  const settled = { tx, ws, all: admitted, admitted, settled: true };
-  for (const m of admitted.values()) {
-    if (m.manifest.kind === "recipe" || !m.manifest.routines) continue;
-    for (const [rkey, r] of Object.entries(m.manifest.routines)) {
-      const needs = routineNeeds(settled, r.needs).sort();
-      await tx.query("update core.schedules set needs = $3 where workspace_id = $1 and module = $2 and (key = $4 or starts_with(key, $4 || '#'))", [ws, m.name, needs, `${m.name}.${rkey}`]);
-    }
-  }
+// A contribution whose point owner ended unadmitted (refused or absent) leaves no row. Publish validated what stays.
+export async function settleContributions({ tx, ws, admitted }: Load) {
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
 }
 
 // Every other recipe's tools resolve again against today's tools and grants, so a tool reclassified or a grant dropped
@@ -310,7 +313,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
       // A required need that no longer resolves holds every slot.
-      needs = (r.manifest.needs ?? []).map(bare);
+      needs = (r.manifest.needs ?? []).filter((n) => !optional(n)).map(bare);
     }
     for (const row of rows) {
       let tools: string[] = [];
@@ -321,7 +324,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       }
       const template = Template.parse(row.task_template);
       const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
-      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...routineNeeds(c, routine?.needs), ...needs])].sort()]);
+      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...routineNeeds(routine?.needs), ...needs])].sort()]);
       await narrowOpen(c, String(row.id), tools);
     }
   }
@@ -415,7 +418,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
              and (x <> 'after_setup' or excluded.after_setup) and (x <> 'trial' or excluded.trial))
          where core.schedules.module = excluded.module
          returning id, (xmax = 0) as created, cron, tz`,
-        [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...routineNeeds(c, r.needs), ...needs])].sort(),
+        [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...routineNeeds(r.needs), ...needs])].sort(),
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
@@ -524,6 +527,30 @@ function contributionsOf(m: LoadedModule, admitted: ReadonlyMap<string, LoadedMo
       const bad = entryProblem(schema, e);
       if (bad) refuse(`module ${m.name}'s contribution ${e.id} to ${bare(raw)} is refused: ${bad}`);
       out.push({ point: bare(raw), id: e.id, entry: e });
+    }
+  }
+  return out;
+}
+
+// The contributions already-admitted modules make to this module's points, checked by its schemas, so an owner that
+// publishes after its contributors still carries them. A refusal refuses this (the owner's) revision, naming both modules.
+function adoptedContributions(owner: LoadedModule, admitted: ReadonlyMap<string, LoadedModule>, own: readonly Contribution[]): (Contribution & { contributor: string })[] {
+  const out: (Contribution & { contributor: string })[] = [];
+  const by = new Map<string, string>(own.map((c) => [`${c.point}\0${c.id}`, owner.name]));
+  for (const x of [...admitted.values()].filter((a) => a.name !== owner.name).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const [raw, entries] of Object.entries(x.manifest.contributes ?? {})) {
+      const [ownerName = "", point = ""] = bare(raw).split(".");
+      if (ownerName !== owner.name) continue;
+      const schema = pointSchema(owner, point);
+      for (const e of entries) {
+        const key = `${bare(raw)}\0${e.id}`;
+        const other = by.get(key);
+        if (other) refuse(`module ${x.name}'s contribution ${e.id} to ${bare(raw)} is already module ${other}'s: give it another id`);
+        by.set(key, x.name);
+        const bad = entryProblem(schema, e);
+        if (bad) refuse(`point ${bare(raw)}'s schema refuses module ${x.name}'s contribution ${e.id}: ${bad}`);
+        out.push({ point: bare(raw), id: e.id, entry: e, contributor: x.name });
+      }
     }
   }
   return out;

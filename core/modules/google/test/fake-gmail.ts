@@ -52,7 +52,8 @@ export class FakeGmail {
     fn();
   }
   expire() {
-    this.oldest = this.head + 1;
+    // Every id before the mailbox's current one is gone; the current one (what a fresh profile read names) still serves.
+    this.oldest = this.head;
   }
 
   private json(status: number, body: unknown): HttpResponse {

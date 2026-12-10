@@ -91,6 +91,10 @@ test("nothing listening is not_sent; a slow credential is held to the call's dea
   });
   const closed = await world({ url: `http://127.0.0.1:${port}/mcp`, port });
   expect(await closed.mcp.request("c", "default", "tools/call", call("send"), { write: true })).toMatchObject({ kind: "not_sent" });
+  // A connection with no credential for the account sends nothing and says so as an authorization need.
+  const signedOut = await world({ headers: async () => undefined });
+  expect(await signedOut.mcp.request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent", unauthorized: true });
+  expect(signedOut.v?.calls).toEqual([]);
   const slow = await world({ headers: () => new Promise(() => undefined) });
   const t0 = Date.now();
   expect(await slow.mcp.request("c", "default", "tools/call", call("send"), { write: true, timeoutMs: 300 })).toMatchObject({ kind: "not_sent" });

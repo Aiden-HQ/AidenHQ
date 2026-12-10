@@ -1,7 +1,7 @@
 import { COLUMN_TYPES } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { grantSourceReads } from "../../src/sources/index.ts";
+import { grantSourceReads, validateDecl } from "../../src/sources/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 type W = Awaited<ReturnType<typeof sourcesDb>>;
@@ -220,3 +220,8 @@ test("a source can drop its search list: the tsv column and index go, a null tsv
     await expect(w.apply(withView(true))).rejects.toThrow(/search \(text\) cannot change/);
     await q("drop view public.over_messages");
   }));
+
+test("a source keyed by its events' own namespace cannot derive events from rows, which name none", () => {
+  expect(() => validateDecl(testDecl({ namespace: "event" }))).toThrow("announce derives events with no namespace");
+  expect(() => validateDecl(testDecl({ namespace: "event", tables: [{ ...MESSAGE, announce: undefined }] }))).not.toThrow();
+});
