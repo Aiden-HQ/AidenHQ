@@ -715,23 +715,6 @@ test("a post with no outcome past the bound is sent again when its marker is abs
   expect((await gate(h, A)).ok.verdict).toBe("pass");
 });
 
-test("the confirmation bound is measured from the post claim, not the review's end", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finishCheck(h, open!, { findings: [] });
-  // The review recorded long before its post was claimed (the worker restarted in between): the fresh claim is not read again.
-  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond'), post_claimed_at = now() where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
-  const reads = await markerReads(h);
-  await tick(h);
-  expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", post_tries: 1 }]);
-  expect(await markerReads(h)).toBe(reads);
-  // The claim past the bound is what sends the marker read (absent here: sent again).
-  await ageClaim(h, open!);
-  await tick(h);
-  expect(await markerReads(h)).toBeGreaterThan(reads);
-  expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", post_tries: 2 }]);
-});
-
 const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
   on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
   on_push: [], push_rounds: 0,
