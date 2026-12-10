@@ -720,8 +720,9 @@ test("an unresolved poison auto-replays on a later pass and from a freshly start
     broken = false;
     const before = calls;
     await first.w.core.pass();
-    expect(calls - before).toBe(1);
-    expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
+    // The retry runs beside the pass, so its delivery (and the resolution) land just after it.
+    await until("the automatic replay", async () => calls - before === 1);
+    await until("the poison to be resolved", async () => (await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
     expect(await first.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
     // Poison again, then stop the core: the disposition is the only intent the next process gets.
     broken = true;
@@ -730,10 +731,11 @@ test("an unresolved poison auto-replays on a later pass and from a freshly start
     expect(await first.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
     await first.w.stop();
     second = await setup({ db: first.w.db, ws: first.w.ws, ownerId: first.w.ownerId });
-    await second.w.core.pass();
-    expect(second.handled.flatMap(ids)).toContain("r2");
-    expect(await second.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(0);
-    expect(await second.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [String(await second.position("r2"))])).toHaveLength(1);
+    const restarted = second;
+    await restarted.w.core.pass();
+    await until("the restarted consumer's replay", async () => restarted.handled.flatMap(ids).includes("r2"));
+    await until("the poison to be resolved", async () => (await restarted.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+    expect(await restarted.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [String(await restarted.position("r2"))])).toHaveLength(1);
   } finally {
     if (second) await second.w.close();
     else await first.w.close();
@@ -754,20 +756,22 @@ test("a failed auto-replay backs off instead of spinning", () =>
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
     // One replay right away, then nothing until its backoff passes.
     await s.w.core.pass();
-    expect(calls).toBe(4);
+    await until("the one replay attempt", async () => calls === 4);
     for (let i = 0; i < 6; i++) await s.w.core.pass();
     expect(calls).toBe(4);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).toHaveLength(1);
     s.w.clock.offsetMs += 30_000;
     await s.w.core.pass();
-    expect(calls).toBe(5);
+    await until("the attempt after the backoff", async () => calls === 5);
   }));
 
 test("a poison that keeps failing does not block a later one", () =>
   run(async (s) => {
     const sub = await s.sub();
     let failAll = true;
+    let calls = 0;
     s.ref.handle = async (events) => {
+      calls++;
       if (failAll || ids(events).includes("a1")) throw new Error("down");
       return [];
     };
@@ -780,8 +784,11 @@ test("a poison that keeps failing does not block a later one", () =>
     // a1 still breaks; its own backoff leaves a2 free to be replayed on the next pass.
     failAll = false;
     s.w.clock.offsetMs += 30_000;
+    const before = calls;
     await s.w.core.pass();
+    await until("the failing replay of a1", async () => calls > before);
     await s.w.core.pass();
+    await until("the replay of a2", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [at2.toString()])).length === 1);
     expect((await s.w.q("select position from core.dispositions where outcome = 'poison' and resolved_at is null")).map((r) => String(r.position))).toEqual([at1.toString()]);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [at2.toString()])).toHaveLength(1);
   }));
@@ -799,11 +806,146 @@ test("a poison whose event was pruned resolves as window_expired without failing
     await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
     s.ref.handle = async () => [];
     await s.w.core.pass();
-    const row = (await s.w.q("select outcome, resolved_at is not null as resolved, why from core.dispositions where subject = $1 and position = $2", [`subscription:${sub}`, at.toString()]))[0];
+    const row = await until("the pruned poison to resolve", async () => {
+      const r = (await s.w.q("select outcome, resolved_at is not null as resolved, why from core.dispositions where subject = $1 and position = $2 and resolved_at is not null", [`subscription:${sub}`, at.toString()]))[0];
+      return r?.resolved ? r : undefined;
+    });
     expect(row?.resolved).toBe(true);
     expect(row?.outcome).toBe("window_expired");
     expect(String(row?.why)).toContain("no longer retained");
   }));
+
+test("an automatic replay honors the handler's own retry time", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const now = () => Date.now() + s.w.clock.offsetMs;
+    let calls = 0;
+    let broken = true;
+    let reset = 0;
+    s.ref.handle = async () => {
+      calls++;
+      if (broken) throw new Error("down");
+      if (reset !== 0 && now() < reset) throw new HandlerRetry("rate limited", reset);
+      return [];
+    };
+    await s.post({ id: "d1" });
+    await drained(s, sub);
+    expect(calls).toBe(3);
+    broken = false;
+    reset = now() + 3_600_000;
+    const before = calls;
+    await s.w.core.pass();
+    await until("the replay attempt", async () => calls > before);
+    expect(calls).toBe(before + 1);
+    // The reset the handler named holds the next attempt, where the ordinary backoff would have retried in 30 seconds.
+    s.w.clock.offsetMs += 30 * 60_000;
+    await s.w.core.pass();
+    await Bun.sleep(100);
+    expect(calls).toBe(before + 1);
+    s.w.clock.offsetMs += 40 * 60_000;
+    await s.w.core.pass();
+    await until("the replay after the reset", async () => calls === before + 2);
+    await until("the poison to resolve", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+  }));
+
+test("a Board replay of a poison being retried automatically shares its one delivery, and a settled one is refused", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let calls = 0;
+    let broken = true;
+    s.ref.handle = async () => {
+      calls++;
+      if (broken) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "o1" });
+    await drained(s, sub);
+    expect(calls).toBe(3);
+    const at = await s.position("o1");
+    broken = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let entered = false;
+    s.ref.handle = async () => {
+      calls++;
+      entered = true;
+      await gate;
+      return [];
+    };
+    await s.w.core.pass();
+    await until("the automatic replay to start", async () => entered);
+    // The Board's replay joins the delivery already running instead of filing the handler's calls a second time.
+    const manual = s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner);
+    expect(calls).toBe(4);
+    release();
+    expect(await manual).toBeUndefined();
+    await until("the poison to resolve", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+    expect(calls).toBe(4);
+    // A stale Board view offers the same settled poison again: it is refused rather than delivering its effects twice.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner)).toMatchObject({ kind: "refused", code: "already_replayed" });
+    expect(calls).toBe(4);
+  }));
+
+test("a slow automatic replay does not hold the consumer pass open", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let broken = true;
+    s.ref.handle = async () => {
+      if (broken) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "w1" });
+    await drained(s, sub);
+    broken = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let entered = false;
+    s.ref.handle = async () => {
+      entered = true;
+      await gate;
+      return [];
+    };
+    const passing = s.w.core.pass();
+    await until("the slow replay to start", async () => entered);
+    expect(await Promise.race([passing.then(() => "pass"), Bun.sleep(300).then(() => "held")])).toBe("pass");
+    release();
+    await until("the poison to resolve", async () => (await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null")).length === 0);
+  }));
+
+test("the replay scan pages past more than a hundred backed-off poisons", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const posts = Array.from({ length: 101 }, (_, i) => ({ id: `p${i + 1}` }));
+    await s.postAll(posts);
+    const through = await s.head();
+    const positions: bigint[] = [];
+    for (const p of posts) positions.push(await s.position(p.id));
+    // The live pass is not what this test exercises: point the cursor past the events and record their poisons directly.
+    await s.w.q("update core.subscriptions set position = $2 where id = $1", [sub, through.toString()]);
+    for (const p of positions) {
+      await s.w.q("insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why, detail) values ($1, 'subscription', $2, $3, 'poison', 'seeded', '{}')", [s.w.ws, `subscription:${sub}`, p.toString()]);
+    }
+    let calls = 0;
+    s.ref.handle = async (events) => {
+      calls++;
+      if (!ids(events).includes("p101")) throw new Error("down");
+      return [];
+    };
+    // The first hundred fail and back off; each pass moves to the next one. Only then does the scan page past them.
+    // A pass is repeated until its attempt lands: a replay of the previous poison may still be closing when it runs.
+    for (let i = 1; i <= 100; i++) {
+      await until(`the ${i}th backed-off poison`, async () => {
+        await s.w.core.pass();
+        return calls >= i;
+      }, 20_000);
+    }
+    // The first hundred are each still poisoned (they failed), while the one behind them still gets its delivery.
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison' and resolved_at is null and position < $1", [positions[100]!.toString()])).toHaveLength(100);
+    await until("the later poison to replay", async () => {
+      await s.w.core.pass();
+      return (await s.w.q("select 1 from core.dispositions where outcome = 'replayed' and position = $1", [positions[100]!.toString()])).length === 1;
+    }, 20_000);
+  }), 60_000);
 
 test("expired replay window shows resync", () =>
   run(async (s) => {

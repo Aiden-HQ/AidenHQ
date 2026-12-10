@@ -797,7 +797,16 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   };
   // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
   // subscription would not be handed is refused. The `replayed` record commits with the delivery.
-  const replayAt = async (ws: WorkspaceId, sub: string, at: bigint, o: { by: Actor; keyOf?: KeyOf }): Promise<void | Refusal> => {
+  const replayAt = async (ws: WorkspaceId, sub: string, at: bigint, o: { by: Actor; keyOf?: KeyOf }): Promise<ReplayAnswer> => {
+    // A Board replay of a poison already settled (an automatic retry got there first, or a stale Board view) would
+    // deliver its effects a second time: refuse it instead of sending the handler's calls again.
+    if (o.by.kind !== "system") {
+      const settled = await store.pool.query(
+        "select 1 from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and subject = $2 and position = $3 and (outcome in ('window_expired', 'resynced') or (outcome = 'poison' and resolved_at is not null)) limit 1",
+        [ws, `subscription:${sub}`, at.toString()],
+      );
+      if (settled.rowCount) return refuse("already_replayed", "this event's poison is already settled");
+    }
     const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
     const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
     if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
@@ -831,7 +840,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const conn = connectionOf(e);
         const kindOk = !s.kinds.length || s.kinds.includes(e.kind);
         const sourceOk = !s.sources.length || s.sources.includes(e.source) || (conn !== undefined && e.source.startsWith(RELEASE) && s.sources.includes(conn));
-        if (s.state !== "active" || s.held || !kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
+        if (s.state !== "active" || s.held) return refuse("not_readable", "this subscription is paused or held right now");
+        if (!kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
         const w: W = { ...deps, tx, ws };
         const current = s;
         const fixed = current.routine ? undefined : await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [ws, current.task_id, s.agent_id]);
@@ -862,7 +872,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // call it already sent is found, not sent again.
     const keyOf: KeyOf = o.keyOf ?? ((p, n) => `sub:${s.id}:${p}:r${k}:${n}`);
     const done = await runHandler(s, events, calls, keyOf);
-    if ("error" in done) return refuse("handler_failed", done.error);
+    if ("error" in done) return { ...refuse("handler_failed", done.error), ...(done.retryAt !== undefined ? { retryAt: done.retryAt } : {}) };
     if (done.effects.some((x) => x.result?.kind === "refused" && x.result.code === "in_flight")) return refuse("in_flight", "a call this event names is still being sent");
     await oneAtATime(() => store.tx(async (tx) => {
       await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
@@ -870,11 +880,24 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     }));
     return undefined;
   };
-  const replayOne = (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => replayAt(ws, sub, at, { by });
+  // And a poison delivery is one at a time: an automatic retry and a Board replay of the same event share the one
+  // in-flight delivery, so neither can file a call the other already sent under a different key.
+  const deliveries = new Map<string, Promise<ReplayAnswer>>();
+  const oncePer = (key: string, fn: () => Promise<ReplayAnswer>): Promise<ReplayAnswer> => {
+    const running = deliveries.get(key);
+    if (running) return running;
+    const p = fn().finally(() => {
+      if (deliveries.get(key) === p) deliveries.delete(key);
+    });
+    deliveries.set(key, p);
+    return p;
+  };
+  const replayKey = (id: string, at: bigint): string => `${id}:${at}`;
+  const replayOne = (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> =>
+    oncePer(replayKey(sub, at), () => replayAt(ws, sub, at, { by }));
   // Each poison's next allowed replay. In memory: a restart costs at most one extra attempt, and a poison that keeps
   // failing does not hold back the ones after it.
   const replayBackoff = new Map<string, { readyAt: number; fails: number }>();
-  const replayKey = (id: string, at: bigint): string => `${id}:${at}`;
   // A poison the log can never produce again is resolved where it stands, with the reason, rather than retried forever.
   const resolveUnrecoverable = async (ws: WorkspaceId, sub: string, at: bigint, outcome: "window_expired" | "resynced", why: string): Promise<void> => {
     await store.tx(async (tx) => {
@@ -885,21 +908,34 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const fails = (gate?.fails ?? 0) + 1;
     replayBackoff.set(key, { readyAt: deps.now().getTime() + Math.min(REPLAY_BASE_MS * 2 ** (fails - 1), REPLAY_MAX_MS), fails });
   };
+  // The oldest unresolved poison whose own backoff has passed, paging past the ones still waiting so a run of permanently
+  // failing poisons never hides a later one.
+  const nextPoison = async (s: z.infer<typeof ModuleSub>): Promise<bigint | undefined> => {
+    const now = deps.now().getTime();
+    let after: bigint | undefined;
+    for (;;) {
+      const { rows } = await store.pool.query(
+        `select position from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and subject = $2 and outcome = 'poison' and resolved_at is null and position is not null${after === undefined ? "" : " and position > $3::bigint"} order by position limit 100`,
+        after === undefined ? [s.workspace_id, `subscription:${s.id}`] : [s.workspace_id, `subscription:${s.id}`, after.toString()],
+      );
+      if (!rows.length) return undefined;
+      for (const r of rows) {
+        const p = z.coerce.bigint().parse(r.position);
+        if ((replayBackoff.get(replayKey(s.id, p))?.readyAt ?? 0) <= now) return p;
+      }
+      after = z.coerce.bigint().parse(rows.at(-1)?.position);
+    }
+  };
   // Before news, one poisoned event is delivered again from its durable disposition (so a restart finds it too), oldest
   // first among those not backing off, through the Board's replay path and serialized with live effects.
   const autoReplay = async (s: z.infer<typeof ModuleSub>): Promise<void> => {
-    const { rows } = await store.pool.query(
-      "select position from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and subject = $2 and outcome = 'poison' and resolved_at is null and position is not null order by position limit 100",
-      [s.workspace_id, `subscription:${s.id}`],
-    );
-    const now = deps.now().getTime();
-    const at = rows.map((r) => z.coerce.bigint().parse(r.position)).find((p) => (replayBackoff.get(replayKey(s.id, p))?.readyAt ?? 0) <= now);
+    const at = await nextPoison(s);
     if (at === undefined) return;
     const key = replayKey(s.id, at);
     const gate = replayBackoff.get(key);
-    let result: void | Refusal;
+    let result: ReplayAnswer;
     try {
-      result = await replayAt(s.workspace_id, s.id, at, { by: { kind: "system" }, keyOf: (p, n) => `sub:${s.id}:${p}:${n}` });
+      result = await oncePer(key, () => replayAt(s.workspace_id, s.id, at, { by: { kind: "system" }, keyOf: (p, n) => `sub:${s.id}:${p}:${n}` }));
     } catch (err) {
       // A replay whose effects are refused (for instance a constraint the event always breaks) must not stall live news:
       // the poison stays for the Board and the next attempt waits out the backoff.
@@ -917,7 +953,24 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       replayBackoff.delete(key);
       return;
     }
+    // The handler named its own reset (a rate limit): no new delivery before then, however long that is.
+    if (result.retryAt !== undefined) {
+      replayBackoff.set(key, { readyAt: result.retryAt, fails: gate?.fails ?? 0 });
+      return;
+    }
     settleReplay(key, gate);
+  };
+  // A slow poison retry must not hold the consumer's pass open: it runs beside live delivery, its effects still
+  // committing through oneAtATime, one replay per subscription at a time.
+  const replaying = new Map<string, Promise<void>>();
+  const kickReplay = (s: z.infer<typeof ModuleSub>): void => {
+    if (replaying.has(s.id)) return;
+    const p = autoReplay(s)
+      .catch((err: unknown) => console.error(`consumer: replay of subscription ${s.id} failed`, err))
+      .finally(() => {
+        if (replaying.get(s.id) === p) replaying.delete(s.id);
+      });
+    replaying.set(s.id, p);
   };
   // Resolves true when the subscription moved its cursor over a full page, so more may be waiting for it.
   const modulePass = async (s: z.infer<typeof ModuleSub>): Promise<boolean> => {
@@ -926,7 +979,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const until = parked.get(s.id);
     if (until !== undefined && until > deps.now().getTime()) return false;
     parked.delete(s.id);
-    await autoReplay(s);
+    kickReplay(s);
     const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
     if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
@@ -1106,11 +1159,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     async close() {
       await (await listening).close();
       await loop.close();
+      await Promise.allSettled([...replaying.values()]);
     },
   };
 }
 
 type Keyed = { effect: Effect; n: number; result?: ToolResult };
+// A refusal that can also carry the handler's own retry time, so an automatic retry waits it out instead of its own backoff.
+type ReplayAnswer = void | (Refusal & { retryAt?: number });
 type KeyOf = (position: string, n: number) => string;
 const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why });
 
