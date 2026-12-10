@@ -13,7 +13,7 @@ const ORG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
  * for the writes the fleet makes (contents and workflows, pull requests, issues, commit statuses, actions, organization projects) and
  * reads checks and metadata; never administration or self-hosted runners, which stay the owner's.
  */
-export function appManifest(name: string, redirect: string) {
+function appManifest(name: string, redirect: string) {
   return {
     name,
     url: "https://aidenhq.ai",
