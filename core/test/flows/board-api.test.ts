@@ -944,5 +944,6 @@ test("an internal identity's tasks (the kernel's release proofs) are nobody's de
   const home = z.object({ since: z.object({ items: z.array(z.object({ task: z.object({ id: z.string() }).nullable() })) }), team: z.array(z.object({ agent: z.object({ key: z.string() }) })) }).parse((await x.call("GET", "/api/home")).body);
   expect(home.since.items.map((i) => i.task?.id)).toContain(work);
   expect(home.since.items.map((i) => i.task?.id)).not.toContain(proof);
-  expect(home.team.map((t) => t.agent.key)).toEqual(["helper"]);
+  // No module declares a teammate here, so nobody is on the team (hidden staff never are).
+  expect(home.team).toEqual([]);
 });

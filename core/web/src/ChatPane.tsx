@@ -8,7 +8,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { useEvents } from "./events";
-import { takesChat } from "./kernel-agents";
+import { isTeammate } from "./kernel-agents";
 import { StaleAnswer } from "./kernel-tasks";
 import { chatApi, sendRequests, streamPath, type Thread } from "./kernel-chat";
 import { HttpStatusError, SignInRequired } from "./kernel";
@@ -27,10 +27,10 @@ function dayLabel(iso: string): string {
   return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
 
-/** Whom "@" offers: the agents with a chat. */
+/** Whom "@" offers: the teammates (hidden staff never). */
 export function useMates(onSignIn: () => void): Mate[] {
   const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
-  return useMemo(() => roster.filter(takesChat).map((a) => ({ key: a.key, name: a.name })), [roster]);
+  return useMemo(() => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job })), [roster]);
 }
 
 /** The agent's face: its own key seeds it, so a rename never changes it. */
@@ -202,7 +202,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       {!compact && <Speaker name={agent.name} size={32} mates={mates} />}
       <span className="conv-who">
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
-        <span className="conv-title">{agent.name}{(thread?.chat?.settled || closed) && <Tag tone="neutral">{compact ? "Archived" : "Settled"}</Tag>}</span>
+        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{(thread?.chat?.settled || closed) && <Tag tone="neutral">{compact ? "Archived" : "Settled"}</Tag>}</span>
       </span>
       {thread?.chat && !thread.asideOf && !closed && (
         <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
@@ -579,7 +579,9 @@ function Details({ thread, go }: { thread: Thread; go: (h: string) => void }) {
 // ------------------------------------------------------------------ the composer
 
 /** Whom the composer offers for "@": a teammate with a chat. */
-export type Mate = { key: string; name: string };
+export type Mate = { key: string; name: string; job?: string };
+/** A teammate's job, as the chat header and the "@" list show it beside the name. */
+export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 export const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
 export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
@@ -706,7 +708,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
         <div className="mention-offers" role="listbox" aria-label="Mention an agent">
           {offers.map((a) => (
             <button key={a.key} className="mention-offer" role="option" aria-selected={a === offers[0]} onMouseDown={(e) => (e.preventDefault(), mention(a))}>
-              @{handleOf(a)}
+              @{handleOf(a)}{a.job && <small className="muted"> · {a.job}</small>}
             </button>
           ))}
         </div>

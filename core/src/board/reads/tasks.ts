@@ -2,7 +2,9 @@ import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
+import type { Registry } from "../../modhost/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
+import { jobOf } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { validZone } from "../../settings/index.ts";
 import { dayIn, identifier, iso, isoOrNull, Num, revsOf, revsSql, waitingSql, workdaysBetween } from "./common.ts";
@@ -156,6 +158,7 @@ export type BoardIn = {
   tz: string;
   timeFormat: "12h" | "24h";
   limits: Limits | undefined;
+  reg?: Registry | undefined;
 };
 
 /** What each open agent card points at, read for the cards of one board: the write whose card waits on the owner, the run that failed, the task it waits on. */
@@ -204,7 +207,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   );
   const buckets: Board["buckets"] = { triage: [], today: [], tomorrow: [], later: [], backlog: [] };
   for (const r of mine) buckets[bucketOf(r, today) ?? "triage"].push(cardOf(r, c));
-  const people = await tx.query("select id, name, model, enabled, internal, description from core.agents where workspace_id = $1 order by name", [i.ws]);
+  const people = await tx.query("select key, id, name, model, enabled, internal, description, module from core.agents where workspace_id = $1 order by name", [i.ws]);
   const owner = await tx.query("select name from core.users where workspace_id = $1 and id = $2", [i.ws, i.user]);
   const assignees: Assignee[] = [
     { key: "me", kind: "me", name: z.string().catch("You").parse(owner.rows[0]?.name) },
@@ -213,7 +216,8 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
       .filter((a) => a.enabled === true && a.internal !== true)
       .map((a) => {
         const role = z.string().catch("").parse(a.description).trim();
-        return { key: z.string().parse(a.id), kind: "agent" as const, name: z.string().parse(a.name), model: z.string().parse(a.model), ...(role ? { role } : {}) };
+        const job = jobOf(i.reg, z.string().nullable().catch(null).parse(a.module), z.string().parse(a.key));
+        return { key: z.string().parse(a.id), kind: "agent" as const, name: z.string().parse(a.name), model: z.string().parse(a.model), ...(role ? { role } : {}), ...(job ? { job } : {}) };
       }),
   ];
   const projects = await tx.query("select id, name from core.projects where workspace_id = $1 order by name", [i.ws]);

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
+import type { Registry } from "../../modhost/index.ts";
 import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, TodayRead, Waiting } from "../contract.ts";
 import { recommended, teamStrip } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
@@ -157,11 +158,11 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }
 
-type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; todayRead?: TodayRead | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; todayRead?: TodayRead | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined; reg?: Registry | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const b = await brief(tx, i.ws);
-  const team = await teamStrip(tx, i.ws);
+  const team = await teamStrip(tx, i.ws, i.reg);
   return {
     asOf: iso(i.now),
     greeting: { needs: n.total },

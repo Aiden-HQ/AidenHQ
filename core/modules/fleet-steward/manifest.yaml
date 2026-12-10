@@ -70,10 +70,6 @@ agents:
       telegram_account?: read
       whatsapp_account?: read
       google_workspace?: [gmail_search, gmail_read_thread, calendar_list_events, calendar_search_events, calendar_get_event]
-    teammate:
-      job: Fleet operator
-      sample: Two stuck tasks settled; the nightly brief failed twice, so I paused it and filed the fix.
-      face: { hair: short, accessory: none, body: none, skin: 6, hair_color: 3, palette: 6 }
 # Routine titles stay as they were (the legacy importer and the eval cases name them).
 routines:
   fleet-check:
