@@ -98,7 +98,7 @@ export const APP_ENTRY = "slack:app:";
 
 export type Target = { to: string; entry: string };
 // What classification reads of the instance: the owner's command DM, and the bots of ours a message may be addressed to.
-export type Route = { ownerChannel?: string; receiver?: Target; bots?: Record<string, Target>; bound?: (channel: string) => string | undefined; peers?: Map<string, string>; isBot?: (user: string) => boolean | undefined };
+export type Route = { ownerChannel?: string; receiver?: Target; bots?: Record<string, Target>; bound?: (channel: string) => string | undefined; peers?: Map<string, string>; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
 
 const KINDS = new Set(["message", "app_mention"]);
 // The owner's task emoji: reacting with it hands a message to Intake.
@@ -108,7 +108,7 @@ const OWN_SUBTYPES = new Set(["thread_broadcast", "file_share"]);
 const CHANNEL_TYPES = new Set(["channel", "group", "public", "private"]);
 const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 const HUMAN = /^[UW][A-Z0-9]{2,}$/;
-const mentionedUsers = (text: string): string[] => [...text.matchAll(MENTION)].map((m) => m[1] ?? "");
+export const mentionedUsers = (text: string): string[] => [...text.matchAll(MENTION)].map((m) => m[1] ?? "");
 
 // Who a message is addressed to, decided once per message from its text and place (only a person's plain message
 // addresses a bot): the owner's command DM nobody, a bound channel's agent, an addressed bot, else nobody.

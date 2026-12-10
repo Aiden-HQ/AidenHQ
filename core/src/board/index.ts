@@ -8,7 +8,7 @@ export { authRoutes } from "./auth-routes.ts";
 export { DEVICE_HEADER, type Gate } from "./http.ts";
 export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { indexTask, queryVector, search, startSearchIndexer, type Embedded, type SearchPorts } from "./search.ts";
-export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
+export { AgentPage, Agents, Board, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
 export { appsOwnerTools } from "./apps-tools.ts";
 export { buildKit } from "./build-kit.ts";
 export { appAccessRoutes } from "./app-access.ts";
