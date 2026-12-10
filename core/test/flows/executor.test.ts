@@ -291,6 +291,7 @@ test("session recovery never replays a write: a lost answer is unknown, and the 
   expect(v.calls).toHaveLength(1);
   await w.core.writes.reconcileSends();
   expect(v.calls).toHaveLength(1);
+  await w.settled(task);
   expect(result).toEqual({ kind: "unknown" });
   const read = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
   expect(read.result).toEqual({ kind: "ok", result: "found it" });
