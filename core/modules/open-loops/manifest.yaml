@@ -46,7 +46,7 @@ subscribes:
     filter: { resource: "*" }
   core:
     handler: on_task
-    filter: { kind: [task.created, task.reopened, task.done, task.cancelled, task.owner_replied] }
+    filter: { kind: [task.created, task.reopened, task.filed, task.done, task.cancelled, task.owner_replied] }
   open-loops:
     handler: own
     filter: { kind: [open-loops.due, open-loops.tick] }

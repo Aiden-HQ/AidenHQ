@@ -2440,6 +2440,10 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9_]{0,62}$"
           },
+          "fails": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
           "grace_min": {
             "default": 10,
             "type": "integer",

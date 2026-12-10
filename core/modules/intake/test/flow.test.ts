@@ -31,7 +31,12 @@ const settledOn = (x: IW, what: string, check: () => Promise<boolean>) =>
  * whose `create_task` the kernel applies under the item's own filing key. Returns the filed task's number and id.
  */
 async function fileFor(x: IW, item: string, _conv: string): Promise<{ number: number; id: TaskId }> {
-  const r = await x.host.workers.invoke("intake", "tool:intake.intake_decide", { decisions: [{ item, outcome: "owner", title: "Reply to Dana", body: "Dana asks you to sign off." }] }, 20_000, { bound: { connection: "intake", account: "default" } });
+  // The dispatcher claims the item and asks inbox-agent; its run reads it and records the outcome.
+  await settledOn(x, "the dispatcher asks for judgment", async () => (await rows(x, "select 1 from intake.items where id = $1 and claim is not null", [item])).length === 1);
+  const ref = { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: `run-${randomUUID()}`, fence: 1, authority: "external" } as never;
+  const call = (tool: string, args: unknown) => x.host.workers.invoke("intake", `tool:intake.${tool}`, args, 20_000, { bound: { connection: "intake", account: "default" }, ref });
+  expect(await call("intake_items", {})).toMatchObject({ ok: true, value: { items: expect.arrayContaining([expect.objectContaining({ item })]) } });
+  const r = await call("intake_decide", { decisions: [{ item, outcome: "owner", title: "Reply to Dana", body: "Dana asks you to sign off." }] });
   expect(r).toMatchObject({ ok: true, value: { decided: 1 } });
   const key = `intake:item:${createHash("sha256").update(item).digest("hex").slice(0, 32)}`;
   await settledOn(x, "code files the task", async () => (await x.q("select 1 from core.task_markers where marker = $1 and filer = 'intake'", [key])).length === 1);
@@ -43,7 +48,8 @@ test("intake files once per conversation across a restart", async () => {
   h = await intakeWorld();
   await post(h, "google_workspace", "message", mail("m1", "t1"));
   await settledOn(h, "the first message is queued for judgment", async () => (await processed(h as IW, "google_workspace:owner@example.com:m1")).length === 1);
-  // Its judgment work landed on Intake's standing task, as inbox-agent's input.
+  // The dispatcher asked for its judgment on Intake's standing task, as inbox-agent's input.
+  await settledOn(h, "the dispatcher claims it", async () => (await rows(h as IW, "select 1 from intake.items where claim is not null")).length === 1);
   const standing = await h.q("select s.task_id from core.subscriptions s where s.routine = 'intake.intake-work'");
   expect(standing[0]?.task_id).toBeTruthy();
   expect((await h.q("select 1 from core.inputs where task_id = $1 and key like 'sub:%'", [standing[0]?.task_id])).length).toBeGreaterThan(0);

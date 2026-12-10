@@ -44,33 +44,35 @@ function legacy() {
 const TASK = "6f1d2c3a-0000-4000-8000-000000000001";
 const run = (x: IW, root: string) => legacyInvoke(x, "intake", root, [INTAKE_DB], { tasks: { "pc-1": TASK }, numbers: { "pc-1": "7" } });
 const NOT = "Intake no longer learns rules: the owner's ignore list is the only drop";
-const state = async (x: IW) => (await rows(x, "select (select count(*)::int from intake.rules) r, (select count(*)::int from intake.items) i, (select count(*)::int from intake.processed) p, (select count(*)::int from intake.day0) d0, (select count(*)::int from intake.replies) rp, (select count(*)::int from intake.markers) m, (select count(*)::int from intake.tasks) t"))[0];
+const state = async (x: IW) => (await rows(x, "select (select count(*)::int from intake.rules) r, (select count(*)::int from intake.items) i, (select count(*)::int from intake.processed) p, (select count(*)::int from intake.replies) rp"))[0];
 
 test("legacy state imports and re-imports idempotently", async () => {
   h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
-  expect(first).toMatchObject({ ok: true, value: { counts: { rules: { carried: 1, skipped: { [NOT]: 1 } }, proposals: { skipped: { [NOT]: 1 } }, decisions: { skipped: { [NOT]: 1 } }, processed: { carried: 1 }, replies: { carried: 1 }, markers: { carried: 1 }, day0: { carried: 1 }, pending: { carried: 2 } } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { rules: { carried: 1, skipped: { [NOT]: 1 } }, proposals: { skipped: { [NOT]: 1 } }, decisions: { skipped: { [NOT]: 1 } }, processed: { carried: 1 }, replies: { carried: 1 }, pending: { carried: 2 } } } });
   const after = await state(h);
-  expect(after).toEqual({ r: 1, i: 2, p: 1, d0: 1, rp: 1, m: 1, t: 1 });
+  expect(after).toEqual({ r: 1, i: 2, p: 1, rp: 1 });
+  // Conversation markers are the cutover's markers step's (the core's), and Day 0 is the sources kernel's: neither is read here.
+  expect((first as { value: { counts: Record<string, unknown> } }).value.counts).not.toHaveProperty("markers");
+  expect((first as { value: { counts: Record<string, unknown> } }).value.counts).not.toHaveProperty("day0");
   // Every queued and offered item and every outbox row is owed, once.
   const value = (first as { value: { obligations: { state: string }[] } }).value;
   expect(value.obligations.map((o) => o.state).sort()).toEqual(["outbox", "pending.offered", "pending.queued"]);
   expect((await rows(h, "select state, low from intake.items order by id")).map((r) => [r.state, r.low])).toEqual([["queued", true], ["queued", false]]);
-  expect((await rows(h, "select done is not null as done from intake.day0"))[0]?.done).toBe(true);
   await run(h, mini.root);
   expect(await state(h)).toEqual(after);
 });
 
-test("the imported backlog is filed once for judgment, and an owner's item keeps its flag", async () => {
+test("the imported backlog is due for judgment, and an owner's item keeps its flag", async () => {
   h = await fresh();
   const mini = legacy();
   const at = Date.parse("2026-12-01T10:00:00Z");
   mini.insert(INTAKE_DB, "pending", { id: "slack:own", conv: "slack:C1:own", refs: JSON.stringify({ ...JSON.parse(ev("own")), from_owner: true }), bytes: 10, low: 0, state: "queued", batch: null, at });
   const out = await run(h, mini.root);
-  const { work } = (out as { value: { work: { agent: string; routine: string; key: string }[] } }).value;
-  expect(work.map((w) => [w.agent, w.routine, w.key])).toEqual([["inbox-agent", "intake.intake-work", "import:judgment"]]);
-  expect((await rows(h, "select id, owner from intake.items order by id")).map((r) => [r.id, r.owner])).toEqual([["slack:o", false], ["slack:own", true], ["slack:q", false]]);
+  // The dispatcher asks the agent for them: the import itself enqueues nothing.
+  expect((out as { value: Record<string, unknown> }).value).not.toHaveProperty("work");
+  expect((await rows(h, "select id, owner, next_at is not null as due from intake.items order by id")).map((r) => [r.id, r.owner, r.due])).toEqual([["slack:o", false, true], ["slack:own", true, true], ["slack:q", false, true]]);
 });
 
 // Verification compares each store's obligations, per state, with what the census counts as owed there: the port's must match.

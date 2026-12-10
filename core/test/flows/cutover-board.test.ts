@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { importLegacy } from "../../src/cutover/index.ts";
@@ -59,7 +59,7 @@ describe("projects, markers, memory and Board state", () => {
     writeFileSync(join(steward, "state.json"), JSON.stringify({ followup_snoozes: JSON.stringify({ "WOR-7": "2026-12-30T00:00:00.000Z", "WOR-8": "2026-12-30T00:00:00.000Z", "WOR-9": "2026-12-01T00:00:00.000Z" }), detector: "{}" }));
     mini.insert("data/kernel/kernel.db", "project_repos", { company: "c", repo: "aiden-hq/aidenhq", project: "AidenHQ", product: 1 });
     mini.insert("data/kernel/kernel.db", "project_repos", { company: "c", repo: "aiden-hq/aidenhq-distro", project: "AidenHQ", product: 0 });
-    mini.insert("data/modules/intake/intake/intake.db", "markers", { conv: "slack:C1:1.0", task: issues.mine, at: 1, open: 1 });
+    mini.insert("data/modules/intake/intake/intake.db", "markers", { conv: "slack:C1:1.0", task: issues.mine, at: 1, open: 1, key: "slack|author|U9", author: "U9", name: "Dana" });
     mini.insert("data/modules/intake/intake/intake.db", "markers", { conv: "slack:C1:2.0", task: issues.theirs, at: 1, open: 0 });
     mini.insert("data/board/board.sqlite", "placements", { issue_id: issues.mine, bucket: "today", rank: 2.5, updated_at: "2026-12-01T00:00:00Z" });
     mini.insert("data/board/board.sqlite", "placements", { issue_id: issues.theirs, bucket: "today", rank: 1, updated_at: "2026-12-01T00:00:00Z" });
@@ -89,7 +89,11 @@ describe("projects, markers, memory and Board state", () => {
       { name: "AidenHQ", repos: ["aiden-hq/aidenhq", "aiden-hq/aidenhq-distro"] },
       { name: "Personal", repos: [] },
     ]);
-    expect(await q("select marker, task_id from core.task_markers where workspace_id = $1", [ws])).toEqual([{ marker: "source:slack:C1:1.0", task_id: tasks.mine }]);
+    // The open conversation's marker, and Intake's filing of it with the sender its rules read.
+    expect(await q("select marker, task_id, filer, evidence from core.task_markers where workspace_id = $1 order by filer nulls first", [ws])).toEqual([
+      { marker: "source:slack:C1:1.0", task_id: tasks.mine, filer: null, evidence: null },
+      { marker: `intake:conv:${createHash("sha256").update("slack:C1:1.0").digest("hex").slice(0, 32)}`, task_id: tasks.mine, filer: "intake", evidence: { conv: "slack:C1:1.0", key: "slack|author|U9", author: "U9", name: "Dana" } },
+    ]);
     const facts = await q("select fact, src, day::text from core.memory where agent_id = $1 order by day", [agent]);
     expect(facts[0]).toEqual({ fact: "Owner prefers Dubai mornings.", src: "WOR-12", day: "2026-11-20" });
     expect(facts[1]?.fact.length).toBeLessThanOrEqual(500);
