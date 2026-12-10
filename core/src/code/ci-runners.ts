@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { fileHostAlert } from "../events/index.ts";
+import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import { reportNeed, type ModuleHost } from "../modhost/index.ts";
 import { mintRunnerToken, RunnerPlan, startRunners, type LauncherClient } from "../sandbox/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -16,7 +16,9 @@ const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 
-export function startCiRunners(d: { store: Store; host: ModuleHost; ws: WorkspaceId; view: SettingsView; launcher: LauncherClient; whenOpen(): Promise<void>; productRepo(): string | undefined; api?: string }) {
+const RUNNERS = "core:runners";
+
+export function startCiRunners(d: { store: Store; host: ModuleHost; ws: WorkspaceId; incidents: IncidentPort; view: SettingsView; launcher: LauncherClient; whenOpen(): Promise<void>; productRepo(): string | undefined; api?: string }) {
   // The module that answers the plan (the official ci until another has): when it is on but did not load (a failed build or
   // migration), no plan is read and nothing stops.
   let provider = "ci";
@@ -54,7 +56,8 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
       const r = await d.store.tx((tx) => reportNeed(tx, d.ws, "github", `${NEED_KEY}${org.toLowerCase()}`, withSince));
       if ("kind" in r) throw new Error(r.why);
     },
-    alert: (id, text) => fileHostAlert(d.store, d.ws, { id, text, severity: "warning", at: new Date() }),
+    alert: (org, since, text) => d.incidents(d.ws, (w) => raiseIncident(w, RUNNERS, { cause: `ci-runners:${org.toLowerCase()}`, episode: String(since), title: `CI runners for ${org} are down`, body: text })).then(() => undefined),
+    recovered: (org, since) => d.incidents(d.ws, (w) => resolveIncident(w, RUNNERS, { cause: `ci-runners:${org.toLowerCase()}`, episode: String(since), evidence: `${org}'s runners registered and stayed up.` })).then(() => undefined),
     async raisedOrgs() {
       const { rows } = await d.store.pool.query("select lines from core.connections where workspace_id = $1 and name = 'github'", [d.ws]);
       return (Lines.parse(rows[0]?.lines ?? null) ?? []).flatMap((l) => {

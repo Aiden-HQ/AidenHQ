@@ -56,8 +56,23 @@ function writeAtomic(fs: Fs, path: string, text: string) {
 }
 
 /** `info`: something the owner may read but nothing needs them (nothing changed, it moved, it finished); absent = an alert, which needs an action or reports a fault. */
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).optional(), acked: z.boolean().optional() });
+// With `cause` and `episode`, an entry is an incident the kernel raises (kind `alert`) or resolves on the recovery it names (kind
+// `resolved`) for the fleet (`work/incidents.ts`); without, a notice to the owner.
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "resolved"]).optional(), cause: z.string().optional(), episode: z.string().optional(), severity: z.literal("critical").optional(), acked: z.boolean().optional() });
 export type Alert = z.infer<typeof Alert>;
+export type Incident = { cause: string; episode: string; severity?: "critical" };
+
+/** The incidents raised in `list` and not yet resolved, by cause: what survives an updater restart. */
+export function openEpisodes(list: Alert[]): Map<string, string> {
+  const open = new Map<string, string>();
+  for (const a of list) {
+    if (!a.cause || !a.episode) continue;
+    if (a.kind === "resolved") {
+      if (open.get(a.cause) === a.episode) open.delete(a.cause);
+    } else if (a.kind !== "info") open.set(a.cause, a.episode);
+  }
+  return open;
+}
 const Alerts = z.array(Alert);
 
 /** The cutover's own record, `cutover.json` beside state.json, written the same way. */
@@ -86,8 +101,9 @@ export interface StateStore {
   read(): Promise<UpdaterState | null>;
   write(s: UpdaterState): Promise<void>;
   alerts(): Promise<Alert[]>;
-  /** Records an alert for the owner; an id already recorded is not added again, so a resumed step never tells twice. */
-  alert(id: string, text: string, kind?: "alert" | "info"): Promise<void>;
+  /** Records an alert for the owner, or with `incident` one episode of a cause for the fleet (raised, or `resolved`); an id
+   * already recorded is not added again, so a resumed step never tells twice. */
+  alert(id: string, text: string, kind?: "alert" | "info" | "resolved", incident?: Incident): Promise<void>;
   /** The owner has been told: these alerts stop appearing as new in status (they stay in the file, so a resumed step never tells twice). */
   ack(ids: string[]): Promise<void>;
   /** The night's retry records, keyed by release, `retries.json` beside state.json. */
@@ -102,6 +118,9 @@ export interface StateStore {
   retryClear(release: string): Promise<void>;
 }
 
+/** How long a write to alerts.json or retries.json waits for another updater process's write (each lasts milliseconds). */
+const FILE_LOCK_WAIT_MS = 10_000;
+
 export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => new Date()): StateStore {
   const statePath = join(dir, "state.json");
   const alertsPath = join(dir, "alerts.json");
@@ -111,8 +130,30 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
   const retries = async (): Promise<Retries> => parse(Retries, retriesPath) ?? {};
   // Whole read-modify-write cycles of alerts.json and retries.json run one at a time: an ack never rewrites the file from a
   // snapshot older than an alert, and two runs never lose each other's retry count.
+  // Across processes too (the daemon and a person's `aidenhq` command both write alerts.json): each cycle holds flock(2) on
+  // `alerts.lock`, never the update lock, which an update holds for minutes. An in-memory fs (tests) has no file to lock.
+  const locked = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (fs !== nodeFs) return fn();
+    const end = performance.now() + FILE_LOCK_WAIT_MS;
+    for (;;) {
+      let lock: { release(): void };
+      try {
+        lock = holdLock(join(dir, "alerts.lock"), "another updater process is writing its alerts");
+      } catch (e) {
+        if (!(e instanceof Busy) || performance.now() >= end) throw e;
+        await Bun.sleep(20);
+        continue;
+      }
+      try {
+        return await fn();
+      } finally {
+        lock.release();
+      }
+    }
+  };
   let chain: Promise<unknown> = Promise.resolve();
-  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+    const fn = () => locked(work);
     const run = chain.then(fn, fn);
     chain = run.then(() => undefined, () => undefined);
     return run;
@@ -121,10 +162,10 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
     read: async () => parse(UpdaterState, statePath),
     write: async (s) => writeAtomic(fs, statePath, `${JSON.stringify(s, null, 2)}\n`),
     alerts,
-    alert: (id, text, kind) => exclusive(async () => {
+    alert: (id, text, kind, incident) => exclusive(async () => {
       const list = await alerts();
       if (list.some((a) => a.id === id)) return;
-      list.push({ id, text, at: now().toISOString(), ...(kind === "info" ? { kind } : {}) });
+      list.push({ id, text, at: now().toISOString(), ...(kind === "info" || kind === "resolved" ? { kind } : {}), ...(incident ? { cause: incident.cause, episode: incident.episode, ...(incident.severity ? { severity: incident.severity } : {}) } : {}) });
       writeAtomic(fs, alertsPath, `${JSON.stringify(list, null, 2)}\n`);
     }),
     retries,

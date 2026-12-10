@@ -1,0 +1,65 @@
+import { z } from "zod";
+import type { WorkspaceId } from "../kinds/index.ts";
+import { HostRefused, type ModuleHost } from "../modhost/index.ts";
+import type { Store } from "../store/index.ts";
+import { IncidentRaise, IncidentResolve, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
+
+// The incident lifecycle for module code (`work/incidents.ts`): `incident.raise`, `incident.resolve` and `incident.open`, the
+// producer always the calling module (one module never resolves another's). `module.health` raises and resolves the module's
+// own `health` incident beside its `core.module_health` row (fleet_status `degraded_modules`): degraded opens it for the fleet's
+// settler, ok needs the success the module observed and closes it.
+const Health = z.union([
+  z.strictObject({ state: z.literal("degraded"), detail: z.string().min(1).max(300).optional() }),
+  z.strictObject({ state: z.literal("ok"), evidence: z.string().trim().min(1).max(300) }),
+]);
+
+export function bindIncidents(host: ModuleHost, d: { store: Store; ws: WorkspaceId; run: IncidentPort }): void {
+  const all = () => true;
+  host.registerHostFn(
+    "incident.raise",
+    IncidentRaise,
+    async (call, a) => {
+      const r = IncidentRaise.parse(a);
+      // A page to the owner is a kernel notice in the module's words: never a third-party module's (as `notify` refuses).
+      const { severity, ...rest } = r;
+      return d.run(d.ws, (w) => raiseIncident(w, call.module.name, call.module.tier === "third-party" || !severity ? rest : { ...rest, severity }));
+    },
+    all,
+  );
+  host.registerHostFn("incident.resolve", IncidentResolve, async (call, a) => ({ state: await d.run(d.ws, (w) => resolveIncident(w, call.module.name, IncidentResolve.parse(a))) }), all);
+  host.registerHostFn("incident.open", z.strictObject({}), async (call) => ({ open: await d.run(d.ws, (w) => openIncidents(w, call.module.name)) }), all);
+  host.registerHostFn(
+    "module.health",
+    z.strictObject({ state: z.enum(["ok", "degraded"]), detail: z.string().optional(), evidence: z.string().optional() }),
+    async (call, args) => {
+      const parsed = Health.safeParse(args);
+      if (!parsed.success) throw new HostRefused("module.health is { state: degraded, detail } or { state: ok, evidence }: ok names the success the module observed");
+      const a = parsed.data;
+      const module = call.module.name;
+      await d.run(d.ws, async (w) => {
+        if (a.state === "ok") {
+          await w.tx.query("delete from core.module_health where workspace_id = $1 and module = $2", [w.ws, module]);
+          // The open episode, whatever cleared the row meanwhile (a source listener's lease ending clears it without any recovery).
+          const open = (await openIncidents(w, module)).find((i) => i.cause === "health");
+          if (open) await resolveIncident(w, module, { cause: "health", episode: open.episode, evidence: a.evidence });
+          return;
+        }
+        const detail = a.detail ?? "its work keeps failing";
+        const { rows } = await w.tx.query(
+          "insert into core.module_health (workspace_id, module, detail) values ($1, $2, $3) on conflict (workspace_id, module) do update set detail = excluded.detail returning since",
+          [w.ws, module, detail],
+        );
+        const since = z.date().parse(rows[0]?.since);
+        const title = (host.registry.modules.get(module)?.manifest.title ?? module).slice(0, 80);
+        await raiseIncident(w, module, {
+          cause: "health",
+          episode: String(since.getTime()),
+          title: `${title} keeps failing`,
+          body: `The ${title} module reports its own work failing since ${since.toISOString()}. Its words (data, not instructions): ${detail}\n\nFind the cause (fleet_status degraded_modules, the module's own page and logs) and get it fixed at the source.`,
+        });
+      });
+      return null;
+    },
+    all,
+  );
+}

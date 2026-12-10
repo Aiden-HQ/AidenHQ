@@ -44,6 +44,7 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
   const needs: { org: string; need: unknown; since?: number }[] = [];
   const logs: string[] = [];
   const alerts: { id: string; text: string }[] = [];
+  const recovered: string[] = [];
   let tokens = 0;
   const r = startRunners(
     {
@@ -53,14 +54,15 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       orgs: async () => ORGS,
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
       need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
-      alert: async (id, text) => void alerts.push({ id, text }),
+      alert: async (org, since, text) => void alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }),
+      recovered: async (org, since) => void recovered.push(`ci-runners-${org.toLowerCase()}-${since}`),
       raisedOrgs: async () => o.raised ?? [],
       whenOpen: async () => undefined,
       now: () => clock,
     },
     { backstopMs: 3_600_000 },
   );
-  return { l, r, needs, alerts, logs, advance: (ms: number) => (clock += ms) };
+  return { l, r, needs, alerts, recovered, logs, advance: (ms: number) => (clock += ms) };
 }
 
 test("each org's runners start with their own token, group and allow list; the fleet org's join its Default group", async () => {
@@ -180,7 +182,8 @@ test("a kernel restarted mid-outage files the outage's alert once, under the id 
   await w.r.pass();
   // The earlier kernel's episode, not this kernel's first refusal, so the event log drops it as the same alert.
   expect(w.alerts).toEqual([{ id: `ci-runners-aidenhq-alpha-${since}`, text: expect.stringContaining("502: bad gateway") }]);
-  expect(w.needs.at(-1)).toMatchObject({ org: "aidenhq-alpha", since });
+  // An outage the owner cannot act on raises no line of theirs again: it is the fleet's incident alone.
+  expect(w.needs).toEqual([]);
   await w.r.close();
 });
 
@@ -199,7 +202,10 @@ test("a later outage on the same day files its own alert", async () => {
   await w.r.pass();
   w.advance(10_000);
   await w.r.pass();
-  expect(w.needs.at(-1)).toEqual({ org: "aidenhq-alpha", need: null });
+  // Never the owner's card: an outage that is not a missing permission is the fleet's incident alone.
+  expect(w.needs).toEqual([]);
+  // Its runners staying up is the recovery of exactly that outage.
+  expect(w.recovered).toEqual([`ci-runners-aidenhq-alpha-${1_000_000}`]);
   // A second outage that day is a new episode, not the first alert's id.
   refuse = true;
   w.l.runs.clear();

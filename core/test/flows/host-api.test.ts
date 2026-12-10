@@ -464,8 +464,15 @@ test("a module reports itself degraded and recovered, and fleet_status carries i
   // A repeat keeps when it began.
   await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "still failing" } }]));
   expect(await h.q("select detail, since from core.module_health where module = 'probe'")).toEqual([{ detail: "still failing", since }]);
-  await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }]));
+  // It is also the module's own incident: one task while it stays degraded, whoever is there to take it.
+  const tasks = () => h.q("select t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'incident:probe|health'");
+  expect(await tasks()).toEqual([{ status: "open" }]);
+  // `ok` with no evidence of what recovered is refused, and changes nothing.
+  expect(JSON.stringify(await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }])))).toContain("evidence");
+  expect(await degraded()).toHaveLength(1);
+  await results(probe(h, [{ fn: "module.health", args: { state: "ok", evidence: "acme/api#7 passed" } }]));
   expect(await degraded()).toEqual([]);
+  expect(await tasks()).toEqual([{ status: "done" }]);
 });
 
 test("a module that is turned off leaves the degraded list, though its health row stays", async () => {
