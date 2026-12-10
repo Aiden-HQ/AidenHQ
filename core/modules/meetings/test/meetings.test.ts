@@ -1063,6 +1063,7 @@ function shipped(expandOnly: boolean): { root: string; dir: string } {
 }
 
 const release = (dir: string) => {
+  copyFileSync(join(MIGRATIONS, "0006_worklist.sql"), join(dir, "0006_worklist.sql"));
   copyFileSync(join(MIGRATIONS, "0007_worklist_converge.sql"), join(dir, "0007_worklist_converge.sql"));
   copyFileSync(join(MIGRATIONS, "0006_worklist.sql.accepted"), join(dir, "0006_worklist.sql.accepted"));
 };
