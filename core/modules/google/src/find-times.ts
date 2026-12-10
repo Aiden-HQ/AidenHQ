@@ -234,7 +234,7 @@ export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonI
   const ranked = [...found.values()].sort((x, y) => Number(!!(x.stretch + x.outside)) - Number(!!(y.stretch + y.outside)) || x.outside - y.outside || x.stretch - y.stretch || Number(!x.preferred) - Number(!y.preferred) || TIER_RANK[x.tier] - TIER_RANK[y.tier] || y.sides - x.sides || y.optionalFree - x.optionalFree || x.start - y.start);
   const picked: Candidate[] = [];
   for (const c of ranked) {
-    if (picked.length >= MAX_SLOTS) break;
+    if (picked.length >= (args.one_per_day ? MAX_WINDOW_DAYS : MAX_SLOTS)) break;
     if (args.one_per_day && picked.some((p) => dateIn(p.start, p.zone) === dateIn(c.start, c.zone))) continue;
     if (!picked.some((p) => c.start < p.end && c.end > p.start)) picked.push(c);
   }

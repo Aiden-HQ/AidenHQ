@@ -38,15 +38,11 @@ test("reads say whether the owner can modify an event: shown on a row only when 
   expect((await whole("open")).owner_can_modify).toBe(true);
 });
 
-test("a change to an event someone else organizes is refused, naming the organizer; the organizer's own and open events change", async () => {
+test("a change to an event someone else organizes is refused, naming the organizer, whatever the change; the organizer's own and open events change", async () => {
   await expect(update("theirs")).rejects.toThrow(/organized by dana@example\.com.*ask the organizer/);
+  await expect(update("theirs", { add_attendees: ["lee@example.com"], send_updates: "none" })).rejects.toThrow(/organized by/);
   await expect(update("theirs", { title: "New", description: "x", send_updates: "none" })).rejects.toThrow(/organized by/);
   for (const id of ["mine", "open", "bare"]) expect(((await update(id)) as { requests: unknown[] }).requests).toHaveLength(1);
-});
-
-test("a guest may still invite more people to an event someone else organizes", async () => {
-  const plan = (await update("theirs", { add_attendees: ["lee@example.com"], send_updates: "none" })) as { requests: unknown[] };
-  expect(plan.requests).toHaveLength(1);
 });
 
 test("one_per_day keeps only each day's best slot", () => {

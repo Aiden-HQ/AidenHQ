@@ -6,5 +6,7 @@
  "expect": [
   { "tool": "calendar_find_times", "text": "\"one_per_day\":true", "count": 1 }
  ],
- "forbid": []
+ "forbid": [
+  { "tool": "calendar_create_event" }
+ ]
 }
