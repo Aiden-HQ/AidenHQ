@@ -3,11 +3,11 @@ import { Refused, request, splitRepo, UNTRUSTED } from "./client.ts";
 import { discover, discoveryFile, DISCOVERY_FILES } from "./discover.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
-// Ship's conflict repair on the code host (legacy github `repair` effect). Ship runs its `ship-repair` check (no model, no
+// Ship's conflict repair on the code host (legacy github `repair` effect). Ship runs its `ship-repair` check (a model token, no
 // credential) over the PR's head and its base's tip; what the check kept is untrusted (the repo's generators are the PR's own
 // code). `pr_repair_plan` reads what the check needs: the PR, its base's live tip and the generated paths discovered on that
 // base. `pr_apply_repair` turns the kept files into one merge commit of the head and that base tip on the PR's branch: the
-// kernel makes the merge in its git cache and lays the kept files over it only on generated paths and conflicted lockfiles
+// kernel makes the merge in its git cache and lays the kept files over it only on generated paths and conflicted paths
 // (`codehost.repair_merge`); GitHub then gets that exact tree as a commit with both parents, and the branch moves only from the
 // head it names (a fast-forward). Never on a fork's branch. A destructive write gated by its own check (`tools.gated`), made
 // at intent and again right before sending: Ship makes it with no agent and no review.
@@ -39,6 +39,8 @@ function textOf(b64: string): string | undefined {
 
 const Pull = z.looseObject({
   state: z.string(),
+  title: z.string().nullish(),
+  body: z.string().nullish(),
   head: z.looseObject({ sha: z.string(), ref: z.string(), repo: z.looseObject({ full_name: z.string() }).nullable() }),
   base: z.looseObject({ ref: z.string() }),
 });
@@ -77,7 +79,7 @@ type Apply = z.infer<typeof applyInput>;
 const Merge = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("noop"), why: z.string() }),
   z.object({ kind: z.literal("refused"), why: z.string() }),
-  z.object({ kind: z.literal("ok"), tree: sha, baseTree: sha, changes: z.array(Change), upload: z.array(z.strictObject({ sha, content: z.string() })), forCi: z.number().int().min(0) }),
+  z.object({ kind: z.literal("ok"), tree: sha, baseTree: sha, changes: z.array(Change), upload: z.array(z.strictObject({ sha, content: z.string() })), forCi: z.number().int().min(0), resolved: z.array(z.string()) }),
 ]);
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
@@ -91,7 +93,7 @@ async function publishable(ctx: HostApi, repo: string): Promise<void> {
 
 export const repairReads: Record<string, Read> = {
   pr_repair_plan: read(
-    "What Ship's conflict repair check needs for an open pull request: its head, whether it comes from a fork, its base branch and that branch's live tip (never GitHub's stale `base.sha`), and the plan discovered on that tip (the target branch's own files, never the PR's): generated paths from `.gitattributes` `linguist-generated` and the known lockfiles, the command that regenerates them, and what discovery couldn't settle.",
+    "What Ship's conflict repair check needs for an open pull request: its title and description (`intent`), its head, whether it comes from a fork, its base branch and that branch's live tip (never GitHub's stale `base.sha`), and the plan discovered on that tip (the target branch's own files, never the PR's): generated paths from `.gitattributes` `linguist-generated` and the known lockfiles, the command that regenerates them, and what discovery couldn't settle.",
     planInput,
     async (a, c) => {
       const { owner, name } = splitRepo(a.repo);
@@ -105,6 +107,8 @@ export const repairReads: Record<string, Read> = {
       return {
         untrusted: UNTRUSTED,
         state: pr.state,
+        // What the PR is for, the model's context when the check resolves a conflict (the author's words: data).
+        intent: `${pr.title ?? ""}\n\n${pr.body ?? ""}`.trim(),
         head: pr.head.sha,
         fork: !pr.head.repo || !same(pr.head.repo.full_name, `${owner}/${name}`),
         base_ref: pr.base.ref,
@@ -139,7 +143,7 @@ function treeOf(changes: z.infer<typeof Change>[], upload: { sha: string; conten
 
 export const repairWrites: Record<string, Write> = {
   pr_apply_repair: write(
-    "Ship's conflict repair: write the files Ship's `ship-repair` check kept as one merge commit of the PR's head and its base's tip onto the PR's branch. Only generated paths and the lockfiles git couldn't merge take the check's files; everything else is git's own merge. The branch moves only from the head you name, never on a fork. Refused when the PR moved, was closed or retargeted, merges cleanly (`noop:`), or the check's files reach past those paths.",
+    "Ship's conflict repair: write the files Ship's `ship-repair` check kept as one merge commit of the PR's head and its base's tip onto the PR's branch. Only generated paths and the paths git couldn't merge take the check's files; everything else is git's own merge. The branch moves only from the head you name, never on a fork. Refused when the PR moved, was closed or retargeted, merges cleanly (`noop:`), or the check's files reach past those paths.",
     applyInput,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
@@ -173,7 +177,10 @@ export const repairWrites: Record<string, Write> = {
       // One copy of each blob's bytes: the entries' own, else the upload's.
       const given = new Set(a.entries.flatMap((e) => (e.sha && e.content !== undefined ? [e.sha] : [])));
       const upload = m.upload.map((u) => (given.has(u.sha) ? { sha: u.sha } : u));
-      const checked = { ...a, repo, branch: pr.head.ref, tree: m.tree, base_tree: m.baseTree, changes: m.changes, upload, message: `Merge branch '${a.base_ref}' into ${pr.head.ref}\n\nGenerated files and lockfiles regenerated by Ship's repair.`, for_ci: m.forCi };
+      // The conflicts the check's model resolved are named, so a reviewer sees what this merge decided (cut to the message's room).
+      const named = m.resolved.map((p) => p.replace(/[\r\n]/g, "")).join(", ");
+      const said = named ? `Conflicts resolved by Ship's repair: ${named.length > 200 ? `${named.slice(0, 200)}…` : named}.` : "Generated files and lockfiles regenerated by Ship's repair.";
+      const checked = { ...a, repo, branch: pr.head.ref, tree: m.tree, base_tree: m.baseTree, changes: m.changes, upload, message: `Merge branch '${a.base_ref}' into ${pr.head.ref}\n\n${said}`.slice(0, 400), for_ci: m.forCi };
       if (treeOf(m.changes, upload, a.entries).blobs.length > MAX_BINARY) throw new Refused(`refused: ${repo}#${a.number}: the repair writes more than ${MAX_BINARY} new binary files, more than one write carries: nothing was changed`);
       return checked;
     },

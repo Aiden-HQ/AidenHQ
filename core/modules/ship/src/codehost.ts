@@ -48,6 +48,10 @@ export async function intentBroken(ctx: HostApi, repo: string, number: number, w
     return [status === "removed" ? `${path} (the PR deletes it; the merge brought it back)` : `${path} (the PR adds it; the merge dropped it)`];
   });
 }
+/** Whether the PR's head moved from `from` to `to` only by merging its base in (github's `pr_head_moved`): a fix at work goes on. */
+export async function baseMergedOnly(ctx: HostApi, repo: string, number: number, from: string, to: string): Promise<boolean> {
+  return z.object({ merges_only: z.boolean() }).parse(await readTool(ctx, "github", "pr_head_moved", { repo, number, from, to })).merges_only;
+}
 /** Resolves a review thread by its root comment: reversible, carries no text. */
 export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
 /** Code review's one-off review of a pull request link: the review Ship asks of a fork before touching it. */

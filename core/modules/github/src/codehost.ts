@@ -540,6 +540,49 @@ export const codehostReads: Record<string, Read> = {
       return { base, files, cut, base_changed: c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]) };
     },
   ),
+  pr_head_moved: read(
+    "Whether a pull request's head moved from `from` to `to` only by merging its base branch in: `merges_only` is true when `to` descends from `from` and every commit it gained is either the base branch's own or a merge commit whose merged-in side is on the base branch (GitHub's \"Update branch\", a `merge main`). False for anything else: a commit of its own, a force-push, another branch merged in, more than 1,000 commits either way.",
+    z.object({ repo: repoArg, number, from: z.string().regex(/^[0-9a-f]{40}$/), to: z.string().regex(/^[0-9a-f]{40}$/) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const at = `/repos/${owner}/${name}`;
+      const Cmp = z.looseObject({ status: z.string(), total_commits: z.number(), commits: z.array(z.looseObject({ sha: z.string(), parents: z.array(z.looseObject({ sha: z.string() })) })) });
+      // A comparison's commits, page by page; undefined for a commit GitHub no longer has (a force-push dropped it) or too long a list.
+      const compare = async (range: string) => {
+        const commits: z.infer<typeof Cmp>["commits"] = [];
+        for (let page = 1; page <= 10; page++) {
+          let got: z.infer<typeof Cmp>;
+          try {
+            got = Cmp.parse(await gh.get(`${at}/compare/${range}`, { per_page: 100, page }));
+          } catch (err) {
+            if (err instanceof HttpError && err.status === 404) return undefined;
+            throw err;
+          }
+          commits.push(...got.commits);
+          if (commits.length >= got.total_commits || !got.commits.length) return commits.length >= got.total_commits ? { status: got.status, commits } : undefined;
+        }
+        return undefined;
+      };
+      const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`${at}/pulls/${a.number}`));
+      const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`${at}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
+      const gained = await compare(`${a.from}...${a.to}`);
+      if (!gained || gained.status !== "ahead") return { merges_only: false };
+      // The base branch's commits `from` lacks: those the merge brought in are among them.
+      const brought = await compare(`${a.from}...${base}`);
+      if (!brought) return { merges_only: false };
+      const theirs = new Set([base, ...brought.commits.map((c) => c.sha)]);
+      for (const c of gained.commits.filter((x) => !theirs.has(x.sha))) {
+        if (c.parents.length < 2) return { merges_only: false };
+        // Each merged-in side is the base branch's: one of its new commits, or an older one its tip contains.
+        for (const p of c.parents.slice(1)) {
+          if (theirs.has(p.sha)) continue;
+          const on = await compare(`${p.sha}...${base}`);
+          if (!on || (on.status !== "ahead" && on.status !== "identical")) return { merges_only: false };
+        }
+      }
+      return { merges_only: true };
+    },
+  ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),

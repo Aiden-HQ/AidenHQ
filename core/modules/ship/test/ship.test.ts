@@ -2224,6 +2224,35 @@ test("a push by someone else while a fix is queued ends that fix, and Ship takes
   expect(after).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") }), merge(122, "h2")]));
 });
 
+// 12-10: fix work thrown away when only the base was merged into the PR under it. A base merge (any fix kind) keeps the fix; a
+// person's own push ends it.
+test("a head moved only by a base merge keeps the fix at work; a push of someone's own commit ends it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#123:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 123, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t123", [marker]);
+  await taskEvent(h, "attempt.started", "t123");
+  // GitHub's "Update branch": h2 merges the base into h1.
+  await h.facts({ head: "h2", mergesOnly: true, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 123, head: "h2" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 123");
+  await dueNow(h, 123);
+  const kept = await tick(h);
+  expect(kept.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
+  expect((await h.asked()).filter((a) => "moved" in a)).toEqual([{ moved: { repo: REPO.toLowerCase(), number: 123, from: "h1", to: "h2" } }]);
+  expect(await rows(h, "select ended, moved_to from mod_ship.fixes where number = 123")).toEqual([{ ended: false, moved_to: "h2" }]);
+  // Next, someone pushes a commit of their own (h3): the fix's work is on a head that is gone, and it ends.
+  await h.facts({ head: "h3", mergesOnly: false, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 123, head: "h3" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 123");
+  await dueNow(h, 123);
+  const ended = await tick(h);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") })]));
+  expect((await h.asked()).filter((a) => "moved" in a).at(-1)).toEqual({ moved: { repo: REPO.toLowerCase(), number: 123, from: "h2", to: "h3" } });
+});
+
 // Merge races (12-10): GitHub's merge state is advisory, and a refused or unsent merge is asked again within minutes on a doubling
 // backoff (from a minute, at most an hour), never held; a move of the default branch brings the longest-waiting PR forward.
 const dueIn = async (x: ShipWorld, n: number) => Number((await rows(x, `select extract(epoch from next_at - now())::float8 as s from mod_ship.adoptions where number = ${n}`))[0]?.s);
