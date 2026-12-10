@@ -198,7 +198,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
   }
-  const silent = page.silent === true || (guard.kind === "pass" && guard.walk === "history" && scope?.resync != null);
+  // A replay or resync is silent only up to its own end: a vendor that lists past the window still yields news.
+  const replayTo = guard.kind === "pass" && guard.walk === "history" && scope?.resync != null ? Date.parse(scope.resync.to) : undefined;
+  const silentAt = (at: Date) => page.silent === true || (replayTo !== undefined && at.getTime() < replayTo);
   const history = guard.kind === "pass" && guard.walk === "history";
 
   let moduleState: Record<string, unknown> | undefined;
@@ -223,6 +225,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     }
     const item = parsed.data;
     const at = new Date(item.at);
+    const silent = silentAt(at);
     if (!high || at > high) high = at;
     const table = item.table === undefined ? undefined : tables.get(item.table);
     if (item.table !== undefined && !table) {
@@ -376,8 +379,9 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
   // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
   if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
-  // A history walk's snapshot is older than a row the live feed wrote, so it never replaces it; a delete still lands.
-  if (o.history && o.baseline && !deleting && cur.x_baseline === false) return { up: "same", row };
+  // A history walk's snapshot replaces a row the live feed wrote only when its own edit is at least as new (a replay
+  // repairing an update the live feed missed); otherwise it is older and never replaces it. A delete still lands.
+  if (o.history && o.baseline && !deleting && cur.x_baseline === false && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();
