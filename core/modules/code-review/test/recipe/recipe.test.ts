@@ -8,13 +8,13 @@ import { dirname, join } from "node:path";
 import { bound, checklistDiff, dedupe, history, review, unreadDiffs, writeFailure } from "../../recipe/review.ts";
 import { guidePaths } from "../../recipe/scope.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../../recipe/tiers.ts";
-import { scrub } from "../../recipe/brief.ts";
+import { answer, fault, scrub } from "../../recipe/brief.ts";
 import { deepsec } from "../../recipe/deepsec.ts";
 
 import { page, tools } from "../../recipe/review-tools.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { plan, runEngine } from "../../recipe/engines.ts";
+import { plan, runEngine, skillOutcome } from "../../recipe/engines.ts";
 import { engineError } from "../../recipe/proc.ts";
 import { checkVerdict } from "../../../../src/sandbox/index.ts";
 
@@ -565,4 +565,85 @@ console.log(JSON.stringify(r.coverage));`);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /does not exist|fatal/);
   assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)).reviewed, ["src/a.js"]);
+});
+
+test("an answer is found with prose around it, a fence in the middle, or text after it; an example object never stands in for it", () => {
+  const f = { findings: [{ path: "a.js", title: "has } and \"{\" in a string" }] };
+  const J = JSON.stringify(f), shape = (j) => Array.isArray(j.findings);
+  assert.deepEqual(answer(J, shape), f);
+  assert.deepEqual(answer(`I reviewed the change.\n${J}\nLet me know if you want more.`, shape), f, "prose before and after");
+  assert.deepEqual(answer(`Result: ${J} (done)`, shape), f, "inline, with text after it");
+  assert.deepEqual(answer(`Here you go:\n\`\`\`json\n${J}\n\`\`\`\nHope that helps.`, shape), f, "a fenced block with text after it");
+  assert.deepEqual(answer(`The shape is {"findings": "list"} and my answer:\n${J}`, shape), f, "the first object with the asked shape wins");
+  assert.equal(answer(`{"findings": [{"path": "a.js"`, shape), undefined, "a cut-off answer is none, never its inner object");
+  assert.deepEqual(answer(`Example: \`\`\`json\n{"findings":[]}\n\`\`\`\nMy answer:\n${J}`, shape), f, "the final answer wins over an earlier example of the same shape");
+  assert.equal(answer(`[{"findings":[]}]`, shape), undefined, "an array is no answer, nor is an object inside one");
+  assert.equal(answer(`{"draft": 1, "findings": [{"path": "a"}], "more": [`, shape), undefined, "a cut-off answer is none");
+  assert.equal(answer(`Example: {"findings":[]}\nMy answer: {"findings": [{"path": "a.js"}`, shape), undefined, "a cut-off final answer never leaves an earlier example standing");
+  assert.equal(answer(`Example: {"findings":[]}\nMy answer: {"findings": [}`, shape), undefined, "a malformed final answer never leaves an earlier example standing");
+  assert.deepEqual(answer(`Quoting { x } then my answer:\n${J}`, shape), f, "quoted non-JSON prose before the answer is skipped");
+  assert.deepEqual(answer(`${J}\nsee [1`, shape), f, "a stray unclosed bracket after the answer is prose");
+  assert.deepEqual(answer(`${J}\nFor example {"example":true}`, shape), f, "a trailing unrelated object is prose");
+  assert.deepEqual(answer(`${J}\nNote: use {foo} for the path`, shape), f, "a malformed prose brace after the answer is prose");
+  assert.deepEqual(answer(`${J}\nuse {foo`, shape), f, "an unclosed prose brace after the answer is prose");
+  assert.equal(answer(`${J}\nAnother: {"findings": [`, shape), undefined, "a cut-off JSON answer after an answer is not prose");
+  assert.equal(answer(`prose only {not json}`, shape), undefined);
+  assert.equal(answer(`{"other": 1}`, shape), undefined, "the shape is not loosened");
+  assert.match(fault("prose only", "\"findings\" list", shape), /no JSON object/);
+  assert.match(fault(`{"other": 1}`, "\"findings\" list", shape), /no valid "findings" list/);
+  assert.equal(fault(J, "x", shape), undefined);
+});
+
+test("a skill restate keeps its findings when trailing prose holds an object", () => {
+  const restated = { findings: [{ path: "a.js", title: "kept" }], skills: [{ skill: "review", ran: true, partial: false }] };
+  const r = skillOutcome({ message: `Here is my answer:\n${JSON.stringify(restated)}\nFor example {"example":true}`, read: true }, ["review"]);
+  assert.equal(r.read, true);
+  assert.equal(r.cause, undefined);
+  assert.deepEqual(answer(r.message, (j) => Array.isArray(j.skills)), restated);
+});
+
+function fakeCodex(answers: string[]) {
+  const bin = mkdtempSync(join(tmpdir(), "cr-codex-repair-"));
+  writeFileSync(join(bin, "codex"), `#!/bin/sh
+out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+n=$(cat "${join(bin, "n")}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${join(bin, "n")}"
+echo "$*" >> "${join(bin, "argv")}"
+echo '{"type":"thread.started","thread_id":"t-1"}'
+echo '{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"diff","status":"completed","arguments":{"stat":true}}}'
+case $n in
+${answers.map((a, i) => `${i + 1}) cat > "$out" <<'EOT'\n${a}\nEOT\n;;`).join("\n")}
+esac
+echo '{"type":"turn.completed"}'
+`);
+  chmodSync(join(bin, "codex"), 0o755);
+  return bin;
+}
+const runFake = async (bin) => {
+  const old = { ...process.env };
+  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, OPENROUTER_API_KEY: "ahqj_run", OPENROUTER_BASE_URL: "http://10.0.0.1:8201/api/v1" });
+  try {
+    return await runEngine("codex", { prompt: "Review", instructions: "brief", model: "~deepseek/deepseek-flash-latest", effort: "low", root: "/workspace", base: A, minutes: 1, scratch: mkdtempSync(join(tmpdir(), "cr-s-")), own: true,
+      check: (m) => fault(m, "\"findings\" list", (j) => Array.isArray(j.findings)) });
+  } finally { process.env = old; }
+};
+
+test("a malformed answer is asked for once more on the same session, and the repaired one is kept", async () => {
+  const bin = fakeCodex(["I found one problem in a.js but forgot the JSON.", '{"findings":[{"severity":"nit","path":"a.js","line":1,"title":"t"}]}']);
+  const r = await runFake(bin);
+  assert.equal(JSON.parse(r.message).findings.length, 1);
+  const argv = readFileSync(join(bin, "argv"), "utf8").trim().split("\n");
+  assert.equal(argv.length, 2, "one repair turn");
+  assert.match(argv[1], /exec resume t-1 /, "on the same session");
+  assert.match(argv[1], /it holds no JSON object/, "the repair says what was wrong");
+});
+
+test("a valid answer needs no repair turn; one still malformed is asked for once only and then fails with its cause", async () => {
+  const ok = fakeCodex(['{"findings":[]}']);
+  assert.equal(JSON.parse((await runFake(ok)).message).findings.length, 0);
+  assert.equal(readFileSync(join(ok, "argv"), "utf8").trim().split("\n").length, 1);
+  const bad = fakeCodex(["no json here", '{"findings": "none"}', '{"findings":[]}']);
+  const r = await runFake(bad);
+  assert.equal(readFileSync(join(bad, "argv"), "utf8").trim().split("\n").length, 2, "bounded to one repair");
+  const base = { "a.js": "1\n" }, head = { "a.js": "1\n2\n" };
+  await assert.rejects(review({ spec: spec(), ...box({ head, base }), run: async () => ({ read: true, calls: [{ tool: "diff" }], message: r.message }) }), /no finder finished: an answer that isn't the JSON asked for \(its JSON object has no valid "findings" list\)/);
 });

@@ -1,4 +1,4 @@
-import { writeDigest } from "@aidenhq/core-sdk";
+import { canonicalJson, writeDigest } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
@@ -372,6 +372,46 @@ export function createWrites(d: WriteDeps) {
     return { kind: "write", id: WriteId.parse(rows[0]?.id) };
   }
 
+  // A write made by a box, as one operation of its work item: the same call (connection, tool, arguments as the caller made them) at the same place among the item's identical calls,
+  // made again in a later generation of the box, is the write already recorded, so a lost reply and a recovery never send it twice.
+  // An earlier write still settling, delivered or unknown answers as it stands (unknown is parked, never sent again); one that failed,
+  // was refused or cancelled sent nothing, so the call is a new write. The first of a call's retries (the same step key) is itself.
+  async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string; call: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
+    if (!op) return record(tx, ws, owner, key, r, rules);
+    // The item's execution generation (a recovered execution keeps the item and advances it) joins the box's own generation: either moving is a new epoch.
+    const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
+    op = { ...op, epoch: `${gen}:${op.epoch}` };
+    const seen = await tx.query("select o.write_id, o.prepared as digest from core.write_ops o where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
+    // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
+    if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
+    const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
+    const prior = await tx.query(
+      `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+       where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
+         and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
+      [ws, op.item, op.call, n, op.epoch],
+    );
+    // A write from before this table has no raw-call digest; its prepared request is the only identity it kept. Use it only
+    // when no exact call match exists, and never choose between several: one ambiguous reissue is parked, not sent twice.
+    const old = prior.rows[0]
+      ? undefined
+      : await tx.query(
+          `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+           where o.workspace_id = $1 and o.item = $2 and o.legacy and o.prepared = $3 and o.ordinal = $4
+             and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at`,
+          [ws, op.item, r.digest, n],
+        );
+    if ((old?.rowCount ?? 0) > 1) return refuse("ambiguous", "more than one pre-upgrade write matches this call; nothing was sent");
+    const match = prior.rows[0] ?? old?.rows[0];
+    // The same call now preparing differently (another default account) is not the write made earlier: nothing is reused, nothing sent.
+    if (match && match.digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
+    // A send an earlier generation began may still be running: neither sent again nor settled from here; the caller asks again later.
+    if (match?.state === "sending") return refuse("in_flight", "this write is being sent right now");
+    const out: { kind: "write"; id: WriteId } | Refusal = match ? { kind: "write", id: WriteId.parse(match.write_id) } : await record(tx, ws, owner, key, r, rules);
+    if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id) values ($1, $2, $3, $4, $5, $6, $7, $8)", [ws, op.item, op.epoch, op.call, n, key, r.digest, out.id]);
+    return out;
+  }
+
   // Keyed on the row's state, not a journal: `sending` means a process died after its claim, so it never sends again.
   // `recheck` runs in the claim's transaction, so the authority it checks is the authority the claim commits under.
   // `claimant`: the run asking. A recent claim made by anyone else (an unattended retry, another attempt of the item) is
@@ -449,7 +489,7 @@ export function createWrites(d: WriteDeps) {
     const key = (name: string) => effectKey(a.item, name);
 
     // Authorizes the call, then runs a read through the read port or records a write's intent.
-    const first = (name: string, call: ToolCall) =>
+    const first = (name: string, call: ToolCall & { epoch?: string }) =>
       a.step(name, async (): Promise<First> => {
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
         if (v.kind === "refused") return v;
@@ -468,7 +508,7 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs } : rec;
@@ -721,7 +761,9 @@ export function createWrites(d: WriteDeps) {
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
       const route = f.route ?? (f.review === "destructive" ? "review" : "run");
-      if (route !== "run" || f.review === "destructive") {
+      // A write an earlier generation already took past its decision (sent, delivered, unknown) answers as it stands: its decision is history.
+      const past = z.boolean().parse(await a.step(`${name}:past`, async () => !["intent", "awaiting_decision"].includes((await store.tx((tx) => loadWrite(tx, a.ws, f.id))).state)));
+      if (!past && (route !== "run" || f.review === "destructive")) {
         const gate = await review(name, f.id, detach, route === "review_then_owner");
         if (gate.kind === "refused") return gate;
         if (gate.kind === "decision") {
@@ -1046,7 +1088,13 @@ export function createWrites(d: WriteDeps) {
         // The task goes first, so a proof that settles the write finds no self-task to reopen; its question is the proof's now.
         await store.tx(async (tx) => {
           const task = TaskId.parse(r.wait_task);
+          // The locks `resolve` takes, in its order (the write's task, then the self-task holding it), and the link read again under them: an
+          // owner's word that settled the write meanwhile has reopened the self-task, and it is left to its agent.
+          const filed = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
+          if (filed.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(filed.rows[0].task_id));
           await lockTask(tx, ws, task);
+          const held = await tx.query("select 1 from core.writes where workspace_id = $1 and id = $2 and state = 'unknown' and wait_task = $3 for update", [ws, id, task]);
+          if (!held.rowCount) return;
           await d.taskWaits.retire(tx, ws, task);
           await tx.query("update core.writes set wait_task = null where workspace_id = $1 and id = $2 and wait_task = $3", [ws, id, task]);
         });

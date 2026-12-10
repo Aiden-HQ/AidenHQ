@@ -18,16 +18,28 @@ export type PrFacts = z.infer<typeof Pr>;
 export type ReviewFacts = z.infer<typeof Reviews>["reviews"];
 
 // A failed read fails the delivery, so it is tried again.
-const read = (ctx: HostApi, tool: string, args: Record<string, unknown>) => readTool(ctx, CHECKER, tool, args);
+/** The checker App cannot send a read (not installed on the repo, removed, or not set up): the github module refuses it `app_required`. Every read raises it typed, so each caller records the set-up state instead of retrying. */
+export class AppRequired extends Error {
+  readonly repo: string;
+  constructor(repo: string, message: string) {
+    super(message);
+    this.repo = repo;
+  }
+}
+const read = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => {
+  try {
+    return await readTool(ctx, CHECKER, tool, args);
+  } catch (err) {
+    if (err instanceof Error && /\bapp_required\b/.test(err.message)) throw new AppRequired(typeof args.repo === "string" ? args.repo.toLowerCase() : "", err.message);
+    throw err;
+  }
+};
 
 export const pr = async (ctx: HostApi, repo: string, number: number) => Pr.parse(await read(ctx, "checker_pr", { repo, number }));
 export const reviews = async (ctx: HostApi, repo: string, number: number) => Reviews.parse(await read(ctx, "checker_reviews", { repo, number })).reviews;
 export const baseAt = async (ctx: HostApi, repo: string, number: number, at: string) => z.object({ base_ref: z.string() }).parse(await read(ctx, "checker_base_at", { repo, number, at })).base_ref;
 export const commits = async (ctx: HostApi, repo: string, number: number) => Commits.parse(await read(ctx, "checker_commits", { repo, number })).commits;
 export const threads = async (ctx: HostApi, repo: string, number: number) => Threads.parse(await read(ctx, "checker_threads", { repo, number })).comments;
-/** A read the checker App cannot send (not installed on the repo, or not set up): the github module refuses it `app_required`. */
-export const appRequired = (err: unknown) => err instanceof Error && /\bapp_required\b/.test(err.message);
-
 export const openPrs = async (ctx: HostApi, repo: string) => OpenPrs.parse(await read(ctx, "checker_open_prs", { repo })).prs;
 
 /** How `head` stands to `base` (a ref or a commit). A commit GitHub no longer holds (a force-pushed approval) comes back `diverged` with no merge base; any other failure throws, so the delivery is tried again. */

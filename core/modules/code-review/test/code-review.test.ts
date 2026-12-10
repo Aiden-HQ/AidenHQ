@@ -17,7 +17,14 @@ const B = "b".repeat(40);
 const C = "c".repeat(40);
 const BASE = "e".repeat(40);
 const REPO = "acme/app";
-const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
+// These tests are about the engine's behaviour, not the default preset: they pin the trivial and standard tiers to explicit reviewers (a codex opening review, a codex-native push review).
+const STANDARD = {
+  on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true }],
+  on_push: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
+  push_rounds: 1,
+};
+const TRIVIAL = { on_open: STANDARD.on_open, on_push: [], push_rounds: 0 };
+const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { trivial: TRIVIAL, standard: STANDARD } }] };
 
 const AGENT = randomUUID();
 async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "owner" | "external" = "agent") {
@@ -104,6 +111,10 @@ test("a PR is reviewed once per round and a push round is capped", async () => {
   expect(await deliver(h, event("pull_request.opened", A))).toEqual([]);
   const open = first[0]!.markers[0]!.replace("review:", "");
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "running" }] });
+  // The same gate by the pull request's address, with no number, and by a pasted repository address.
+  expect(await tool(h, "code_review_gate", { repo: `https://github.com/${REPO}/pull/7/`, head: A })).toEqual(await tool(h, "code_review_gate", { repo: REPO, number: 7, head: A }));
+  expect(await tool(h, "code_review_gate", { repo: `https://www.github.com/${REPO}.git`, number: 7, head: A })).toEqual(await tool(h, "code_review_gate", { repo: REPO, number: 7, head: A }));
+  expect(await tool(h, "code_review_gate", { repo: "https://gitlab.com/acme/app", number: 7, head: A })).toMatchObject({ error: expect.stringContaining("for example acme/api or https://github.com/acme/api") });
   await finish(h, open, []);
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass", requires_review: true });
   // The push gets its one round; the next push is past push_rounds and gets no review of its own.
@@ -310,7 +321,7 @@ async function startedTrivial(x: HostWorld): Promise<string> {
 }
 
 test("a same-head author-kind change re-reads the tier and retires the old tier's review", async () => {
-  const rules = { repos: [{ repo: REPO }] };
+  const rules = { repos: [{ repo: REPO, by_tier: { trivial: TRIVIAL, standard: STANDARD } }] };
   const entry = entryOf(readConfig(rules), REPO)!;
   h = await fresh({ code_review: rules }, SMALL);
   // An outsider's small change is sensitive under the default rules: its opening review starts.
@@ -338,7 +349,7 @@ test("a same-head author-kind change re-reads the tier and retires the old tier'
 });
 
 test("a failed run of a tier the head no longer has does not hold the gate", async () => {
-  const rules = { repos: [{ repo: REPO }] };
+  const rules = { repos: [{ repo: REPO, by_tier: { trivial: TRIVIAL, standard: STANDARD } }] };
   h = await fresh({ code_review: rules }, SMALL);
   const [open] = await deliver(h, event("pull_request.opened", A, { author_kind: "outside" }));
   const sensitive = open!.markers[0]!.replace("review:", "");
@@ -359,7 +370,7 @@ test("a failed run of a tier the head no longer has does not hold the gate", asy
 });
 
 test("a pass that reclassifies a stale row never overwrites a push that landed while it read files", async () => {
-  const rules = { repos: [{ repo: REPO }] };
+  const rules = { repos: [{ repo: REPO, by_tier: { trivial: TRIVIAL, standard: STANDARD } }] };
   const entry = entryOf(readConfig(rules), REPO)!;
   h = await fresh({ code_review: rules }, SMALL);
   await deliver(h, event("pull_request.opened", A, { author_kind: "outside" }));
@@ -882,6 +893,9 @@ test("a failed run stores the engine's whole error, its request id and route inc
   // The list shows the reason's head; the run's detail keeps the whole one.
   const list = (await tool(h, "code_review_runs", { repo: REPO, number: 7, days: 30, limit: 10 })) as { ok: { runs: { id: string; why: string | null }[] } };
   expect(list.ok.runs.find((r) => r.id === run)?.why?.length ?? 0).toBeLessThanOrEqual(500);
+  // The PR's address names the PR: the same list, and a number that disagrees is refused.
+  expect(await tool(h, "code_review_runs", { repo: `https://github.com/${REPO}/pull/7/`, days: 30, limit: 10 })).toEqual(await tool(h, "code_review_runs", { repo: REPO, number: 7, days: 30, limit: 10 }));
+  expect(await tool(h, "code_review_runs", { repo: `https://github.com/${REPO}/pull/7`, number: 8 })).toMatchObject({ error: expect.stringContaining("#7") });
 });
 
 test("a failed run's whole error survives the receipt summary limit, from its result", async () => {
@@ -1029,7 +1043,7 @@ test("watching a repo is proposed to the owner's Save bar, whole and valid, neve
 });
 
 test("the sheet's edits merge per tier, null puts a tier or the rules back to the defaults, and a bad rule is refused", async () => {
-  h = await fresh({ code_review: WATCHED });
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } });
   const ask = async (watch: unknown) => ((await tool(h, "code_review_configure", { watch }, "owner")) as { ok?: { _aidenhq: { settings_change: { value: { repos: Record<string, unknown>[] } }[] } }; error?: string });
   const own = { on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "high", mandatory: true }], push_rounds: 2 };
   const one = await ask([{ repo: REPO, by_tier: { standard: own }, rules: [{ when: { lines_max: 5 }, tier: "trivial" }, { tier: "standard" }], ignore: ["**/*.lock"], max_nits: 3 }]);

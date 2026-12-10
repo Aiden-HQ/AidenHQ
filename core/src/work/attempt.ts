@@ -36,6 +36,7 @@ import {
   claimOnce,
   startsWork,
   tellRequester,
+  requestUnarmed,
   waitOn,
   type NewTask,
   type W,
@@ -106,16 +107,19 @@ export type AttemptCtx = {
 // (`child.failed`). `close` closes the attempt's own task at finish, the only point where that cannot refuse its own outcome.
 // `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
 // `unfinished`: the run did not finish, why, and whose it is to resume (`Unfinished`). Its work item is kept either way.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished }>;
+// `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
+// fence holds and before its close, so a refused finish records nothing.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void> }>;
 /**
  * How a run that did not finish ended:
  * - `interrupted`: the machinery lost it (the launcher lost its box, the box made no progress, the kernel was unreachable). It runs
  *   again by itself on the same item, after `resumeAt` or a backoff, and nobody is told: its body posts no answer for it.
- * - `provider`: the model provider's error. It parks until provider outcomes are typed (the hook their `disposition` fills).
+ * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
+ *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
  * - `failed`: anything repeatable or unknown. It parks: newer input or an explicit Retry runs it again, and its requester hears once.
  */
-export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date };
-const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
+export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
+const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
 /** The one report key of a parked item (its unresolved episode): its requester hears once, whatever wakes, input and restarts follow. */
 export const episodeKey = (item: string) => `failed:${item}`;
 type AttemptDeps = WorkDeps & {
@@ -350,7 +354,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
             // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
-            if (out.unfinished) await lockNumbering(w.tx, w.ws);
+            // A settlement may file a task (an incident): the numbering lock goes before the head, as every filing takes them.
+            if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
             // Read under the pending row's lock (after the head, the usual order), so input enqueued after it waits for this finish.
             await lockHead(w.tx, w.ws);
@@ -389,9 +394,12 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               return ended;
             }
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+            if (out.settle) await out.settle(w);
             // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.
             // The close delivers the child's result to whoever asked (`close`), with this run's answer and what it said before.
             if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier });
+            // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
+            await requestUnarmed(w, [i.task]);
             if (out.unfinished) await emit(w, "attempt.failed", { actor, task: i.task, body: { why: out.unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;

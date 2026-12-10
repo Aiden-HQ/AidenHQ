@@ -7,7 +7,7 @@ import { DUE, handle } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
-const REPO = { type: "string", description: "owner/name, or `defaults` for the entry every repo without its own takes" };
+const REPO = { type: "string", description: "owner/name or the repository's GitHub address, or `defaults` for the entry every repo without its own takes" };
 
 const DECLARED = {
   ship: {

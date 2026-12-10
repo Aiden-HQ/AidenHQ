@@ -1,12 +1,14 @@
 // The module's tools on its worker connection `approval_carry`. Reads answer from its own rows (and the checker's live reads);
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
-import { REPO_NAME, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
 import { bindingOf, waitingForApp } from "./evaluate.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
-const Pr = z.strictObject({ repo: z.string().regex(REPO_NAME), number: z.number().int().positive() });
-const Head = Pr.extend({ head: z.string().regex(/^[0-9a-f]{40}$/) });
+const PrShape = { repo: z.string(), number: z.number().int().positive().optional() };
+// `repo` may be a pull request's full address (then `number` may be left out).
+const Pr = z.strictObject(PrShape).transform((a) => ({ ...a, ...repoNumberArgs(a) }));
+const Head = z.strictObject({ ...PrShape, head: z.string().regex(/^[0-9a-f]{40}$/) }).transform((a) => ({ ...a, ...repoNumberArgs(a) }));
 const own = (repo: string) => repo.toLowerCase();
 
 const again = (ctx: HostApi, repo: string, number: number, why: string) =>
@@ -67,7 +69,7 @@ async function overview(_input: unknown, ctx: HostApi) {
       try {
         open = await gh.openPrs(ctx, repo);
       } catch (err) {
-        if (!gh.appRequired(err)) throw err;
+        if (!(err instanceof gh.AppRequired)) throw err;
         missing = true;
       }
     }
@@ -80,7 +82,7 @@ async function overview(_input: unknown, ctx: HostApi) {
   return { repos, problems: validate(setting.value) };
 }
 
-const Configure = z.strictObject({ repo: z.string().regex(REPO_NAME), enabled: z.boolean().optional(), mode: z.enum(["observe", "enforce"]).optional(), model: z.string().optional(), remove: z.literal(true).optional() });
+const Configure = z.strictObject({ repo: RepoInput, enabled: z.boolean().optional(), mode: z.enum(["observe", "enforce"]).optional(), model: z.string().optional(), remove: z.literal(true).optional() });
 
 /** The one change to `settings.approval_carry`. The owner's page only proposes it (the Board's Save applies it); an agent never changes it. */
 async function configure(input: unknown, ctx: HostApi) {
@@ -102,13 +104,13 @@ async function configure(input: unknown, ctx: HostApi) {
 export const approvalCarryTools = { approval_carry_status: status, approval_carry_verify: verify, approval_carry_dismiss: dismiss, approval_carry_overview: overview, approval_carry_configure: configure };
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
-const PR = { repo: { type: "string", description: "owner/name" }, number: { type: "integer" } };
+const PR = { repo: { type: "string", description: "owner/name, or the pull request's full address (https://github.com/owner/name/pull/12)" }, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" } };
 export const DECLARED = {
   approval_carry: {
-    approval_carry_status: { description: "A pull request's current approval verdict: pass or fail, why, and how each approval stands against the current head.", input_schema: obj(PR, ["repo", "number"]) },
-    approval_carry_verify: { description: "Whether the pull request's approval check passes for exactly this head as it stands now (read right before a merge or an enqueue). A check that no longer matches the pull request answers false and is judged again.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "number", "head"]) },
-    approval_carry_dismiss: { description: "Dismiss the approvals the failing check could not carry to this head and ask their reviewers again; GitHub's own approval and code-owner rules then ask for a fresh review. Enforce mode only, and only while the check fails for approvals it could not carry.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "number", "head"]) },
-    approval_carry_configure: { description: "Turn approval carry-forward on or off for a repository, switch it between observe and enforce, or set its model: { repo, enabled?, mode?, model?, remove? }. The owner's page only proposes it: Save applies it. Agents never change it.", input_schema: obj({ repo: { type: "string" }, enabled: { type: "boolean" }, mode: { enum: ["observe", "enforce"] }, model: { type: "string" }, remove: { type: "boolean" } }, ["repo"]) },
+    approval_carry_status: { description: "A pull request's current approval verdict: pass or fail, why, and how each approval stands against the current head.", input_schema: obj(PR, ["repo"]) },
+    approval_carry_verify: { description: "Whether the pull request's approval check passes for exactly this head as it stands now (read right before a merge or an enqueue). A check that no longer matches the pull request answers false and is judged again.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "head"]) },
+    approval_carry_dismiss: { description: "Dismiss the approvals the failing check could not carry to this head and ask their reviewers again; GitHub's own approval and code-owner rules then ask for a fresh review. Enforce mode only, and only while the check fails for approvals it could not carry.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "head"]) },
+    approval_carry_configure: { description: "Turn approval carry-forward on or off for a repository, switch it between observe and enforce, or set its model: { repo, enabled?, mode?, model?, remove? }. The owner's page only proposes it: Save applies it. Agents never change it.", input_schema: obj({ repo: { type: "string", description: "owner/name or the repository's GitHub address" }, enabled: { type: "boolean" }, mode: { enum: ["observe", "enforce"] }, model: { type: "string" }, remove: { type: "boolean" } }, ["repo"]) },
     approval_carry_overview: { description: "The board page's view: each enabled repository's mode, model and open pull requests with their verdicts.", input_schema: obj({}) },
   },
 };

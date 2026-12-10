@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { ModelError, ROLES, createModels, createOpenRouter, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
+import { ModelError, ROLES, createModels, createOpenRouter, disposition, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, listed, message } from "../fake-openrouter.ts";
 
 const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "amazon/ergo-1.0", "~openai/gpt-sol-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
@@ -15,7 +15,7 @@ function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; 
     providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url })],
     active: () => (o.picks ? { provider: "openrouter", picks: o.picks } : undefined),
     log: () => undefined,
-    ...(o.streamIdleMs ? { streamIdleMs: o.streamIdleMs } : {}),
+    ...(o.streamIdleMs ? { streamIdleMs: o.streamIdleMs, firstTokenMs: o.streamIdleMs } : {}),
   });
   stop.push(async () => {
     models.close();
@@ -112,7 +112,7 @@ describe("models: the OpenRouter provider", () => {
     const p = ports();
     const r = await models.turn(req("~deepseek/deepseek-flash-latest"), p.x);
     expect(p.log).toEqual(["stamp:gen-123", "text:hello"]);
-    expect(r.receipt).toEqual({ generationId: "gen-123", costUsd: 0.0042, model: "served-model", tokens: { input: 100, cached: 0, output: 10 } });
+    expect(r.receipt).toMatchObject({ generationId: "gen-123", costUsd: 0.0042, model: "served-model", tokens: { input: 100, cached: 0, output: 10 }, call: { outcome: "ok", httpStatus: 200 } });
     expect(r.value).toMatchObject({ kind: "final", text: "hello" });
   });
 
@@ -141,7 +141,8 @@ describe("models: the OpenRouter provider", () => {
       const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
       kinds.push(e instanceof ModelError ? e.kind : "none");
     }
-    expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient", "transient"]);
+    // A 5xx naming a generation may have run: ambiguous, never asked again. A refusal ran nothing, whatever it named.
+    expect(kinds).toEqual(["quota", "auth", "transient", "request", "ambiguous", "transient"]);
     // The 5xx answer with a generation id began: it is stamped for the true-up and never released. A refusal ran nothing,
     // whatever it named.
     expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9", "stamp:gen-10", "release"]);
@@ -185,25 +186,57 @@ describe("models: the OpenRouter provider", () => {
     expect(p.log).toEqual(["stamp:gen-e1"]);
   });
 
-  test("cold price list never fetches on the call path", async () => {
-    const { models } = setup({ modelsMs: 5000 });
-    const t = performance.now();
-    const e = models.estimateUsd(req("~deepseek/deepseek-flash-latest"), 1);
-    expect(performance.now() - t).toBeLessThan(100);
-    expect(e.usd).toBeGreaterThan(0);
+  test("an error answer cut off while its body is read is ambiguous and keeps its hold", async () => {
+    const enc = new TextEncoder();
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(enc.encode('{"error":{"message":"up'));
+              setTimeout(() => c.error(new Error("connection reset")), 10);
+            },
+          }),
+          { status: 500, headers: { "content-type": "application/json", "content-length": "100" } },
+        ),
+    });
+    stop.push(async () => void (await server.stop(true)));
+    const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: `http://127.0.0.1:${server.port}` })], active: () => undefined, log: () => undefined });
+    stop.push(async () => models.close());
+    const held: string[] = [];
+    const x = { ...ports().x, release: async () => void held.push("release"), note: async () => void held.push("note") };
+    const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), x);
+    expect(e instanceof ModelError && [e.kind, disposition(e.kind), e.status, e.message]).toEqual(["ambiguous", "resume", 500, "the model's error answer went quiet"]);
+    expect(held).toEqual([]);
   });
 
-  test("silent stream is cut and retried", async () => {
+  test("a price list that never loaded fails the call loudly as transient and never fetches on the call path", async () => {
+    const { models } = setup({ modelsMs: 5000 });
+    const t = performance.now();
+    const e = (() => {
+      try {
+        return models.estimateUsd(req("~deepseek/deepseek-flash-latest"), 1);
+      } catch (err) {
+        return err;
+      }
+    })();
+    expect(performance.now() - t).toBeLessThan(100);
+    expect(e instanceof ModelError && [e.kind, disposition(e.kind)]).toEqual(["transient", "resume"]);
+  });
+
+  test("a silent stream is cut as ambiguous, since it was sent; one that ended with nothing at all ran nothing and is transient", async () => {
     const { or, models } = setup({ streamIdleMs: 300 });
-    or.reply({ events: [{ type: "response.created" }, { type: "response.output_text.delta", delta: "par" }, { type: "response.completed" }], hangAfter: 2 }, { events: [], hangAfter: 0 });
-    for (let i = 0; i < 2; i++) {
+    or.reply({ events: [{ type: "response.created" }, { type: "response.output_text.delta", delta: "par" }, { type: "response.completed" }], hangAfter: 2 }, { events: [{ type: "response.created" }], hangAfter: 1 }, { events: [] });
+    for (const kind of ["ambiguous", "ambiguous", "transient"]) {
       const p = ports();
       const t = performance.now();
       const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
-      expect(e instanceof ModelError ? e.kind : "none").toBe("transient");
+      expect(e instanceof ModelError ? e.kind : "none").toBe(kind);
       expect(performance.now() - t).toBeLessThan(2000);
-      // The answer began: the reservation stays for the true-up.
-      expect(p.log).not.toContain("release");
+      // Sent: the reservation stays for the true-up. Ended with nothing: it is released.
+      expect(p.log.includes("release")).toBe(kind === "transient");
     }
   });
+
 });

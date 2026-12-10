@@ -108,5 +108,8 @@ test("a PR reopened at the head its close cut short gets that review again", asy
   await deliver(h, event("pull_request.closed", A));
   expect((await runs(h)).map((r) => r.status)).toEqual(["skipped"]);
   await deliver(h, event("pull_request.reopened", A));
+  // The close's own `code-review.due` may still be in a live pass that holds the PR's due row, so this delivery's pass skips it and
+  // the requeued review starts in that live pass: wait for the state, not for who started it.
+  await until("the reopened review to start", async () => ((await h!.db.owner.pool.query(`select 1 from ${T}.runs where head = $1 and status = 'running' and check_id is not null`, [A])).rowCount === 1 ? true : undefined), 20_000);
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "running", why: null }]);
 });

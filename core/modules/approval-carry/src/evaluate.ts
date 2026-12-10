@@ -83,6 +83,8 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
   } catch (e) {
     const why = `the judge could not start: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
     await ctx.db.query("update ratings set state = 'failed', result = $2 where id = $1", [id, JSON.stringify({ kind: "error", why })]);
+    // The checker App went away under the read: the caller records that set-up state, not a failed judge attempt.
+    if (e instanceof gh.AppRequired) throw e;
     return { kind: "error", why };
   }
 }

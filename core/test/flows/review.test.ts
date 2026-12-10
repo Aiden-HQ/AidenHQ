@@ -90,17 +90,16 @@ test("a reject quoting only code's own wrapper fails open", async () => {
   expect(t.results[0]?.kind).toBe("ok");
 });
 
-test("reviewer failure fails open after one retry", async () => {
+test("a provider failure that stays fails the reviewer open at once; a 5xx is asked again by the call's own owner", async () => {
   const t = await reviewed();
   w = t.l;
-  t.or.reply({ status: 500, body: "down" }, { status: 500, body: "down" });
+  t.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad" } }) });
   await w.settled(await w.task(t.agent));
-  expect(t.reviews().length).toBe(2);
+  expect(t.reviews().length).toBe(1);
   expect(t.results[0]?.kind).toBe("ok");
-  expect(t.vendor()).toBe(2);
   const steps = (await w.q("select step from core.spend order by at")).map((r) => String(r.step));
   expect(steps.every((s) => s.startsWith("review:"))).toBe(true);
-  expect(steps.map((s) => s.slice(-2))).toEqual([":1", ":2"]);
+  expect(steps.map((s) => s.slice(-2))).toEqual([":1"]);
 });
 
 test("review input is fenced", async () => {

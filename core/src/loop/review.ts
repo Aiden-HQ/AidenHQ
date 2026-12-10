@@ -177,8 +177,9 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
       const turn = await billedTurn(d, ref, step(k), req, { taskSince, ...(estimate ? { estimate } : {}) });
       if (turn instanceof ModelError) {
+        // A provider failure that stays is not made again here: the call's own owner already retried what could be.
         failure = turn.message.slice(0, 300);
-        continue;
+        break;
       }
       const v = turn.kind === "final" ? verdictOf(turn.text) : undefined;
       if (!v) {

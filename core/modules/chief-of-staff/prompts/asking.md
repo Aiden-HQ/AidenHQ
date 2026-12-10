@@ -6,4 +6,4 @@
 
 **A wait of your own** (a sub-task you created, a merge, a scan) is never a question for the owner: their answer cannot change an agent's work. Every owner message still gets the one short reply `replying.md` requires, including one that starts the wait (say what is under way) and the one that brings the result.
 
-**A manual step you can't take** (a command to run, a click, a sign-in): a step another agent can take is filed as its task with `task_create`, or as a task to build the capability. A step only AidenHQ's host can run is a gap in automation, not a task for another agent: report it as a product defect. Never assign a step to the owner.
+**A manual step you can't take** (a command to run, a click, a sign-in): a step another agent can take is filed as its task with `task_create`, or as a task to build the capability. Never assign a step to the owner.

@@ -8,9 +8,9 @@ import { assign, attach, authorityFor, chatTask, close, comment, correct, create
 import {
   Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, StopRun, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
+  BoxProofAsk, BoxProofQuery, BoxProofs, AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
 } from "./contract.ts";
-import type { BoardDeps } from "./ports.ts";
+import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
@@ -25,6 +25,7 @@ import { NoInput, route, type AnyRoute, type Ctx } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
 const noOwner = refuse("not_owner", "sign in as the owner");
+const proofRow = (r: BoxProofRow) => ({ cause: r.cause, task: r.task, number: r.number, verdict: r.verdict ?? null, detail: r.detail ?? null });
 const notFound = (what: string) => refuse("not_found", `no such ${what}`);
 
 /** A Costs read's window: the last `days` (30 by default), or a custom `from` to `to` (at most now). Never wider than spend is kept; the series is hourly up to a week. */
@@ -890,6 +891,36 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const p = ports?.search;
         const { q, limit, offset } = ctx.input;
         return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, vector: null, model: "" }));
+      },
+    }),
+    // Graduation's release proof: the owner's session only, for the release that runs (a candidate is proved where it runs).
+    route({
+      method: "POST",
+      path: "/api/box-proof",
+      auth: "session",
+      input: BoxProofAsk,
+      output: BoxProofs,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        const p = ports?.boxProof;
+        if (!p) return refuse("not_wired", "the release proof is not available in this build");
+        if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
+        const r = await p.ask();
+        return { release: p.release, notConfigured: r.notConfigured, routes: r.proofs.map(proofRow) };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/box-proof",
+      auth: "session",
+      input: BoxProofQuery,
+      output: BoxProofs,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        const p = ports?.boxProof;
+        if (!p) return refuse("not_wired", "the release proof is not available in this build");
+        if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
+        return { release: p.release, notConfigured: false, routes: (await p.results()).map(proofRow) };
       },
     }),
     route({
