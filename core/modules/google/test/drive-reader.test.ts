@@ -10,7 +10,7 @@ const AT = new Date("2030-06-01T00:00:00Z");
 const MAIL = "owner@example.com";
 const file = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `Doc ${id}`, mimeType: "application/vnd.google-apps.document", modifiedTime: "2030-06-01T01:00:00.000Z", version: "5", ...extra });
 
-type Script = { drives: string[]; list: Record<string, { files: unknown[]; incomplete?: boolean }>; changes: unknown[]; left?: string[]; get: Record<string, number | unknown>; listed: string[] };
+type Script = { drives: string[]; list: Record<string, { files: unknown[]; incomplete?: boolean }>; changes: unknown[]; left?: string[]; badToken?: string; get: Record<string, number | unknown>; listed: string[] };
 let file_specific = false;
 function drive(script: Script) {
   const j = (status: number, body: unknown): HttpResponse => ({ status, headers: {}, body: JSON.stringify(body) });
@@ -23,6 +23,7 @@ function drive(script: Script) {
     if (p === "/files") {
       const corpus = u.searchParams.get("corpora") === "drive" ? u.searchParams.get("driveId")! : "user";
       script.listed.push(corpus);
+      if (script.badToken && u.searchParams.get("pageToken") === script.badToken) return j(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
       if (script.left?.includes(corpus)) return j(404, { error: { code: 404, message: "Shared drive not found", errors: [{ reason: "notFound" }] } });
       const l = script.list[corpus] ?? { files: [] };
       return j(200, { files: l.files, ...(l.incomplete ? { incompleteSearch: true } : {}) });
@@ -150,5 +151,13 @@ test("a shared drive the account has left ends its corpus and the listing goes o
     await s.connect();
     await s.settle();
     expect(await ids(s)).toEqual(["b1", "u1"]);
+  });
+}, 60_000);
+
+test("a page token Drive rejects restarts that corpus's listing", async () => {
+  const script: Script = { drives: [], list: { user: { files: [file("t1")] } }, badToken: "stale", changes: [], get: {}, listed: [] };
+  await world(script, async (s) => {
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z", page: "user|stale" }, "history", {}, s.ctx);
+    expect(page.items).toHaveLength(1);
   });
 }, 60_000);

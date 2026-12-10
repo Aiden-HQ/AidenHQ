@@ -524,6 +524,8 @@ function docsFns(g: Google, { now }: Deps) {
         supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === "user" ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
       });
     } catch (err) {
+      // A page token Drive rejects (400) restarts that corpus's listing: a re-read of rows is harmless.
+      if (token && gone(err, 400)) return listFiles(since, `${corpus}|`);
       // A shared drive the account has left: its files are no longer listed, and the walk goes on to the next corpus.
       if (corpus === "user" || !gone(err, 404)) throw err;
       r = { files: [] };
