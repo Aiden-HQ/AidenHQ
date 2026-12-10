@@ -93,6 +93,15 @@ test("Create makes the App through GitHub's manifest flow: the state is the owne
   // An organization's App is made on that organization's page.
   expect((await create("acme-org")).action.pathname).toBe("/organizations/acme-org/settings/apps/new");
 
+  // An answer GitHub would not convert leaves the vault as it was.
+  const bad = await create();
+  const refused = await back(bad.manifest.redirect_url, `code=stale-code&state=${bad.action.searchParams.get("state") ?? ""}`);
+  expect(decodeURIComponent(refused.headers.get("location") ?? "")).toContain("GitHub did not make the App");
+  expect(vault.get("github-app/app_id")).toBeUndefined();
+  expect(conversions).toEqual(["stale-code"]);
+  conversions.length = 0;
+  // A second tab's Create, started before the first one finished.
+  const other = await create();
   // A return with no session is refused, and keeps the state for the owner.
   expect((await back(c.manifest.redirect_url, `code=good-code&state=${state}`, { cookie: false })).status).toBe(401);
   const done = await back(c.manifest.redirect_url, `code=good-code&state=${state}`);
@@ -108,14 +117,17 @@ test("Create makes the App through GitHub's manifest flow: the state is the owne
   expect(app?.steps[0]).toMatchObject({ id: "create_app", saved: true });
   expect(app?.steps[1]?.text).toContain("https://github.com/apps/aidenhq-acme/installations/new");
 
+  // The second tab's return never replaces the App the first one saved.
+  const late = await back(other.manifest.redirect_url, `code=good-code&state=${other.action.searchParams.get("state") ?? ""}`);
+  expect(decodeURIComponent(late.headers.get("location") ?? "")).toContain("AidenHQ already has a GitHub App");
+  conversions.length = 1;
   // Spent: the same return again changes nothing and says so.
   const again = await back(c.manifest.redirect_url, `code=good-code&state=${state}`);
   expect(again.headers.get("location")).toContain("error=");
   expect(conversions).toEqual(["good-code"]);
-  // An answer GitHub would not convert leaves the vault as it was.
-  const bad = await create();
-  const refused = await back(bad.manifest.redirect_url, `code=stale-code&state=${bad.action.searchParams.get("state") ?? ""}`);
-  expect(decodeURIComponent(refused.headers.get("location") ?? "")).toContain("GitHub did not make the App");
+  // Create never replaces the App the install has (one carried over from legacy included).
+  const twice = await step("app", "create_app", { organization: "" });
+  expect(JSON.stringify(await twice.json())).toContain("AidenHQ already has a GitHub App");
   expect(vault.get("github-app/app_id")).toBe("4242");
 
   // The code host mints with the saved App at once: no restart.

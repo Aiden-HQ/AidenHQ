@@ -50,6 +50,9 @@ export function repoParts(repo: string): [string, string] {
 
 const API = "https://api.github.com";
 const LOOKUP_MS = 10 * 60_000;
+// A "not there" answer (no installation, or a sign-in that can't see or push) is kept only this long: an owner who installs the App or
+// gets access is served within it.
+const MISS_MS = 60_000;
 /** How long a refused write is remembered: an owner who grants the permission in GitHub is served within it. */
 const REFUSAL_MS = 15 * 60_000;
 // A cached installation token is used until this long before GitHub expires it.
@@ -158,7 +161,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     // Keyed by the App too, so a replaced App takes effect without a restart.
     const k = `${c.id}:${repo.toLowerCase()}`;
     const hit = installs.get(k);
-    if (hit && now() - hit.at < LOOKUP_MS) return hit;
+    if (hit && now() - hit.at < (hit.id === null ? MISS_MS : LOOKUP_MS)) return hit;
     const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
     // GitHub refuses the App's own JWT: the id and key don't make a working App (deleted on GitHub, or a key it revoked).
     if (r.status === 401) throw new AppGap("broken", `GitHub refused the ${names.label}'s key (it said 401): it may have been deleted or its key revoked`);
@@ -298,7 +301,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       // Asked on every scope check (a box's each git-token ask, each bundle), so the sign-in's answer is kept as an installation's is.
       const k = `${createHash("sha256").update(owner).digest("hex").slice(0, 16)}:${repo.toLowerCase()}`;
       const hit = o.fresh ? undefined : seen.get(k);
-      let push = hit && now() - hit.at < LOOKUP_MS ? hit.push : undefined;
+      let push = hit && now() - hit.at < (hit.push === true ? LOOKUP_MS : MISS_MS) ? hit.push : undefined;
       if (push === undefined) {
         const [org, name] = repoParts(repo);
         const r = await call("GET", `/repos/${org}/${name}`, owner);

@@ -32,8 +32,9 @@ const Back = z.object({ query: z.record(z.string(), z.string()) });
 type Ctx = { host(fn: string, args: unknown): Promise<unknown> };
 
 export const appSetup = {
-  begin(input: unknown) {
+  async begin(input: unknown, ctx: Ctx) {
     const a = Begin.parse(input);
+    if (z.object({ exists: z.boolean() }).parse(await ctx.host("codehost.app_exists", {})).exists) throw new Refused("AidenHQ already has a GitHub App. To make a new one, use Stop using the GitHub App first (an App you made elsewhere can be pasted instead)");
     const org = a.organization ?? "";
     if (org && !ORG.test(org)) throw new Refused("that isn't a GitHub organization name: leave it empty for your own account");
     // App names are unique across GitHub: GitHub's form lets the owner change it if this one is taken.

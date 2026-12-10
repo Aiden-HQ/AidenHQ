@@ -153,3 +153,20 @@ test("what the App lacks for a box's token is named, and a session's scope refus
   expect(await scopeRefusal("local/app", { codeHost: local, listed: () => true })).toBeUndefined();
   expect(await scopeRefusal("acme/mine", { codeHost: local, listed })).toMatchObject({ code: "no_access" });
 });
+
+test("a repository the install couldn't reach is asked again within a minute: a new installation or new access counts", async () => {
+  let t = 1_000_000;
+  const visible: Record<string, boolean> = {};
+  const installed: Record<string, Record<string, string>> = {};
+  const g = github({ installed, visible });
+  const h = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl: g.fetchImpl, owner: async () => "owner-token", now: () => t });
+  expect(await h.reachable("acme/new")).toBe(false);
+  visible["acme/app"] = true;
+  expect(await h.as("acme/app", "write")).toMatchObject({ as: "owner" });
+  visible["acme/new"] = true;
+  installed["acme/app"] = WRITE;
+  expect(await h.reachable("acme/new")).toBe(false);
+  t += 61_000;
+  expect(await h.reachable("acme/new")).toBe(true);
+  expect(await h.as("acme/app", "write")).toMatchObject({ as: "app" });
+});

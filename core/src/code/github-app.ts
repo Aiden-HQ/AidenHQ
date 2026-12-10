@@ -70,6 +70,8 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   };
   const saveAppPair = (id: string, key: string) =>
     serial(async () => {
+      // Never over another App (one made in another tab meanwhile): the owner stops using it first.
+      if (vault.get(ID)?.trim()) throw new HostRefused("AidenHQ already has a GitHub App (set up meanwhile, in another tab?): use Stop using the GitHub App first, then paste this one, or delete it on GitHub");
       try {
         // The key first: a key with no id reads as no App.
         await vault.put(KEY, key);
@@ -128,6 +130,16 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       console.log(`github app adopted: ${who.id}`);
       const slug = who.login.replace(/\[bot\]$/, "");
       return { slug, said: `Saved the App ${slug}. Next: install and test it under "GitHub App for agents".` };
+    },
+    codeHost,
+  );
+  // Whether the install already has an App (one carried over from legacy has no remembered name): Create never replaces it.
+  host.registerHostFn(
+    "codehost.app_exists",
+    z.strictObject({}),
+    async (call) => {
+      setupOnly(call.op);
+      return { exists: Boolean(vault.get(ID)?.trim() || vault.get(KEY)?.trim()) };
     },
     codeHost,
   );
