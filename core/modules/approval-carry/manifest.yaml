@@ -134,6 +134,7 @@ agents:
     title: Holds the module's own grants on the checker App's reads and writes; no task is ever filed for it.
     description: The identity the approval carry-forward subscriber acts as to read pull requests, post the aidenhq/approval-holds check and dismiss approvals the check could not carry. It runs no loop and reads no untrusted text.
     reports_to: chief-of-staff
+    internal: true
     connections:
       # The github source's designated read: the kernel hands this module the feed's events only while its agent holds it.
       github:

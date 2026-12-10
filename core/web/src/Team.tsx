@@ -4,7 +4,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import { useLive } from "./events";
-import { agentChange, agentRev, agentsApi, enabledRev, takesChat, teammateOf, type RosterAgent } from "./kernel-agents";
+import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type RosterAgent } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery, useHome } from "./queries";
 import { FleetSkeleton } from "./Skeleton";
@@ -16,7 +16,7 @@ import { ago } from "./util";
 import "./team.css";
 
 /** The agents the owner can talk to, Aiden first. */
-export const teammatesOf = (roster: RosterAgent[]) => roster.filter(takesChat).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
+export const teammatesOf = (roster: RosterAgent[]) => roster.filter(isTeammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
 
 /** One line on what a teammate is doing: what needs you, what it works on, or how long it has been idle. */
 export function statusLine(a: RosterAgent, needs: number): string {
@@ -107,7 +107,7 @@ export function TeamView({ onSignIn }: { go?: (h: string) => void; onSignIn: () 
   const needs = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key).length ?? 0;
   // Hires under way: a teammate being designed or just built that is not yet on the team.
   const building = openBuilds(mates.map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
-  const staffOf = (a: RosterAgent) => roster.filter((r) => r.reportsTo === a.id && !takesChat(r)).map((r) => r.name);
+  const staffOf = (a: RosterAgent) => roster.filter((r) => r.reportsTo === a.id && !isTeammate(r)).map((r) => r.name);
   return (
     <Page className="team" label="Team">
       {header}

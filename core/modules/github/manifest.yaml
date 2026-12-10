@@ -830,6 +830,7 @@ agents:
     name: Flow churn
     title: Counts the code churn of merged pull requests for Flow; no task is ever filed for it.
     description: The identity the github module's own code acts as, to read a merged pull request's files for Flow's churn and to file the kernel's upgrade problems on the product repo. It runs no loop and no model reads what it fetches.
+    internal: true
     connections:
       github:
         - flow_churn_merge

@@ -230,3 +230,18 @@ test("the board names who filed a task, and a malformed filer on an old task doe
   expect(filer("filed by alpha")).toBe("alpha");
   expect(filer("filed by nobody")).toBeNull();
 });
+
+test("Home's team and the assign picker list teammates as name and job; hidden staff never make the strip", async () => {
+  let reg: Registry | undefined;
+  const x = await open({ modules: { registry: () => reg } });
+  reg = registryOf(x.ws, [{ name: "crew", agents: { tess: { name: "Tess", teammate: { job: "Follow-up chaser", sample: "Chased Dana.", face: { hair: "short" } } }, scanner: { name: "Scanner" } } }]);
+  await moduleRow(x, "crew");
+  await x.agent("tess", false, "crew");
+  await x.agent("scanner", false, "crew");
+  await x.agent("handmade");
+  const home = z.object({ team: z.array(z.object({ agent: z.object({ key: z.string(), name: z.string() }), job: z.string(), face: z.unknown() })) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.team.map((t) => [t.agent.key, t.job])).toEqual([["tess", "Follow-up chaser"]]);
+  expect(home.team[0]?.face).toEqual({ kit: { hair: "short" } });
+  const board = z.object({ assignees: z.array(z.object({ key: z.string(), name: z.string(), job: z.string().optional() })) }).parse((await x.call("GET", "/api/board")).body);
+  expect(board.assignees.filter((a) => a.job).map((a) => a.job)).toEqual(["Follow-up chaser"]);
+});

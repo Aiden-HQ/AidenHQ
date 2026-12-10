@@ -15,7 +15,7 @@ import { useHome } from "./queries";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
-import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
+import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, faceProps, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
 import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
 import "./home.css";
 
@@ -725,8 +725,9 @@ function TeamRow({ team }: { team: Home["team"] }) {
       </header>
       <div className="home-team-grid">
         {team.map((t) => (
-          <Tile key={t.agent.key} href={`#/agents/t/${t.agent.key}`} name={t.agent.key} title={t.agent.name} face={face(t.agent, 40, faceState(t.state))}>
-            {STATE_WORDS[t.state]}
+          <Tile key={t.agent.key} href={`#/agents/t/${t.agent.key}`} name={t.agent.key} title={t.agent.name} face={<Face seed={t.agent.key} {...faceProps(t.face)} state={faceState(t.state)} size={40} label={t.agent.name} />}>
+            {t.job}
+            {STATE_WORDS[t.state] && <span className="home-team-state"> · {STATE_WORDS[t.state]}</span>}
           </Tile>
         ))}
         <Tile tone="ghost" href="#/agents/hire" name="hire" title="Hire a teammate" face={<span className="home-plus" aria-hidden>+</span>}>
