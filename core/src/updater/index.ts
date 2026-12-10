@@ -7,7 +7,7 @@ export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type 
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, withoutFront, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, outputTail, readBuildCachePrune, reason, restorableRoles, type BuildCachePrune, type DockerHostOpts, type Exec, type Result } from "./host.ts";
+export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, outputTail, readBuildCachePrune, readSecretsCutover, reason, restorableRoles, secretsCutoverFile, type BuildCachePrune, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";

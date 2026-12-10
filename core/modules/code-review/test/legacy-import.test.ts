@@ -41,7 +41,7 @@ function legacy(): LegacyMini {
   run("cr-old", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: "high", status: "queued", moment: "push", created: 4, batch: "b-old" });
   run("cr-half", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: PUSH!.effort, status: "done", posted: "posted", moment: "push", created: 5, batch: "b-old" });
   m.insert(CODE_REVIEW_DB, "reviews", { run: "cr-half", json: JSON.stringify({ findings: [] }) });
-  // A finished push review legacy had not posted, at an older head: it stands as refused, its round spent.
+  // A finished push review legacy had not posted, at an older head: it stands as refused, and spends no round (never shown).
   run("cr-unposted", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: "medium", status: "done", posted: "pending", moment: "push", created: 6 });
   m.insert(CODE_REVIEW_DB, "reviews", { run: "cr-unposted", json: JSON.stringify({ findings: [] }) });
   // A review running at the head when legacy stopped: it runs again under a new id, and what it had filed is not carried.
@@ -90,17 +90,24 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
     { id: "f2", run: "cr-push", outcome: "dismissed", outcome_reason: "by design: the cache is rebuilt", outcome_by: null },
     { id: "f3", run: "cr-open", outcome: "fixed", outcome_reason: "fixed: guarded the null", outcome_by: `agent:${AGENT_NEW}` },
   ]);
-  // The gate reads the carried rows at once: the opening review stands, and the open finding and the review to run again hold the head.
-  expect((await gate(h, A)).reasons.map((r) => r.code).sort()).toEqual(["findings", "running"]);
-  // A repo's resync (the feed's first read after the cutover) starts the carried review without a pull request event.
-  await deliverPr(h, [{ position: "0", kind: "github.resync", body: { resource: REPO, data: { open: [] } } }]);
-  expect((await newRuns(h)).map((w) => w.markers[0])).toEqual(["review:cr-live-again"]);
-  // The PR's opening review and its one push round are spent: a replayed opening and a new push queue no review.
+  // The gate reads the carried rows at once: the opening review and the posted push review cover A, and the open finding holds it.
+  // The review queued again runs a combo the tier no longer names (effort high), so it is no obligation of the head.
+  expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["findings"]);
+  // A second import changes nothing.
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
+});
+
+test("the imported push round is spent: a new head stands on the PR's earlier reviews", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  mini = legacy();
+  expect(await legacyInvoke(h, "code-review", mini.root, [CODE_REVIEW_DB], { agents: { [AGENT_LEGACY]: AGENT_NEW } })).toMatchObject({ ok: true });
+  // The PR's opening review and its one push round are spent: a replayed opening and a new push queue no review, and the new head
+  // skips the review still queued at the older one.
   const event = (position: string, kind: string, head: string) => ({ position, kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false } } });
   await deliverPr(h, [event("1", "pull_request.opened", A), event("2", "pull_request.synchronize", C)]);
   expect(await newRuns(h)).toEqual([]);
-  // A second import changes nothing.
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
+  expect(await rows(h, `select status from ${T}.runs where id = 'cr-live-again'`)).toEqual([{ status: "skipped" }]);
+  expect((await gate(h, C)).reasons.map((r) => r.code)).toEqual(["findings"]);
 });
 
 test("an imported tier whose recorded author kind the row can't reproduce is re-read", async () => {

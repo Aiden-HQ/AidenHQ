@@ -127,11 +127,11 @@ async function changedLines(ctx: HostApi, repo: string, number: number): Promise
 const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence) });
 
 /** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line comment, so a line GitHub can't place refuses that comment alone (see `unplacedOf`). */
-export async function postOf(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
-  const got = await ctx.db.tx(async (tx) => ({
+export async function postOf(ctx: HostApi, run: string, position: string, tries: number, tx: { query: HostApi["db"]["query"] }): Promise<CallEffect[]> {
+  const got = await (async () => ({
     r: (await tx.query("select repo, number, head, partial, mandatory, model, effort, review->>'incremental_from' as since, review->>'full' as full, (select tier from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier, (select tier_why from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier_why, not exists (select 1 from runs o where o.repo = runs.repo and o.number = runs.number and o.id <> runs.id and (o.posted = 'posted' or (o.status in ('queued', 'running', 'done') and o.id < runs.id))) as first from runs where id = $1", [run])).rows[0],
     rows: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 order by id", [run])).rows,
-  }));
+  }))();
   const { r, rows } = got;
   if (!r || Number(r.number) < 1) return [];
   const repo = text(r.repo), number = Number(r.number), head = text(r.head);
@@ -142,7 +142,7 @@ export async function postOf(ctx: HostApi, run: string, position: string): Promi
   const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier ?? null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings, lines);
   const post = (tool: CallEffect["tool"], ref: string, args: Record<string, unknown>): CallEffect => ({ position, kind: "call", connection: "github", tool, ref, args });
   return [
-    post("github_pr_review", run, review),
+    post("github_pr_review", `${run}@${tries}`, review),
     ...comments.map((c) => post("github_pr_line_comment", `${run}${LINE}${c.finding}`, { repo, number, commit_id: head, path: c.path, line: c.line, body: c.body })),
   ];
 }

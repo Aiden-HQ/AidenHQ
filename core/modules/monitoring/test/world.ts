@@ -36,8 +36,8 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
       if (url.pathname === "/api/v1/rules") return Response.json({ status: "success", data: { groups: [{ name: "host", lastEvaluation: now, rules: [{ health: "ok" }] }] } });
       if (url.pathname === "/api/v1/query") {
         const q = url.searchParams.get("query") ?? "";
-        // The pipeline's own numbers: one Alertmanager, no send errors, two fresh textfiles; any other query has no series.
-        const value = q === "prometheus_notifications_alertmanagers_discovered" ? "1" : q.startsWith("sum(increase(prometheus_notifications_errors_total") ? "0" : q === "count(node_textfile_mtime_seconds)" ? "2" : q.startsWith("count(time() - node_textfile_mtime_seconds") ? "0" : undefined;
+        // One Alertmanager, no send errors, and the updater's two textfiles 20 s old; any other query has no series.
+        const value = q === "prometheus_notifications_alertmanagers_discovered" ? "1" : q.startsWith("sum(increase(prometheus_notifications_errors_total") ? "0" : q.startsWith("time() - max(node_textfile_mtime_seconds") ? "20" : undefined;
         return Response.json({ status: "success", data: { resultType: "vector", result: value === undefined ? [] : [{ metric: {}, value: [Date.now() / 1000, value] }] } });
       }
       return new Response("no", { status: 404 });

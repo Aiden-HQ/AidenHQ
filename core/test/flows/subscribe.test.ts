@@ -69,11 +69,11 @@ const drained = async (s: S, sub: string) => {
   throw new Error("the subscription never caught up");
 };
 
-test("a create_task marked once files one task per marker, ever", () =>
+test("a create_task under a filing key with dedupe_closed files one task per key, ever", () =>
   run(async (s) => {
     await s.w.agent("worker");
     const sub = await s.sub();
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", markers: ["finding:f1"], once: true }));
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", key: "finding:f1", dedupe_closed: true }));
     await s.post({ id: "o1" });
     await drained(s, sub);
     const filed = () => s.w.q("select t.id, t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'finding:f1'");
@@ -83,9 +83,9 @@ test("a create_task marked once files one task per marker, ever", () =>
     await s.post({ id: "o2" });
     await drained(s, sub);
     expect(await filed()).toEqual([{ id: expect.any(String), status: "done" }]);
-    // An agent's own task carrying the marker does not count: only one this module's subscriber filed.
+    // An agent's own task carrying the same string as a plain marker does not count: only a filing does.
     await s.w.q("update core.tasks set status = 'open' where id = $1", [(await filed())[0]?.id]);
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f2", markers: ["finding:f2"], once: true }));
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f2", key: "finding:f2", dedupe_closed: true }));
     const mine = await s.w.task(await s.w.agent("other"), { title: "an agent's note" });
     await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'finding:f2', $2)", [s.w.ws, mine]);
     await s.post({ id: "o3" });
@@ -436,6 +436,34 @@ test("expired replay window shows resync", () =>
     expect((await inputsOf(s, task)).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id)).toEqual(["g3"]);
   }));
 
+test("a module subscription that declares on_behind: resync moves past a retention gap itself; one that doesn't stops", () =>
+  run(async (s) => {
+    const modules = [{ handler: "on_chat", filter: { connection: CONN, resource: "*" as const }, onBehind: "resync" as const }];
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", modules));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));
+    const id = async (m: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1", [m]))[0]?.id);
+    const [converges, needsAll] = [await id("watcher"), await id("other")];
+    // Both stop reading; retention removes what they had not seen.
+    await s.w.q("update core.subscriptions set state = 'behind' where module in ('watcher', 'other')");
+    await s.post({ id: "g1" });
+    await s.post({ id: "g2" });
+    await s.w.core.pass();
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
+    await s.w.q("update core.subscriptions set state = 'active' where module in ('watcher', 'other')");
+    await s.post({ id: "g3" });
+    await s.w.core.pass();
+    await s.w.core.pass();
+    // The converging one moved to the floor in the same transaction and read on; the gap stays on record, resolved.
+    expect((await s.subRow(converges)).state).toBe("active");
+    expect(s.handled.flat().map((e) => z.object({ body: z.object({ id: z.string() }) }).parse(e).body.id)).toContain("g3");
+    expect((await s.w.q("select outcome, resolved_at is not null as resolved from core.dispositions where subject = $1 order by at", [`subscription:${converges}`])).map((r) => [r.outcome, r.resolved])).toEqual([["window_expired", true], ["resynced", false]]);
+    // The other stops until the owner resyncs it, as before.
+    expect((await s.subRow(needsAll)).state).toBe("behind");
+    // A row already behind that comes to declare it is moved at the next sync.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" }, onBehind: "resync" }]));
+    expect((await s.subRow(needsAll)).state).toBe("active");
+  }));
+
 test("selector filters resource, data and contains as legacy", () => {
   const ev = { connection: "slack", resource: "C1", kind: "message", author: "U1", text: "Please pay the INVOICE", bot: false, data: { team: "T1", n: 2 } };
   const cases: [unknown, boolean][] = [
@@ -572,18 +600,18 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     await drained(s, sub);
     const moved = s.handled.flat().filter((e) => e.kind === "task.assigned");
     const n = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
-    expect(moved.map((e) => [e.taskId, e.body, e.actor])).toEqual([[t, { number: n, to: "tracker", markers: [] }, s.w.owner]]);
+    expect(moved.map((e) => [e.taskId, e.body, e.actor])).toEqual([[t, { number: n, to: "tracker", markers: [], labels: [], filings: [] }, s.w.owner]]);
     s.handled.length = 0;
     await s.w.tx((x) => close(x, t, "done", s.w.owner));
     await drained(s, sub);
     const seen = s.handled.flat().filter((e) => e.kind === "task.done");
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
     const number = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
-    expect(seen[0]?.body).toEqual({ number, data: { holds_write: false, reported: false, last_run: "done", last_why: null } });
+    expect(seen[0]?.body).toEqual({ number, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] });
     const created = await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t]);
-    expect(created.map((e) => e.body)).toEqual([{ number, markers: [] }]);
+    expect(created.map((e) => e.body)).toEqual([{ number, markers: [], labels: [], filings: [] }]);
     const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [await r.task()]);
-    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number, data: { holds_write: false, reported: false, last_run: "done", last_why: null } } } }]);
+    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] } } }]);
     // A routine that may not run refuses an enqueue addressed to it.
     s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", routine: "tracker.watch", body: {} }));
     await s.w.q("update core.schedules set paused = true where id = $1", [r.sched]);

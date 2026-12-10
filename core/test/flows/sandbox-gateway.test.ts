@@ -13,7 +13,7 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/code/index.ts";
-import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, launcherClient, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
@@ -1405,7 +1405,7 @@ test("an agent box's gateway allows the code-review models the module names, bil
   const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
   const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
   const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "A", provider: "openrouter" as const };
-  const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
+  const runs = agentRuns({ store: w.db.store, limits: async () => limits, launcher: launcherClient({ url: "http://10.0.0.1:8200", key: () => "launcher-key" }), boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
   const launched = await runs.launch(at, ask, "codex:1");
   if ("kind" in launched) throw new Error(launched.why);
   const spec = (await w.db.store.pool.query("select spec, envelope from core.sandboxes where workspace_id = $1 and id = $2", [w.ws, launched.id])).rows[0];

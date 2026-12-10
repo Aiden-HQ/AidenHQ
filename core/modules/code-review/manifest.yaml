@@ -94,6 +94,7 @@ pages:
     icon: reviews
     order: 5
     connection: code_review
+    static: true
     view: ui://code-review/page
     tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
     settings: [code_review]
@@ -108,38 +109,43 @@ worker:
 # review reads its PR's head and base with pr_facts, a by-number REST read the App can serve; a merged PR's merge parent comes with it.
 calls:
   as: review-status
-  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
+  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup, pr_review_runs]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
-# The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
+# The module's own events: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts);
+# and a tool asked for the work pass (queued one-offs and audits start there, src/runs.ts askPass).
 events:
   kinds:
     - code_review.head_changed
+    - code-review.due
 subscribes:
+  # A head's verdict may have changed, and a tool asked for the work pass (src/runs.ts askPass): both are the module's tools'
+  # own events, so they come from its `code_review` connection; the handler wakes the pass.
   code_review:
     handler: on_head_changed
     filter:
       kind:
         - code_review.head_changed
-  # The kernel's word on a review post this module filed (a call effect's `ref` is the run): the run is settled posted or
-  # refused, and its head's status follows (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
+        - code-review.due
+  # The kernel's word on a call this module filed (a review post's ref is `run@send`): recorded, and the run's PR marked due
+  # (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
   code-review:
     handler: on_post_outcome
     filter:
       kind:
         - call.outcome
-        # The work pass (src/subscriber.ts `work`): what the event handlers recorded as due (a PR's tier and reviews, comments,
-        # check boxes to stop, queued reviews to start) is done here, asked for by the module's own `code-review.due` or its
-        # tick (`ticks:` below), which also queues an opening review a PR is owed and runs a failed, unposted or skipped
-        # mandatory review again after a backoff.
+        # The work pass (src/subscriber.ts `work`), the module's one worker: due PRs reconciled against the coverage decision
+        # (src/coverage.ts), comments, check boxes to stop, ended checks settled, owed posts sent or confirmed, queued reviews
+        # started; asked for by the module's own `code-review.due` or its tick (`ticks:` below).
         - code-review.due
         - code-review.tick
-  # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
+  # A check the module started has ended (recorded for the work pass to settle), and a setting changed (src/runs.ts onCheckFinished).
   core:
     handler: on_check_finished
     filter:
       kind:
         - check.finished
+        - settings.changed
   github:
     handler: on_pull_request
     filter:
@@ -169,9 +175,9 @@ checks:
     timeout_min: 180
     title: the code review
     # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
-    # PR's still-open findings (previous*) for a recheck, and for a deepsec run its earlier records (`deepsec_data`, an uploaded input of base64
+    # PR's earlier findings (the `previous` input: JSON { findings }, answered ones marked) for a recheck, and for a deepsec run its earlier records (`deepsec_data`, an uploaded input of base64
     # text of the gzip; the records the run changed come back as its kept file). `result` is the Review JSON.
-    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, deepsec_data: input, area: json, area_map: json, unseen: json }
+    spec: { base: merge_base, run: text, incremental_from: merge_base, since: text, since_base: text, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: input, intent: text, threads: text, deepsec_data: input, area: json, area_map: json, unseen: json }
     model: true
     result: true
     keep: true
@@ -235,6 +241,8 @@ agents:
         # deepsec's setup PR and the open one it waits on (src/setup.ts).
         - setup_pending
         - pr_setup
+        # The review markers on a PR: whether a post whose outcome was lost landed (src/runs.ts postOwed).
+        - pr_review_runs
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.

@@ -112,7 +112,15 @@ export function createHealth(d: HealthDeps) {
   // The incidents this loop raised and has not seen recover, by cause, rebuilt from the spool after a restart, so a recovery seen
   // by a new updater still resolves the episode the old one raised.
   let open: Map<string, string> | undefined;
-  const opened = async () => (open ??= openEpisodes(await d.store.alerts()));
+  // Outages read from entries spooled before causes existed: only a running service ends one; one still stopped is raised afresh.
+  let spooledBefore: Set<string> | undefined;
+  const opened = async () => {
+    if (open) return open;
+    const list = await d.store.alerts();
+    open = openEpisodes(list);
+    spooledBefore = new Set([...open.keys()].filter((c) => !list.some((a) => a.cause === c)));
+    return open;
+  };
   // An open cause is raised once: its episode is when it was first seen, kept until a recovery ends it.
   const raise = async (cause: string, episode: string, text: string, severity?: "critical") => {
     const o = await opened();
@@ -178,9 +186,10 @@ export function createHealth(d: HealthDeps) {
             : Promise.resolve(null);
           usedBy = (await Promise.race([measuring, Bun.sleep(USAGE_MS).then(() => null)])) ?? null;
         } else usedBy = null;
-        // One incident while the data disk stays low (its episode when first seen low), resolved when free space is back above the reserve.
-        if (low) await raise("disk:data", String(t), `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
-        else await recovered("disk:data", `${mb(disk.free)} free, above the ${mb(disk.reserve)} the next update needs.`);
+        // One incident per filesystem while it stays low (its episode when first seen low), resolved when free space is back above the reserve.
+        const fs = disk.fs ?? "data";
+        if (low) await raise(`disk:${fs}`, String(t), `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
+        else await recovered(`disk:${fs}`, `${mb(disk.free)} free, above the ${mb(disk.reserve)} the next update needs.`);
       }
       if (d.cache && !sweeping && t - cacheAt >= CACHE_MS) {
         cacheAt = t;
@@ -196,6 +205,7 @@ export function createHealth(d: HealthDeps) {
       await checkPhases(d.store, t).catch((e: unknown) => console.error("updater: checking the update's phases failed", e));
       const updating = inDarkPhase(await d.store.read().catch(() => null));
       await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route again failed", e));
+      if (updating) stopped.clear();
       if (updating || (await d.live())) downSince = null;
       else {
         downSince ??= t;
@@ -214,6 +224,7 @@ export function createHealth(d: HealthDeps) {
             await recovered(cause, `the ${x.name} service is running again.`);
             continue;
           }
+          if (spooledBefore?.delete(cause)) (await opened()).delete(cause);
           const since = stopped.get(x.name) ?? t;
           stopped.set(x.name, since);
           if (t - since >= SERVICE_DOWN_MS) await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`, x.core ? "critical" : undefined);

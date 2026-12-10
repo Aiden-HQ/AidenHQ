@@ -43,7 +43,10 @@ export function bindIncidents(host: ModuleHost, d: { store: Store; ws: Workspace
           await w.tx.query("delete from core.module_health where workspace_id = $1 and module = $2", [w.ws, module]);
           // The open episode, whatever cleared the row meanwhile (a source listener's lease ending clears it without any recovery).
           const open = a.evidence ? (await openIncidents(w, module)).find((i) => i.cause === "health") : undefined;
-          if (open && a.evidence) await resolveIncident(w, module, { cause: "health", episode: open.episode, evidence: a.evidence });
+          // Not closable yet (a delivery the owner settles first): refused, so the module says ok again on its next pass.
+          if (open && a.evidence && (await resolveIncident(w, module, { cause: "health", episode: open.episode, evidence: a.evidence })) === "blocked") {
+            throw new HostRefused("the module's incident waits on a delivery the owner settles first: report ok again later");
+          }
           return;
         }
         const detail = a.detail ?? "its work keeps failing";

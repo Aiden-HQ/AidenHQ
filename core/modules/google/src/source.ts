@@ -11,7 +11,8 @@ import { addressedTo, agentSend, automated, calendarPart, category, ccOnly, from
 // and the one transaction; this file only maps vendor pages.
 
 // `addresses`: the agent email addresses (the setting `google_agent_addresses`, read by the caller with `settings.read`).
-export type Deps = { now: () => Date; api?: Api; listPages?: number; addresses?: (ctx: HostApi) => Promise<Address[]> };
+// `labels`: the label names consumers act on (the points.read answer for this module's `labels` point); only those are tracked.
+export type Deps = { now: () => Date; api?: Api; addresses?: (ctx: HostApi) => Promise<Address[]>; labels?: (ctx: HostApi) => Promise<string[]> };
 // The agent addresses this mailbox may send as, and when each was first covered (mail from before is never handed to its agent).
 type Reach = { mine: Address[]; starts: Record<string, number> };
 
@@ -19,11 +20,12 @@ const TEXT_MAX = 2000;
 const LABELS_MAX = 10;
 const FETCH_AT_ONCE = 8;
 const LIST_PAGE = 100;
-// The most pages one repair listing reads (legacy LIST_MAX 5000 messages): older mail in the window is reported `lost`.
-const LIST_PAGES = 50;
-const SEED_MAX = 1000;
 const HIDDEN = new Set(["DRAFT", "SPAM", "TRASH"]);
+// The labels whose removal brings a message back into the mailbox (a draft that is sent is its own arrival).
+const RESTORED = new Set(["SPAM", "TRASH"]);
 const ICS_MAX = 200_000;
+// A 403 reason that is about the one file: the account lost access to it.
+const FILE_REFUSALS = new Set(["insufficientFilePermissions", "notFound", "forbiddenForNonOrganizer"]);
 const FOLDER = "application/vnd.google-apps.folder";
 const RELIST_EVERY_MS = 15 * 60_000;
 const RELIST_WINDOW_MS = 2 * 3_600_000;
@@ -34,12 +36,13 @@ const SendAs = z.looseObject({ sendAs: z.array(z.looseObject({ sendAsEmail: z.st
 const Ref = z.looseObject({ id: z.string(), threadId: z.string(), labelIds: z.array(z.string()).optional() });
 const Moved = z.array(z.looseObject({ message: Ref, labelIds: z.array(z.string()).optional() })).optional();
 const History = z.looseObject({
-  history: z.array(z.looseObject({ id: z.string(), messagesAdded: z.array(z.looseObject({ message: Ref })).optional(), labelsAdded: Moved, labelsRemoved: Moved })).optional(),
+  history: z.array(z.looseObject({ id: z.string(), messagesAdded: z.array(z.looseObject({ message: Ref })).optional(), messagesDeleted: z.array(z.looseObject({ message: Ref })).optional(), labelsAdded: Moved, labelsRemoved: Moved })).optional(),
   nextPageToken: z.string().optional(),
   historyId: z.string().optional(),
 });
 const Listed = z.looseObject({ messages: z.array(z.looseObject({ id: z.string() })).optional(), nextPageToken: z.string().optional() });
 const Threads = z.looseObject({ threads: z.array(z.looseObject({ id: z.string() })).optional(), nextPageToken: z.string().optional() });
+const Thread = z.looseObject({ messages: z.array(z.looseObject({ id: z.string(), labelIds: z.array(z.string()).optional() })).optional() });
 const Attachment = z.looseObject({ data: z.string().optional() });
 const About = z.looseObject({ user: z.looseObject({ emailAddress: z.string() }) });
 const StartToken = z.looseObject({ startPageToken: z.string() });
@@ -49,8 +52,9 @@ const DriveFile = z.looseObject({
   owners: z.array(z.looseObject({ displayName: z.string().optional(), emailAddress: z.string().optional() })).optional(), lastModifyingUser: z.looseObject({ displayName: z.string().optional(), emailAddress: z.string().optional() }).optional(),
 });
 type DriveFile = z.infer<typeof DriveFile>;
-const Files = z.looseObject({ files: z.array(DriveFile).optional(), nextPageToken: z.string().optional() });
-const Changes = z.looseObject({ changes: z.array(z.looseObject({ file: DriveFile.optional() })).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
+const Files = z.looseObject({ files: z.array(DriveFile).optional(), nextPageToken: z.string().optional(), incompleteSearch: z.boolean().optional() });
+const Drives = z.looseObject({ drives: z.array(z.looseObject({ id: z.string() })).optional(), nextPageToken: z.string().optional() });
+const Changes = z.looseObject({ changes: z.array(z.looseObject({ fileId: z.string().optional(), removed: z.boolean().optional(), changeType: z.string().optional(), file: DriveFile.optional() })).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
 
 const gone = (err: unknown, status: number) => err instanceof GoogleApiError && err.status === status;
 const limited = (err: unknown) => err instanceof GoogleApiError && (err.status === 429 || (err.status === 403 && /rateLimitExceeded|quotaExceeded/i.test(err.message)));
@@ -75,11 +79,15 @@ const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", over
 
 type Label = { name: string; user: boolean };
 
+// The label names the contributions to this module's `labels` point ask to be tracked.
+export const labelNames = (entries: unknown): string[] =>
+  z.array(z.object({ entry: z.object({ name: z.string() }) })).catch([]).parse(entries).map((e) => e.entry.name);
+
 // The id every event names the mailbox by is its address, as legacy did (core account names cannot hold an `@`).
 const emailOf = async (g: Google, GMAIL: string, state: Record<string, Json>) =>
   typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(Profile, `${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
 
-function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addresses }: Deps) {
+function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
   const GMAIL = `${g.api.gmail}/gmail/v1/users/me`;
 
   async function labelsOf(): Promise<Map<string, Label>> {
@@ -177,73 +185,137 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
     return [...toAgent, { at, events: [e] }];
   }
 
-  // One change to a mailbox's own labels, or nothing when it touched only Gmail's.
-  function labelChange(email: string, known: Map<string, Label>, record: string, ref: GmailRef, added: Set<string>, removed: Set<string>): Item | undefined {
-    if ((ref.labelIds ?? []).some((l) => HIDDEN.has(l))) return undefined;
-    const names = (ids: Set<string>) => [...ids].filter((id) => !added.has(id) || !removed.has(id)).flatMap((id) => (known.get(id)?.user ? [known.get(id)!.name.slice(0, 200)] : [])).slice(0, 20);
-    const a = names(added);
-    const r = names(removed);
-    if (!a.length && !r.length) return undefined;
-    return { at: iso(now().getTime()), events: [{ resource: email, id: `${email}:${ref.id}:label:${record}`, object: `${email}:${ref.threadId}`, kind: "label_change", labels: namesOf(known, ref.labelIds), bot: false, url: gmailLink(ref.threadId, email), thread: ref.threadId, data: { added: a, removed: r } }] };
+  type Watched = { id: string; name: string };
+  // The user labels consumers act on, by their ids: a name with no such label is tracked once the owner makes it.
+  async function watchedOf(known: () => Promise<Map<string, Label>>): Promise<Watched[]> {
+    const names = labels ? await labels(ctx) : [];
+    if (!names.length) return [];
+    const all = await known();
+    return names.flatMap((n) => [...all].filter(([, l]) => l.user && l.name.toLowerCase() === n.toLowerCase()).map(([id, l]) => ({ id, name: l.name.slice(0, 200) })));
   }
 
-  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined): Promise<{ items: Item[]; next?: string; historyId?: string }> {
-    const r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
-    type Pending = { kind: "message"; ref: GmailRef } | { kind: "labels"; record: string; ref: GmailRef; added: Set<string>; removed: Set<string> };
-    const pending: Pending[] = [];
+  // The threads that hold each tracked label (a standing ask: a few threads), as the scope's state keeps them. A label with no
+  // entry has never been read in full.
+  const trackedOf = (state: Record<string, Json>): Map<string, Set<string>> => {
+    const raw = typeof state.tracked === "object" && state.tracked !== null && !Array.isArray(state.tracked) ? state.tracked : {};
+    return new Map(Object.entries(raw).flatMap(([id, v]) => (Array.isArray(v) ? [[id, new Set(v.filter((x): x is string => typeof x === "string"))] as const] : [])));
+  };
+  const trackedJson = (t: Map<string, Set<string>>): Json => Object.fromEntries([...t].map(([id, set]) => [id, [...set]]));
+
+  // One thread crossing in or out of a tracked label: the event is the thread's, never a message's.
+  function crossing(email: string, w: Watched, thread: string, add: boolean, rev: string): Item {
+    const data = add ? { added: [w.name], removed: [] } : { added: [], removed: [w.name] };
+    return { at: iso(now().getTime()), events: [{ resource: email, id: `${email}:${thread}:label:${w.id}:${add ? "+" : "-"}:${rev}`, object: `${email}:${thread}`, kind: "label_change", labels: [w.name], bot: false, url: gmailLink(thread, email), thread, data }] };
+  }
+
+  // The labels a thread holds now: on some message that is not a draft, spam or trash. A deleted thread holds none.
+  async function heldNow(thread: string): Promise<Set<string>> {
+    try {
+      const r = await g.get(Thread, `${GMAIL}/threads/${encodeURIComponent(thread)}`, { format: "minimal" });
+      return new Set((r.messages ?? []).filter((m) => !(m.labelIds ?? []).some((l) => HIDDEN.has(l))).flatMap((m) => m.labelIds ?? []));
+    } catch (err) {
+      if (gone(err, 404)) return new Set();
+      throw err;
+    }
+  }
+
+  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>, synced: Set<string>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean }> {
+    let r: z.infer<typeof History>;
+    try {
+      r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
+    } catch (err) {
+      // Only this call's 404 means the history id is dead.
+      if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
+      throw err;
+    }
+    const live = watched.filter((w) => synced.has(w.id));
+    const ids = new Set(live.map((w) => w.id));
+    const held = (thread: string) => live.some((w) => tracked.get(w.id)?.has(thread));
+    // The threads a record touched, each with the last such record's id: a tracked label changed, new mail that carries one, and
+    // a hidden label (spam, trash) on a thread that holds one.
+    const touched = new Map<string, string>();
+    const arrivals: { ref: GmailRef; rec: string; restored: boolean }[] = [];
     for (const rec of r.history ?? []) {
-      for (const x of rec.messagesAdded ?? []) pending.push({ kind: "message", ref: x.message });
-      // One message's label changes in one record are one change.
-      const byMessage = new Map<string, Extract<Pending, { kind: "labels" }>>();
-      for (const [list, key] of [[rec.labelsAdded, "added"], [rec.labelsRemoved, "removed"]] as const) {
+      for (const x of rec.messagesAdded ?? []) arrivals.push({ ref: x.message, rec: rec.id, restored: false });
+      for (const x of rec.messagesDeleted ?? []) if (held(x.message.threadId)) touched.set(x.message.threadId, rec.id);
+      for (const [list, restored] of [[rec.labelsAdded, false], [rec.labelsRemoved, true]] as const) {
         for (const x of list ?? []) {
-          const c = byMessage.get(x.message.id) ?? { kind: "labels" as const, record: rec.id, ref: x.message, added: new Set<string>(), removed: new Set<string>() };
-          for (const l of x.labelIds ?? []) c[key].add(l);
-          byMessage.set(x.message.id, c);
+          const moved = x.labelIds ?? [];
+          if (moved.some((l) => ids.has(l)) || (moved.some((l) => HIDDEN.has(l)) && held(x.message.threadId))) touched.set(x.message.threadId, rec.id);
+          // Mail restored from spam or trash is new to the mailbox.
+          if (restored && moved.some((l) => RESTORED.has(l)) && !arrivals.some((a) => a.ref.id === x.message.id && !a.restored)) arrivals.push({ ref: x.message, rec: rec.id, restored: true });
         }
       }
-      pending.push(...byMessage.values());
     }
-    const got = await messages([...new Set(pending.flatMap((p) => (p.kind === "message" ? [p.ref.id] : [])))]);
+    const got = await messages([...new Set(arrivals.map((a) => a.ref.id))]);
     const items: Item[] = [];
-    for (const p of pending) {
-      if (p.kind === "labels") {
-        const it = labelChange(email, await known(), p.record, p.ref, p.added, p.removed);
-        if (it) items.push(it);
-        continue;
-      }
-      const m = got.get(p.ref.id);
+    for (const a of arrivals) {
+      const m = got.get(a.ref.id);
       if (!m) continue;
-      const labels = await known();
-      items.push(...(await eventsFor(email, m, labels, reach)));
-      // Delivered already labelled `Aiden` (a Gmail filter): the label is a change too, as one added later is.
-      const aiden = new Set((m.labelIds ?? []).filter((l) => labels.get(l)?.user && labels.get(l)!.name.toLowerCase() === "aiden"));
-      if (aiden.size) {
-        const it = labelChange(email, labels, "new", { id: m.id, threadId: m.threadId, labelIds: m.labelIds ?? [] }, aiden, new Set());
-        if (it) items.push(it);
+      const mapped = await eventsFor(email, m, await known(), reach);
+      // Mail restored from spam or trash is a new arrival: its own id and the time it came back.
+      items.push(...(a.restored ? mapped.map((it) => ({ ...it, at: iso(now().getTime()), ...(it.events ? { events: it.events.map((e) => ({ ...e, id: `${e.id}:restored:${a.rec}` })) } : {}) })) : mapped));
+      // The record's own labels can be absent: the fetched message says which tracked labels it arrived with.
+      if ((m.labelIds ?? []).some((l) => ids.has(l))) touched.set(m.threadId, a.rec);
+    }
+    let changed = false;
+    const threads = [...touched];
+    for (let i = 0; i < threads.length; i += FETCH_AT_ONCE) {
+      const reads = await Promise.all(threads.slice(i, i + FETCH_AT_ONCE).map(async ([t, rec]) => ({ t, rec, has: await heldNow(t) })));
+      for (const { t, rec, has } of reads) {
+        for (const w of live) {
+          const set = tracked.get(w.id)!;
+          if (has.has(w.id) === set.has(t)) continue;
+          if (has.has(w.id)) set.add(t);
+          else set.delete(t);
+          items.push(crossing(email, w, t, has.has(w.id), rec));
+          changed = true;
+        }
       }
     }
-    return { items, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
+    return { items, changed, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
   }
 
-  // The threads already labelled Aiden when a mailbox is first read: one label_change each, so Intake files them.
-  async function seed(email: string, known: Map<string, Label>): Promise<Item[]> {
-    const aiden = [...known].find(([, l]) => l.user && l.name.toLowerCase() === "aiden");
-    if (!aiden) return [];
-    const ids: string[] = [];
-    let pageToken: string | undefined;
+  // Every thread a History record has moved into or out of `label` since `token`.
+  async function touchedSince(token: string, label: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    let page: string | undefined;
     do {
-      const r = await g.get(Threads, `${GMAIL}/threads`, { labelIds: aiden[0], maxResults: 500, pageToken });
-      ids.push(...(r.threads ?? []).map((t) => t.id));
-      pageToken = r.nextPageToken;
-    } while (pageToken);
-    const at = iso(now().getTime());
-    return ids.slice(0, SEED_MAX).map((t) => ({ at, events: [{ resource: email, id: `${email}:${t}:label:seed`, object: `${email}:${t}`, kind: "label_change", labels: [aiden[1].name], bot: false, url: gmailLink(t, email), thread: t, data: { added: [aiden[1].name], removed: [] } }] }));
+      let r: z.infer<typeof History>;
+      try {
+        r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
+      } catch (err) {
+        if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
+        throw err;
+      }
+      // Only a record that moved this label (or brought mail carrying it) is left to the history read.
+      for (const rec of r.history ?? []) {
+        for (const x of [...(rec.labelsAdded ?? []), ...(rec.labelsRemoved ?? [])]) if ((x.labelIds ?? []).includes(label)) out.add(x.message.threadId);
+        for (const x of rec.messagesAdded ?? []) if ((x.message.labelIds ?? []).includes(label)) out.add(x.message.threadId);
+      }
+      page = r.nextPageToken;
+    } while (page);
+    return out;
   }
 
-  // One page of the mail since `since` (a repair listing), newest first; page = "<n>|<Gmail page token>".
-  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string, cap = listPages): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
-    const [n, token] = page === undefined ? [0, undefined] : [Number(page.split("|")[0]), page.split("|")[1] || undefined];
+  // The label walk, one page of threads at a time: the threads that hold `w` at the checkpoint `rev`. With the last page in, the
+  // stored set becomes what was listed and each difference is one crossing (none when `silent`: the live walk announced those
+  // threads already).
+  async function snapshot(email: string, w: Watched, tracked: Map<string, Set<string>>, seen: string[], token: string | undefined, rev: string, silent: false | (() => Promise<Set<string>>)): Promise<{ items: Item[]; seen: string[]; next?: string }> {
+    const r = await g.get(Threads, `${GMAIL}/threads`, { labelIds: w.id, maxResults: 500, pageToken: token });
+    const all = [...new Set([...seen, ...(r.threads ?? []).map((t) => t.id)])];
+    if (r.nextPageToken) return { items: [], seen: all, next: r.nextPageToken };
+    const was = tracked.get(w.id) ?? new Set<string>();
+    // A silent fill leaves out the threads History has touched since the checkpoint: the history read settles those itself.
+    const pending = silent ? await silent() : new Set<string>();
+    const now_ = new Set(silent ? all.filter((t) => !pending.has(t)) : all);
+    const items = silent ? [] : [...now_].filter((t) => !was.has(t)).map((t) => crossing(email, w, t, true, rev)).concat([...was].filter((t) => !now_.has(t)).map((t) => crossing(email, w, t, false, rev)));
+    tracked.set(w.id, now_);
+    return { items, seen: all };
+  }
+
+  // One page of the mail since `since` (a repair listing), newest first; every page is read.
+  async function listing(email: string, since: string, token: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string): Promise<{ items: Item[]; next?: string }> {
     const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
     const r = await g.get(Listed, `${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
     const ids = (r.messages ?? []).map((m) => m.id).reverse();
@@ -253,14 +325,19 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
       const m = got.get(id);
       if (m) items.push(...(await eventsFor(email, m, known, reach)));
     }
-    const cut = r.nextPageToken !== undefined && n + 1 >= cap;
-    if (r.nextPageToken === undefined || cut) {
-      // A listing cut short names only the stretch it did not read: from the window's start to the oldest mail it did.
-      const oldest = Math.min(...[...got.values()].map((m) => Number(m.internalDate)).filter(Number.isFinite));
-      return { items, ...(cut ? { lost: { from: isoSecond(Date.parse(since)), to: isoSecond(Number.isFinite(oldest) ? oldest : now().getTime()) } } : {}) };
-    }
-    return { items, next: `${n + 1}|${r.nextPageToken}` };
+    return { items, ...(r.nextPageToken ? { next: r.nextPageToken } : {}) };
   }
+
+  // The Gmail page token inside a listing cursor: `m|<token>` now, `<n>|<token>` before the upgrade.
+  const listToken = (page: string | undefined) => page?.replace(/^(m|\d+)\|/, "");
+
+  // A cursor page inside a label walk: `snap|<label id>|<Gmail page token>`; the mail listing's is `m|<token>`.
+  const snapRef = (page: string | undefined) => {
+    if (!page?.startsWith("snap|")) return undefined;
+    const [, label = "", ...rest] = page.split("|");
+    return { label, token: rest.join("|") || undefined };
+  };
+  const SnapState = z.object({ seen: z.array(z.string()).default([]), done: z.array(z.string()).default([]) });
 
   return {
     async scopes() {
@@ -273,34 +350,93 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
     async fetch(_account: string, _scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<Page> {
       return answer(async () => {
         const { email, learned } = await emailOf(g, GMAIL, state);
+        const patch: Record<string, Json> = learned ? { email } : {};
+        const del: string[] = [];
+        const out = (page: Omit<Page, "state">): Page => ({ ...page, ...(Object.keys(patch).length || del.length ? { state: { ...(Object.keys(patch).length ? { set: patch } : {}), ...(del.length ? { del } : {}) } } : {}) });
         if (mode === "history") {
-          // The owner's resync of an uncovered range: the mail in it, listed; the kernel writes it silently.
+          // A resync or recovery of an uncovered range: the mail in it, listed with the same routing as the live walk.
           if (!("until" in from)) throw new Error("a history read names a window");
-          // An owner's resync reads its whole window: only a live repair stops at the page cap.
-          const r = await listing(email, from.since, from.page, await labelsOf(), undefined, from.until, Number.POSITIVE_INFINITY);
-          return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(learned ? { state: { set: { email } } } : {}) };
+          const { reach, patch: reachPatch } = await reachOf(state);
+          Object.assign(patch, reachPatch);
+          const r = await listing(email, from.since, listToken(from.page), await labelsOf(), reach, from.until);
+          return out({ items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}) });
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
-        const patch: Record<string, Json> = learned ? { email } : {};
-        let labels: Map<string, Label> | undefined;
-        const known = async () => (labels ??= await labelsOf());
+        let names: Map<string, Label> | undefined;
+        const known = async () => (names ??= await labelsOf());
+        const watched = await watchedOf(known);
+        const tracked = trackedOf(state);
+        // The labels whose set is current. A label no longer declared leaves it (its set stays, to compare against); declared
+        // again it is read in full.
+        const synced = new Set(Array.isArray(state.synced) ? state.synced.filter((x): x is string => typeof x === "string") : []);
+        // A deleted label's set can never be used again.
+        const gone_ = names ? [...tracked.keys()].filter((id) => !names!.has(id)) : [];
+        for (const id of gone_) tracked.delete(id);
+        if (gone_.length) patch.tracked = trackedJson(tracked);
+        const kept = [...synced].filter((id) => watched.some((w) => w.id === id));
+        if (kept.length !== synced.size) {
+          synced.clear();
+          for (const id of kept) synced.add(id);
+          patch.synced = [...synced];
+        }
+        const snapState = SnapState.parse(typeof state.snap === "object" && state.snap !== null ? state.snap : {});
+        // A scope the old seed pass covered already announced the threads it holds: its first label walk only fills the sets.
+        const silent = state.seeded === true;
+        const rev = from.token;
+        async function walk(w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
+          const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev, w.id)));
+          if (r.next) {
+            patch.snap = { seen: r.seen, done };
+            return { items: r.items, next: `snap|${w.id}|${r.next}` };
+          }
+          patch.tracked = trackedJson(tracked);
+          synced.add(w.id);
+          patch.synced = [...synced];
+          const rest = todo.filter((x) => x.id !== w.id);
+          if (rest[0]) {
+            patch.snap = { seen: [], done: [...done, w.id] };
+            return { items: r.items, next: `snap|${rest[0].id}|` };
+          }
+          del.push("snap");
+          if (state.seeded === true) del.push("seeded");
+          return { items: r.items };
+        }
         if ("repair" in from) {
           const { reach, patch: reachPatch } = await reachOf(state);
           Object.assign(patch, reachPatch);
-          const r = await listing(email, from.repair.since, from.repair.page, await known(), reach);
-          const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
-          return { items: r.items, next, done: r.next === undefined, ...(r.lost ? { lost: r.lost } : {}), ...(Object.keys(patch).length ? { state: { set: patch } } : {}) };
+          const ref = snapRef(from.repair.page);
+          const at = (page: string) => ({ kind: "token" as const, token: from.token, repair: { since: from.repair.since, page } });
+          let items: Item[] = [];
+          let next: string | undefined;
+          if (ref) {
+            const w = watched.find((x) => x.id === ref.label);
+            if (w) {
+              const r = await walk(w, ref.token, ref.token ? snapState.seen : [], snapState.done, watched.filter((x) => !snapState.done.includes(x.id)));
+              items = r.items;
+              next = r.next;
+            }
+          } else {
+            const r = await listing(email, from.repair.since, listToken(from.repair.page), await known(), reach);
+            items = r.items;
+            next = r.next ? `m|${r.next}` : watched[0] ? `snap|${watched[0].id}|` : undefined;
+            if (!r.next && watched[0]) patch.snap = { seen: [], done: [] };
+          }
+          return out({ items, next: next === undefined ? { kind: "token", token: from.token } : at(next), done: next === undefined });
         }
-        const first = state.seeded !== true;
-        const items: Item[] = first ? await seed(email, await known()) : [];
-        if (first) patch.seeded = true;
         const { reach, patch: reachPatch } = await reachOf(state);
         Object.assign(patch, reachPatch);
-        const r = await history(email, from.token, from.page, known, reach);
-        items.push(...r.items);
-        const next = r.next === undefined ? { kind: "token" as const, token: r.historyId ?? from.token } : { kind: "token" as const, token: from.token, page: r.next };
-        return { items, next, done: r.next === undefined, ...(Object.keys(patch).length ? { state: { set: patch } } : {}) };
-      }, [404]);
+        const ref = snapRef(from.page);
+        const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
+        if (first) {
+          const r = await walk(first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !synced.has(w.id)));
+          // The label walk is not the poll: the walk goes on into History from the same token, so a poll never ends having read none.
+          return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: false });
+        }
+        // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
+        const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked, synced);
+        if (r.changed) patch.tracked = trackedJson(tracked);
+        return out({ items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });
+      }, []);
     },
   };
 }
@@ -364,24 +500,72 @@ function docsFns(g: Google, { now }: Deps) {
   const accountOf = async (state: Record<string, Json>) =>
     typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(About, `${DRIVE}/about`, { fields: "user(emailAddress)" })).user.emailAddress.toLowerCase(), learned: true };
 
-  // One page of files modified at or after `since` (folders excluded), as rows at their own modified time.
-  async function modifiedSince(since: string, page: string | undefined): Promise<{ items: Item[]; next?: string }> {
-    const r = await g.get(Files, `${DRIVE}/files`, {
-      q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`, pageSize: 100, pageToken: page, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
-      supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: "allDrives",
-    });
-    return { items: (r.files ?? []).map((f) => ({ at: f.modifiedTime ?? iso(now().getTime()), table: "doc", row: docRow(f) })), ...(r.nextPageToken ? { next: r.nextPageToken } : {}) };
-  }
-
-  async function everyModifiedSince(since: string): Promise<Item[]> {
-    const items: Item[] = [];
+  // The shared drives the account belongs to, in a fixed order: the reader lists each as its own corpus, beside `user`.
+  async function memberDrives(): Promise<string[]> {
+    const ids: string[] = [];
     let page: string | undefined;
     do {
-      const r = await modifiedSince(since, page);
+      const r = await g.get(Drives, `${DRIVE}/drives`, { pageSize: 100, pageToken: page, fields: "nextPageToken,drives(id)" });
+      ids.push(...(r.drives ?? []).map((d) => d.id));
+      page = r.nextPageToken;
+    } while (page);
+    return ids.sort();
+  }
+
+  // One page of files modified at or after `since` (folders excluded), as rows at their own modified time: the corpus `user`
+  // first, then each member drive. `page` = "<corpus>|<Drive page token>"; `incomplete` is Drive saying the page may lack files.
+  async function listFiles(since: string, page: string | undefined): Promise<{ items: Item[]; next?: string; incomplete: boolean }> {
+    // A bare token is a cursor saved before the partitioned reader: that listing starts over (a re-read is harmless).
+    const [corpus = "user", token = ""] = page === undefined || !page.includes("|") ? [] : [page.slice(0, page.indexOf("|")), page.slice(page.indexOf("|") + 1)];
+    let r: z.infer<typeof Files>;
+    try {
+      r = await g.get(Files, `${DRIVE}/files`, {
+        q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`, pageSize: 100, pageToken: token || undefined, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
+        supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === "user" ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
+      });
+    } catch (err) {
+      // A page token Drive rejects (400) restarts that corpus's listing: a re-read of rows is harmless.
+      if (token && gone(err, 400)) return listFiles(since, `${corpus}|`);
+      // A shared drive the account has left: its files are no longer listed, and the walk goes on to the next corpus.
+      if (corpus === "user" || !gone(err, 404)) throw err;
+      r = { files: [] };
+    }
+    const items = (r.files ?? []).map((f) => ({ at: f.modifiedTime ?? iso(now().getTime()), table: "doc", row: docRow(f) }));
+    const incomplete = r.incompleteSearch === true;
+    if (r.nextPageToken) return { items, next: `${corpus}|${r.nextPageToken}`, incomplete };
+    const drives = await memberDrives();
+    const after = corpus === "user" ? drives[0] : drives.find((d) => d > corpus);
+    return { items, incomplete, ...(after === undefined ? {} : { next: `${after}|` }) };
+  }
+
+  // A history or repair listing Drive calls incomplete is not advanced past: the page fails and is read again with backoff.
+  const incompleteFails = (incomplete: boolean) => {
+    if (incomplete) throw new Error("Drive says this file listing may be missing files (incompleteSearch); it is read again");
+  };
+
+  async function everyModifiedSince(since: string): Promise<{ items: Item[]; incomplete: boolean }> {
+    const items: Item[] = [];
+    let incomplete = false;
+    let page: string | undefined;
+    do {
+      const r = await listFiles(since, page);
       items.push(...r.items);
+      incomplete ||= r.incomplete;
       page = r.next;
     } while (page);
-    return items;
+    return { items, incomplete };
+  }
+
+  // A file the Changes feed says is gone: asked of Drive itself, since a removal also reports a move between corpora. Gone for
+  // this account (not found, or no longer shared) is a tombstone; still readable is an ordinary change.
+  async function removed(fileId: string): Promise<DriveFile | undefined> {
+    try {
+      return await g.get(DriveFile, `${DRIVE}/files/${encodeURIComponent(fileId)}`, { supportsAllDrives: true, fields: FILE_FIELDS });
+    } catch (err) {
+      // Only a refusal that names this file is a removal; an account-wide 403 (scope, API off) fails the page to retry.
+      if (gone(err, 404) || (gone(err, 403) && !limited(err) && err instanceof GoogleApiError && err.reasons.some((r) => FILE_REFUSALS.has(r)))) return undefined;
+      throw err;
+    }
   }
 
   return {
@@ -396,7 +580,8 @@ function docsFns(g: Google, { now }: Deps) {
       return answer(async () => {
         if (mode === "history") {
           if (!("since" in from)) throw new Error("a history read names a window");
-          const r = await modifiedSince(from.since, from.page);
+          const r = await listFiles(from.since, from.page);
+          incompleteFails(r.incomplete);
           return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}) };
         }
         if (!("token" in from)) throw new Error("the Drive source reads token cursors only");
@@ -407,35 +592,48 @@ function docsFns(g: Google, { now }: Deps) {
           // events for the gap cannot be recovered), and the first page says so.
           const page = from.repair.page;
           // The window is fixed by the repair's start, so every page of one listing carries the same query.
-          const r = await modifiedSince(iso(Date.parse(from.repair.since) - 30 * DAY_MS), page);
+          const r = await listFiles(iso(Date.parse(from.repair.since) - 30 * DAY_MS), page);
+          incompleteFails(r.incomplete);
           const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
           return { items: r.items, next, done: r.next === undefined, ...(page === undefined ? { lost: { from: from.repair.since, to: iso(now().getTime()) } } : {}), ...(learned ? { state: { set: patch } } : {}) };
         }
-        const r = await g.get(Changes, `${DRIVE}/changes`, {
-          pageToken: from.page ?? from.token, pageSize: 100, includeRemoved: true, supportsAllDrives: true, includeItemsFromAllDrives: true, fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))`,
-        });
+        let r: z.infer<typeof Changes>;
+        try {
+          r = await g.get(Changes, `${DRIVE}/changes`, {
+            pageToken: from.page ?? from.token, pageSize: 100, includeRemoved: true, supportsAllDrives: true, includeItemsFromAllDrives: true, fields: `nextPageToken,newStartPageToken,changes(fileId,removed,changeType,file(${FILE_FIELDS}))`,
+          });
+        } catch (err) {
+          // Only this call's 400/404 means the Changes token is dead.
+          if (gone(err, 400) || gone(err, 404)) throw new CursorInvalid("Google no longer knows the changes token");
+          throw err;
+        }
         // A change is news when the feed delivers it, whatever the file's own modified time says (a file shared late).
         const at = iso(now().getTime());
         const items: Item[] = [];
         // files.list lags behind Drive, so a late file can predate the feed's token: the last two hours are re-listed now and
         // then, at the start of a walk, so every change this walk carries is written after the listing and wins over it.
         if (from.page === undefined && now().getTime() - (typeof state.relistedAt === "string" ? Date.parse(state.relistedAt) : 0) >= RELIST_EVERY_MS) {
-          items.push(...(await everyModifiedSince(iso(now().getTime() - RELIST_WINDOW_MS))));
-          patch.relistedAt = iso(now().getTime());
+          const listed = await everyModifiedSince(iso(now().getTime() - RELIST_WINDOW_MS));
+          items.push(...listed.items);
+          // A listing Drive calls incomplete is read again at the next walk.
+          if (!listed.incomplete) patch.relistedAt = iso(now().getTime());
         }
         for (const c of r.changes ?? []) {
-          const f = c.file;
-          if (!f) continue;
-          const wanted = f.mimeType !== FOLDER && !f.trashed;
+          if (c.changeType === "drive") continue;
+          const f = c.file ?? (c.fileId === undefined ? undefined : await removed(c.fileId));
+          if (!f) {
+            if (c.fileId !== undefined) items.push({ at, table: "doc", row: { source: "drive", doc_id: c.fileId, trashed: true }, tombstone: true });
+            continue;
+          }
           if (f.mimeType === FOLDER) continue;
           items.push({ at, table: "doc", row: docRow(f) });
           // The event is its own item: a revision the history scan or the relist stored first still announces.
-          if (wanted) items.push({ at, events: [driveEvent(email, f)] });
+          if (!f.trashed) items.push({ at, events: [driveEvent(email, f)] });
         }
         const done = r.nextPageToken === undefined;
         const next = done ? { kind: "token" as const, token: r.newStartPageToken ?? from.token } : { kind: "token" as const, token: from.token, page: r.nextPageToken };
         return { items, next, done, ...(Object.keys(patch).length ? { state: { set: patch } } : {}) };
-      }, [400, 404]);
+      }, []);
     },
   };
 }

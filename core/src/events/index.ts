@@ -56,14 +56,15 @@ export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: 
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
- * idempotency key its delivery uses, and the notice as recorded, both the same on a retry.
+ * idempotency key its delivery uses, and the notice as recorded (as asked, for a retry after the log pruned the original).
  */
 export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task?: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
   const r = await write(tx, ws, { source: n.source, sourceId: n.key, kind: NOTICE_EVENT, actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
   const id = `${n.source}:${n.key}`;
   if (!("duplicate" in r)) return { id, notice: n.notice };
-  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, n.source, n.key]);
-  return { id, notice: OwnerNotice.parse(rows[0]?.body) };
+  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3 order by position desc limit 1", [ws, n.source, n.key]);
+  // A retry after the log pruned the original (its receipt outlives it) is still a retry: nothing new, the notice as asked.
+  return { id, notice: rows[0] ? OwnerNotice.parse(rows[0].body) : n.notice };
 }
 
 /**
@@ -107,14 +108,20 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent, o: { head?: H
 }
 
 async function write(tx: Tx, ws: WorkspaceId, e: NewEvent, head?: HeldHead): Promise<{ position: bigint } | { duplicate: true }> {
-  // The lock is its own statement before the insert, so the insert's duplicate check sees every append committed before it.
+  // The lock is its own statement before the insert, so the receipt check sees every append committed before it.
   // The position is read from the row under that lock, so an item rolled back to its savepoint leaves no hole.
   if (!head) await lockHead(tx, ws);
+  // One statement: the receipt (`events.keys`, the only dedupe) is taken first and the log row appended only when it was new.
+  // The receipt ages from when it was taken, never earlier: an imported event's own past time would let retention drop the
+  // receipt at once and a re-read announce the item again.
   const { rows } = await tx.query(
-    `with ins as (
+    `with k as (
+       insert into events.keys (workspace_id, source, source_id, at) values ($1, $2::text, $3::text, greatest(coalesce($8::timestamptz, now()), now()))
+       on conflict do nothing returning workspace_id
+     ), ins as (
        insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at)
-       select h.workspace_id, h.position + 1, $2::text, $3::text, $4::text, $5::jsonb, $6::uuid, $7::jsonb, coalesce($8::timestamptz, now()) from events.heads h where h.workspace_id = $1
-       on conflict (workspace_id, source, source_id) do nothing returning position
+       select h.workspace_id, h.position + 1, $2::text, $3::text, $4::text, $5::jsonb, $6::uuid, $7::jsonb, coalesce($8::timestamptz, now())
+       from events.heads h join k on k.workspace_id = h.workspace_id where h.workspace_id = $1 returning position
      ), up as (update events.heads h set position = ins.position from ins where h.workspace_id = $1 returning h.position, h.workspace_id)
      select position, pg_notify('events', workspace_id::text) from up`,
     [ws, e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null), e.at ?? null],
@@ -159,6 +166,28 @@ export async function prune(store: Store, ws: WorkspaceId, before: Date, batch =
         [ws, before, head.pruned_through.toString(), batch],
       );
       return z.number().parse(rows[0]?.n);
+    });
+    total += n;
+    if (n < batch) return total;
+  }
+}
+
+const KEYS_BATCH = 5_000;
+// Receipts older than `before` go in short batches. Each batch holds the head, so a prune never races an append's receipt check.
+export async function pruneKeys(store: Store, ws: WorkspaceId, before: Date, batch = KEYS_BATCH): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const n = await store.tx(async (tx) => {
+      await lockHead(tx, ws);
+      const { rowCount } = await tx.query(
+        // A receipt whose log row is still kept stays (a backdated row can sit behind the log's contiguous prune).
+        `delete from events.keys where (workspace_id, source, source_id) in (
+           select k.workspace_id, k.source, k.source_id from events.keys k where k.workspace_id = $1 and k.at < $2
+             and not exists (select 1 from events.log l where l.workspace_id = k.workspace_id and l.source = k.source and l.source_id = k.source_id)
+           limit $3)`,
+        [ws, before, batch],
+      );
+      return rowCount ?? 0;
     });
     total += n;
     if (n < batch) return total;

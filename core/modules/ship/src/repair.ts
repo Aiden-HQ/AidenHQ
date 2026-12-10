@@ -3,28 +3,30 @@
 // the base's tip into the head and regenerates the generated paths and conflicted lockfiles. What it kept becomes one merge
 // commit on the PR's branch through the code host's gated `pr_apply_repair` (the kernel's merge, with the check's files only
 // on those paths, bound to the head and base). The Engineer gets only what the repair leaves: conflicts no generator rewrites,
-// or a generator that stopped. A repair that hasn't landed five minutes after it began holds the PR for a person.
+// or a generator that stopped. A repair that didn't finish, or hasn't landed five minutes after it began, is run again after a
+// wait that doubles (round.ts `backoff`): never capped; a definite outcome (the base can't merge, a toolchain missing) is a person's.
 //
 // `repairConflict` is the one entry: the round calls it at each pass of an adopted PR, with `dirty` (GitHub's DIRTY), and acts
-// on its answer: `apply` is the call effect to return, `engineer` files the conflicts fix task with its words, `hold` holds the
-// PR (a person is told), `wait` does nothing this pass. A repair under way is timed by its own state whatever `dirty` says (a
+// on its answer: `apply` is the call effect to return, `engineer` files the conflicts fix task with its words, `hold` is a
+// person's (kept at the head, so every later round says it again), `wait` does nothing this pass (`in`: when it is worth a look). A repair under way is timed by its own state whatever `dirty` says (a
 // stale clean read never hides a stuck one); a new one starts only while the PR conflicts. Its own state is one
 // `repairs` row per head and hand-off generation.
 import { createHash } from "node:crypto";
 import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { backoff } from "./round.ts";
 import type { Settings } from "./settings.ts";
 
 type Query = HostApi["db"]["query"];
 const REPAIR_CHECK = "ship-repair";
 const PLAN = { connection: "github", tool: "pr_repair_plan" } as const;
 const APPLY = { connection: "github", tool: "pr_apply_repair" } as const;
-/** How long a repair may run, or its merge commit take to land, before the PR is held for a person. A repair normally ends in
- *  seconds; the check's own 30-minute limit is the outer bound, not this. */
-const REPAIR_WAIT = "5 minutes";
+/** How long a repair may run, or its merge commit take to land, before it is run again. A repair normally ends in seconds; the
+ *  check's own 30-minute limit is the outer bound, not this. */
+const REPAIR_WAIT_MS = 5 * 60_000;
 
 type RepairPr = { repo: string; number: number; head: string; generation: number };
 export type Repair =
-  | { kind: "wait"; why: string }
+  | { kind: "wait"; why: string; in?: number }
   | { kind: "apply"; call: { connection: string; tool: string; args: Record<string, unknown> } }
   | { kind: "engineer"; why: string }
   | { kind: "hold"; why: string };
@@ -51,7 +53,7 @@ const Result = z.union([
   z.object({ changed: z.number().int().min(0), conflicts: z.number().int().min(0) }),
 ]);
 const Kept = z.object({ entries: z.array(z.looseObject({ path: z.string(), mode: z.string(), sha: z.string().nullable(), content: z.string().optional() })) });
-const Row = z.object({ attempt: z.number(), check_id: z.string(), hash: z.string(), base: z.string(), base_ref: z.string(), plan: z.unknown(), phase: z.enum(["check", "apply", "noop", "done"]), late: z.boolean() });
+const Row = z.object({ attempt: z.number(), check_id: z.string(), hash: z.string(), base: z.string(), base_ref: z.string(), plan: z.unknown(), phase: z.enum(["check", "apply", "noop", "done"]), age: z.number(), held: z.string().nullable() });
 type Row = z.infer<typeof Row>;
 
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates
@@ -69,13 +71,16 @@ const said = (t: string) => t.replace(/`/g, "'").slice(0, 1500);
 export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings): Promise<Repair> {
   const repo = pr.repo.toLowerCase();
   const key = [repo, pr.number, pr.head, pr.generation];
-  const got = (await q(`select attempt, check_id, hash, base, base_ref, plan, phase, started_at < now() - interval '${REPAIR_WAIT}' as late from repairs where repo = $1 and number = $2 and head = $3 and generation = $4`, key)).rows[0];
+  const got = (await q(`select attempt, check_id, hash, base, base_ref, plan, phase, (extract(epoch from now() - started_at) * 1000)::float8 as age, held from repairs where repo = $1 and number = $2 and head = $3 and generation = $4`, key)).rows[0];
   const row = got ? Row.parse(got) : undefined;
   const set = async (fields: string) => void (await q(`update repairs set ${fields} where repo = $1 and number = $2 and head = $3 and generation = $4`, key));
-  const hold = async (why: string): Promise<Repair> => (await set("phase = 'done'"), { kind: "hold", why });
+  const hold = async (why: string): Promise<Repair> => {
+    await q("update repairs set phase = 'done', held = $5 where repo = $1 and number = $2 and head = $3 and generation = $4", [...key, why]);
+    return { kind: "hold", why };
+  };
   const engineer = async (why: string): Promise<Repair> => (await set("phase = 'done'"), { kind: "engineer", why: s.generated?.ci ? `${why} Take the base side of the generated files (${quote(s.generated.globs)}) and don't regenerate them: the repo's CI does, in its \`${s.generated.ci}\` workflow.` : why });
 
-  // The check, started at the base's live tip; `attempt` 2 is the one retry of a run that didn't finish.
+  // The check, started at the base's live tip; `attempt` counts the runs at this head (a run that didn't finish is run again).
   const start = async (attempt: number): Promise<Repair> => {
     const p = Plan.parse(await readTool(ctx, PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
     if (p.state !== "open") return { kind: "wait", why: "the PR isn't open" };
@@ -93,16 +98,20 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     );
     return { kind: "wait", why: "ship's repair check is running" };
   };
-  // A run that didn't finish (nothing kept) is asked for once more at this head; on a clean read the retry waits for the next
-  // conflicting one. A second holds the PR.
-  const again = async (r: Row, why: string): Promise<Repair> => (r.attempt >= 2 ? hold(`ship's repair didn't finish twice at this head (${why})`) : pr.dirty ? start(2) : { kind: "wait", why: "the PR doesn't conflict with its base now: the retry waits for a conflicting read" });
+  // A run that didn't finish (nothing kept, no progress) is run again at this head: the first retry at once, each later one after a
+  // wait that doubles; on a clean read the retry waits for the next conflicting one.
+  const again = async (r: Row, why: string): Promise<Repair> => {
+    if (!pr.dirty) return { kind: "wait", why: "the PR doesn't conflict with its base now: the retry waits for a conflicting read" };
+    const left = (r.attempt > 1 ? backoff(r.attempt - 1) : 0) - r.age;
+    return left > 0 ? { kind: "wait", why: `ship's repair didn't finish (${why}): it runs again`, in: left } : start(r.attempt + 1);
+  };
 
   // Nothing under way: a repair starts only while the PR conflicts.
   if (!pr.dirty && (!row || row.phase === "done" || row.phase === "noop")) return { kind: "wait", why: "the PR doesn't conflict with its base" };
   if (!row) return start(1);
   switch (row.phase) {
     case "done":
-      return { kind: "wait", why: "ship's repair at this head already said its outcome" };
+      return row.held ? { kind: "hold", why: row.held } : { kind: "wait", why: "ship's repair at this head already said its outcome" };
     case "noop": {
       // Merging cleanly at the base tip it read: asked again only once the base moved (the only new base Ship repairs onto).
       const p = Plan.parse(await readTool(ctx, PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
@@ -110,7 +119,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     }
     case "apply":
       // The merge commit was asked for: its landing is a new head, which starts its own round. Past the bound it made no progress.
-      return row.late ? hold(`ship's repair made no progress (its merge commit didn't land) for ${REPAIR_WAIT}`) : { kind: "wait", why: "ship's repair is writing its merge commit" };
+      return row.age >= REPAIR_WAIT_MS ? again(row, "its merge commit didn't land") : { kind: "wait", why: "ship's repair is writing its merge commit", in: REPAIR_WAIT_MS - row.age };
     case "check":
       break;
   }
@@ -119,7 +128,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
   if (!view.receipt || text === null) {
     // Ended with no receipt or result: the kernel lost or stopped it.
     if (view.state === "exited" || view.state === "collected") return again(row, "its check ended with no result");
-    return row.late ? hold(`ship's repair made no progress (its check stayed ${view.state}) for ${REPAIR_WAIT}`) : { kind: "wait", why: "ship's repair check is running" };
+    return row.age >= REPAIR_WAIT_MS ? again(row, `its check stayed ${view.state}`) : { kind: "wait", why: "ship's repair check is running", in: REPAIR_WAIT_MS - row.age };
   }
   // The result is the check's own only with the kernel's receipt for this head, this recipe and these exact bytes.
   const binding = { repo: pr.repo, head: pr.head, run: REPAIR_CHECK, hash: row.hash, result: createHash("sha256").update(text).digest("hex") };

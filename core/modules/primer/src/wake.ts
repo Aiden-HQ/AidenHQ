@@ -39,9 +39,11 @@ const found = async (ctx: HostApi, tools: string[], contains: string): Promise<H
   const r = await ctx.host("writes.found", { tools, contains });
   return isMap(r) && typeof r.task === "string" && typeof r.agent === "string" ? { task: r.task, agent: r.agent, open: r.open === true } : null;
 };
+// The newest agent task carrying the marker.
 const byMarker = async (ctx: HostApi, marker: string): Promise<Hit> => {
-  const r = await ctx.host("tasks.by_marker", { marker });
-  return isMap(r) && typeof r.task === "string" && typeof r.agent === "string" ? { task: r.task, agent: r.agent, open: r.open === true } : null;
+  const r = await ctx.host("tasks.find", { markers: [marker] });
+  const t = isMap(r) && Array.isArray(r.tasks) ? r.tasks.find((x) => isMap(x) && typeof x.assignee === "string" && x.assignee !== "owner") : undefined;
+  return isMap(t) && typeof t.task === "string" && typeof t.assignee === "string" ? { task: t.task, agent: t.assignee, open: t.status === "open" || t.status === "waiting_owner" } : null;
 };
 
 export async function docActivity(input: unknown, ctx: HostApi): Promise<Effect[]> {

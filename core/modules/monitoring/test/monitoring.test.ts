@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import { validateDecl } from "../../../src/sources/index.ts";
+import { fingerprintOf } from "../src/alerts.ts";
 import { monitoringWorld, type MonitoringWorld } from "./world.ts";
 
 let h: MonitoringWorld | undefined;
@@ -69,16 +70,20 @@ test("an alert that went away while Prometheus cannot vouch for it stays open; o
 
 test("an alert Alertmanager lost while Prometheus still fires it stays open", async () => {
   h = await monitoringWorld();
-  h.fakes.alerts = [amAlert("r1", "warning")];
+  const labels = { alertname: "Alertr1", severity: "warning", job: "node" };
+  // Prometheus's own `model.LabelSet.Fingerprint()` of these labels (github.com/prometheus/common v0.62.0), what Alertmanager names it.
+  expect(fingerprintOf(labels)).toBe("c4d6cddef7413b51");
+  h.fakes.alerts = [amAlert("c4d6cddef7413b51", "warning", { labels })];
   await poll(h);
   // Alertmanager restarted and holds nothing yet; Prometheus still fires the rule with the same labels.
   h.fakes.alerts = [];
   h.fakes.firing = [{ alertname: "Alertr1", severity: "warning", job: "node" }];
   await poll(h);
-  expect(await tasks(h, "alert:r1")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-  h.fakes.firing = [];
+  expect(await tasks(h, `alert:${fingerprintOf(labels)}`)).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  // Another rule firing is not this alert.
+  h.fakes.firing = [{ alertname: "Other", severity: "warning", job: "node" }];
   await poll(h);
-  expect(await tasks(h, "alert:r1")).toEqual([{ status: "done", agent: "chief-of-staff" }]);
+  expect(await tasks(h, `alert:${fingerprintOf(labels)}`)).toEqual([{ status: "done", agent: "chief-of-staff" }]);
 });
 
 test("an alert still held silenced, or a list Alertmanager answered with a malformed entry, closes nothing", async () => {
@@ -116,6 +121,12 @@ test("the alerts source declares a valid table and lists alertmanager's firing a
   h.fakes.alerts = [];
   const quiet = (await call(h, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" })) as { page: { items: Record<string, unknown>[] } };
   expect(quiet.page.items).toEqual([expect.objectContaining({ replace: expect.objectContaining({ keys: [] }) })]);
+});
+
+test("an alert's fingerprint is Alertmanager's own for its label set", () => {
+  // No labels hash to FNV-1a's offset basis, as Prometheus's emptyLabelSignature; the names' order does not matter.
+  expect(fingerprintOf({})).toBe("cbf29ce484222325");
+  expect(fingerprintOf({ b: "2", a: "1" })).toBe(fingerprintOf({ a: "1", b: "2" }));
 });
 
 test("the read tools reach only the module's own services", async () => {

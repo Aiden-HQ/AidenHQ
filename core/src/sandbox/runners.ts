@@ -32,7 +32,9 @@ export type RunnerDeps = {
   /** Raises the fleet's incident that an org's runners are down or cannot register (legacy's CiRunnerBackoff and CiRunnersDown), one per
    * outage (`since`), so a repeat is a no-op; `recovered` resolves it once the org's runners stayed up. */
   alert(org: string, since: number, text: string): Promise<void>;
-  recovered(org: string, since: number): Promise<void>;
+  /** False while the incident cannot close yet (a delivery the owner settles first): the outage is kept and offered again.
+   *  `evidence` says what was observed, for an outage that ended another way (the org left the plan). */
+  recovered(org: string, since: number, evidence?: string): Promise<boolean>;
   /** The orgs whose runner incident is open, and its outage start: read once at the first pass. */
   outages(): Promise<{ org: string; since: number }[]>;
   /** The orgs whose line is up now and the outage start each carries (an earlier kernel's included), read once at the first pass so a stale line is cleared and an ongoing outage keeps its alert id. */
@@ -141,8 +143,9 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     // A line an earlier kernel left carries this outage's start: the same episode, so the alert keeps its id.
     const orgKey = org.toLowerCase();
-    const episode = startedAt.get(orgKey) ?? b.since;
-    const ongoing = startedAt.has(orgKey);
+    // An outage an earlier kernel raised continues as the same episode rather than opening a new one.
+    const episode = startedAt.get(orgKey) ?? outages.get(orgKey) ?? b.since;
+    const ongoing = startedAt.has(orgKey) || outages.has(orgKey);
     if (kind === "scope" || ongoing || now - b.since >= TELL_AFTER_MS || alerts.has(orgKey)) await alertOrg(org, episode, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
     // Only a missing permission is the owner's to act on (their GitHub card's line); any other outage is the fleet's incident alone.
     if (kind === "scope") {
@@ -186,7 +189,8 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       // A runner no longer asked for, or started under an older plan, goes while idle; one running a job keeps it.
       if (v.state === "running" && w && v.config === w.spec.config) {
         running.set(v.id, v);
-        current.add(v.id);
+        // Up past the quick window by its own start time, whichever kernel started it.
+        if (v.startedAt && d.now() - Date.parse(v.startedAt) >= QUICK_MS) current.add(v.id);
       }
       else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (console.error(`runners: removing ${v.id} failed`, e instanceof Error ? e.message : e), true)))) running.set(v.id, v);
     }
@@ -230,7 +234,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       const slots = want.filter((w) => w.org === org);
       if (since === undefined || !slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
       try {
-        await d.recovered(org, since);
+        if (!(await d.recovered(org, since))) continue;
         alerts.delete(key);
         startedAt.delete(key);
         outages.delete(key);
@@ -239,8 +243,21 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       }
     }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));
-    for (const key of [...alerts.keys()]) if (!asked.has(key)) alerts.delete(key);
-    for (const key of [...startedAt.keys()]) if (!asked.has(key)) startedAt.delete(key);
+    // An org the plan no longer asks for has no runners left to recover: that observation ends its outage and closes its
+    // incident, rather than dropping the record and leaving the incident with no way to close.
+    for (const key of new Set([...alerts.keys(), ...startedAt.keys(), ...outages.keys()])) {
+      if (asked.has(key)) continue;
+      const since = alerts.get(key)?.since ?? startedAt.get(key) ?? outages.get(key);
+      try {
+        if (since !== undefined && !(await d.recovered(key, since, `the plan no longer asks for ${key}'s runners, so its outage no longer applies.`))) continue;
+      } catch (e) {
+        console.error("runners: resolving a dropped org's outage failed", e instanceof Error ? e.message : e);
+        continue;
+      }
+      alerts.delete(key);
+      startedAt.delete(key);
+      outages.delete(key);
+    }
     // A slot no longer in the plan keeps no failure state: the org coming back starts clean.
     for (const id of [...backoff.keys(), ...started.keys()]) if (!byId.has(id)) (backoff.delete(id), started.delete(id));
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);

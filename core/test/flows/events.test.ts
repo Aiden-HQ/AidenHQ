@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { append, prune, read } from "../../src/events/index.ts";
+import { append, prune, pruneKeys, read } from "../../src/events/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -63,6 +63,46 @@ test("prune never lowers the head", async () => {
     expect(after).toEqual({ rows: [], gap: true, prunedThrough: 2n });
     expect(await db.store.tx((tx) => append(tx, ws, ev("c")))).toEqual({ position: 3n });
     expect((await db.store.tx((tx) => read(tx, ws, 2n, { limit: 10 }))).gap).toBe(false);
+  } finally {
+    await db.drop();
+  }
+});
+
+test("the receipt outlives the log: a re-read after the log is pruned is still a duplicate, until the receipt itself ages out", async () => {
+  const { db, ws } = await setup();
+  try {
+    expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ position: 1n });
+    expect(await db.store.tx((tx) => append(tx, ws, ev("b")))).toEqual({ position: 2n });
+    // An imported event keeps its own past time; its receipt ages from when it was taken.
+    const old = new Date(Date.now() - 60 * 86_400_000);
+    expect(await db.store.tx((tx) => append(tx, ws, { ...ev("old"), at: old }))).toEqual({ position: 3n });
+    // The log forgets all three (its 14 days), the receipts stay.
+    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '20 days' where workspace_id = $1 and source_id <> 'old'", [ws]));
+    expect(await prune(db.store, ws, new Date(Date.now() - 14 * 86_400_000))).toBe(3);
+    expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ duplicate: true });
+    expect(await db.store.tx((tx) => append(tx, ws, { ...ev("old"), at: old }))).toEqual({ duplicate: true });
+    // A receipt past its own retention goes; the announcement can then be made again (an explicit replay), at the next position.
+    await db.owner.tx((tx) => tx.query("update events.keys set at = at - interval '40 days' where workspace_id = $1 and source_id = 'a'", [ws]));
+    expect(await pruneKeys(db.store, ws, new Date(Date.now() - 30 * 86_400_000), 1)).toBe(1);
+    expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ position: 4n });
+    expect(await db.store.tx((tx) => append(tx, ws, ev("b")))).toEqual({ duplicate: true });
+  } finally {
+    await db.drop();
+  }
+});
+
+test("a duplicate rolled back with its savepoint leaves no receipt and no hole", async () => {
+  const { db, ws } = await setup();
+  try {
+    await db.store.tx(async (tx) => {
+      await tx.query("savepoint x");
+      expect(await append(tx, ws, ev("a"))).toEqual({ position: 1n });
+      await tx.query("rollback to savepoint x");
+      expect(await append(tx, ws, ev("b"))).toEqual({ position: 1n });
+    });
+    expect(await db.store.tx((tx) => append(tx, ws, ev("a")))).toEqual({ position: 2n });
+    const keys = await db.owner.tx((tx) => tx.query("select source_id from events.keys where workspace_id = $1 order by source_id", [ws]));
+    expect(keys.rows.map((r) => r.source_id)).toEqual(["a", "b"]);
   } finally {
     await db.drop();
   }

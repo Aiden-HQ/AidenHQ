@@ -62,7 +62,7 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
         const org = i.cause.startsWith("ci-runners:") ? i.cause.slice("ci-runners:".length) : "";
         return org && /^\d+$/.test(i.episode) ? [{ org, since: Number(i.episode) }] : [];
       }),
-    recovered: (org, since) => d.incidents(d.ws, (w) => resolveIncident(w, RUNNERS, { cause: `ci-runners:${org.toLowerCase()}`, episode: String(since), evidence: `${org}'s runners registered and stayed up.` })).then(() => undefined),
+    recovered: (org, since, evidence) => d.incidents(d.ws, (w) => resolveIncident(w, RUNNERS, { cause: `ci-runners:${org.toLowerCase()}`, episode: String(since), evidence: evidence ?? `${org}'s runners registered and stayed up.` })).then((r) => r !== "blocked"),
     async raisedOrgs() {
       const { rows } = await d.store.pool.query("select lines from core.connections where workspace_id = $1 and name = 'github'", [d.ws]);
       return (Lines.parse(rows[0]?.lines ?? null) ?? []).flatMap((l) => {
