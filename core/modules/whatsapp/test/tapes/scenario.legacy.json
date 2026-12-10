@@ -136,22 +136,6 @@
     {
      "text": "",
      "deleted": true,
-     "sent_at": null,
-     "chat_jid": "5559@s.whatsapp.net",
-     "outgoing": null,
-     "edited_at": null,
-     "media_kind": null,
-     "message_id": "X1",
-     "sender_jid": null,
-     "mentions_me": null,
-     "replies_to_me": null,
-     "text_truncated": false,
-     "thread_root_id": null,
-     "reply_to_message_id": null
-    },
-    {
-     "text": "",
-     "deleted": true,
      "sent_at": "2026-12-06T11:58:00+00:00",
      "chat_jid": "lid9@lid",
      "outgoing": false,
@@ -215,8 +199,8 @@
   "whatsapp_account:1203-1@g.us:G1:deleted",
   "whatsapp_account:1203-1@g.us:G3",
   "whatsapp_account:5551@s.whatsapp.net:M1",
-  "whatsapp_account:5551@s.whatsapp.net:M1:edit:1796558700:1796558700",
+  "whatsapp_account:5551@s.whatsapp.net:M1:edit:1796558700:ab12cd34:1796558700:ab12cd34",
   "whatsapp_account:5551@s.whatsapp.net:M2",
-  "whatsapp_account:5559@s.whatsapp.net:X1:deleted"
+  "whatsapp_account:lid9@lid:X1:deleted"
  ]
 }

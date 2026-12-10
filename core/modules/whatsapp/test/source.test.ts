@@ -54,11 +54,11 @@ test("a session notice is raised to the owner under its key", () =>
 
 // A revoke reaches the LID a message was stored under in the same page, which no read of the warehouse can see before the page commits.
 test("a revoke after a message under a LID in the same page blanks that address too", async () => {
-  const lid = { jid: "lid9@lid", type: "dm", name: null, muted: false, archived: false, member_count: null };
+  const lid = { jid: "lid9@lid", key: "lid9@lid", type: "dm", name: null, muted: false, archived: false, member_count: null };
   const phone = { ...lid, jid: "5559@s.whatsapp.net" };
   const msg = { seq: 1, kind: "message", chat: lid, message_id: "X1", at: T0.toISOString(), sender: lid.jid, sender_name: null, outgoing: false, from_owner: false, text: "synthetic", media_kind: null, reply_to_message_id: null, thread_root_id: null, mentions_me: false, replies_to_me: false, history: false, agent_sent: false };
-  const revoke = { seq: 2, kind: "revoke", chat: phone, message_id: "X1", lids: [lid.jid] };
+  const revoke = { seq: 2, kind: "revoke", chat: phone, message_id: "X1", lids: [] };
   const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [msg, revoke], next: "2" } }) }, host: async () => ({ rows: [] }), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
   const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
-  expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([phone.jid, lid.jid]);
+  expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([lid.key]);
 });

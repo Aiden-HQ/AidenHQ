@@ -6,8 +6,8 @@ const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"])
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
-  z.object({ seq: z.number().int().optional(), kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender_id: z.string(), outgoing: z.boolean(), from_owner: z.boolean(), bot: z.boolean(), text: z.string().nullable(), media: Media, reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), topic_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), agent_sent: z.boolean() }),
-  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), media: Media }),
+  z.object({ seq: z.number().int().optional(), kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender_id: z.string(), outgoing: z.boolean(), from_owner: z.boolean(), bot: z.boolean(), text: z.string().nullable(), media: Media, reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), topic_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), agent_sent: z.boolean(), attribution: z.literal("unresolved").optional() }),
+  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), media: Media, edit_date: z.iso.datetime({ offset: true }), revision: z.string() }),
   z.object({ ...seq, kind: z.literal("edited"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }) }),
   z.object({ ...seq, kind: z.literal("delete"), chat: Chat, message_ids: z.array(z.string()) }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactions: z.array(z.object({ reaction: z.string(), count: z.number(), mine: z.boolean() })) }),
@@ -53,14 +53,14 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
         at: u.at, table: "message", row,
         ...(event ? { events: [{
           resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels,
-          data: { chat_type: c.type, ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
+          data: { chat_type: c.type, ...(u.attribution ? { attribution: u.attribution } : {}), ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
         }] } : {}),
       }];
     }
     case "edit": {
-      // The queue's seq names this very edit: A -> B -> A is three events, and a redelivery of one is the same event.
+      // The edit's own time and a hash of its text name it (the adapter's queue number does not survive a replaced file): A -> B -> A is three events, a redelivery is the same one.
       const text = u.text ?? "";
-      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}:edit:${u.seq}`, kind: "message", object: `${u.chat.id}:${u.message_id}`, revision: String(u.seq), ...clipTruncated(text, 2000) };
+      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}:edit:${u.revision}`, kind: "message", object: `${u.chat.id}:${u.message_id}`, revision: u.revision, ...clipTruncated(text, 2000) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), ...content(u.text, u.media) }, events: [event] }];
     }
     case "edited":

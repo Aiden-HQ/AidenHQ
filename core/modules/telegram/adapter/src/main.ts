@@ -75,13 +75,12 @@ const auth = createAuth({
   log,
 });
 const feed = updateFeed(store.db);
-const agentSends = new Set<string>();
 // One ingest per client: its caches hold that client's chats. TDLib has no message database here, so what arrived while the adapter was down is read back (reconcile).
 let ingest: ReturnType<typeof createIngest> | undefined;
 auth.onReady((td) => {
   log.info({}, "signed in");
   td.onUpdate(done.handle);
-  const mine = createIngest({ td, store, feed, me: auth.me, excluded, agentSends, log });
+  const mine = createIngest({ td, store, feed, me: auth.me, excluded, log });
   ingest = mine;
   td.onUpdate((u) => void mine.handle(u));
   void mine.reconcile();
@@ -89,13 +88,13 @@ auth.onReady((td) => {
 if (!credentials()) log.info({}, "not configured: waiting for api_id and api_hash");
 // Telegram limited the owner's account on 2026-12-06: the pace of an account's actions is kept (30 an hour, one per chat per 10 s).
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
-const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done, pacer, agentSends, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) } });
+const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done, pacer, sends: store.sends, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) } });
 
 const http = createServer(async (req, res) => {
   if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: pairing state is behind the bearer (telegram_owner)
   if (!bearerOk(req.headers.authorization, bearer)) return void res.writeHead(401).end();
   if (req.url !== "/mcp") return void res.writeHead(404).end();
-  const server = buildServer({ auth, guard, send, feed, history: async (args) => {
+  const server = buildServer({ auth, guard, send, feed, sends: store.sends, history: async (args) => {
     const td = auth.td();
     if (!td || !ingest) throw new Error("Telegram isn't connected: pair it from its setup page");
     return historyPage({ td, ingest, excluded, args });

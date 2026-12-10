@@ -39,7 +39,7 @@ type Stored = { sender: string | null; from_me: number; deleted: number };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The ids of the sends in flight, `<chat>:<id>`: an echo that beats the stored copy is still the agent's. */ agentSends?: Set<string>; /** Told of each send just stored, so the source's feed has it too. */ onSent?: (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) => void; id?: () => string }) {
+export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** Told of each send just stored, so the source's feed has it too. */ onSent?: (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) => void; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
@@ -142,7 +142,8 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
           case "reply": {
             const quoted = action === "reply" ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
-            d.agentSends?.add(`${chat}:${mid}`);
+            // Durable before wa is called: an echo that comes after a crash, or beats the stored copy, is still the agent's.
+            d.store.sends.begin(chat, mid);
             // A send into the Aiden group is the adapter's own text: its echo is never the owner's message to Aiden.
             if (chat === d.store.getKv("aiden_chat")) d.store.setKv(`notice:${mid}`, "1");
             try {
@@ -154,9 +155,12 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
                 q.chat.run(chat, kindOf(chat));
                 // An echo that came first stored it already: the feed has it then.
                 if (q.own.run(chat, mid, sender, now(), rendered ?? null, quoted ?? null).changes) d.onSent?.(chat, { id: mid, sender, ts: now(), text: rendered ?? null, quoted: quoted ?? null });
+                d.store.sends.drop(chat, mid);
               });
-            } finally {
-              d.agentSends?.delete(`${chat}:${mid}`);
+            } catch (e) {
+              // Only a send wa provably refused leaves nothing to attribute: an uncertain one keeps its row for the echo.
+              if (outcomeOf(e, "the send").outcome === "failed") d.store.sends.drop(chat, mid);
+              throw e;
             }
             return { outcome: "delivered", result: { message_id: mid } };
           }

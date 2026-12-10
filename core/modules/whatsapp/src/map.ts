@@ -2,12 +2,12 @@
 // triage is a fixed rule here: a muted group only when it tags or replies to the owner; DMs and the owner's own words always.
 import { capText, z, clipTruncated, type Item, type Row } from "@aidenhq/core-sdk";
 
-const Chat = z.object({ jid: z.string(), type: z.enum(["dm", "group"]), name: z.string().nullable(), muted: z.boolean(), archived: z.boolean(), member_count: z.number().int().nullable() });
+const Chat = z.object({ jid: z.string(), key: z.string(), type: z.enum(["dm", "group"]), name: z.string().nullable(), muted: z.boolean(), archived: z.boolean(), member_count: z.number().int().nullable() });
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
   z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender: z.string().nullable(), sender_name: z.string().nullable(), outgoing: z.boolean(), from_owner: z.boolean(), text: z.string().nullable(), media_kind: z.string().nullable(), reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), history: z.boolean(), agent_sent: z.boolean().default(false) }),
   z.object({ ...seq, kind: z.literal("owner_message"), chat: z.string(), message_id: z.string(), at: z.iso.datetime({ offset: true }), text: z.string(), reply_to_message_id: z.string().nullable() }),
-  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }) }),
+  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }), revision: z.string() }),
   z.object({ ...seq, kind: z.literal("revoke"), chat: Chat, message_id: z.string(), lids: z.array(z.string()) }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string() }),
   z.object({ ...seq, kind: z.literal("chat"), chat: Chat }),
@@ -16,7 +16,7 @@ export const Update = z.discriminatedUnion("kind", [
 export type Update = z.infer<typeof Update>;
 type ChatFacts = z.infer<typeof Chat>;
 
-const chatRow = (c: ChatFacts): Row => ({ chat_jid: c.jid, type: c.type, name: c.name, muted: c.muted, archived: c.archived, member_count: c.member_count });
+const chatRow = (c: ChatFacts): Row => ({ chat_jid: c.key, type: c.type, name: c.name, muted: c.muted, archived: c.archived, member_count: c.member_count });
 
 const OWNER_LINE_MAX = 3_900;
 
@@ -32,7 +32,7 @@ export function items(u: Update, o: { at: string }): Item[] {
   }
   const c = u.chat;
   const chat: Item = { at: o.at, table: "chat", row: chatRow(c) };
-  const key = (id: string, chat_jid = c.jid): Row => ({ chat_jid, message_id: id });
+  const key = (id: string, chat_jid = c.key): Row => ({ chat_jid, message_id: id });
   switch (u.kind) {
     case "chat":
       return [chat];
@@ -48,20 +48,20 @@ export function items(u: Update, o: { at: string }): Item[] {
         at: u.at, table: "message",
         row: { ...key(u.message_id), sender_jid: u.sender, outgoing: u.outgoing, sent_at: u.at, text: t.text, text_truncated: t.truncated, reply_to_message_id: u.reply_to_message_id, thread_root_id: u.thread_root_id, mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, media_kind: u.media_kind, edited_at: null, deleted: false },
         ...(event ? { events: [{
-          resource: c.jid, id: `${c.jid}:${u.message_id}`, kind: "message", ...(u.sender ? { author: u.sender } : {}), ...clipTruncated(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels,
+          resource: c.jid, id: `${c.key}:${u.message_id}`, kind: "message", ...(u.sender ? { author: u.sender } : {}), ...clipTruncated(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels,
           data: { chat_type: c.type, ...(c.name ? { resource_name: c.name.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(u.thread_root_id ? { thread: u.thread_root_id } : {}) },
         }] } : {}),
       }];
     }
     case "edit": {
       const t = capText(u.text);
-      // The edit's own timestamp is its revision: a redelivered edit is the same event, a later one another.
-      const event = { resource: c.jid, id: `${c.jid}:${u.message_id}:edit:${Date.parse(u.at) / 1000}`, kind: "message", object: `${c.jid}:${u.message_id}`, revision: String(Date.parse(u.at) / 1000), ...clipTruncated(u.text ?? "", 2000) };
+      // The edit's time and a hash of its text are its revision: a redelivered edit is the same event, a later one (or another in the same second) another.
+      const event = { resource: c.jid, id: `${c.key}:${u.message_id}:edit:${u.revision}`, kind: "message", object: `${c.key}:${u.message_id}`, revision: u.revision, ...clipTruncated(u.text ?? "", 2000) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at }, events: [event] }];
     }
     case "revoke":
       // The message under every address the chat went by: rows written under a LID before the pair was known are blanked too.
-      return [c.jid, ...u.lids].map((jid) => ({ at: o.at, table: "message", row: { ...key(u.message_id, jid), text_truncated: false, deleted: true }, tombstone: true as const, ...(jid === c.jid ? { events: [{ resource: c.jid, id: `${c.jid}:${u.message_id}:deleted`, kind: "message", object: `${c.jid}:${u.message_id}`, deleted: true }] } : {}) }));
+      return [c.key, ...u.lids].map((jid) => ({ at: o.at, table: "message", row: { ...key(u.message_id, jid), text_truncated: false, deleted: true }, tombstone: true as const, ...(jid === c.key ? { events: [{ resource: c.jid, id: `${c.key}:${u.message_id}:deleted`, kind: "message", object: `${c.key}:${u.message_id}`, deleted: true }] } : {}) }));
     case "reaction":
       return [{ at: o.at, table: "reaction", row: { ...key(u.message_id), reactor: u.reactor, emoji: u.emoji } }];
   }

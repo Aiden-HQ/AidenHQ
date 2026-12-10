@@ -19,10 +19,9 @@ function world(excluded: number[] = []) {
   const store = openStore(tmp("t.sqlite"));
   const feed = updateFeed(store.db);
   const ex = new Set(excluded);
-  const agentSends = new Set<string>();
-  const ingest = createIngest({ td, store, feed, me: () => ME, excluded: ex, agentSends, log });
+  const ingest = createIngest({ td, store, feed, me: () => ME, excluded: ex, log });
   const updates = (after = 0): Update[] => feed.page(after, 100).updates as Update[]; // as: the page holds what ingest pushed
-  return { ex, td, store, feed, agentSends, ingest, updates, emit: (u: object) => ingest.handle({ _: "x", ...u }) };
+  return { ex, td, store, feed, ingest, updates, emit: (u: object) => ingest.handle({ _: "x", ...u }) };
 }
 
 test("a message becomes an update with the facts only TDLib knows", async () => {

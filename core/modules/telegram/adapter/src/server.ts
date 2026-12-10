@@ -7,9 +7,10 @@ import type { HistoryArgs, HistoryPage } from "./history.js";
 import { fail, json, registerReads } from "./reads.js";
 import { ACTIONS, type Action, type WriteArgs, type sender } from "./send.js";
 import { TdError } from "./td.js";
+import type { AgentSends } from "./store.js";
 import { WRITES } from "./writes.js";
 
-type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; feed?: { page(after: number, limit: number): unknown }; history?: (args: HistoryArgs) => Promise<HistoryPage> };
+type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; feed?: { page(after: number, limit: number): unknown }; history?: (args: HistoryArgs) => Promise<HistoryPage>; sends?: AgentSends };
 
 // Pairing is the adapter's reserved `aidenhq_pair_*` tools (the kernel's `signins` relays them): a QR code to scan, then the two-step
 // password when the account has one. The connection's health read is `telegram_owner`, which fails while the account is not signed in
@@ -70,7 +71,12 @@ export function buildServer(d: ServerDeps): McpServer {
     });
   }
   server.registerTool(ACCOUNT_TOOL, { description: "The account this adapter is signed in as now, which the kernel ties a write to at intent.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ account: d.guard.account() ?? null }));
-  server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
+  server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => {
+    const r = d.guard.status(args);
+    // The kernel settled this send: an agent send that never got a final id is closed, so it stops marking the chat's outgoing messages unresolved.
+    if (r.state !== "in_flight") d.sends?.settle(StatusArgs.parse(args).effectKey);
+    return toolResult(r);
+  });
   for (const [name, w] of Object.entries(WRITES)) {
     const action: Action | undefined = Object.entries(ACTIONS).find(([tool]) => tool === name)?.[1];
     server.registerTool(
@@ -78,9 +84,9 @@ export function buildServer(d: ServerDeps): McpServer {
       { description: w.description, inputSchema: w.input, annotations: { readOnlyHint: false, destructiveHint: w.destructive, openWorldHint: true } },
       async (args, extra) =>
         toolResult(
-          await d.guard.send(name, w.decl, { args, meta: extra._meta }, async () => {
+          await d.guard.send(name, w.decl, { args, meta: extra._meta }, async (v) => {
             if (!action) throw new Error(`${name} has no dispatch`);
-            return d.send.dispatch(action, w.toSend ? w.toSend(args) : (args as WriteArgs)); // as: the write schema (writes.ts) is the one the tool was registered with
+            return d.send.dispatch(action, w.toSend ? w.toSend(args) : (args as WriteArgs), v.effectKey); // as: the write schema (writes.ts) is the one the tool was registered with
           }),
         ),
     );

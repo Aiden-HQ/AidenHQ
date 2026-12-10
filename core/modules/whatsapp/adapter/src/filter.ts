@@ -78,3 +78,60 @@ export type Msg = {
 };
 
 export const storesChat = (jid: string, excluded: Excluded, canon: (j: string) => string): boolean => !excluded.has(canon(jid));
+
+interface ChatKeys {
+  /** The chat's key: the address it was first seen under, whichever address it is read by now. When two chats' pins meet (a LID paired with a phone number after both were seen) the older pin wins and the other becomes an address of it. */
+  of(chat: string): string;
+  /** Every address a key is known by, the key itself excluded. */
+  addresses(key: string): string[];
+}
+
+/**
+ * A chat's identity in the warehouse and in event ids. WhatsApp addresses one chat by a phone-number JID or a LID, and canonicalises the LID
+ * to the phone JID once the pair is known: an id built from the canonical JID would change at that moment and announce everything again.
+ * The key is pinned at first sight and never changes; `jid` stays the address a message is sent to.
+ */
+export function chatKeys(store: Pick<Store, "db" | "tx">, names: Aliases): ChatKeys {
+  const db = store.db;
+  const get = db.prepare(`SELECT key, pinned FROM chat_key WHERE jid = ?`);
+  const put = db.prepare(`INSERT OR REPLACE INTO chat_key (jid, key, pinned) VALUES (?, ?, COALESCE((SELECT pinned FROM chat_key WHERE jid = ?), (SELECT COALESCE(MAX(pinned), 0) + 1 FROM chat_key)))`);
+  const move = db.prepare(`UPDATE chat_key SET key = ? WHERE key = ?`);
+  const addrs = db.prepare(`SELECT jid FROM chat_key WHERE key = ? AND jid <> ?`);
+  const pinOf = (jid: string) => get.get(jid) as { key: string; pinned: number } | undefined; // as: the columns selected
+  return {
+    of(chat) {
+      const known = [...new Set([chat, ...names.lidsOf(chat)])];
+      const found = known.flatMap((j) => pinOf(j) ?? []);
+      if (!found.length) {
+        store.tx(() => known.forEach((j) => put.run(j, chat, j)));
+        return chat;
+      }
+      const win = found.reduce((a, b) => (b.pinned < a.pinned ? b : a)).key;
+      if (known.some((j) => pinOf(j)?.key !== win))
+        store.tx(() => {
+          for (const lost of new Set(found.map((f) => f.key))) if (lost !== win) move.run(win, lost);
+          known.forEach((j) => put.run(j, win, j));
+        });
+      return win;
+    },
+    addresses: (key) => (addrs.all(key, key) as { jid: string }[]).map((r) => r.jid), // as: the column selected
+  };
+}
+
+/**
+ * Once, at the start: chats stored before the key existed are pinned to the key their rows already carry, and rows a LID left behind
+ * beside the phone JID's (the alias move skips a collision) are merged into the phone JID's, a revoke on either winning.
+ */
+export function settleAliases(store: Pick<Store, "db" | "tx">, names: Aliases): void {
+  const db = store.db;
+  const keys = chatKeys(store, names);
+  store.tx(() => {
+    for (const { lid, phone } of db.prepare(`SELECT lid, phone FROM alias`).all() as { lid: string; phone: string }[]) { // as: the alias table
+      db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND deleted = 0 AND id IN (SELECT id FROM message WHERE chat = ? AND deleted = 1)`).run(phone, lid);
+      db.prepare(`DELETE FROM message WHERE chat = ? AND id IN (SELECT id FROM message WHERE chat = ?)`).run(lid, phone);
+      db.prepare(`DELETE FROM chat WHERE jid = ? AND EXISTS (SELECT 1 FROM chat WHERE jid = ?)`).run(lid, phone);
+      db.prepare(`DELETE FROM contact WHERE jid = ? AND EXISTS (SELECT 1 FROM contact WHERE jid = ?)`).run(lid, phone);
+    }
+    for (const { jid } of db.prepare(`SELECT jid FROM chat`).all() as { jid: string }[]) keys.of(jid); // as: the chat table
+  });
+}

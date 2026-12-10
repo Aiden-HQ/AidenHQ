@@ -3,11 +3,11 @@
 // pause between pages. The walk's position is the `page` the source keeps in its cursor, so a restart resumes and no table is kept here.
 import { z } from "zod";
 import type { Ingest } from "./ingest.js";
+import { readPage } from "./readback.js";
 import { loadChatList, TdError, type TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import type { Update } from "./updates.js";
 
-const PAGE = 100;
 const PAUSE_MS = 5_000;
 /** A supergroup this big is a community, not a conversation. */
 const SMALL_GROUP = 200;
@@ -46,7 +46,7 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
     const at = (next: Partial<z.infer<typeof Walk>>, updates: Update[]): HistoryPage => ({ updates, next_page: JSON.stringify({ ...w, ...next }), pause_ms: PAUSE_MS });
     if (args.page === undefined) return at({}, []);
     // TDLib answers a page from its local copy first, often with only the chat's last message: a page with nothing older is asked once more before the chat is done.
-    const got = (await td.invoke<Td.messages>({ _: "getChatHistory", chat_id: id, from_message_id: w.from, offset: 0, limit: PAGE, only_local: false })).messages.filter((m): m is Td.message => !!m && (w.from === 0 || m.id < w.from));
+    const got = await readPage(td, id, w.from);
     const next = (i: number) => ({ i, from: 0, stalls: 0 });
     if (!got.length) return w.stalls > 0 ? at(next(w.i + 1), []) : at({ stalls: 1 }, []);
     const updates: Update[] = [];

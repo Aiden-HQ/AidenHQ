@@ -1,7 +1,9 @@
 // Ingest: TDLib's updates become the normalized updates the module's source reads (updates.ts). It keeps what it needs of the account (chats,
 // their mute, who is a bot) and decides only what needs TDLib: mentions, replies to the owner, the reply chain's root, the owner's own words.
 // Which chats are stored, and which messages wake triage, is the source's policy. Nothing here marks anything read (td.ts refuses those calls).
+import { createHash } from "node:crypto";
 import { chatKind, formatted, fromService, isMuted, mentionsMe, ownerAuthored, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
+import { readPage } from "./readback.js";
 import { fullContent } from "./rich.js";
 import type { Store } from "./store.js";
 import { loadChatList, type Me, type TdClient, type TdUpdate } from "./td.js";
@@ -12,6 +14,8 @@ type Feed = { push(update: Update): void };
 
 const DAY = 86_400;
 const iso = (s: number) => new Date(s * 1000).toISOString();
+/** An edit's identity: its edit time and a hash of the text, so two edits in one second still differ and a redelivery is the same edit. */
+export const revisionOf = (editDate: number, text: string | null): string => `${editDate}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}`;
 const rec = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v)) : undefined);
 
 /** A media message's kind and size, never its bytes. */
@@ -31,23 +35,23 @@ const fromTd = (c: Td.chat): ChatState => ({ id: c.id, type: c.type, title: c.ti
 
 export type Ingest = ReturnType<typeof createIngest>;
 
-export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; agentSends: Set<string>; now?: () => number; log: { warn(f: object, m: string): void } }) {
+export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; now?: () => number; log: { warn(f: object, m: string): void } }) {
   const { td, store, feed } = o;
   const now = o.now ?? Date.now;
   const q = {
     msg: store.db.prepare("select root_id, outgoing from msg where chat_id = ? and message_id = ?"),
-    put: store.db.prepare("insert or ignore into msg (chat_id, message_id, root_id, outgoing) values (?, ?, ?, ?)"),
+    put: store.db.prepare("insert or ignore into msg (chat_id, message_id, root_id, outgoing, date, edit_date, agent) values (?, ?, ?, ?, ?, ?, ?)"),
     seen: store.db.prepare("select chat_id, max(message_id) as last from msg group by chat_id"),
+    react: store.db.prepare("select react_hash from msg where chat_id = ? and message_id = ?"),
+    setReact: store.db.prepare("update msg set react_hash = ? where chat_id = ? and message_id = ?"),
+    setEdit: store.db.prepare("update msg set edit_date = ? where chat_id = ? and message_id = ?"),
     last: store.db.prepare("select max(message_id) as last from msg where chat_id = ?"),
   };
   const chats = new Map<number, ChatState>();
   const scopes = new Map<Scope, number>();
   const folders = new Map<number, string>();
   const bots = new Map<number, boolean>();
-  const reactions = new Map<string, string>();
   let chain = Promise.resolve();
-  // The agent's own sends whose update failed and await recovery, by chat and final message id.
-  const agentIds = new Set<string>();
   let me: Me | undefined;
 
   /** The signed-in account, asked of TDLib when the auth layer has not read it yet; a different account than the last one forgets the last one's messages. */
@@ -87,7 +91,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
   const known = (chat: number, message: number) => q.msg.get(chat, message) as { root_id: number; outgoing: number } | undefined; // as: the columns selected
 
   /** One message as an update, or none: a pending send, a secret or excluded chat, the login-code service. */
-  async function message(m: Td.message, agentSent = false): Promise<Update | undefined> {
+  async function message(m: Td.message): Promise<Update | undefined> {
     if (m.sending_state || m.scheduling_state) return undefined; // a temporary id waits for its success update
     const me = await owner();
     const c = await chatOf(m.chat_id);
@@ -103,21 +107,23 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       replies = parent ? parent.outgoing === 1 : Boolean((await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: m.chat_id, message_id: r.message_id }).catch(() => undefined))?.is_outgoing);
       root = parent?.root_id ?? r.message_id;
     }
+    // Whose an outgoing message is: the agent's (its final id was confirmed), unresolved (an agent send is still open in this chat) or the owner's.
+    const who = m.is_outgoing ? store.sends.attribute(m.chat_id, m.id) : "owner";
     const user = m.sender_id._ === "messageSenderUser" ? m.sender_id.user_id : undefined;
     const topic = m.topic_id?._ === "messageTopicForum" ? m.topic_id.forum_topic_id : m.topic_id?._ === "messageTopicThread" ? m.topic_id.message_thread_id : undefined;
     return {
       kind: "message", chat: await facts(c), message_id: String(m.id), at: iso(m.date), sender_id: String(user ?? (m.sender_id._ === "messageSenderChat" ? m.sender_id.chat_id : "")),
-      outgoing: m.is_outgoing, from_owner: ownerAuthored(m, me), bot: user !== undefined && bots.get(user) === true,
+      outgoing: m.is_outgoing, from_owner: ownerAuthored(m, me) && who !== "unresolved", bot: user !== undefined && bots.get(user) === true,
       text: formatted(content)?.text ?? null, media: mediaOf(content), reply_to_message_id: r ? String(r.message_id) : null,
       thread_root_id: root !== m.id ? String(root) : null, topic_id: topic !== undefined ? String(topic) : null,
-      mentions_me: mentionsMe(m, me), replies_to_me: replies, agent_sent: agentSent,
+      mentions_me: mentionsMe(m, me), replies_to_me: replies, agent_sent: who === "agent", ...(who === "unresolved" ? { attribution: "unresolved" as const } : {}), edit_date: m.edit_date || 0,
     };
   }
 
   type Seen = Extract<Update, { kind: "message" }>;
-  const remember = (up: Seen) => void q.put.run(Number(up.chat.id), Number(up.message_id), Number(up.thread_root_id ?? up.message_id), up.outgoing ? 1 : 0);
+  const remember = (up: Seen) => void q.put.run(Number(up.chat.id), Number(up.message_id), Number(up.thread_root_id ?? up.message_id), up.outgoing ? 1 : 0, Math.floor(Date.parse(up.at) / 1000), up.edit_date, up.agent_sent ? 1 : 0);
   /** A live message: remembered and queued in one transaction, so a crash between them loses neither. */
-  const emit = (up: Update | undefined) => up && store.tx(() => (up.kind === "message" && remember(up), feed.push(up)));
+  const emit = (up: Update | undefined) => up && store.tx(() => (up.kind === "message" && (remember(up), store.sends.consume(Number(up.chat.id), Number(up.message_id))), feed.push(up)));
 
   async function chatUpdate(c: ChatState): Promise<void> {
     if (stored(c) && member(c)) feed.push({ kind: "chat", chat: await facts(c) });
@@ -133,17 +139,20 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       case "updateMessageSendSucceeded": {
         const s = x as unknown as Td.updateMessageSendSucceeded; // as: the case names the update's TDLib type
         // Kept under its final id until it is queued, so a recovery after a failure still tells the agent's own send apart.
-        const sent = `${s.message.chat_id}:${s.message.id}`;
-        if (o.agentSends.delete(`${s.message.chat_id}:${s.old_message_id}`)) agentIds.add(sent);
-        emit(await message(s.message, agentIds.has(sent)));
-        agentIds.delete(sent);
+        store.sends.final(s.message.chat_id, s.old_message_id, s.message.id);
+        emit(await message(s.message));
         return;
       }
       case "updateMessageContent": {
         const c = (x as unknown as Td.updateMessageContent); // as: the case names the update's TDLib type
         if (!(await kept(c.chat_id, c.message_id))) return;
-        const content = await fullContent(td, { chat_id: c.chat_id, id: c.message_id }, c.new_content);
-        feed.push({ kind: "edit", chat: await facts(await chatOf(c.chat_id)), message_id: String(c.message_id), text: formatted(content)?.text ?? null, media: mediaOf(content) });
+        // The content and its edit time are read together, so the edit's identity is the same live and when read back: the edit time and a hash of the text.
+        const now = await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: c.chat_id, message_id: c.message_id });
+        const content = await fullContent(td, { chat_id: c.chat_id, id: c.message_id }, now.content);
+        const text = formatted(content)?.text ?? null;
+        const chat = await facts(await chatOf(c.chat_id));
+        const edit = { kind: "edit" as const, chat, message_id: String(c.message_id), text, media: mediaOf(content), edit_date: iso(now.edit_date), revision: revisionOf(now.edit_date, text) };
+        store.tx(() => (q.setEdit.run(now.edit_date, c.chat_id, c.message_id), feed.push(edit)));
         return;
       }
       case "updateMessageEdited": {
@@ -162,10 +171,10 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
         if (!(await kept(i.chat_id, i.message_id))) return;
         const list = (i.interaction_info?.reactions?.reactions ?? []).map((r) => ({ reaction: r.type._ === "reactionTypeEmoji" ? r.type.emoji : r.type._ === "reactionTypeCustomEmoji" ? `custom:${r.type.custom_emoji_id}` : "paid", count: r.total_count, mine: r.is_chosen }));
         // View and forward counts change constantly in channels: only a change of reactions is an update.
-        const key = `${i.chat_id}:${i.message_id}`;
-        if (reactions.get(key) === JSON.stringify(list)) return;
-        reactions.set(key, JSON.stringify(list));
-        feed.push({ kind: "reaction", chat: await facts(await chatOf(i.chat_id)), message_id: key.split(":")[1] ?? "", reactions: list });
+        const hash = JSON.stringify(list);
+        if ((q.react.get(i.chat_id, i.message_id) as { react_hash: string } | undefined)?.react_hash === hash) return; // as: the column selected
+        const chat = await facts(await chatOf(i.chat_id));
+        store.tx(() => (q.setReact.run(hash, i.chat_id, i.message_id), feed.push({ kind: "reaction", chat, message_id: String(i.message_id), reactions: list })));
         return;
       }
       case "updateNewChat": {
@@ -233,7 +242,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       const missed: Td.message[] = [];
       // TDLib answers a page from its local copy first, often only the newest message: an empty page is asked once more before it counts as the end.
       for (let from = 0, stalled = false; ; ) {
-        const page = (await td.invoke<Td.messages>({ _: "getChatHistory", chat_id, from_message_id: from, offset: 0, limit: 100, only_local: false })).messages.filter((m): m is Td.message => !!m && (from === 0 || m.id < from));
+        const page = await readPage(td, chat_id, from);
         if (!page.length) {
           if (stalled) break;
           stalled = true;
@@ -249,11 +258,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; it is tried again at the next start");
     }
   }
-  const enqueue = async (m: Td.message) => {
-    const sent = `${m.chat_id}:${m.id}`;
-    emit(await message(m, agentIds.has(sent)));
-    agentIds.delete(sent);
-  };
+  const enqueue = async (m: Td.message) => emit(await message(m));
 
   return {
     /** Updates are handled one at a time, in order. TDLib redelivers none: a message whose update failed is read back from its
