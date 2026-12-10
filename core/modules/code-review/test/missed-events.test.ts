@@ -430,6 +430,12 @@ test("a close, a reopen and a lost status the edges never brought converge from 
   // Reopened with no edge: the snapshot shows it again, and GitHub says it is open.
   await shows(h, [pr(7, A), pr(8, B)]);
   expect(await rows(h, `select open from ${T}.prs where number = 8`)).toEqual([{ open: true }]);
+  // A drift the live read finds already gone (GitHub is back at the row's head) changes nothing, and still fences what came before.
+  await h.db.owner.pool.query(`update ${T}.prs set state_pos = null where number = 7`);
+  await gitHubHas(h, [pr(7, A), pr(8, B)]);
+  await deliverState(h, [snapshot([pr(7, B), pr(8, B)])]);
+  await until("7 read live", async () => { await workPass(h); return (await rows(h, `select state_pos from ${T}.prs where number = 7 and state_pos is not null`)).length === 1 || undefined; }, 20_000);
+  expect(await rows(h, `select head from ${T}.prs where number = 7`)).toEqual([{ head: A }]);
   // The status this module set at 7's head was lost: the snapshot shows another, and the pass sets it again.
   const [set] = await rows(h, `select head as status_head, state as status_state from ${T}.status_set where number = 7`);
   expect(set?.status_head).toBe(A);
@@ -484,7 +490,7 @@ test("a command on a PR the module has no row for yet waits for the live read th
   // (The live read's pass position, made known: the live subscription's own pass may be the one that read it.)
   await h.db.owner.pool.query(`update ${T}.prs set state_pos = 650000`);
   await deliverPr(h, [{ ...event("pull_request.opened", pr(7, A, { author_kind: "owner", fork: true })), position: "640001" }, { ...event("pull_request.synchronize", pr(7, B, { author_kind: "owner", fork: true })), position: "640002" }]);
-  expect(await rows(h, `select head, association, author_pos::int as at from ${T}.prs`)).toEqual([{ head: A, association: "MEMBER", at: 640001 }]);
+  expect(await rows(h, `select head, association, author_pos::int as at from ${T}.prs`)).toEqual([{ head: A, association: "MEMBER", at: 640002 }]);
   await h.db.owner.pool.query(`update ${T}.inbox set ready_at = now()`);
   await until("the command handled", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.inbox`)).length === 0 || undefined; }, 20_000);
   expect(await rows(h, `select count(*)::int as n from ${T}.runs where number = 7 and head = '${A}' and kind = 'command'`)).toEqual([{ n: 1 }]);

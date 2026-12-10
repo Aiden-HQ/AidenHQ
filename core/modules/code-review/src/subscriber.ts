@@ -149,13 +149,16 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
   if (!p || !entry) return { retargeted: false, authorChanged: false };
   // An event logged before the live read that last wrote the row tells of an older GitHub: only an opening's words are kept.
-  const fence = (await tx.query("select state_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0]?.state_pos;
-  if (!live && fence !== null && fence !== undefined && BigInt(String(fence)) > BigInt(e.position)) {
+  const was = (await tx.query("select state_pos, association, own, author_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0];
+  if (!live && was?.state_pos !== null && was?.state_pos !== undefined && BigInt(String(was.state_pos)) > BigInt(e.position)) {
     const words = intentOf(e);
     if (words) await tx.query("update prs set intent = coalesce(intent, $3) where repo = $1 and number = $2", [p.repo, p.number, words]);
-    // Its author judgement is still the feed's word, kept when newer than the row's (a live read has none of its own).
-    const judged = await tx.query("update prs set association = $3, own = $4, author_pos = $5::bigint where repo = $1 and number = $2 and (author_pos is null or author_pos < $5::bigint) and (association, own) is distinct from ($3, $4)", [p.repo, p.number, p.association, p.own, authorAt]);
-    if (judged.rowCount) await markDue(tx, p);
+    // Its author judgement is still the feed's word, kept when newer than the row's (a live read has none of its own); a
+    // changed one re-reads the tier.
+    if (was.author_pos === null || BigInt(String(was.author_pos)) < BigInt(authorAt)) {
+      await tx.query("update prs set association = $3, own = $4, author_pos = $5::bigint where repo = $1 and number = $2", [p.repo, p.number, p.association, p.own, authorAt]);
+      if (was.association !== p.association || was.own !== p.own) await markDue(tx, p);
+    }
     return { retargeted: false, authorChanged: false };
   }
   // A PR reopened at the head its close cut short gets those reviews again.
@@ -589,7 +592,7 @@ async function driftEvent(ctx: HostApi, key: [string, number], row: Record<strin
   const factsMoved = row !== undefined && (row.fork !== live.fork || row.author !== live.author);
   // A PR never seen and already closed gets its row as closed, so what waits on it (a command) settles.
   const event = !row ? (open ? "pull_request.opened" : "pull_request.closed")
-    : !open ? (row.open === true ? "pull_request.closed" : undefined)
+    : !open ? (row.open === true || row.merged !== live.merged ? "pull_request.closed" : undefined)
     : row.open !== true ? "pull_request.reopened"
     : row.head !== live.head ? "pull_request.synchronize"
     : row.draft === true && !live.draft ? "pull_request.ready_for_review"
@@ -658,7 +661,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     // The claim takes the due row and its PR's row together, skipping a PR an event batch holds (which locks the PR row, then
     // the due row); a due PR with no row yet (a snapshot's drift) is claimed alone.
     const d = (await tx.query(
-      `select d.repo, d.number, d.retargeted, d.intent, d.drift, d.author_kind, d.author_pos, true as has_row, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.author_pos as row_author_pos, p.intent is null as wordless
+      `select d.repo, d.number, d.retargeted, d.intent, d.drift, d.author_kind, d.author_pos, true as has_row, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.author_pos as row_author_pos, p.intent is null as wordless
        from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now() order by d.ready_at limit 1 for update of d, p skip locked`,
     )).rows[0] ?? (await tx.query(
       "select d.repo, d.number, d.retargeted, d.intent, d.drift, d.author_kind, d.author_pos, false as has_row from due d where d.ready_at <= now() and not exists (select 1 from prs p where p.repo = d.repo and p.number = d.number) order by d.ready_at limit 1 for update of d skip locked",
