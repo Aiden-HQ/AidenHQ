@@ -115,6 +115,11 @@ const claimed = new Map<string, Set<string>>();
  * nothing else is free, in that order (the replaced generation's, its main's last, so a route the gate still holds reaches no
  * new container). Release once the containers started or failed.
  */
+/** The network has too few free addresses for the claim. */
+export class NoRoom extends Error {}
+
+/** The addresses one app's network hands out: its generations' containers and the page checks on it share them. */
+export const APP_ADDRESSES = 7;
 export function claimAddresses(name: string, count: number, o: { reserved?: string[]; last?: string[] } = {}): Promise<{ ips: string[]; release(): void }> {
   return serial(async () => {
     const net = (await appNetworks()).find((n) => n.name === name);
@@ -123,14 +128,18 @@ export function claimAddresses(name: string, count: number, o: { reserved?: stri
     const taken = new Set([...net.addresses, ...(o.reserved ?? []), ...mine]);
     const base = octets(net.subnet);
     const last = o.last ?? [];
-    const free = Array.from({ length: 7 }, (_, k) => at(base, 8 + k)).filter((ip) => !taken.has(ip)).sort((a, b) => last.indexOf(a) - last.indexOf(b));
-    if (free.length < count) throw new Error(`${name} has ${free.length} free address${free.length === 1 ? "" : "es"}, ${count} needed: an app's services and the page checks on its network share 7`);
+    const free = Array.from({ length: APP_ADDRESSES }, (_, k) => at(base, 8 + k)).filter((ip) => !taken.has(ip)).sort((a, b) => last.indexOf(a) - last.indexOf(b));
+    if (free.length < count) throw new NoRoom(`${name} has ${free.length} free address${free.length === 1 ? "" : "es"}, ${count} needed: an app's services and the page checks on its network share 7`);
     const ips = free.slice(0, count);
     for (const ip of ips) mine.add(ip);
     claimed.set(name, mine);
+    let released = false;
     return {
       ips,
+      // Once: a second release must not free an address another claim took since.
       release: () => {
+        if (released) return;
+        released = true;
         for (const ip of ips) mine.delete(ip);
         if (!mine.size) claimed.delete(name);
       },

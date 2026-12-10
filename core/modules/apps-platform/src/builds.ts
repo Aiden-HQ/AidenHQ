@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z, isMap } from "@aidenhq/core-sdk";
 import { Refused, parse, who } from "./util.ts";
@@ -93,6 +94,10 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
     const prev = (await query("select body from builds where key = $1", [key])).rows[0];
     const b = mergeBuild(prev && isMap(prev.body) ? Row.parse(prev.body) : undefined, input);
     await query("insert into builds (key, body, stage, updated_at) values ($1, $2, $3, $4) on conflict (key) do update set body = excluded.body, stage = excluded.stage, updated_at = excluded.updated_at", [keyOf(b.name, b.kind), JSON.stringify(b), b.stage, b.updated_at]);
+    return b;
+  }).then(async (b) => {
+    // The Apps page reads the record again: a teammate's is not on it, and each write is its own change.
+    if (b.kind !== "teammate") await ctx.events.append({ kind: "app.changed", sourceId: `build:${key}:${randomUUID()}`, body: { app: b.name } });
     return b;
   });
 }

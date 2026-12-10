@@ -1,8 +1,8 @@
 import { isMap } from "@aidenhq/core-sdk";
 // app_check's judges (ported from apps-mcp checks.ts and quality.ts): a light look at a running app, not QA.
 //   health    the launcher's own probe of the app's health path (or, with none, that it runs).
-//   identity  a security gate: the app's own door refuses a request with a forged identity or none (`/`, its agent API,
-//             HEAD on its health path). Only on the app's routed port: a socket scan of every listener is not ported.
+//   identity  a security gate: the app's own door refuses a request with a forged identity or none: the kernel's
+//             (core/src/apps/app-identity.ts), read through apps.identity.
 //   render    a web app's pages (`checks.render`, else its front page) in the headless renderer: what looks broken is a
 //             warning, a 5xx page is hard (and, declared, a page that is missing or not HTML).
 //   agent     an app with an agent API: GET its schema (`checks.agent`, else `<first api path>/schema`) as the platform's own
@@ -70,47 +70,6 @@ export function judgeAgent(r: { status: number; json: boolean | null; error?: st
   // A guessed schema path that doesn't exist says nothing about the app.
   if (!declared && (r.status === 404 || r.status === 405)) return [{ hard: false, what: `no schema at the guessed path (${r.status}); declare checks.agent in the app's declaration` }];
   return [{ hard: declared || r.status >= 500, what: `answered ${r.status}` }];
-}
-
-/** The identity gate's finding, word for word in app_check's result. */
-export const NO_SIGN_IN = "the app answers without the platform's sign-in: keep the starter's identity check (aidenhq-identity protect) in server.mjs";
-// What the identity middleware answers when it refuses. 503 is absent: it answers that when it can't read its keys, which
-// proves nothing about whether the app checks identity at all.
-const REFUSED = new Set([401, 403]);
-const UNCONFIRMED = "couldn't confirm the app refuses requests without the platform's sign-in";
-
-/** One request of the identity gate: a forged identity (well formed, signed by no platform key) or none. */
-// `label`: what findings call the request when its path must not be quoted (a health url's path can carry a token).
-export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
-
-/**
- * The gate's requests: `/`, every declared agent API prefix and HEAD on its health path (the one path every HTTP app serves without an
- * identity on GET), each with a forged identity and with none.
- */
-export function identityProbes(o: { api_paths: string[]; health_path: string | null }): IdentityProbe[] {
-  const reqs: { method: "GET" | "HEAD"; path: string; label?: string }[] = [{ method: "GET", path: "/" }];
-  for (const api of o.api_paths) reqs.push({ method: "GET", path: api });
-  if (o.health_path) reqs.push({ method: "HEAD", path: o.health_path.split("?")[0] ?? o.health_path, label: "the health path" });
-  const unique = reqs.filter((r, i) => !(r.method === "GET" && r.path === o.health_path) && reqs.findIndex((x) => x.method === r.method && x.path === r.path) === i);
-  return unique.flatMap((r) => [{ ...r, forged: true }, { ...r, forged: false }]);
-}
-
-/**
- * The answers (status 0: none) → the gate's result. An answer under 400 served the request without a valid identity; a
- * request with no answer is inconclusive; and at least one request must have been refused by the middleware, else nothing
- * shows the app checks identity at all.
- */
-export function judgeIdentity(answers: { probe: IdentityProbe; status: number }[]): ProbeResult {
-  const shown = (p: IdentityProbe) => p.label ?? p.path;
-  const where = [...new Set(answers.map((a) => shown(a.probe)))].join(" ");
-  const say = (a: { probe: IdentityProbe; status: number }) => `${a.probe.method} ${shown(a.probe)} with ${a.probe.forged ? "a forged identity" : "no identity"} answered ${a.status}`;
-  const served = answers.filter((a) => a.status > 0 && a.status < 400);
-  if (served.length) return probeResult("identity", where, [{ hard: true, verdict: "open", what: `${NO_SIGN_IN} (${served.slice(0, 2).map(say).join("; ")})` }]);
-  const silent = answers.find((a) => !a.status);
-  if (silent) return probeResult("identity", where, [{ hard: true, verdict: "unconfirmed", what: `${UNCONFIRMED}: ${silent.probe.method} ${shown(silent.probe)} got no answer` }]);
-  if (!answers.some((a) => REFUSED.has(a.status)))
-    return probeResult("identity", where, [{ hard: true, verdict: "errored", what: answers.length ? `${UNCONFIRMED}: every request without a valid identity errored (${answers.slice(0, 2).map(say).join("; ")})` : `${UNCONFIRMED}: no request was sent` }]);
-  return probeResult("identity", where, []);
 }
 
 const MAX_CHECKS = 20;

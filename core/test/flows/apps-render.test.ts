@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
-import { createPrivateKey, createPublicKey, verify } from "node:crypto";
+import { createPrivateKey, createPublicKey, type KeyObject, verify } from "node:crypto";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import { appsPart } from "../../src/apps/index.ts";
+import { keptPort } from "../fakes/app-port.ts";
+import { appsPart, identityProbes } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
-import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
@@ -22,12 +22,24 @@ const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
 const ADDRESS = "10.232.0.2:8080";
 
-// What the launcher's request route was asked (app_check's agent probe), and what the app answers.
+// What the launcher's request route was asked with the platform's own identity (app_check's agent probe), and what the app answers.
 type Asked = { name: string; gen: number; method: string; path: string; headers: Record<string, string> };
 const asked: Asked[] = [];
 let reply: (r: Asked) => { status: number; body: string; cut?: true } = () => ({ status: 200, body: '{"tools":[]}' });
-// The launcher cannot stop a container (docker is stuck).
-let stopFails = false;
+// A request without a valid identity (the kernel's identity gate: a forged one, or none) meets the app's identity middleware: by
+// default it refuses. `door` scripts it (a throw: no answer); `doors` records each, as "<gen> <method> <path> forged|none".
+type Door = { gen: number; method: string; path: string; forged: boolean };
+const doors: string[] = [];
+let door: (r: Door) => number | Promise<number> = () => 401;
+// Each world's apps platform key (read from its vault when asked): what tells the platform's identity from a forgery.
+const platformKeys: (() => KeyObject | undefined)[] = [];
+const signedByPlatform = (token: string) => {
+  const [head = "", body = "", sig = ""] = token.split(".");
+  return platformKeys.some((k) => {
+    const key = k();
+    return !!key && verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, "base64url"));
+  });
+};
 // What the launcher was asked, in order, and the image each generation runs; an image in `flaky` answers healthy to the first read after
 // its start (the route's) and not to the next (the check's).
 const ops: string[] = [];
@@ -36,8 +48,14 @@ function fakePort() {
   const now = new Map<string, AppStatus>();
   const images = new Map<number, string>();
   const reads = new Map<number, number>();
-  const port: AppPort = {
+  const port: AppPort = keptPort({
     async request(name, gen, r) {
+      const identity = r.headers["x-aidenhq-identity"];
+      if (!identity || !signedByPlatform(identity)) {
+        const d = { gen, method: r.method, path: r.path, forged: !!identity };
+        doors.push(`${gen} ${d.method} ${d.path} ${d.forged ? "forged" : "none"}`);
+        return { status: await door(d), headers: {}, body: "" };
+      }
       const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
       asked.push(a);
       return { headers: { "content-type": "application/json" }, ...reply(a) };
@@ -51,7 +69,6 @@ function fakePort() {
     },
     async stop(_name, gen) {
       ops.push(`stop ${gen}`);
-      if (stopFails) throw new Error("docker is stuck");
     },
     async status(name) {
       const s = now.get(name);
@@ -62,7 +79,7 @@ function fakePort() {
     async logs() {
       return "";
     },
-  };
+  }, now);
   // Back to what the launcher held when the world was set up.
   const kept = { now: new Map<string, AppStatus>(), images: new Map<number, string>() };
   return {
@@ -84,10 +101,10 @@ function fakePort() {
 // The launcher's job kind: each run recorded; `answer` writes the job's result file from what the run was given.
 function fakeJobs() {
   const runs: JobRun[] = [];
-  // A page check's script is given the identity probes it sends: by default the app refuses every one and its front page loads.
+  // A page check (its input names pages) finds the front page loading; a page view answers a heading.
   let answer: (job: JobRun, input: Record<string, unknown>) => unknown | Promise<unknown> = (_job, input) =>
-    Array.isArray(input.probes)
-      ? { probes: input.probes.map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] }
+    Array.isArray(input.pages)
+      ? { quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] }
       : { status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading \"T\"", truncated: false };
   const jobs: JobPort = {
     async run(job): Promise<JobOutcome> {
@@ -105,9 +122,10 @@ const dns: Record<string, string[]> = { "example.com": ["93.184.215.14"], "v6.ex
 
 async function makeWorld(o: { image?: boolean } = {}) {
   asked.length = 0;
+  doors.length = 0;
+  door = () => 401;
   ops.length = 0;
   flaky.clear();
-  stopFails = false;
   reply = () => ({ status: 200, body: '{"tools":[]}' });
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-render-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
@@ -122,6 +140,10 @@ async function makeWorld(o: { image?: boolean } = {}) {
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
+  platformKeys.push(() => {
+    const pem = w.vault.vault.get("identity/apps.pem");
+    return pem ? createPublicKey(createPrivateKey(pem)) : undefined;
+  });
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
   if (deployed.kind !== "ok") throw new Error(`deploy: ${JSON.stringify(deployed)}`);
   // The deploy's own post-deploy check is not what the tests below look at.
@@ -131,10 +153,11 @@ async function makeWorld(o: { image?: boolean } = {}) {
   // The file's worlds: each test starts from the app as the setup deployed it, with the launcher and renderer as they were.
   const reset = async () => {
     asked.length = 0;
+    doors.length = 0;
+    door = () => 401;
     ops.length = 0;
     flaky.clear();
-    stopFails = false;
-    reply = () => ({ status: 200, body: '{"tools":[]}' });
+      reply = () => ({ status: 200, body: '{"tools":[]}' });
     fake.reset();
     launcher.reset();
   };
@@ -214,7 +237,7 @@ test("a screenshot rides in the text answer only when the whole answer fits what
 });
 
 test("app_check probes every declared agent API prefix", () => {
-  const probes = identityProbes({ api_paths: ["/api/one", "/api/two"], health_path: "/health" });
+  const probes = identityProbes({ expose: true, api_paths: ["/api/one", "/api/two"], health_path: "/health" });
   expect(probes.filter((p) => p.method === "GET").map((p) => p.path)).toEqual(["/", "/", "/api/one", "/api/one", "/api/two", "/api/two"]);
 });
 
@@ -247,11 +270,10 @@ test("without the computer image no page renders, and the answer says why", asyn
   expect(await w.read("web_view", { url: "https://example.com/" })).toMatchObject({ kind: "failed", error: expect.stringContaining("no computer image") });
 }, 60_000);
 
-test("app_check passes an app that refuses a forged or missing identity, and fails one that serves without it", async () => {
+test("app_check reads the kernel's identity gate and the renderer's pages, and fails an app that serves without sign-in", async () => {
   const w = await world();
-  // The app's door refuses every probe; its front page loads with a console error; its health reports two checks.
-  w.fake.answer((_job, input) => ({
-    probes: (input.probes as unknown[]).map(() => ({ status: 401 })),
+  // Its front page loads with a console error; its health reports two checks.
+  w.fake.answer(() => ({
     quality: JSON.stringify([{ name: "eta_sourced", ok: false, count: 3, sample: "row 7" }, { name: "fresh", ok: true }]),
     pages: [{ path: "/", status: 200, contentType: "text/html", console: ["boom <script>"], png: "iVBORw0KGgo=" }],
   }));
@@ -259,16 +281,10 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   const run = w.fake.runs[0];
   expect(run?.network).toEqual({ app: "site" });
   const input = JSON.parse(run?.input ?? "{}");
-  expect(input.probes).toEqual([
-    { method: "GET", path: "/", forged: true },
-    { method: "GET", path: "/", forged: false },
-    { method: "GET", path: "/api/agent", forged: true },
-    { method: "GET", path: "/api/agent", forged: false },
-    { method: "HEAD", path: "/health", forged: true },
-    { method: "HEAD", path: "/health", forged: false },
-  ]);
-  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }] });
-  expect(input).not.toHaveProperty("budget_ms");
+  // The browser renders only: the identity gate is plain HTTP from the kernel to the exact generation, a forged identity and none.
+  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }], url: `http://${ADDRESS}/` });
+  expect(input).not.toHaveProperty("probes");
+  expect(doors).toEqual(["1 GET / forged", "1 GET / none", "1 GET /api/agent forged", "1 GET /api/agent none", "1 HEAD /health forged", "1 HEAD /health none"]);
   expect(good).toMatchObject({
     app: "site",
     ok: true,
@@ -284,14 +300,24 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   expect(JSON.stringify(good)).toContain('"untrusted_page_text":"boom script"');
 
   // The forged token is served: the app answers without the platform's sign-in.
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map((_p, i) => ({ status: i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 502 }] }));
+  door = (r) => (r.path === "/" && r.forged ? 200 : 401);
+  w.fake.answer(() => ({ quality: null, pages: [{ path: "/", status: 502 }] }));
   const bad = await w.ok("app_check", { name: "site" });
   expect(bad).toMatchObject({ ok: false, summary: expect.stringContaining("answers without the platform's sign-in"), quality: { state: "none" } });
-  expect((bad as { checks: { probe: string; ok: boolean; findings: { verdict?: string }[] }[] }).checks.find((c) => c.probe === "identity")?.findings[0]?.verdict).toBe("open");
+  const identity = (r: unknown) => (r as { checks: { probe: string; ok: boolean; findings: { verdict?: string }[] }[] }).checks.find((c) => c.probe === "identity");
+  expect(identity(bad)?.findings[0]?.verdict).toBe("open");
   expect((bad as { checks: { probe: string; ok: boolean }[] }).checks.find((c) => c.probe === "render")?.ok).toBe(false);
+  // One request served without sign-in convicts it, whatever the rest did (no answer at all, here).
+  let first = true;
+  door = () => {
+    if (first) return ((first = false), 200);
+    throw new Error("timed out");
+  };
+  expect(identity(await w.ok("app_check", { name: "site" }))?.findings[0]?.verdict).toBe("open");
+  door = () => 401;
 
   // Checks that couldn't be read are unknown, never "the app has none".
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, quality_error: "the health path answered 500", pages: [{ path: "/", status: 200 }] }));
+  w.fake.answer(() => ({ quality: null, quality_error: "the health path answered 500", pages: [{ path: "/", status: 200 }] }));
   expect(await w.ok("app_check", { name: "site" })).toMatchObject({ quality: { state: "unknown", why: "the health path answered 500" } });
 
   // The guessed schema path missing only warns; a 200 that isn't JSON, or a 5xx, fails; no answer warns for a guess.
@@ -314,22 +340,26 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   };
   expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false, what: "no answer" }] });
 
-  // A probe that never answered proves nothing: unconfirmed, and hard.
+  // A door that never answers proves nothing: unconfirmed, and hard; a renderer with no answer leaves the checks unknown.
+  door = () => {
+    throw new Error("timed out");
+  };
   w.fake.answer(() => undefined);
-  expect(await w.ok("app_check", { name: "site" })).toMatchObject({ ok: false, quality: { state: "unknown" } });
+  const silent = await w.ok("app_check", { name: "site" });
+  expect(silent).toMatchObject({ ok: false, quality: { state: "unknown" } });
+  expect(identity(silent)?.findings[0]?.verdict).toBe("unconfirmed");
 }, 60_000);
 
 test("app_check renders the declared pages and reads the declared agent paths, strictly", async () => {
   const w = await world();
   await w.q(`update core.apps set decl = decl || '{"checks":{"render":["/","/audit"],"agent":["/api/agent/meta"]}}'::jsonb where workspace_id = $1 and name = 'site'`, [w.ws]);
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
   // A declared page the renderer began and never finished (no status, no error) did not answer: hard, not passed.
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit" }] }));
+  w.fake.answer(() => ({ quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit" }] }));
   reply = () => ({ status: 200, body: "{}" });
   const silent = (await w.ok("app_check", { name: "site" })) as { checks: { probe: string; path: string; ok: boolean; findings: { what: string }[] }[] };
   expect(silent.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}: ${c.findings[0]?.what}`)).toEqual(["render /audit: the page didn't answer before the check ended"]);
   asked.length = 0;
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
+  w.fake.answer(() => ({ quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
   reply = () => ({ status: 404, body: "" });
   const r = (await w.ok("app_check", { name: "site" })) as { ok: boolean; checks: { probe: string; path: string; ok: boolean; findings: { hard: boolean; what: string }[] }[] };
   expect(JSON.parse(w.fake.runs[0]?.input ?? "{}").pages).toEqual([{ path: "/" }, { path: "/audit" }]);
@@ -338,92 +368,99 @@ test("app_check renders the declared pages and reads the declared agent paths, s
   expect(r.ok).toBe(false);
   expect(r.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit", "agent /api/agent/meta"]);
   // A declared page the renderer never reached fails too.
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] }));
+  w.fake.answer(() => ({ quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] }));
   reply = () => ({ status: 200, body: "{}" });
   const missed = (await w.ok("app_check", { name: "site" })) as typeof r;
   expect(missed.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit"]);
 }, 60_000);
 
-// The post-deploy checks (legacy apps-mcp's verify): a deploy is judged by app_check's identity gate, front page and agent API after
-// health, and a hard finding fails it into the rollback. A rollback target is judged by health and its identity gate alone.
+// The deploy's verdict: health, then the kernel's identity gate on the exact generation before it is routed. A failed verdict brings
+// back the generation it replaced. The page checks after routing are advisory: a hard finding raises an incident for the app's agent
+// and never takes the generation down (the owner's decision).
 const IMG = (c: string) => `example.test/site@sha256:${c.repeat(64)}`;
-const refusing = (input: Record<string, unknown>, page: Record<string, unknown> = { path: "/", status: 200, contentType: "text/html" }) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [page] });
+const page = (p: Record<string, unknown> = {}) => () => ({ quality: null, pages: [{ path: "/", status: 200, contentType: "text/html", ...p }] });
 const inDeploys = async (w: Awaited<ReturnType<typeof makeWorld>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps_platform".deploys where app = 'site' order by gen`)).rows;
 const statuses = async (w: Awaited<ReturnType<typeof makeWorld>>) => (await inDeploys(w, "gen, kind, state, image")).map((r) => `${r.gen} ${r.kind} ${r.state} ${String(r.image).slice(-1)}`);
+// The kernel incidents the platform raised for the app's agent (lane H's marked tasks), oldest first.
+const raised = async (w: Awaited<ReturnType<typeof makeWorld>>) =>
+  (await w.q(
+    `select t.title, t.status from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+     where t.workspace_id = $1 and m.marker like 'incident:apps-platform|app:site:%' order by t.number`,
+    [w.ws],
+  )).map((r) => `${String(r.title)}: ${String(r.status)}`);
 
-test("a deploy whose page check finds a hard problem fails and rolls back; a warning passes, and the record carries only generated text", async () => {
+test("a page check's hard finding leaves the deploy live and raises one incident for the app's agent; a passing check closes it, and the record carries only generated text", async () => {
   const w = await world();
-  // Gen 2 serves an error page: hard. The rollback to gen 1's image is judged by its identity gate alone and passes.
-  let checks = 0;
-  w.fake.answer((_job, input) => (checks++ === 0 ? refusing(input, { path: "/", status: 502 }) : refusing(input)));
-  const bad = await w.write("app_deploy", { name: "site", image: IMG("2") });
-  expect(bad).toMatchObject({ ok: false, gen: 2, detail: expect.stringContaining("render /: the page answered 502"), rolled_back: { gen: 3, to: 1, healthy: true } });
-  expect(await statuses(w)).toEqual(["1 deploy healthy 1", "2 deploy failed 2", "3 rollback healthy 1"]);
-  // A deploy's check is told the budget the call can spare (so its script answers before the launcher stops it), a rollback's too.
-  const budgets = w.fake.runs.map((r) => JSON.parse(r.input).budget_ms);
-  expect(budgets).toHaveLength(2);
-  for (const b of budgets) {
-    expect(b).toBeGreaterThan(15_000);
-    expect(b).toBeLessThanOrEqual(75_000);
-  }
+  const before = await raised(w);
+  w.fake.answer(page({ status: 502 }));
+  expect(await w.write("app_deploy", { name: "site", image: IMG("2") })).toEqual({ ok: true, app: "site", gen: 2, image: IMG("2") });
+  expect(await statuses(w)).toEqual(["1 deploy healthy 1", "2 deploy healthy 2"]);
+  expect(await w.q("select address, gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS, gen: 2 }]);
+  expect(String((await inDeploys(w, "gen, detail")).find((r) => r.gen === 2)?.detail)).toContain("render /: the page answered 502");
+  expect((await raised(w)).slice(before.length)).toEqual(["App checks found a problem: site: open"]);
   expect(await w.events("app.incident")).toHaveLength(0);
-  // Only the setup deploy announced itself: the failed one and its rollback did not (events here are counted from the test's start).
-  expect(await w.events("app.deployed")).toHaveLength(0);
-  // A warning (a console error) is not a failure; the record says so in words made here, never the page's.
-  w.fake.answer((_job, input) => refusing(input, { path: "/", status: 200, contentType: "text/html", console: ["boom <script>"] }));
-  expect(await w.write("app_deploy", { name: "site", image: IMG("3") })).toMatchObject({ ok: true, gen: 4 });
-  const detail = String((await inDeploys(w, "gen, detail")).find((r) => r.gen === 4)?.detail);
+  // A warning (a console error) is no failure; the record says so in words made here, never the page's.
+  w.fake.answer(page({ console: ["boom <script>"] }));
+  expect(await w.write("app_deploy", { name: "site", image: IMG("3") })).toMatchObject({ ok: true, gen: 3 });
+  const detail = String((await inDeploys(w, "gen, detail")).find((r) => r.gen === 3)?.detail);
   expect(detail).toContain("1 warning");
   expect(detail).not.toContain("boom");
-  // An app that serves without the platform's sign-in fails its deploy, and the rollback target is probed too.
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map((_p, i) => ({ status: i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] }));
-  const open = await w.write("app_deploy", { name: "site", image: IMG("4") });
-  expect(open).toMatchObject({ ok: false, gen: 5, detail: expect.stringContaining("answers without the platform's sign-in"), rolled_back: { healthy: false } });
-  // The target answered without sign-in too: stopped, never a target again, an incident.
-  expect(await w.events("app.incident")).toHaveLength(1);
-  expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: null }]);
-  expect((await statuses(w)).filter((x) => x.includes("healthy"))).toEqual(["1 deploy healthy 1", "3 rollback healthy 1"]);
+  expect((await raised(w)).slice(before.length)).toEqual(["App checks found a problem: site: done"]);
 }, 90_000);
 
-test("a rollback is judged by its identity gate only: a broken page does not fail it, an open target is stopped, one that couldn't be probed is routed", async () => {
+test("a candidate that serves without sign-in is probed at its own generation, never routed, and its image is no rollback target; the generation it replaced serves again", async () => {
   const w = await world();
   await w.write("app_deploy", { name: "site", image: IMG("2") });
-  // The older image's pages are not judged: a 502 front page still rolls back.
-  w.fake.answer((_job, input) => refusing(input, { path: "/", status: 502 }));
-  expect(await w.write("app_rollback", { name: "site" })).toEqual({ ok: true, app: "site", gen: 3, image: IMG("1") });
-  // The next target (image 2) is probed: a probe that never answers could not run, so it is routed and recorded "not checked".
-  w.fake.answer(() => undefined);
-  expect(await w.write("app_rollback", { name: "site" })).toEqual({ ok: true, app: "site", gen: 4, image: IMG("2") });
-  expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS }]);
-  expect(await inDeploys(w, "gen, state, detail")).toContainEqual({ gen: 4, state: "healthy", detail: expect.stringContaining("not checked") });
-  expect(await w.events("app.incident")).toHaveLength(0);
-  // One that answers without sign-in is stopped, and its image is no rollback target any more.
-  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 200 })), quality: null, pages: [] }));
-  const stopped = await w.write("app_rollback", { name: "site" });
-  expect(stopped).toMatchObject({ ok: false, detail: expect.stringContaining("stopped") });
-  expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: null }]);
+  await w.write("app_deploy", { name: "site", image: IMG("3") });
+  // While the gate probes generation 4, the route stays on generation 3.
+  const routes: unknown[] = [];
+  door = async (r) => {
+    routes.push((await w.q("select gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws]))[0]?.gen);
+    return r.gen === 4 && r.path === "/" && r.forged ? 200 : 401;
+  };
+  doors.length = 0;
+  ops.length = 0;
+  const open = await w.write("app_deploy", { name: "site", image: IMG("2") });
+  expect(open).toMatchObject({ ok: false, gen: 4, restored: true, detail: expect.stringContaining("answers without the platform's sign-in") });
+  expect(doors.every((d) => d.startsWith("4 "))).toBe(true);
+  expect(new Set(routes)).toEqual(new Set([3]));
+  // Nothing new started in its place: the kept generation came back.
+  expect(ops).toEqual(["start 4"]);
+  expect(await w.q("select address, gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS, gen: 3 }]);
+  // Outside an agent's run nobody reads the answer: the app's agent hears of it.
   expect(await w.events("app.incident")).toHaveLength(1);
+  // Image 2's earlier healthy record goes with it: the rollback skips to image 1, and the health path never reaches a record.
+  expect((await statuses(w)).filter((x) => x.includes("healthy"))).toEqual(["1 deploy healthy 1", "3 deploy healthy 3"]);
+  door = () => 401;
+  expect(await w.write("app_rollback", { name: "site" })).toEqual({ ok: true, app: "site", gen: 5, image: IMG("1") });
+  expect(JSON.stringify(await inDeploys(w, "detail"))).not.toContain("health?");
+}, 90_000);
+
+test("a rollback is judged by health and the identity gate, never its pages; an open target leaves the serving generation", async () => {
+  const w = await world();
+  await w.write("app_deploy", { name: "site", image: IMG("2") });
+  // The older image's pages are not looked at, nor its agent API: a 502 front page still rolls back.
+  w.fake.answer(page({ status: 502 }));
+  w.fake.runs.length = 0;
+  asked.length = 0;
+  expect(await w.write("app_rollback", { name: "site" })).toEqual({ ok: true, app: "site", gen: 3, image: IMG("1") });
+  expect(w.fake.runs).toHaveLength(0);
+  expect(asked).toEqual([]);
+  // The next target (image 2) serves without sign-in: generation 3 serves again, and image 2 is no target any more.
+  door = (r) => (r.gen === 4 ? 200 : 401);
+  expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: false, restored: true, detail: expect.stringContaining("answers without the platform's sign-in") });
+  expect(await w.q("select address, gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS, gen: 3 }]);
   expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: false, detail: expect.stringContaining("no earlier healthy image") });
 }, 90_000);
 
-test("a candidate that answers without sign-in is checked at its own address and never routed", async () => {
+test("a target that stops answering healthy between its health and its route is not routed, and the serving generation comes back", async () => {
   const w = await world();
-  // What the gate routes to while each check runs: the candidate is reached directly, so the route must still be the old generation's.
-  const seen: { gen: unknown; address: unknown; url: unknown; network: unknown }[] = [];
-  let checks = 0;
-  w.fake.answer(async (job, input) => {
-    const [row] = await w.q("select gen, address from core.apps where workspace_id = $1 and name = 'site'", [w.ws]);
-    seen.push({ gen: row?.gen, address: row?.address, url: input.url, network: job.network });
-    const first = checks++ === 0;
-    return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: first && i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] };
-  });
-  const open = await w.write("app_deploy", { name: "site", image: IMG("2") });
-  expect(open).toMatchObject({ ok: false, gen: 2, detail: expect.stringContaining("answers without the platform's sign-in") });
-  // Gen 2 was checked while the gate still held no route to it (gen 1, replaced at the cutover, left none), at the launcher's address for it.
-  expect(seen[0]).toMatchObject({ gen: 1, address: null, url: expect.stringContaining("10.232.0.2:8080"), network: { app: "site" } });
-  // The route was only ever given to the rollback, which was checked first too.
-  expect(ops).toContain("stop 2");
-  expect(await statuses(w)).toEqual(["1 deploy healthy 1", "2 deploy failed 2", "3 rollback healthy 1"]);
+  await w.write("app_deploy", { name: "site", image: IMG("2") });
+  flaky.add(IMG("1"));
+  const failed = await w.write("app_rollback", { name: "site" });
+  expect(failed).toMatchObject({ ok: false, restored: true, detail: expect.stringContaining("stopped answering healthy") });
+  expect(await statuses(w)).toContain("3 rollback failed 1");
+  expect(await w.q("select gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ gen: 2 }]);
 }, 90_000);
 
 test("a restart runs no page check, and an install with no renderer deploys with a note that nothing was checked", async () => {
@@ -458,58 +495,3 @@ test("page renders queue for a slot with no refusal, in order, as long as their 
   while (gates.length) gates.shift()?.();
   expect((await Promise.all(views)).every((v) => (v as { status: number }).status === 200)).toBe(true);
 }, 60_000);
-
-test("a probe that stops short still convicts an app it saw serving without sign-in; a rollback runs only the identity gate; a stuck stop still withdraws the route", async () => {
-  const w = await world();
-  await w.write("app_deploy", { name: "site", image: IMG("2") });
-  // Rollback verification asks no agent API: only the sign-in gate.
-  w.fake.answer((_job, input) => refusing(input));
-  asked.length = 0;
-  expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: true });
-  expect(asked).toEqual([]);
-  // The renderer answered the first request (served without sign-in), then ran out of time: open, not unconfirmed.
-  w.fake.answer(() => ({ probes: [{ status: 200 }], quality: null, pages: [] }));
-  stopFails = true;
-  expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: false, detail: expect.stringContaining("stopped") });
-  // The container would not stop, and the generation is still not routed.
-  expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: null }]);
-  expect(JSON.stringify(await w.events("app.incident"))).toContain("stopping generation");
-}, 90_000);
-
-test("an image found open on a deploy is condemned with its older records: the recovery runs another one, and the health path never reaches a record", async () => {
-  const w = await world();
-  await w.write("app_deploy", { name: "site", image: IMG("2") });
-  await w.write("app_deploy", { name: "site", image: IMG("3") });
-  let checks = 0;
-  w.fake.answer((_job, input) => {
-    const first = checks++ === 0;
-    return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: first && i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] };
-  });
-  const again = await w.write("app_deploy", { name: "site", image: IMG("2") });
-  // Image 2 had a healthy record below; it is gone too, so the recovery runs image 3.
-  expect(again).toMatchObject({ ok: false, rolled_back: { to: 3, healthy: true } });
-  expect((await statuses(w)).filter((x) => x.includes("healthy")).map((x) => x.at(-1))).toEqual(["1", "3", "3"]);
-  const record = JSON.stringify(await inDeploys(w, "detail"));
-  expect(record).not.toContain("health?");
-}, 90_000);
-
-test("a rollback target that stops answering healthy between its check and its route is not healthy, and a deploy found open stops before the rollback starts", async () => {
-  const w = await world();
-  await w.write("app_deploy", { name: "site", image: IMG("2") });
-  // The target's health read by the route (after its check) fails: the rollback does not count as healthy.
-  flaky.add(IMG("1"));
-  const failed = await w.write("app_rollback", { name: "site" });
-  expect(failed).toMatchObject({ ok: false, detail: expect.stringContaining("stopped answering healthy") });
-  expect(await statuses(w)).toContain("3 rollback failed 1");
-  // A deploy that answers without sign-in is stopped (and unrouted) before the older image is started in its place.
-  flaky.clear();
-  let checked = 0;
-  w.fake.answer((_job, input) => {
-    const first = checked++ === 0;
-    return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: first && i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] };
-  });
-  ops.length = 0;
-  const open = await w.write("app_deploy", { name: "site", image: IMG("4") });
-  expect(open).toMatchObject({ ok: false, rolled_back: { healthy: true } });
-  expect(ops).toEqual(["start 5", "stop 5", "start 6"]);
-}, 90_000);
