@@ -12,6 +12,10 @@ export function inputSchema(schema: z.ZodType): Record<string, unknown> {
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
 
+/** The core's first migration: every file up to core-2026.12.10.1 squashed into one (ADR 0031). The store's runner and the
+ * updater's schema read both name it. */
+export const BASELINE_MIGRATION = "0000_baseline.sql";
+
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
 export const AgentId = z.uuid().brand<"AgentId">();
 export const TaskId = z.uuid().brand<"TaskId">();

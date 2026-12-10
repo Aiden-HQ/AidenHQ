@@ -1038,7 +1038,7 @@ test("task_create takes an assignee by key or display name, goes to the owner wi
   expect(w.calls(agent).some((c) => c.text.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
 });
 
-test("a fact whose words name a task ends with it, a stored one by migration, and a rewrite counts the lines that remain", async () => {
+test("a fact whose words name a task ends with it, and a rewrite counts the lines that remain", async () => {
   w = await fresh();
   const l = w;
   const agent = await l.agent("a");
@@ -1058,13 +1058,11 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
     return m;
   };
 
-  // Stored before the end column: the migration ends each with the task its words name; a source alone never ends a lesson.
+  // Stored with no end: a source alone never ends a lesson.
   const old = (fact: string, src: string) => l.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, '2026-11-01')", [l.ws, agent, fact, src]);
-  await old(`Tool quirk seen on #${c}.`, "https://x.test/a");
   await old("A quirk with a closed source.", `WOR-${c}`);
   await old("A state tied to an open source.", `#${o}`);
   await old("Nothing names a task here.", "https://x.test/b");
-  await l.q(await Bun.file(join(import.meta.dir, "../../migrations/202612091200_memory_task_ends.sql")).text());
   expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([["A quirk with a closed source.", "never"], ["A state tied to an open source.", "never"], ["Nothing names a task here.", "never"]]);
 
   // New facts: `never` plus a named task ends with it (every form), a closed one is refused, a source alone never ends a lesson.
