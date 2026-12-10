@@ -688,6 +688,7 @@ const Prefix = z.string().refine(plainPath, "a plain absolute path prefix, like 
 const CallerPath = z.string().refine((p) => plainPath(p) || isRoute(p), "a plain absolute path prefix, or one exact route as 'METHOD /path' with {name} for one segment");
 const Repo = z.string().regex(/^[\w.-]+\/[\w.-]+$/, "a repository as <owner>/<repo>");
 const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const DbTimeout = z.string().regex(/^(0|[1-9][0-9]{0,3}(s|min|h))$/, "a duration like 30s, 20min or 2h, or 0 for none");
 const App = z
   .strictObject({
     name: z.string().regex(APP_NAME, "an app name is 2-31 lowercase letters, digits and -, starting with a letter").refine((n) => !/-pr-\d+$/.test(n), "names ending -pr-<number> are previews'"),
@@ -706,6 +707,9 @@ const App = z
     expose: z.boolean().optional(),
     health: z.strictObject({ url: z.url().optional(), grace_sec: z.number().int().positive().optional() }).optional(),
     database: z.literal("warehouse").optional(),
+    // Its database login ends a transaction after `transaction` and one left idle inside a transaction after `idle_in_transaction`
+    // (defaults 15min and 10min; "0" turns one off): a long transaction pins what vacuum may remove. A batch job declares its allowance here.
+    database_timeouts: z.strictObject({ transaction: DbTimeout.optional(), idle_in_transaction: DbTimeout.optional() }).optional(),
     stateful: z.boolean().optional(),
     // Deploys itself when its branch moves. Default: on unless stateful. (A stateless app gets its first deploy either way.)
     auto_deploy: z.boolean().optional(),
