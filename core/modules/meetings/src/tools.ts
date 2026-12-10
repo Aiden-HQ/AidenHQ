@@ -230,7 +230,11 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const { cfg, name } = await owner(ctx);
   let doc: Awaited<ReturnType<typeof readDrive>>;
   try {
-    doc = await readDrive(ctx, a.file_id, a.account);
+    // The account that announced it may have lost access since: Drive's own answer for any other connected account stands.
+    doc = await readDrive(ctx, a.file_id, a.account).catch((err: unknown) => {
+      if (!a.account || !(err instanceof Refused)) throw err;
+      return readDrive(ctx, a.file_id);
+    });
   } catch (err) {
     // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
     if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) {

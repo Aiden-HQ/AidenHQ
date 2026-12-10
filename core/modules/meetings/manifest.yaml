@@ -43,6 +43,8 @@ subscribes:
     handler: on_drive
     # Every file of a connected Drive: Meetings picks out the Meet documents itself, by name and type.
     filter: { kind: [drive_file] }
+    # From the log's start: enabling Meetings picks up the documents already announced, with no second poller.
+    history: true
   # Its own source's publications and its own wake (one connection, one subscription).
   meetings:
     handler: own

@@ -31,6 +31,7 @@ export default { tools: { google_workspace: {
   // What Drive lists as changed: the transcript and its Gemini notes, at the time their reads report.
   drive_list_meeting_documents: () => ({ files: ["doc-1", "doc-notes", "doc-gone"].map((id) => ({ id, name: id, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-12-07T06:50:00Z", version: "3" })) }),
   drive_read_file: (a) => {
+    if (a.account === "lost@example.test") throw new Error("Google API 403: the caller does not have permission");
     if (a.id === "doc-1") return a.offset === 0
       ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
       : { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(half), truncated: false };

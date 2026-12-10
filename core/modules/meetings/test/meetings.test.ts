@@ -1131,3 +1131,9 @@ test("a fresh install from 0005 gets the worklist shape the .12 code reads", asy
   expect(await worklistShape(h)).toEqual(WORKLIST);
   expect(await worklist(h)).toEqual([{ skipped: null, actions: null, attempts: 0 }]);
 }, 60_000);
+
+test("when the account that announced a document has lost access, another connected account reads it", async () => {
+  h = await fresh("lost-access");
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1", account: "lost@example.test" } }]);
+  expect(reg).toMatchObject({ created: true, status: "pending", drive_file_id: "doc-1" });
+}, 60_000);
