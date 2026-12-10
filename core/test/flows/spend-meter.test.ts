@@ -9,14 +9,18 @@ import {
   reserveKeyed,
   settleChild,
   settleKeyed,
+  readTotals,
+  spendMeter,
   spent,
   type Limits,
+  type Totals,
 } from "../../src/policy/index.ts";
 import { withDb } from "../harness.ts";
 import { sharedWorld } from "../shared-world.ts";
 
-// The day and month limits read settled spend from `core.spend_bins` and only open reservations row by row. These flows
-// hold that reading to the one it replaced: every row of core.spend summed as the limits counted it.
+// The day and month limits compare against the kernel's running total (`spendMeter`): the database's total as of its last
+// reconcile, plus what it admitted since. These flows hold the reconcile's reading to the one every row of core.spend gave,
+// and the meter to its window: it refreshes, fails open, counts calls in flight and refuses once over.
 
 // The reading before the bins, kept verbatim as the oracle.
 const ORACLE = `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0)::text as day, coalesce(sum(s.held), 0)::text as month
@@ -28,6 +32,13 @@ const ORACLE = `select coalesce(sum(s.held) filter (where s.at::date = current_d
         else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end
     else 0 end as held from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
     union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s where s.at >= date_trunc('month', now())`;
+
+// The meter's clock starts at the database's real time and moves at most 32 minutes on: a zone whose midnight is hours
+// away keeps both on one owner-day.
+const sameDayZone = () => {
+  const hour = new Date().getUTCHours();
+  return hour >= 2 && hour < 21 ? "UTC" : "Asia/Tokyo";
+};
 
 async function makeWorld() {
   const db = await withDb();
@@ -56,7 +67,7 @@ async function makeWorld() {
 }
 const setup = sharedWorld(makeWorld);
 
-test("settled bins and live reservations sum to what every row summed, through each way a row moves", async () => {
+test("the reconcile reads what every row summed, through each way a row moves", async () => {
   const x = await setup();
   const l: Limits = { dayUsd: 1000, monthUsd: 10000, timezone: "Asia/Kolkata" };
   // Keyed calls: one settled at its receipt, one left reserved, one closed at its estimate.
@@ -89,12 +100,6 @@ test("settled bins and live reservations sum to what every row summed, through e
   expect(r.now).toEqual(r.oracle);
   await x.sql("delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < date_trunc('month', now())", [x.ws]);
   expect((await x.both(l)).now).toEqual((await x.both(l)).oracle);
-  // Every bin holds exactly its rows.
-  const drift = await x.sql(
-    `select count(*)::int as n from (select workspace_id, core.spend_bin(at) as at, sum(cost_usd) as usd from core.spend where status in ('settled', 'interrupted') group by 1, 2) r
-     full join core.spend_bins b using (workspace_id, at) where coalesce(r.usd, 0) <> coalesce(b.usd, 0)`,
-  );
-  expect(drift.rows[0].n).toBe(0);
 });
 
 test("a timezone change moves past spend into the owner's new day, as the rows did", async () => {
@@ -108,33 +113,77 @@ test("a timezone change moves past spend into the owner's new day, as the rows d
   }
 });
 
-test("concurrent reservations and settles admit spend exactly up to the limit", async () => {
+test("the meter admits on its running total, counts calls in flight and refuses once over", async () => {
   const x = await setup();
-  // $1.00 a day: four settled cents of history, then 20 racing $0.12 reservations, half settling at once at $0.10. The day is
-  // read in a zone whose midnight is hours away, so the race and its checks fall on one budget day.
-  const hour = new Date().getUTCHours();
-  const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: hour >= 2 && hour < 22 ? "UTC" : "Asia/Tokyo" };
-  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 's', 'settled', 0.04)", [x.ws]);
-  const out = await Promise.all(
-    Array.from({ length: 20 }, async (_, n) => {
-      const r = await x.keyed(`race-${n}`, 0.12, l);
-      if (!("id" in r)) return r.code;
-      if (n % 2 === 0) await x.db.store.tx((tx) => settleKeyed(tx, x.ws, `race-${n}`, { model: "m", costUsd: 0.1, tokens: {} }));
-      return "ok";
-    }),
+  let clock = Date.now();
+  const meter = spendMeter(x.db.store, readTotals, { now: () => clock });
+  const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: sameDayZone(), meter };
+  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 's', 'settled', 0.5)", [x.ws]);
+  // A reservation in flight counts at once, with no database read.
+  expect(await x.keyed("a", 0.3, l)).toMatchObject({ fresh: true });
+  expect((await x.db.store.tx((tx) => meter.totals(tx, l))).day).toBeCloseTo(0.8, 6);
+  expect(await x.keyed("b", 0.3, l)).toMatchObject({ code: "spend_limit" });
+  expect(await x.keyed("c", 0.2, l)).toMatchObject({ fresh: true });
+  // At the limit, a cent more is refused.
+  expect(await x.keyed("d", 0.01, l)).toMatchObject({ code: "spend_limit" });
+  // Spend the meter has not seen (another kernel's, a settle below the estimate) waits for the next reconcile.
+  await x.sql("update core.spend set status = 'settled', cost_usd = 0.05 where workspace_id = $1 and effect_key in ('a', 'c')", [x.ws]);
+  clock += 60_000;
+  await x.db.store.tx((tx) => meter.totals(tx, l));
+  await meter.reconcile(l);
+  expect((await x.db.store.tx((tx) => meter.totals(tx, l))).day).toBeCloseTo(0.6, 6);
+  expect(await x.keyed("e", 0.3, l)).toMatchObject({ fresh: true });
+});
+
+test("the total refreshes within 15 minutes, every minute near a limit", async () => {
+  const x = await setup();
+  let clock = Date.now();
+  let reads = 0;
+  const meter = spendMeter(x.db.store, async (tx, lim) => ((reads += 1), readTotals(tx, lim)), { now: () => clock });
+  const l: Limits = { dayUsd: 10, monthUsd: 100, timezone: sameDayZone(), meter };
+  const day = async () => (await x.db.store.tx((tx) => meter.totals(tx, l))).day;
+  expect(await day()).toBe(0);
+  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'x', 's', 'settled', 2)", [x.ws]);
+  clock += 14 * 60_000;
+  expect(await day()).toBe(0);
+  clock += 60_000;
+  await day();
+  await meter.reconcile(l);
+  expect(await day()).toBe(2);
+  // Past 80% of a limit it reads again after a minute.
+  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'y', 's', 'settled', 6.5)", [x.ws]);
+  clock += 15 * 60_000;
+  await day();
+  await meter.reconcile(l);
+  expect(await day()).toBe(8.5);
+  const before = reads;
+  clock += 61_000;
+  await day();
+  await meter.reconcile(l);
+  expect(reads).toBe(before + 1);
+});
+
+test("a failed reconcile keeps admitting on the last total and says so", async () => {
+  const x = await setup();
+  let clock = Date.now();
+  let down = false;
+  const logged: string[] = [];
+  const meter = spendMeter(
+    x.db.store,
+    async (tx, lim): Promise<Totals> => {
+      if (down) throw new Error("database unreachable");
+      return readTotals(tx, lim);
+    },
+    { now: () => clock, log: (msg) => void logged.push(msg) },
   );
-  const admitted = out.filter((o) => o === "ok").length;
-  expect(out.filter((o) => o !== "ok").every((o) => o === "spend_limit")).toBe(true);
-  const r = await x.both(l);
-  expect(r.now).toEqual(r.oracle);
-  // Whatever order they ran in, the day never passed $1.00, and one more $0.12 would have.
-  expect(Number(r.now[0])).toBeLessThanOrEqual(1);
-  expect(Number(r.now[0]) + 0.12).toBeGreaterThan(1);
-  expect(admitted).toBeGreaterThanOrEqual(8);
-  // A reservation for exactly what is left fits; a cent more does not.
-  const left = Math.round((1 - Number(r.now[0])) * 100) / 100;
-  if (left > 0) {
-    expect(await x.keyed("over", left + 0.01, l)).toMatchObject({ code: "spend_limit" });
-    expect(await x.keyed("exact", left, l)).toMatchObject({ fresh: true });
-  }
+  const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: sameDayZone(), meter };
+  expect(await x.keyed("a", 0.4, l)).toMatchObject({ fresh: true });
+  down = true;
+  clock += 16 * 60_000;
+  await x.db.store.tx((tx) => meter.totals(tx, l));
+  await meter.reconcile(l);
+  expect(logged).toEqual([expect.stringContaining("reconciling the spend total failed")]);
+  // The last total and what was admitted since still decide: open below the limit, closed at it.
+  expect(await x.keyed("b", 0.4, l)).toMatchObject({ fresh: true });
+  expect(await x.keyed("c", 0.4, l)).toMatchObject({ code: "spend_limit" });
 });

@@ -2,11 +2,13 @@ import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { held, holds } from "./held.ts";
+import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
 import type { PolicyInput } from "./decide.ts";
 
 // `taskUsd` is the per-task cap (settings.task_usd); absent, today's default. `timezone`: the owner's IANA zone, whose
-// midnight starts a new day and month of spend; absent, the database's.
-export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number; timezone?: string };
+// midnight starts a new day and month of spend; absent, UTC. `meter`: the kernel's running total (`meter.ts`); absent, each
+// check reads the database's total.
+export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number; timezone?: string; meter?: SpendMeter };
 export const TASK_USD = 20;
 // The start of the refusal a task's attempt fails with at its cap; `cappedTasks` finds those attempts by it.
 export const CAP_REFUSAL = "Task spend cap reached";
@@ -24,7 +26,7 @@ export type ModelStep = <T>(name: string, o: BilledOpts<T>) => Promise<T>;
 // The engine's journaled step, passed in so policy stays below the engine.
 type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
 export type ModelAttempt = { ref: AttemptRef; item: string; step: Step; effectKey(name: string): string };
-// Read inside the reservation's transaction, after the spend lock, so a committed settings save binds the next call.
+// Read inside the reservation's transaction, so a committed settings save binds the next call.
 export type LimitsOf = (tx: Tx, ws: WorkspaceId) => Limits | Promise<Limits>;
 export type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
 
@@ -37,12 +39,9 @@ export class PolicyRefused extends Error {
   }
 }
 
-const Sums = z.object({ day: z.coerce.number(), month: z.coerce.number() });
 const Reserved = z.object({ workspace_id: z.string(), id: z.string(), reserved_usd: z.coerce.number(), generation_id: z.string().nullable() });
 // Longer than any model call: a keyed reservation untouched this long has no live caller.
 const KEYED_ABANDONED = "15 minutes";
-// The spend limits are install-wide, so every reservation in every workspace takes this one lock.
-const SPEND_LOCK = "select pg_advisory_xact_lock(hashtext('core.spend.limits'))";
 // What a row counts toward a limit: a reservation its held amount until it settles, then its cost. A reserved envelope
 // holds only what its children have not used (settled or reserved), so an envelope and its children never double-count.
 const heldOf = (s: string) => `case when ${s}.status <> 'reserved' then ${s}.cost_usd
@@ -59,61 +58,52 @@ const COUNTED = `case when s.status = 'estimated' then 0
   when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '${KEYED_ABANDONED}')
     or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then ${HELD}
   else 0 end`;
-// What the legacy install had spent (E8-4). A task's own imported rows are already inside its day's total, so only the
-// whole-life task cap reads them.
-const IMPORTED = "select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null";
-// The rows the day and month limits sum, as `COUNTED` counts them: settled spend from its bins (`core.spend_bins`, kept by
-// core.spend's triggers), each open reservation read live, and the imported spend. One statement reads all three, so a
-// reservation that settles mid-read counts once.
-const SUMMED = `(select b.at, b.usd as held from core.spend_bins b
-  union all select s.at, ${COUNTED} from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id where s.status = 'reserved'
-  union all ${IMPORTED}) s`;
 /** Whether a spend row (alias `s`) is a sandbox's envelope: a reservation for its harness calls, never a call itself. */
 export const isEnvelope = (s: string) => `(${s}.parent_id is null and ${s}.component is not distinct from 'sandbox' and ${s}.effect_key not like '%:call')`;
 
 // The day and month windows follow the owner's zone for the rest of the transaction; they are cut from each row's `at`,
 // so a timezone change re-buckets past spend instead of leaving it in its old day.
 async function inZone(tx: Tx, l: Limits): Promise<void> {
-  if (l.timezone) await tx.query("select set_config('timezone', $1, true)", [l.timezone]);
+  await tx.query("select set_config('timezone', $1, true)", [l.timezone ?? "UTC"]);
 }
 
-// Spend for today and this month across the install, as `COUNTED` counts it: the one reading the caps, the gate and the board share.
-export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
+/**
+ * The install's spend this day and month as `COUNTED` counts it, with what is spent alone (settled, and what the legacy
+ * install spent: E8-4; a task's own imported rows are already inside its day's total, so only the whole-life task cap reads
+ * them). Settled rows come from `spend_at` alone; only open reservations join their attempt. The meter's reconcile.
+ */
+export async function readTotals(tx: Tx, l: MeterLimits): Promise<Totals> {
   await inZone(tx, l);
   const { rows } = await tx.query(
-    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) as day, coalesce(sum(s.held), 0) as month
-     from ${SUMMED} where s.at >= date_trunc('month', now())`,
+    `select coalesce(sum(x.held) filter (where x.at::date = current_date), 0) as day, coalesce(sum(x.held), 0) as month,
+            coalesce(sum(x.held) filter (where x.spent and x.at::date = current_date), 0) as spent_day, coalesce(sum(x.held) filter (where x.spent), 0) as spent_month
+     from (select s.at, case when s.status = 'estimated' then 0 else s.cost_usd end as held, true as spent from core.spend s
+             where s.status <> 'reserved' and s.at >= date_trunc('month', now())
+           union all select s.at, ${COUNTED}, false from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+             where s.status = 'reserved' and s.at >= date_trunc('month', now())
+           union all select i.day::timestamptz, i.usd, true from core.spend_imported i where i.task_id is null and i.day >= date_trunc('month', now())) x`,
   );
-  const s = Sums.parse(rows[0]);
-  return { spentDay: s.day, spentMonth: s.month, limitDay: l.dayUsd, limitMonth: l.monthUsd };
+  return parseTotals(rows[0]);
 }
 
-// Takes the install's spend lock and refuses when `usd` would pass the day or month limit. Compared in numeric, never
-// in floating point, so a limit is exact to the cent.
-async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
+// The limits' total: the kernel's meter (base + what it admitted since), or with no meter (a caller outside the kernel) the database's now.
+const totalsOf = (tx: Tx, l: Limits): Promise<Totals> => (l.meter ? l.meter.totals(tx, l) : readTotals(tx, l));
+
+// Spend for today and this month across the install, as the limits see it: the one reading the caps, the gate and the board share.
+export async function spent(tx: Tx, ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
+  const t = await totalsOf(tx, l);
+  return { spentDay: t.day, spentMonth: t.month, limitDay: l.dayUsd, limitMonth: l.monthUsd };
+}
+
+const checkUsd = (usd: number) => {
   if (!Number.isFinite(usd) || usd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${usd}`);
-  await tx.query(SPEND_LOCK);
-  await inZone(tx, l);
-  const { rows } = await tx.query(
-    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) + $1::numeric <= $2::numeric
-        and coalesce(sum(s.held), 0) + $1::numeric <= $3::numeric as fits
-     from ${SUMMED} where s.at >= date_trunc('month', now())`,
-    [usd, l.dayUsd, l.monthUsd],
-  );
-  return rows[0]?.fits === true;
-}
-
-// Whether `usd` fits under the day and month limits counting only what is spent (settled or imported; an unpriced estimate is not spend), no open
-// reservation. Under the caller's spend lock (fitsInstall ran first).
-async function fitsSpent(tx: Tx, usd: number, l: Limits): Promise<boolean> {
-  const { rows } = await tx.query(
-    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) + $1::numeric <= $2::numeric
-        and coalesce(sum(s.held), 0) + $1::numeric <= $3::numeric as fits
-     from (select b.at, b.usd as held from core.spend_bins b union all ${IMPORTED}) s where s.at >= date_trunc('month', now())`,
-    [usd, l.dayUsd, l.monthUsd],
-  );
-  return rows[0]?.fits === true;
-}
+};
+// One reservation per idempotency key (a keyed call's, an envelope's): only callers of the same key ever wait here; the
+// limits themselves take no lock.
+const lockKey = (tx: Tx, ws: WorkspaceId, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended('core.spend.key:' || $1 || ':' || $2, 0))", [ws, key]);
+// Whether `usd` more fits under the day and month limits, counting running reservations or (`spentOnly`) only what is spent.
+const fits = (t: Totals, usd: number, l: Limits, spentOnly = false) =>
+  (spentOnly ? t.spentDay : t.day) + usd <= l.dayUsd + 1e-9 && (spentOnly ? t.spentMonth : t.month) + usd <= l.monthUsd + 1e-9;
 
 // A reservation whose call never returned a receipt settles visibly: at the provider's cost when it can tell, else at the estimate.
 async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: TrueUp | undefined) {
@@ -128,14 +118,14 @@ async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: Tru
   }
 }
 
-async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limitsOf: LimitsOf): Promise<string> {
+async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limitsOf: LimitsOf): Promise<{ id: string; meter?: SpendMeter }> {
   const usd = o.estimateUsd;
-  return store.tx(async (tx) => {
+  checkUsd(usd);
+  const out = await store.tx(async (tx) => {
     // Only an attempt that still holds its task may spend: a superseded worker gets no new paid call.
     if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
-    await tx.query(SPEND_LOCK);
     const limits = await limitsOf(tx, ref.ws);
-    if (!(await fitsInstall(tx, usd, limits))) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
+    if (!fits(await totalsOf(tx, limits), usd, limits)) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const over = await taskOver(tx, ref.ws, ref.task, usd, limits, o.taskSince);
     if (over) throw new PolicyRefused("task_limit", over.why);
     const { rows } = await tx.query(
@@ -143,8 +133,10 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
        values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and effect_key = $3), 'reserved', $5) returning id`,
       [ref.ws, ref.attempt, key, name, usd],
     );
-    return z.string().parse(rows[0]?.id);
+    return { id: z.string().parse(rows[0]?.id), ...(limits.meter ? { meter: limits.meter } : {}) };
   });
+  out.meter?.add(usd);
+  return out;
 }
 
 // What a task has spent toward its cap: its settled spend and running calls since `since` (a standing task's day; null for its
@@ -154,7 +146,7 @@ const taskSpent = (task: string, since: string) => `((select coalesce(sum(${COUN
   + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0)
       + coalesce((select sum(usd) from core.spend_imported where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
 
-// Phase 2's per-task cap, under the caller's spend lock: the refusal when `usd` more would pass it, else undefined.
+// Phase 2's per-task cap: the refusal when `usd` more would pass it, else undefined.
 async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limits: Limits, since?: Date): Promise<Refusal | undefined> {
   const cap = limits.taskUsd ?? TASK_USD;
   const { rows } = await tx.query(
@@ -214,7 +206,7 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
     tx.query("select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and effect_key = $2 and status = 'reserved'", [ws, key]),
   );
   await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
-  const id = await reserve(store, ref, name, key, o, d.limits);
+  const { id, meter } = await reserve(store, ref, name, key, o, d.limits);
   const out = await o.call(new AbortController().signal, key, id);
   const r = out.receipt;
   // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
@@ -235,6 +227,8 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
     const { rows } = await tx.query("select output from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [ws, item, name]);
     return { output: o.schema.parse(rows[0]?.output) };
   });
+  // The call's estimate becomes its cost in the running total.
+  if (r.costUsd !== undefined) meter?.add(r.costUsd - o.estimateUsd);
   if ("invalid" in settled) throw settled.invalid;
   return settled.output;
 }
@@ -279,17 +273,17 @@ export async function reserveKeyed(
   o: { key: string; component: string; estimateUsd: number },
   limits: Limits | LimitsOf,
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
-  // A limit reader is read after the spend lock, like an attempt's reservation.
-  await tx.query(SPEND_LOCK);
-  const fits = await fitsInstall(tx, o.estimateUsd, typeof limits === "function" ? await limits(tx, ws) : limits);
-  // Read after the lock, so a racing reservation of the same key is seen.
+  checkUsd(o.estimateUsd);
+  const l = typeof limits === "function" ? await limits(tx, ws) : limits;
+  await lockKey(tx, ws, o.key);
   const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
   if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };
-  if (!fits) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
+  if (!fits(await totalsOf(tx, l), o.estimateUsd, l)) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
   const { rows } = await tx.query(
     "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) values ($1, $2, $3, 1, 'reserved', $4, $3) returning id",
     [ws, o.key, o.component, o.estimateUsd],
   );
+  l.meter?.add(o.estimateUsd);
   return { id: z.string().parse(rows[0]?.id), fresh: true, status: "reserved" };
 }
 
@@ -352,15 +346,6 @@ class OverLimit extends Error {
     this.refusal = refusal;
   }
 }
-async function fitsNow(tx: Tx, limits: Limits): Promise<boolean> {
-  await inZone(tx, limits);
-  const { rows } = await tx.query(
-    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) <= $1::numeric and coalesce(sum(s.held), 0) <= $2::numeric as fits
-     from ${SUMMED} where s.at >= date_trunc('month', now())`,
-    [limits.dayUsd, limits.monthUsd],
-  );
-  return rows[0]?.fits === true;
-}
 
 // Inside the caller's transaction, so a refusal later in it rolls the hold back too. Idempotent per (owner, step): keyed
 // by the work item, so a retry or contract successor finds the same envelope. A session's caller must still hold its
@@ -372,49 +357,45 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
     if (!h || !(await holds(tx, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
   }
   const key = "check" in owner ? `envelope:check:${owner.check}:${step}` : `envelope:${owner.workItem}:${step}`;
-  // A run starts while at least a cent is left: its envelope is then sized to what is left.
-  const fits = await fitsInstall(tx, CENT, limits);
+  await lockKey(tx, ws, key);
   const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and parent_id is null", [ws, key]);
   if (had[0]) return { id: z.string().parse(had[0].id) };
-  // Room taken only by reservations still open (a burst of launches) frees as they settle: `spend_held`, worth trying again
-  // later (legacy's 503 `spend-held`); spend that has happened is the limit itself.
-  if (!fits) return (await fitsSpent(tx, CENT, limits)) ? refuse("spend_held", "open reservations hold what is left under the spend limits for now") : refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
+  // A run starts while at least a cent is left: its envelope is then sized to what is left. Room taken only by reservations
+  // still open (a burst of launches) frees as they settle: `spend_held`, worth trying again later (legacy's 503 `spend-held`);
+  // spend that has happened is the limit itself.
+  const t = await totalsOf(tx, limits);
+  if (!fits(t, CENT, limits)) return fits(t, CENT, limits, true) ? refuse("spend_held", "open reservations hold what is left under the spend limits for now") : refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
   if (!("check" in owner)) {
     const over = await taskOver(tx, ws, owner.attempt.task, CENT, limits, owner.since);
     if (over) return over;
   }
   // The envelope holds what is left under the day, month and task limits when that is less than its size, as legacy's
   // per-call check let a run start with any spend left; each call is still checked as it is charged.
-  const left = await headroom(tx, limits, "check" in owner ? undefined : { ws, task: owner.attempt.task, since: owner.since });
+  const left = await headroom(tx, t, limits, "check" in owner ? undefined : { ws, task: owner.attempt.task, since: owner.since });
   const { rows } = await tx.query(
-    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', least($5::numeric, $7::numeric), 'sandbox', $6) returning id",
+    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', least($5::numeric, $7::numeric), 'sandbox', $6) returning id, reserved_usd",
     [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null), left],
   );
+  limits.meter?.add(z.coerce.number().parse(rows[0]?.reserved_usd));
   return { id: z.string().parse(rows[0]?.id) };
 }
 
-// What is left under the day and month limits and, for a task, its cap: the least of them, never below zero. Under the
-// caller's spend lock, with the zone set (fitsInstall ran first).
-async function headroom(tx: Tx, l: Limits, task?: { ws: WorkspaceId; task: string; since?: Date | undefined }): Promise<string> {
-  const { rows } = await tx.query(
-    `select greatest(0, least($1::numeric - coalesce(sum(s.held) filter (where s.at::date = current_date), 0), $2::numeric - coalesce(sum(s.held), 0))) as left
-     from ${SUMMED} where s.at >= date_trunc('month', now())`,
-    [l.dayUsd, l.monthUsd],
-  );
-  const install = z.string().parse(String(rows[0]?.left));
+// What is left under the day and month limits (from the total `t`) and, for a task, its cap: the least of them, never below zero.
+async function headroom(tx: Tx, t: Totals, l: Limits, task?: { ws: WorkspaceId; task: string; since?: Date | undefined }): Promise<string> {
+  const install = (Math.round(Math.max(0, Math.min(l.dayUsd - t.day, l.monthUsd - t.month)) * 1e6) / 1e6).toString();
   if (!task) return install;
-  const t = await tx.query(`select greatest(0, least($4::numeric, $5::numeric - ${taskSpent("$2::uuid", "$3::timestamptz")}))::text as left`, [task.ws, task.task, task.since ?? null, install, l.taskUsd ?? TASK_USD]);
-  return z.string().parse(t.rows[0]?.left);
+  const { rows } = await tx.query(`select greatest(0, least($4::numeric, $5::numeric - ${taskSpent("$2::uuid", "$3::timestamptz")}))::text as left`, [task.ws, task.task, task.since ?? null, install, l.taskUsd ?? TASK_USD]);
+  return z.string().parse(rows[0]?.left);
 }
 
 // A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step. The
-// day, month and task limits are checked on the ledger the charge leaves, under the one spend lock.
-// `limits` may be read under the spend lock (a cap lowered while the call waited for the lock holds).
+// day and month limits are checked on the total with the raise added (a call within its envelope adds nothing, so it is
+// refused only once the total is over), the task's cap on the ledger the charge leaves. The envelope's row lock orders
+// its own calls.
 export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limitsOf: Limits | LimitsOf): Promise<{ id: string } | Refusal> {
-  if (!Number.isFinite(estimateUsd) || estimateUsd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${estimateUsd}`);
+  checkUsd(estimateUsd);
   try {
-    return await store.tx(async (tx) => {
-      await tx.query(SPEND_LOCK);
+    const out = await store.tx(async (tx) => {
       const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
       const { rows } = await tx.query(
         `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, e.since, a.task_id,
@@ -432,6 +413,8 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         await inZone(tx, limits);
         since = z.date().parse((await tx.query("select greatest($1::timestamptz, date_trunc('day', now())) as since", [e.since])).rows[0]?.since);
       }
+      // Read before the child lands, so a meterless total never counts the raise that covers it twice.
+      const t = await totalsOf(tx, limits);
       const { rows: child } = await tx.query(
         `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
@@ -443,10 +426,13 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       const short = await tx.query(`select ${CHILDREN} > reserved_usd as short from core.spend where workspace_id = $1 and id = $2`, [env.ws, env.id]);
       const raises = short.rows[0]?.short === true ? [`greatest(reserved_usd + $3::numeric, ${CHILDREN})`, `greatest(reserved_usd, ${CHILDREN})`] : [null];
       let refusal: Refusal | undefined;
+      let raised = 0;
       for (const to of raises) {
         await tx.query("savepoint envelope_raise");
-        if (to) await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id]);
-        refusal = (await fitsNow(tx, limits))
+        raised = to
+          ? z.coerce.number().parse((await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2 returning reserved_usd`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id])).rows[0]?.reserved_usd) - e.reserved_usd
+          : 0;
+        refusal = fits(t, raised, limits)
           ? e.task_id
             ? await taskOver(tx, env.ws, e.task_id, 0, limits, since)
             : undefined
@@ -455,8 +441,11 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         await tx.query("rollback to savepoint envelope_raise");
       }
       if (refusal) throw new OverLimit(refusal);
-      return { id: z.string().parse(child[0]?.id) };
+      return { id: z.string().parse(child[0]?.id), raised, meter: limits.meter };
     });
+    if ("kind" in out) return out;
+    out.meter?.add(out.raised);
+    return { id: out.id };
   } catch (err) {
     if (err instanceof OverLimit) return err.refusal;
     throw err;

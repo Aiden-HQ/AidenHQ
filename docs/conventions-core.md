@@ -39,9 +39,10 @@ cite them) for any change under `core/`.
   transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
   the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
   result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
-  under one install-wide lock, against the install's day and month limits (summed over every workspace) and, for an
-  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started
-  settles at zero. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
+  against the install's day and month limits (summed over every workspace) and, for an attempt, its task's cap
+  (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started settles at zero. The day and
+  month limits read the kernel's running total (`src/policy/meter.ts`, ADR 0032), with no lock and no database read: a
+  kernel may pass a limit by about its concurrent calls times the largest call. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
   lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
