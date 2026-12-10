@@ -156,8 +156,6 @@ test("the roles file keeps the named roles only, leaves the superuser out and ma
     "GRANT aidenhq_app TO postgres GRANTED BY postgres;",
     "GRANT aidenhq_app TO mod_cd_r_other WITH INHERIT TRUE GRANTED BY postgres;",
     "GRANT SET ON PARAMETER work_mem TO mod_cd_r_other;",
-    "COMMENT ON ROLE mod_cd_r_other IS 'theirs';",
-    "COMMENT ON ROLE aidenhq_app IS 'ours';",
   ].join("\n");
   expect(restorableRoles(sql, new Set(["aidenhq_app", "postgres", "mod_ab_r_code-review"])).split("\n")).toEqual([
     "DO $$ BEGIN CREATE ROLE aidenhq_app; EXCEPTION WHEN duplicate_object THEN NULL; END $$;",
@@ -165,7 +163,6 @@ test("the roles file keeps the named roles only, leaves the superuser out and ma
     'DO $$ BEGIN CREATE ROLE "mod_ab_r_code-review"; EXCEPTION WHEN duplicate_object THEN NULL; END $$;',
     'ALTER ROLE "mod_ab_r_code-review" SET statement_timeout TO \'60s\';',
     "GRANT aidenhq_app TO postgres GRANTED BY postgres;",
-    "COMMENT ON ROLE aidenhq_app IS 'ours';",
   ]);
   expect(() => restorableRoles("GRANT something odd;", new Set())).toThrow("cannot read");
 });

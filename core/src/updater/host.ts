@@ -267,7 +267,7 @@ const UNMOUNT_POLL_MS = 200;
 
 const ROLE_NAME = String.raw`(?:"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)`;
 const roleName = (n: string) => (n.startsWith('"') ? n.slice(1, -1).replaceAll('""', '"') : n);
-const ROLE_LINE = new RegExp(`^(?:CREATE ROLE|ALTER ROLE|COMMENT ON ROLE|SECURITY LABEL (?:FOR \\S+ )?ON ROLE) (${ROLE_NAME})[ ;]`);
+const ROLE_LINE = new RegExp(`^(?:CREATE|ALTER) ROLE (${ROLE_NAME})[ ;]`);
 const GRANT_LINE = new RegExp(`^GRANT (.+?) TO (${ROLE_NAME}(?:, ${ROLE_NAME})*)(?: WITH [A-Z ,]+?)?(?: GRANTED BY (${ROLE_NAME}))?;$`);
 
 /** `pg_dumpall --roles-only` made safe to apply on another server: only the roles in `keep` (the ones the dumped database names),
@@ -279,7 +279,7 @@ export function restorableRoles(sql: string, keep: ReadonlySet<string>, superuse
   return sql
     .split("\n")
     .filter((l) => {
-      if (/^(CREATE ROLE|ALTER ROLE|COMMENT ON ROLE|SECURITY LABEL) /.test(l)) {
+      if (/^(CREATE|ALTER) ROLE /.test(l)) {
         const m = ROLE_LINE.exec(l);
         if (!m) throw new Error(`the roles dump has a role line this updater cannot read: ${l.slice(0, 80)}`);
         return kept(m[1] ?? "");
@@ -914,7 +914,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
           // One full decode: it reads the table of contents and every block of data, so a cut-short archive fails here.
           await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump with pg_restore", { stdinFile: partial });
-          const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
+          // Without role comments and security labels (AidenHQ sets none): a multi-line one cannot be filtered line by line.
+          const after = (await inPg(`pg_dumpall -U ${USER} --roles-only --no-comments --no-security-labels`, "reading the cluster's roles")).out;
           if (before === (await dependsOn())) { roles = after; keep = before; break; }
           rmSync(partial, { force: true });
           if (attempt >= 3) throw new Error("the roles the database names changed while it was dumped: it is dumped again once they settle");
