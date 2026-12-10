@@ -4,7 +4,7 @@
 // that fails waits and is tried again later (doubling, never dropped); nothing it reads is the issue's words.
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
-import { BUILD, DECISION, DUE, ENGINEER, issueTask, ONE_RUN, Repos, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { askKey, BUILD, DECISION, DUE, ENGINEER, issueTask, ONE_RUN, Repos, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
 
 // A pass starts new items for this long, then asks for the next pass (well inside the kernel's 30 s per call).
 const PASS_MS = 8_000;
@@ -154,6 +154,9 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       return sweepIssue(q, ctx, r, it, position);
     case "quiet":
       return quiet(ctx, r, it, position);
+    // The owner's task ends in a later delivery than the one that filed it, so a same-batch placement and answer still close it.
+    case "ask_close":
+      return [{ position, kind: "close_keyed", key: askKey(ref), as: "done", body: `${ref} is ${it.data.how === "closed" ? "closed" : "decided"}.` }];
     case "decision_recheck":
       return decisionRecheck(q, ctx, r, it, position);
     case "recheck_repo":
@@ -210,7 +213,8 @@ async function decisionRecheck(q: Query, ctx: HostApi, r: Repo, it: Item, positi
   const rk = r.repo.toLowerCase();
   const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION }));
   const placed = events.events.filter((e) => e.label === DECISION && e.action === "labeled").at(-1);
-  const byFleet = placed !== undefined && (placed.app_id != null || (placed.actor ?? "").toLowerCase().endsWith("[bot]"));
+  // `trusted` on a bot is the fleet's own App only: another App's label is nobody's to re-judge.
+  const byFleet = placed !== undefined && placed.trusted && (placed.app_id != null || (placed.actor ?? "").toLowerCase().endsWith("[bot]"));
   // Marked after the read, so a failed read is tried again.
   if (!(await q("update decisions set checked = true where repo = $1 and number = $2 and not checked returning 1", [rk, it.number])).rowCount || !byFleet) return [];
   if (await openTask(ctx, [`maintainer-decision-recheck:${ref}`])) return [];

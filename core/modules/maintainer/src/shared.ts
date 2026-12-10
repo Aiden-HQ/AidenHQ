@@ -11,6 +11,8 @@ export const REJECT = ["invalid", "duplicate"];
 export const DUE = "maintainer.due";
 // The core's label for a task that is one run: the run's end closes it (the follow-up is this module's code).
 export const ONE_RUN = "one-run";
+/** The key of the owner's board task for an issue waiting on a decision. */
+export const askKey = (ref: string) => `maintainer-decision-ask:${ref}`;
 export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const Repo = z.object({

@@ -92,8 +92,11 @@ test("a needs-decision the App placed for an owner authority is one board task f
   expect(out[0]).not.toHaveProperty("agent");
   // The same placement again returns the same single task; a decided issue and a closed one end it.
   expect(await deliver(h, [first])).toEqual(out);
-  expect(await deliver(h, [ev("issues.unlabeled", { number: 9, label: "needs-decision" })])).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9", as: "done" })]);
-  expect(await deliver(h, [ev("issues.closed", { number: 9, state_reason: "completed" })])).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9" })]);
+  // The close is the work pass's, a later delivery than the filing, so an answer in the same batch as the placement still ends the task.
+  await deliver(h, [ev("issues.unlabeled", { number: 9, label: "needs-decision" })]);
+  expect(await work(h)).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9", as: "done" })]);
+  await deliver(h, [ev("issues.closed", { number: 9, state_reason: "completed" })]);
+  expect(await work(h)).toEqual([expect.objectContaining({ kind: "close_keyed", key: "maintainer-decision-ask:acme/api#9" })]);
 });
 
 test("a needs-decision placed before the gate is re-judged once by the sweep when the fleet placed it, and never when the owner did", async () => {

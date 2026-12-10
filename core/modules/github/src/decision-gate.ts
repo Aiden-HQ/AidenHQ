@@ -15,7 +15,7 @@ const MEMORY = /^memory:\s*\S.{5,}$/i;
 const CITE = "decision_ref: where the owner recorded the decision this change reverses: an entry of a DECISIONS* doc (its path and id, e.g. docs/DECISIONS-ours.md O-14), a memory fact (memory: <fact>), or the issue or pull request link where the owner decided";
 export const CITE_HELP = `user_visible only: ${CITE}`;
 
-type Event = { label: string; action: "labeled" | "unlabeled"; actor: string | null; trusted: boolean; created_at: string };
+type Event = { label: string; action: "labeled" | "unlabeled"; actor: string | null; app_id: number | null; trusted: boolean; created_at: string };
 type Target = { repo: string; owner: string; name: string };
 
 /** The orgs and accounts that are this install's own: its fleet org, the product repo's owner and the signed-in account. Nothing else is, whatever the install syncs or watches. */
@@ -50,7 +50,7 @@ async function threadProblem(gh: GitHub, t: { repo: string; number: number }, se
   return [issue, ...comments].some((c) => MEMBERS.has(String(c.author_association ?? ""))) ? undefined : `decision_ref ${t.repo}#${t.number} holds no word of a member of ${t.repo}: cite where the owner decided`;
 }
 
-/** Where a trusted actor already took needs-decision off this issue: the answer is on it, so it is never asked again. */
+/** Where a trusted collaborator (a person, never an App's cleanup) already took needs-decision off this issue: the answer is on it, so it is never asked again. */
 async function answerLink(gh: GitHub, r: Target, number: number, e: Event): Promise<string> {
   const issue = `https://github.com/${r.repo}/issues/${number}`;
   try {
@@ -72,7 +72,7 @@ export async function decisionGate(gh: GitHub, ctx: HostApi, r: Target, number: 
   if (!(await ownOwners(gh, ctx)).has(r.owner.toLowerCase())) {
     throw new Refused(`${r.repo} is not one of this install's own repos, so what its issue changes is its maintainers' call, never the owner's. Ask them on the issue itself: post github_issue_verdict ask, mentioning the CODEOWNERS of the paths it touches (or the repo's maintainers) with the decision, your recommended option and the options, and wait there with the issue's normal wait.`);
   }
-  const answered = decisionEvents.filter((e) => e.action === "unlabeled" && e.trusted).at(-1);
+  const answered = decisionEvents.filter((e) => e.action === "unlabeled" && e.trusted && e.app_id === null && !(e.actor ?? "").toLowerCase().endsWith("[bot]")).at(-1);
   if (answered) {
     throw new Refused(`#${number} was already decided: ${answered.actor ?? "a trusted collaborator"} took needs-decision off on ${answered.created_at.slice(0, 10)}, see ${await answerLink(gh, r, number, answered)}. Carry that answer out (brief the fix with it) instead of asking again.`);
   }

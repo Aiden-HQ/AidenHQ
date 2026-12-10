@@ -6,7 +6,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { closedIssues, deliverBatch, deliverEach, z } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
-import { BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { askKey, BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
 import { onCallOutcome, pass, sweepAll } from "./work.ts";
 
 const Events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: z.unknown() })) });
@@ -68,7 +68,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   if (kind === "issues.unlabeled") {
     if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
-    return label === DECISION ? [answered(position, ref, "decided")] : [];
+    return label === DECISION && (await owe(q, position, "ask_close", r.repo, number, { how: "decided" })) ? [due(position)] : [];
   }
   if (kind === "issues.reopened") {
     await q("update triage_runs set closed_reject = false where repo = $1 and number = $2", [rk, number]);
@@ -78,7 +78,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   if (kind === "issues.closed") {
     await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
     if (data.state_reason === "not_planned" || data.state_reason === "duplicate") await settle(q, rk, number, "closed_reject");
-    return [answered(position, ref, "closed")];
+    return (await owe(q, position, "ask_close", r.repo, number, { how: "closed" })) ? [due(position)] : [];
   }
   if (kind === "issues.opened") {
     const labels = [...(body.labels ?? []), ...(Array.isArray(data.labels) ? data.labels.map(String) : [])];
@@ -96,10 +96,6 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   }
   return [];
 }
-
-const askKey = (ref: string) => `maintainer-decision-ask:${ref}`;
-/** The owner's board task for an issue's escalation ends when the issue is decided (needs-decision taken off) or closed; no task, no effect. */
-const answered = (position: string, ref: string, how: "decided" | "closed"): Effect => ({ position, kind: "close_keyed", key: askKey(ref), as: "done", body: `${ref} is ${how}.` });
 
 const due = (position: string): Effect => ({ position, kind: "emit", event: DUE, body: {} });
 
