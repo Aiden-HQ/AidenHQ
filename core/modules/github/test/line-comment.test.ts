@@ -16,7 +16,7 @@ test("a line comment sits on the head's line; one with no line sits on the whole
   expect(await g.call("github_pr_line_comment", { repo: "acme/api", number: 7, commit_id: HEAD, path: "src/a.ts", body: "on the file" })).toMatchObject({ kind: "ok" });
   expect(await g.call("github_pr_line_comment", { repo: "acme/api", number: 7, commit_id: HEAD, path: "src/a.ts", end_line: 4, body: "a range" })).toMatchObject({ kind: "refused", why: expect.stringContaining("end_line needs line") });
   expect(sent(g)).toEqual([
-    { path: "/repos/acme/api/pulls/7/comments", body: { commit_id: HEAD, path: "src/a.ts", subject_type: "line", line: 3, side: "RIGHT", body: expect.stringContaining("on a line") } },
+    { path: "/repos/acme/api/pulls/7/comments", body: { commit_id: HEAD, path: "src/a.ts", line: 3, side: "RIGHT", body: expect.stringContaining("on a line") } },
     { path: "/repos/acme/api/pulls/7/comments", body: { commit_id: HEAD, path: "src/a.ts", subject_type: "file", body: expect.stringContaining("on the file") } },
   ]);
 });

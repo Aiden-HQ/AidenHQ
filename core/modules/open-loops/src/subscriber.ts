@@ -4,7 +4,7 @@
 // was judged delivered, notes what cannot be chased, prunes old closed rows and hands the agent the rows that are due,
 // claimed so a dead run's claim expires and the row comes due again.
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
-import { addWorkdays, chaseEntries, convOf, partsOf, type Chase } from "./chase.ts";
+import { addWorkdays, chaseEntries, convOf, partsOf, safe, type Chase } from "./chase.ts";
 
 type Query = HostApi["db"]["query"];
 export const AGENT = "open-loops";
@@ -16,6 +16,7 @@ const LEASE = "30 minutes";
 const PASS_ROWS = 20;
 const PASS_EFFECTS = 200;
 const PRUNE_BATCH = 100;
+const REPLY_KINDS = new Set(["message", "reply"]);
 const ADOPT_PER_PASS = 100;
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor?: unknown; body?: unknown; at?: string; taskId?: string; route?: string };
@@ -68,10 +69,20 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
   const ev = f.evidence;
   const origin = isMap(ev.origin) ? ev.origin : {};
   const party = isMap(ev.counterparty) ? ev.counterparty : {};
-  // An Intake filing carries its conversation (`conv`) and sender; a producer's own filing carries an origin.
-  const conv = str(origin.conversation) ?? str(ev.conv);
-  const entry = chase.find((c) => (str(origin.connection) ? c.connection === origin.connection : conv?.startsWith(`${c.prefix}:`) ?? false));
-  const parts = entry && conv ? partsOf(entry, conv) : {};
+  // A producer's filing names its origin as the source gave it (raw `resource` and `thread`); `ev.conv` is Intake's normalized key,
+  // read only for an older filing with no origin.
+  const raw = str(origin.conversation) ?? str(ev.conv);
+  const entry = chase.find((c) => (str(origin.connection) ? c.connection === origin.connection : raw?.startsWith(`${c.prefix}:`) ?? false));
+  const named = { ...(str(origin.resource) ? { resource: String(origin.resource) } : {}), ...(str(origin.thread) ? { thread: String(origin.thread) } : {}) };
+  const fromConv = entry && raw ? partsOf(entry, raw) : {};
+  // A resource that holds a colon (a workspace-qualified Slack channel) is what precedes the thread in the key, not what precedes its first colon.
+  if (entry && raw && named.thread !== undefined && named.resource === undefined && entry.conv.includes("{resource}")) {
+    const rest = raw.startsWith(`${entry.prefix}:`) ? raw.slice(entry.prefix.length + 1) : raw;
+    if (rest.endsWith(`:${named.thread}`)) fromConv.resource = rest.slice(0, rest.length - named.thread.length - 1);
+  }
+  const parts = { ...fromConv, ...named };
+  // Matching uses the key as Intake stores it, built from the raw parts; the raw parts stay for the read's arguments.
+  const conv = (entry && parts.thread !== undefined ? convOf(entry, parts) : null) ?? (raw ? safe(raw) : undefined);
   const due = str(ev.due) ? Date.parse(String(ev.due)) : NaN;
   const asked = str(origin.at) ? Date.parse(String(origin.at)) : NaN;
   const { days, timezone } = await quiet(host);
@@ -86,7 +97,7 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
      on conflict (task_id) do update set closed_at = null, number = excluded.number,
        next_at = case when obligations.closed_at is not null then excluded.next_at else obligations.next_at end`,
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
-      str(origin.thread) ?? parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
+      parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
   );
   return [];
 }
@@ -111,6 +122,8 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
 async function onItem(q: Query, host: HostApi["host"], chase: Chase[], e: Delivered): Promise<Out[]> {
   // A line of a summoned conversation stays with its routed task until the router releases it.
   if (e.route) return [];
+  // Only a message (or an explicit reply) answers an ask: a label change, a reaction or a file edit says nothing of it.
+  if (!REPLY_KINDS.has(e.kind)) return [];
   const b = isMap(e.body) ? e.body : {};
   const data = isMap(b.data) ? b.data : {};
   const connection = e.connection ?? e.source;
@@ -125,7 +138,7 @@ async function onItem(q: Query, host: HostApi["host"], chase: Chase[], e: Delive
   if (!convs.length) return [];
   // A message with no thread (an ordinary reply in a chat) is its own conversation to Intake: it answers any open ask in the same chat.
   const chat = !str(b.thread) && !str(data.thread) && entry.some((c) => c.conv.includes("{resource}")) && resource !== undefined;
-  const { rows } = await q("select task_id, party_addr, asked_at, evidence from obligations where closed_at is null and (conv = any($1) or ($2 and conn = $3 and resource = $4))", [convs, chat, connection, resource ? resource.replace(/@/g, "_") : null]);
+  const { rows } = await q("select task_id, party_addr, asked_at, evidence from obligations where closed_at is null and (conv = any($1) or ($2 and conn = $3 and resource = any($4::text[])))", [convs, chat, connection, resource ? [resource, resource.replace(/@/g, "_")] : []]);
   const author = str(b.author)?.toLowerCase();
   const at = e.at ?? str(b.at) ?? new Date().toISOString();
   let hit = false;

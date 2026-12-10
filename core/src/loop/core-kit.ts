@@ -37,8 +37,6 @@ export type Deploy = {
 export type DeployPort = () => Promise<Deploy>;
 /** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
 export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
-/** Whether a loaded module holds a wait it armed for the task (its `hook:waits`): the core can't read modules' own tables. */
-export type TaskWaits = (task: TaskId) => Promise<boolean>;
 /** The state of the items tasks link to, as the modules that recognise them say (`linked:state`); absent without a module host. */
 export type LinkedSaid = { items: Map<number, LinkedFact[]>; unread: Map<number, string[]>; skipped: Map<number, string[]>; unavailable?: string | undefined };
 export type LinkedState = (tasks: LinkedTask[]) => Promise<LinkedSaid>;

@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetDue, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
@@ -361,13 +362,13 @@ test("the detector's pure rules as legacy had them: spend spike, repeats, ping-p
   expect(normalizeError("HTTP 503 from api (req 4f3a2b1c9d) on ENG-42")).toBe("http 503 from api (req #) on #");
 });
 
-// A legacy Steward fix, pinned: owner-assigned and unowned tasks are not "stuck agent work".
-test("pinned: an owner's task untouched for hours is never listed as stuck agent work", async () => {
+// A legacy Steward fix, pinned: owner-assigned and unowned tasks are not unarmed agent work.
+test("pinned: an owner's task untouched for hours is never listed as unarmed agent work", async () => {
   w = await world();
   const t = await w.tx((x) => createTask(x, { title: "the owner's own", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   await w.q("update core.tasks set updated_at = now() - interval '5 hours' where id = $1", [t]);
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(s.stuck.items.map((i) => i.number)).not.toContain(await num(w, t));
+  expect(s.unarmed.items.map((i) => i.number)).not.toContain(await num(w, t));
 }, 30_000);
 
 // A legacy Steward fix, pinned: a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
@@ -531,3 +532,16 @@ test("the linked read is a journaled step's plain answer, and a skipped task kee
   await w.tx((x) => unstampRecheck(x.tx, x.ws, [n], "2026-11-23T18:00:00Z"));
   expect((await w.q("select 1 from core.owner_rechecks where task_id = $1", [t])).length).toBe(0);
 });
+
+// The Steward's routines ask the core before they file a run (`only_if: core.fleet_due`): an hour with no list holding rows, and no
+// owner task due for the recheck, files none.
+test("fleet_due is empty on a quiet fleet and names what holds rows; the routines declare it", async () => {
+  w = await world();
+  expect(await w.tx((x) => fleetDue(x.tx, x.ws, new Date()))).toEqual({ lists: [], owner_due: 0 });
+  const t = await w.tx((x) => createTask(x, { title: "the owner's own", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  await w.q("update core.tasks set updated_at = now() - interval '5 days' where id = $1", [t]);
+  expect(await w.tx((x) => fleetDue(x.tx, x.ws, new Date()))).toEqual({ lists: expect.any(Array), owner_due: 1 });
+  const manifest = z.object({ routines: z.record(z.string(), z.object({ only_if: z.unknown().optional() }).loose()) }).loose().parse(Bun.YAML.parse(await Bun.file(new URL("../../modules/fleet-steward/manifest.yaml", import.meta.url)).text()));
+  expect(manifest.routines["fleet-check"]?.only_if).toEqual({ tool: "core.fleet_due", nonempty: ["lists"] });
+  expect(manifest.routines["owner-triage"]?.only_if).toEqual({ tool: "core.fleet_due", nonempty: ["owner_due"] });
+}, 30_000);
