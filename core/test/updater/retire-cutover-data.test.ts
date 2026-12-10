@@ -1,7 +1,8 @@
 import { afterEach, expect } from "bun:test";
+import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,11 +16,23 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function world(o: { verified?: boolean } = {}) {
+async function world(o: { verified?: boolean; gateDaysAgo?: number; settledDaysAgo?: number; unarchived?: string[] } = {}) {
   const d = await withDb();
   cleanups.push(() => d.drop());
   const dir = mkdtempSync(join(tmpdir(), "retire-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const attempt = "attempt-1";
+  const updater = join(dir, "updater");
+  mkdirSync(updater, { recursive: true });
+  const settledAt = new Date(Date.now() - (o.settledDaysAgo ?? 8) * 24 * 60 * 60_000).toISOString();
+  writeFileSync(join(updater, "cutover.json"), JSON.stringify({ attempt, phase: "good", settled: true, at: settledAt }, null, 2));
+  const alerts = (o.unarchived ?? []).map((module) => ({ id: `cutover:${attempt}:archive:${module}`, text: `Local module ${module} stays off`, at: settledAt }));
+  writeFileSync(join(updater, "alerts.json"), JSON.stringify(alerts, null, 2));
+  // The host's own lsof is not a test input: a stub that finds nothing (exit 1) stands in, and a test can replace it.
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n");
+  chmodSync(join(bin, "lsof"), 0o755);
   const legacy = join(dir, "home", "data");
   mkdirSync(join(legacy, "dumps"), { recursive: true });
   writeFileSync(join(legacy, "state.db"), "legacy state");
@@ -30,7 +43,7 @@ async function world(o: { verified?: boolean } = {}) {
   await q("insert into cutover.runs (workspace_id, stage, ended_at) values ($1, 'tail', now())", [ws]);
   await q("insert into cutover.seqmap (workspace_id, legacy_seq, position) values ($1, 1, 1)", [ws]);
   await q("create schema cutover_pc; create table cutover_pc.agents (id int primary key); create table cutover_pc.heartbeat_runs (id int references cutover_pc.agents (id)); insert into cutover_pc.agents values (1); insert into cutover_pc.heartbeat_runs values (1)");
-  await q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, at) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported', now() - interval '8 days')", [ws]);
+  await q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, at) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported', now() - make_interval(days => $2))", [ws, o.gateDaysAgo ?? 8]);
   if (o.verified !== false) {
     await q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'verify', 'runs', 'ok: fine', 'tail'), ($1, 'repair', 'owner_profile', 'merged', 'tail')", [ws]);
   }
@@ -41,7 +54,7 @@ async function world(o: { verified?: boolean } = {}) {
   const run = (args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
       started = new Promise<void>((r) => (ready = r));
-      const p = spawn("bash", [script, "--window", "1", "--legacy-data", legacy, ...args], { env: { ...process.env, DUMPS: dumps, PG_DB: dbNameOf(d.url), PG_EXEC: [...compose, "exec", "-T", "postgres"].join(" ") } });
+      const p = spawn("bash", [script, "--window", "1", "--legacy-data", legacy, "--updater-dir", updater, ...args], { env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, DUMPS: dumps, PG_DB: dbNameOf(d.url), PG_EXEC: [...compose, "exec", "-T", "postgres"].join(" ") } });
       let out = "";
       let err = "";
       p.stdout.on("data", (b: Buffer) => {
@@ -52,7 +65,7 @@ async function world(o: { verified?: boolean } = {}) {
       p.on("close", (code) => resolve({ code: code ?? 1, out, err }));
     });
   const exists = async (rel: string) => Boolean((await q("select to_regclass($1) as r", [rel])).rows[0]?.r);
-  return { d, q, run, started: () => started, legacy, dumps, exists };
+  return { d, q, run, started: () => started, legacy, dumps, updater, bin, exists };
 }
 
 devPgTest("without a passing recorded verification it refuses and changes nothing", async () => {
@@ -90,6 +103,33 @@ devPgTest("a table read during the window refuses", async () => {
   expect(await w.exists("cutover.runs")).toBe(true);
 }, 60_000);
 
+devPgTest("the rollback window runs from the settled cutover, not the gate's creation", async () => {
+  const w = await world({ gateDaysAgo: 8, settledDaysAgo: 1 });
+  const r = await w.run(["--run"]);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain("7-day rollback window is not over");
+  expect(await w.exists("cutover.runs")).toBe(true);
+  expect(existsSync(w.legacy)).toBe(true);
+}, 60_000);
+
+devPgTest("a local module whose archive failed keeps the legacy data", async () => {
+  const w = await world({ unarchived: ["crm"] });
+  const r = await w.run(["--run"]);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain("local module(s) crm was never archived");
+  expect(await w.exists("cutover.runs")).toBe(true);
+  expect(existsSync(w.legacy)).toBe(true);
+}, 60_000);
+
+devPgTest("an open-file check that fails refuses instead of reading as unused", async () => {
+  const w = await world();
+  writeFileSync(join(w.bin, "lsof"), "#!/bin/sh\nexit 2\n");
+  const r = await w.run(["--run"]);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain("the open-file check failed");
+  expect(existsSync(w.legacy)).toBe(true);
+}, 60_000);
+
 devPgTest("--run archives, drops the import's tables and replaces the legacy data with a tarball, keeping the Paperclip dump", async () => {
   const w = await world();
   const r = await w.run(["--run"]);
@@ -103,12 +143,39 @@ devPgTest("--run archives, drops the import's tables and replaces the legacy dat
   expect(await w.exists("cutover.report")).toBe(true);
   expect(existsSync(w.legacy)).toBe(false);
   const files = readdirSync(w.dumps);
-  expect(files.some((f) => /^cutover-import-.*\.dump$/.test(f))).toBe(true);
+  expect(files.some((f) => /^cutover-pc-.*\.dump$/.test(f))).toBe(true);
+  expect(files.some((f) => /^cutover-records-.*\.dump$/.test(f))).toBe(true);
   expect(files.some((f) => /^legacy-data-.*\.tar\.gz$/.test(f))).toBe(true);
   const keep = files.find((f) => f.startsWith("legacy-keep-")) ?? "";
   expect(existsSync(join(w.dumps, keep, "dumps", "paperclip-2026-11-30.dump"))).toBe(true);
-  // The snapshot is in the archive, restorable: its rows come back.
-  const archive = files.find((f) => f.startsWith("cutover-import-")) ?? "";
-  const listing = spawnSync("docker", [...compose.slice(1), "exec", "-T", "postgres", "pg_restore", "--data-only", "--file=-"], { input: readFileSync(join(w.dumps, archive)), encoding: "utf8" });
-  expect(listing.stdout).toContain("COPY cutover_pc.heartbeat_runs");
+  // Both archives hold their data.
+  const records = files.find((f) => f.startsWith("cutover-records-")) ?? "";
+  const listing = spawnSync("docker", [...compose.slice(1), "exec", "-T", "postgres", "pg_restore", "--data-only", "--file=-"], { input: readFileSync(join(w.dumps, records)), encoding: "utf8" });
+  expect(listing.stdout).toContain("COPY cutover.runs");
+}, 120_000);
+
+devPgTest("the snapshot archive restores with its schema into an empty database", async () => {
+  const w = await world();
+  const r = await w.run(["--run"]);
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  const snapshot = readdirSync(w.dumps).find((f) => /^cutover-pc-.*\.dump$/.test(f)) ?? "";
+  const scratch = `retire_restore_${randomBytes(6).toString("hex")}`;
+  await w.q(`create database ${scratch}`);
+  cleanups.push(() => w.q(`drop database if exists ${scratch} with (force)`));
+  const restored = spawnSync("docker", [...compose.slice(1), "exec", "-T", "postgres", "pg_restore", "--dbname", scratch, "--no-owner"], { input: readFileSync(join(w.dumps, snapshot)) });
+  expect(restored.stderr.toString()).toBe("");
+  expect(restored.status).toBe(0);
+  const url = new URL(w.d.url);
+  url.pathname = `/${scratch}`;
+  const c = new pg.Client({ connectionString: url.toString() });
+  await c.connect();
+  try {
+    const agents = await c.query("select count(*)::int as n from cutover_pc.agents");
+    const runs = await c.query("select count(*)::int as n from cutover_pc.heartbeat_runs");
+    expect(agents.rows[0].n).toBe(1);
+    expect(runs.rows[0].n).toBe(1);
+  } finally {
+    await c.end();
+  }
 }, 120_000);

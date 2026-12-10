@@ -5,22 +5,27 @@
 #   ops/retire-cutover-data.sh [--legacy-data <dir>]            checks and prints the plan; changes nothing
 #   ops/retire-cutover-data.sh --run [--legacy-data <dir>]      does it
 # Options: --window <seconds> (how long the tables must go unread, default 120), --keep <file under the legacy data> (repeatable:
-# copied out before the delete; default every *paperclip* database dump), --no-legacy-data (the tables only).
-# Environment: PG_EXEC (default `docker exec -i aidenhq-postgres-1`), PG_DB (aidenhq), DUMPS (/var/lib/aidenhq/dumps).
+# copied out before the delete; default every *paperclip* database dump), --no-legacy-data (the tables only), --updater-dir <dir>
+# (where the updater keeps cutover.json and alerts.json, default /var/lib/aidenhq/updater).
+# Environment: PG_EXEC (default `docker exec -i aidenhq-postgres-1`), PG_DB (aidenhq), DUMPS (/var/lib/aidenhq/dumps),
+# UPDATER_DIR (the --updater-dir default).
 # Refuses, and changes nothing, unless: the recorded cutover verification passed, the import's tables were not read during the
-# window, the archive decodes completely, and (for the data directory) no container mounts it and no process holds a file in it.
+# window, each archive decodes completely (the snapshot with its schema), the cutover settled good at least 7 days ago, no local
+# module's data was left unarchived, and (for the data directory) no container mounts it and lsof checks that no process holds a
+# file in it (a missing or failing lsof refuses).
 # Drops use no CASCADE: a dependency nobody listed fails the whole transaction. Run it from a Mac or the host by hand, never from CI.
 set -euo pipefail
 
-run=0 window=120 legacy="$HOME/aidenhq/data" keeps=() with_legacy=1
+run=0 window=120 legacy="$HOME/aidenhq/data" keeps=() with_legacy=1 updater="${UPDATER_DIR:-/var/lib/aidenhq/updater}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --run) run=1 ;;
     --window) window="$2"; shift ;;
     --legacy-data) legacy="$2"; shift ;;
+    --updater-dir) updater="$2"; shift ;;
     --keep) keeps+=("$2"); shift ;;
     --no-legacy-data) with_legacy=0 ;;
-    *) echo "usage: $0 [--run] [--window s] [--legacy-data dir] [--keep file]... [--no-legacy-data]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--run] [--window s] [--legacy-data dir] [--updater-dir dir] [--keep file]... [--no-legacy-data]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -74,10 +79,28 @@ if [ "$with_legacy" -eq 1 ] && [ -e "$legacy" ]; then
       case "$real/" in "$m"/*) refuse "container $id mounts $m, which holds $legacy" ;; esac
     done <<<"$mounts"
   done
-  # The cutover's rollback window (7 days from its settled gate) must be over, and apps' volumes are never removed here.
-  [ "$(sql "select count(*) from cutover.obligations where key = 'import:cutover-gate' and at < now() - interval '7 days'")" -gt 0 ] || refuse "the cutover's 7-day rollback window is not over: use --no-legacy-data for now"
+  # The rollback window runs from the cutover's settled `good` state, as legacy-reclaim.ts measures it: the gate obligation's `at`
+  # is its creation time at the tail, which a long import can precede by days.
+  command -v jq >/dev/null || refuse "jq is not installed: the settled cutover cannot be read"
+  [ -f "$updater/cutover.json" ] || refuse "no updater cutover record at $updater/cutover.json (set --updater-dir): the rollback window cannot be measured"
+  phase="$(jq -er '.phase' "$updater/cutover.json")" || refuse "cutover.json records no phase: the rollback window cannot be measured"
+  settled="$(jq -r '.settled' "$updater/cutover.json")" || refuse "cutover.json records no settled flag"
+  attempt="$(jq -er '.attempt' "$updater/cutover.json")" || refuse "cutover.json records no attempt"
+  at="$(jq -er '.at' "$updater/cutover.json")" || refuse "cutover.json records no time it settled"
+  [ "$phase" = good ] && [ "$settled" = true ] || refuse "the cutover is $phase and not settled good: legacy may still need its data"
+  # The settled write's own ISO time, compared by Postgres so the window needs no platform date arithmetic.
+  [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || refuse "cutover.json records no valid settled time ($at)"
+  [ "$(sql "select ('$at'::timestamptz <= now() - interval '7 days')::int")" -eq 1 ] || refuse "the cutover's 7-day rollback window is not over (settled $at): use --no-legacy-data for now"
+  # A local module whose archive failed keeps its data only in the legacy stores, which legacy-reclaim.ts holds for this reason.
+  if [ -e "$updater/alerts.json" ]; then
+    held="$(jq -r --arg p "cutover:$attempt:archive:" '[.[] | select(.id | startswith($p)) | .id[($p | length):]] | join(", ")' "$updater/alerts.json")" || refuse "alerts.json cannot be read: the local modules' unarchived data cannot be checked"
+    [ -z "$held" ] || refuse "the data of local module(s) $held was never archived into the new core and is only in $legacy: archive it, then remove $legacy (or --no-legacy-data for the tables only)"
+  fi
   [ -z "$(find "$legacy" -maxdepth 4 -name .volumes | head -1)" ] || refuse "$legacy holds apps' volumes (.volumes): the updater's reclaim owns those"
-  if command -v lsof >/dev/null; then [ -z "$(lsof +D "$legacy" 2>/dev/null | head -1)" ] || refuse "a process holds a file under $legacy"; fi
+  command -v lsof >/dev/null || refuse "lsof is not installed: a process holding a file under $legacy cannot be checked"
+  rc=0; held_files="$(lsof +D "$legacy" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then refuse "a process holds a file under $legacy"; fi
+  [ "$rc" -eq 1 ] || refuse "the open-file check failed (lsof exit $rc): $(printf '%s' "$held_files" | head -1)"
   dir_bytes=$(($(du -sk "$legacy" | cut -f1) * 1024))
   say "$legacy: $((dir_bytes / 1048576)) MiB"
 fi
@@ -90,19 +113,27 @@ need=$((dir_bytes + 5 * 1024 * 1024 * 1024))
 [ "$free" -ge "$need" ] || refuse "not enough room in $dumps: $free bytes free, $need needed"
 
 if [ "$run" -eq 0 ]; then
-  say "dry run: would archive cutover_pc, cutover.seqmap and cutover.runs to $dumps/cutover-import-$stamp.dump, drop them, and archive then delete $legacy. Rerun with --run."
+  say "dry run: would archive cutover_pc to $dumps/cutover-pc-$stamp.dump and cutover.seqmap/runs to $dumps/cutover-records-$stamp.dump, drop them, and archive then delete $legacy. Rerun with --run."
   exit 0
 fi
 
 mkdir -p "$dumps" && chmod 0700 "$dumps"
-# 5. The archive: written under a temporary name, decoded completely, then named.
-archive="$dumps/cutover-import-$stamp.dump"
-( umask 077; "${pg_exec[@]}" sh -c 'pg_dump -Fc -Z zstd:1 -U "${POSTGRES_USER:-postgres}" -t 'cutover_pc.*' -t cutover.seqmap -t cutover.runs "$1"' sh "$db" >"$archive.partial" )
-[ -s "$archive.partial" ] || { rm -f "$archive.partial"; refuse "pg_dump wrote nothing"; }
-"${pg_exec[@]}" pg_restore --file=/dev/null <"$archive.partial" || { rm -f "$archive.partial"; refuse "the archive does not decode: nothing was dropped"; }
-"${pg_exec[@]}" pg_restore --list <"$archive.partial" | grep -q 'TABLE DATA cutover runs' || { rm -f "$archive.partial"; refuse "the archive holds no cutover.runs data: nothing was dropped"; }
-mv "$archive.partial" "$archive"
-say "archived to $archive"
+# 5. The archives, each written under a temporary name and decoded completely before it is named. The snapshot is dumped by
+# schema: `-t` selects its tables but not the schema's creation statement, so that archive could not be restored into an empty
+# database. The import's own records are `-t` (the cutover schema stays, so the restore does not need to create it).
+archive_pc="$dumps/cutover-pc-$stamp.dump"
+archive_records="$dumps/cutover-records-$stamp.dump"
+( umask 077; "${pg_exec[@]}" sh -c 'pg_dump -Fc -Z zstd:1 -U "${POSTGRES_USER:-postgres}" -n cutover_pc "$1"' sh "$db" >"$archive_pc.partial" )
+[ -s "$archive_pc.partial" ] || { rm -f "$archive_pc.partial"; refuse "pg_dump wrote no snapshot archive"; }
+"${pg_exec[@]}" pg_restore --file=/dev/null <"$archive_pc.partial" || { rm -f "$archive_pc.partial"; refuse "the snapshot archive does not decode: nothing was dropped"; }
+"${pg_exec[@]}" pg_restore --list <"$archive_pc.partial" | grep -q 'SCHEMA - cutover_pc' || { rm -f "$archive_pc.partial"; refuse "the snapshot archive holds no schema: nothing was dropped"; }
+( umask 077; "${pg_exec[@]}" sh -c 'pg_dump -Fc -Z zstd:1 -U "${POSTGRES_USER:-postgres}" -t cutover.seqmap -t cutover.runs "$1"' sh "$db" >"$archive_records.partial" )
+[ -s "$archive_records.partial" ] || { rm -f "$archive_pc.partial" "$archive_records.partial"; refuse "pg_dump wrote no records archive"; }
+"${pg_exec[@]}" pg_restore --file=/dev/null <"$archive_records.partial" || { rm -f "$archive_pc.partial" "$archive_records.partial"; refuse "the records archive does not decode: nothing was dropped"; }
+"${pg_exec[@]}" pg_restore --list <"$archive_records.partial" | grep -q 'TABLE DATA cutover runs' || { rm -f "$archive_pc.partial" "$archive_records.partial"; refuse "the records archive holds no cutover.runs data: nothing was dropped"; }
+mv "$archive_pc.partial" "$archive_pc"
+mv "$archive_records.partial" "$archive_records"
+say "archived to $archive_pc and $archive_records"
 
 # 6. The legacy data is archived and read back before anything is dropped.
 tarball="" keep_dir=""
