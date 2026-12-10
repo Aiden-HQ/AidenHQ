@@ -1,7 +1,7 @@
 export { checkVerdict, codeStatus, desiredRun, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "./decide.ts";
 
 export { sandboxCaller, verifySandboxToken } from "./token.ts";
-export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } from "./codehost.ts";
+export { AppGap, codeHostFor, githubCodeHost, localCodeHost, repoScope, SCOPE_SETTING, scopeRefusal, type AppGapKind, type CodeHost } from "./codehost.ts";
 export { gitCache, stagedRef, type GitCache } from "./git.ts";
 export { globRe, KeptEntry } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
@@ -9,7 +9,7 @@ export { runCanary, type CanaryDeps, type CanaryProblem, type CanaryReport, type
 export { readTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
 export { desiredRunners, mintRunnerToken, RunnerPlan, startRunners, type Mint, type RunnerDeps } from "./runners.ts";
-export { sandboxRoutes } from "./listener.ts";
+export { sandboxRoutes, APP_GAP, APP_SETUP } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
 export { CODE, CodeResult, codeSession, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox, type CodeSession, type SessionHarness } from "./session.ts";

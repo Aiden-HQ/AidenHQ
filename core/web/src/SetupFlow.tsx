@@ -19,6 +19,8 @@ type StepDecl = Flow["steps"][number];
 const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
 /** A link that names the way (`?flow=slack-app-update`, from Aiden's chat walk-through) opens that way. */
 const requestedFlow = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("flow");
+/** A redirect step's return (`?done=create_app`, or `?error=` when the vendor's answer was refused). */
+const returned = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
 /** Whether a step's instructions hold the list item a link or an error named (`{#id}`): it stays readable once the step is done. */
 const names = (step: StepDecl, id: string | null) => id !== null && step.text?.includes(`{#${id}}`) === true;
 const words = (id: string) => id.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -101,7 +103,13 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
     const pending = f.steps.findIndex((s, i) => i < at && (s.kind === "paste" ? i > last && !s.saved : s.confirm !== undefined));
     return at < 0 ? 0 : pending >= 0 && pending < at ? pending : at;
   };
-  const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));
+  // Back from a redirect step's vendor: that step is done and the flow opens at the one after it.
+  const backFrom = returned().get("done");
+  const [finished, setFinished] = useState<Record<string, number>>(() => {
+    const after = flow && backFrom ? flow.steps.findIndex((s) => s.id === backFrom) + 1 : 0;
+    return after > 0 && flow ? { [flow.id]: after } : pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {};
+  });
+  const vendorError = returned().get("error");
   // Step ids a press could not save a credential for (or a confirm still to press): they stay open even when their secret is saved.
   const [unfinished, setUnfinished] = useState<string[]>([]);
   const [saveWarning, setSaveWarning] = useState("");
@@ -115,7 +123,8 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
     setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }));
   };
   // A paste needed only while its secret is unsaved is done once an earlier step saved it (an https Allow saved Slack's bot token).
-  let n = finished[way] ?? 0;
+  // A redirect step already done (what it remembered is saved: GitHub's App) is behind the owner, read from the steps as they are now.
+  let n = Math.max(finished[way] ?? 0, flow ? flow.steps.findLastIndex((s) => s.kind === "redirect" && s.saved) + 1 : 0);
   const forced = flow ? flow.steps.findIndex((s) => unfinished.includes(s.id)) : -1;
   if (forced >= 0 && forced < n) n = forced;
   while (!unfinished.includes(flow?.steps[n]?.id ?? "") && flow?.steps[n]?.if_unsaved && flow.steps[n]?.saved) n++;
@@ -141,6 +150,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
     <div className="setup-ways">
       {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {saveWarning && <Banner tone="danger">{saveWarning}</Banner>}
+      {vendorError && <Banner tone="danger">{vendorError}</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
         <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => pass(s.id, i)} />
@@ -181,6 +191,8 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // What a press found, when its answer says it in words (`said`: GitHub App's Test).
+  const [said, setSaid] = useState("");
   // This action press's own id: the kernel runs a press once however often it is sent.
   const press = useRef<string | undefined>(undefined);
   const run = useCallback(
@@ -190,6 +202,10 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
       try {
         // A paste step's value goes to the step itself: the kernel checks and stores it as the step's secret.
         const done = await connectionsApi.step(module, flow, step.id, input, step.kind === "action" ? (press.current ??= uuid()) : undefined);
+        // A redirect step leaves for the vendor's page; the vendor sends the browser back to this flow.
+        const go = step.kind === "redirect" && typeof done.result === "object" && done.result !== null && "go" in done.result && typeof done.result.go === "string" ? done.result.go : undefined;
+        if (go?.startsWith("/api/")) return location.assign(go);
+        if (typeof done.result === "object" && done.result !== null && "said" in done.result && typeof done.result.said === "string") setSaid(done.result.said);
         if (done.unsaved?.length) onUnsaved(done.unsaved);
         press.current = undefined;
         setValue("");
@@ -235,14 +251,14 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
           ))}
         </div>
       )}
-      {state === "open" && step.kind === "action" && (
+      {state === "open" && (step.kind === "action" || step.kind === "redirect") && (
         <>
           {(step.ask ?? []).map((name) => (
             <Field key={name} label={words(name)}>
               {(id, d) => <Input id={id} aria-describedby={d} autoComplete="off" value={asked[name] ?? ""} onChange={(e) => setAsked((a) => ({ ...a, [name]: e.target.value }))} />}
             </Field>
           ))}
-          <Button variant="primary" disabled={busy || (step.ask ?? []).some((name) => !asked[name]?.trim())} onClick={() => void run(Object.fromEntries((step.ask ?? []).map((name) => [name, asked[name]?.trim() ?? ""])))}>{words(step.id)}</Button>
+          <Button variant="primary" disabled={busy || (step.kind === "action" && (step.ask ?? []).some((name) => !asked[name]?.trim()))} onClick={() => void run(Object.fromEntries((step.ask ?? []).map((name) => [name, asked[name]?.trim() ?? ""])))}>{words(step.id)}</Button>
         </>
       )}
       {(state === "open" || state === "done") && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} check={step.check} onDone={onDone} />}
@@ -259,6 +275,7 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
         </div>
       ) : <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>)}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
+      {said && <p className="setup-ok-line" role="status">{said}</p>}
     </Step>
   );
 }

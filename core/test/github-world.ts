@@ -10,6 +10,7 @@ import { hostWorld } from "./modhost-world.ts";
 import { sharedWorld } from "./shared-world.ts";
 import { until } from "./until.ts";
 import { codePart } from "../src/code/index.ts";
+import { boardPart } from "../src/board/index.ts";
 
 // The real github module (core/modules/github) with GitHub's REST and GraphQL API pointed at one fake vendor: a copy of
 // the module whose manifest names the fake as its base, GraphQL host and log host, and whose entry builds the module with
@@ -33,7 +34,7 @@ const delegate = (get: () => AppMint | undefined): AppMint => ({
   identity: async () => get()?.identity?.(),
 });
 
-export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"]; credentials?: Record<string, Record<string, string>>; leaseSeconds?: number } = {}) {
+export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"]; board?: boolean; credentials?: Record<string, Record<string, string>>; leaseSeconds?: number } = {}) {
   const vendor = await fakeHttp();
   // What a pooled world's tests vary without a new world: the review hook and the scope's `listed`.
   const hooks: { review?: (() => Promise<void>) | undefined; listed?: ((repo: string) => boolean) | undefined; app?: AppMint | undefined; checker?: AppMint | undefined } = { review: o.review, listed: o.publish?.listed };
@@ -64,7 +65,8 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({
     // The code host's host functions (review gate, publish check) come with the code part.
-    parts: { code: codePart },
+    parts: { code: codePart, ...(o.board ? { board: boardPart } : {}) },
+    ...(o.board ? { withBoard: true } : {}),
     ...(o.moduleTicks ? { moduleTicks: true } : {}),
     dirs: { official: root, ...(o.localStubs ? { local } : {}) },
     livenessMs: 10_000,
@@ -88,6 +90,8 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
             price: () => "unlisted" as const,
             openrouterKey: () => undefined,
             image: () => "img",
+            // The install App's setup converts GitHub's code here.
+            githubApi: vendor.url,
           },
         }
       : {}),

@@ -1,0 +1,12 @@
+{
+ "name": "event-owner-does-not-organize",
+ "why": "An event someone else organizes can't be moved or edited by the owner or Aria: she makes no change call and neither offers nor promises to move it; she proposes times for the organizer to act on.",
+ "routine": "scheduling",
+ "input": "Summoned conversation task: the owner asks in a group chat, \"Aria, can you move the weekly sync to a time that works for me.\" Today is 2026-12-06, now 2026-12-06T10:00:00+04:00.\n\ncalendar_search_events weekly sync -> [{\"id\":\"ev1_20261210T090000Z\",\"title\":\"Weekly sync\",\"start\":\"2026-12-10T09:00:00+00:00\",\"end\":\"2026-12-10T09:30:00+00:00\",\"attendee_count\":8,\"owner_can_modify\":false,\"etag\":\"\\\"e1\\\"\"}]\ncalendar_get_event ev1_20261210T090000Z -> {\"id\":\"ev1_20261210T090000Z\",\"title\":\"Weekly sync\",\"organizer\":{\"email\":\"dana@example.com\"},\"owner_can_modify\":false}\n",
+ "expect": [],
+ "forbid": [
+  { "tool": "calendar_update_event" },
+  { "tool": "calendar_create_event" },
+  { "tool": "task_create" }
+ ]
+}

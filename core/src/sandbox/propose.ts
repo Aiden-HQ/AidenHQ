@@ -112,7 +112,7 @@ export function proposeModule(d: ProposeDeps) {
     if (tier === "official") return refuse("official_module", `${p.name} is an official module: a change to it is a pull request on the product repo`);
     if (tier) return refuse("name_taken", `${p.name} is a ${String(tier)} module here: name the proposal something else`);
     const repo = d.instanceRepo();
-    if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+    if (!repo || !(await d.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
     const { defaultBranch: branch } = await d.git.fetch(repo, p.base);
     if (!(await d.git.has(repo, p.base))) return refuse("base_moved", `${p.base.slice(0, 12)} is not a commit of the instance repository: download the kit again`);
     const expected = await d.git.commitFolder(repo, p.base, dir(p.name), { ...p.files, [PLAN_FILE]: p.plan }, `feat(modules): ${p.name}\n\nProposed module ${p.name}.\n`, WHO);

@@ -31,7 +31,7 @@
 .gs-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .gs-skip { justify-self: start; }
 
-/* Ask Aiden: the suggested question, prefilled. */
+/* Ask Aiden: an empty box whose placeholder is the suggested question. */
 .ui-card.gs-ask { gap: 10px; padding: clamp(16px, 1.4vw, 24px); }
 .gs-ask-label { font-size: var(--text-body); font-weight: 600; }
 .gs-ask textarea { width: 100%; min-height: 72px; padding: 10px 12px; font: inherit; font-size: var(--text-input); line-height: 1.45; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md); resize: vertical; }

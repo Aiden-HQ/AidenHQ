@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { resetAskForTest } from "../src/AskAiden";
+import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
 import { AgentChat } from "../src/ChatPane";
 import { refetchMounted, resetEventsForTest } from "../src/events";
@@ -130,6 +130,19 @@ describe("Ask Aiden", () => {
     expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("unsent first");
     expect(localStorage.getItem("draft:t-chat")).toBe("unsent first");
     expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+  });
+
+  it("seeds the composer again when the same suggestion is asked for a second time", async () => {
+    const { el } = await open({ thread: thread() });
+    const box = () => el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await act(async () => openAsk({ text: "What can you do?" }));
+    await settle();
+    expect(box().value).toBe("What can you do?");
+    // The owner sends or clears it, then taps Try again: the same words are a new seeding request.
+    await type(box(), "");
+    await act(async () => openAsk({ text: "What can you do?" }));
+    await settle();
+    expect(box().value).toBe("What can you do?");
   });
 
   it("hands '@Max …' to Max's chat and shows it", async () => {
