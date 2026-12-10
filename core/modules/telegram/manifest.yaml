@@ -115,6 +115,13 @@ sources:
   # summoning message (`telegram_summon_reply`).
   telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message], summon: { reply: telegram_summon_reply } }
 contributes:
+  open-loops.chase?:
+    - id: telegram_account
+      connection: telegram_account
+      prefix: telegram
+      conv: "{resource}:{thread}"
+      read: { tool: telegram_read_chat, args: { chat_id: "{resource}" } }
+      draft: telegram_save_draft
   intake.sources?:
     - connection: telegram_account
       prefix: telegram

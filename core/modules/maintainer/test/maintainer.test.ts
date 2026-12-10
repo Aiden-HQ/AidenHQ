@@ -237,4 +237,13 @@ test("the Maintainer page is a served view over tools Maintainer declares and th
   const clear = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_configure", { edits: { repos: {} } }, 20_000, { bound: { connection: "maintainer", account: "default" } });
   if (!("ok" in clear)) throw new Error(clear.why);
   expect(clear.value).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
+  // A repo named as the address people paste is the owner/name entry; two names for one repo are refused, never merged away.
+  const as = async (args: unknown) => h!.host.workers.invoke("maintainer", "tool:maintainer.maintainer_configure", args, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  const added = await as({ add: ["https://github.com/acme/new-repo/"] });
+  if (!("ok" in added)) throw new Error(added.why);
+  expect(added.value).toMatchObject({ changes: ["acme/new-repo: added to the Maintainer"] });
+  const twice = await as({ edits: { repos: { "acme/api": { fixes: true }, "https://github.com/ACME/api": { triage: true } } } });
+  expect("ok" in twice ? "" : twice.why).toContain("named twice");
+  const foreign = await as({ add: ["https://gitlab.com/acme/api"] });
+  expect("ok" in foreign ? "" : foreign.why).toContain("for example acme/api");
 });

@@ -48,6 +48,8 @@ export type HealthDeps = {
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
   /** The route recheck while an update's route incident is open (overdue.ts routeWatch). */
   route?(now: number): Promise<void>;
+  /** The host's idle reboot (reboot.ts `createReboot().step`): a failure is logged, never fatal. */
+  reboot?(): Promise<unknown>;
 };
 
 /**
@@ -236,6 +238,8 @@ export function createHealth(d: HealthDeps) {
         // ignore: a dead-man ping that fails is itself the signal, noticed by the service that expects it
         await d.ping(url).catch(() => undefined);
       }
+      // Last in the tick: a queued reboot holds the updater lock while the shutdown arrives, so it never delays the dead-man ping.
+      await d.reboot?.().catch((e: unknown) => console.error("updater: the idle reboot check failed", e));
     },
   };
 }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
+import { closedIssues, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
 import { AUTHORITIES, DECISION_LABEL } from "./maintained.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
@@ -27,9 +27,9 @@ const CHECK_PAGE_BYTES = 7_000;
 const TREE_KEEP_MS = 60_000;
 let treeRead: { key: string; at: number; paths: string[]; truncated: boolean } | undefined;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
-const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
-const plainRepo = z.string().regex(REPO_NAME).describe("owner/repo");
+const plainRepo = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
@@ -397,7 +397,7 @@ const RUN = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
 const FINDING = /<!-- aidenhq-finding: ([\w-]{1,80}) -->/;
 const MAX_PAGES = 30;
 
-const Posted = z.looseObject({ user: z.looseObject({ login: z.string().nullish() }).nullish(), body: z.string().nullish(), commit_id: z.string().nullish() });
+const Posted = z.looseObject({ id: z.number().nullish(), user: z.looseObject({ login: z.string().nullish() }).nullish(), body: z.string().nullish(), commit_id: z.string().nullish(), in_reply_to_id: z.number().nullish() });
 type Posted = z.infer<typeof Posted>;
 
 /** Every item of a REST list (100 a page); more than MAX_PAGES pages throws, so a caller never takes a partial list for the whole. */
@@ -489,7 +489,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_review_runs: read(
-    "Which of code review's posts landed on a pull request, by evidence: `reviews` (each review of this install's own identities that carries a review-run marker: `run` and the `commit` it was left on) and `comments` (each line comment of theirs carrying a run and a finding marker: `run` and `finding`). Anyone else's review or comment is ignored, marker or not. Every page is read; a pull request with more than 30 pages of either fails the read rather than answer partly.",
+    "Which of code review's posts landed on a pull request, by evidence: `reviews` (each review of this install's own identities that carries a review-run marker: `run` and the `commit` it was left on) and `comments` (each line or file comment of theirs carrying a run and a finding marker: `run`, `finding`, and `comment`, the id of the thread it starts). Anyone else's review or comment is ignored, marker or not. Every page is read; a pull request with more than 30 pages of either fails the read rather than answer partly.",
     z.object({ repo: repoArg, number }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -514,7 +514,8 @@ export const codehostReads: Record<string, Read> = {
       const comments = (await allPages(gh, `${base}/comments`)).flatMap((c) => {
         const run = mine(c.user) ? RUN.exec(c.body ?? "")?.[1] : undefined;
         const finding = run ? FINDING.exec(c.body ?? "")?.[1] : undefined;
-        return run && finding ? [{ run, finding }] : [];
+        // `comment`: the id of the thread it starts, which a reply or a resolve names.
+        return run && finding ? [{ run, finding, ...(typeof c.id === "number" && c.in_reply_to_id == null ? { comment: c.id } : {}) }] : [];
       });
       return { reviews, comments };
     },
@@ -537,6 +538,49 @@ export const codehostReads: Record<string, Read> = {
       if (a.since_base === undefined || a.since_base === base) return { base, files, cut, ...(a.since_base === undefined ? {} : { base_changed: [] }) };
       const c = z.looseObject({ files: PrFile.default([]) }).parse(await gh.get(`/repos/${owner}/${name}/compare/${a.since_base}...${base}`, { per_page: 100 }));
       return { base, files, cut, base_changed: c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]) };
+    },
+  ),
+  pr_head_moved: read(
+    "Whether a pull request's head moved from `from` to `to` only by merging its base branch in: `merges_only` is true when `to` descends from `from` and every commit it gained is either the base branch's own or a merge commit whose merged-in side is on the base branch (GitHub's \"Update branch\", a `merge main`). False for anything else: a commit of its own, a force-push, another branch merged in, more than 1,000 commits either way.",
+    z.object({ repo: repoArg, number, from: z.string().regex(/^[0-9a-f]{40}$/), to: z.string().regex(/^[0-9a-f]{40}$/) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const at = `/repos/${owner}/${name}`;
+      const Cmp = z.looseObject({ status: z.string(), total_commits: z.number(), commits: z.array(z.looseObject({ sha: z.string(), parents: z.array(z.looseObject({ sha: z.string() })) })) });
+      // A comparison's commits, page by page; undefined for a commit GitHub no longer has (a force-push dropped it) or too long a list.
+      const compare = async (range: string) => {
+        const commits: z.infer<typeof Cmp>["commits"] = [];
+        for (let page = 1; page <= 10; page++) {
+          let got: z.infer<typeof Cmp>;
+          try {
+            got = Cmp.parse(await gh.get(`${at}/compare/${range}`, { per_page: 100, page }));
+          } catch (err) {
+            if (err instanceof HttpError && err.status === 404) return undefined;
+            throw err;
+          }
+          commits.push(...got.commits);
+          if (commits.length >= got.total_commits || !got.commits.length) return commits.length >= got.total_commits ? { status: got.status, commits } : undefined;
+        }
+        return undefined;
+      };
+      const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`${at}/pulls/${a.number}`));
+      const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`${at}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
+      const gained = await compare(`${a.from}...${a.to}`);
+      if (!gained || gained.status !== "ahead") return { merges_only: false };
+      // The base branch's commits `from` lacks: those the merge brought in are among them.
+      const brought = await compare(`${a.from}...${base}`);
+      if (!brought) return { merges_only: false };
+      const theirs = new Set([base, ...brought.commits.map((c) => c.sha)]);
+      for (const c of gained.commits.filter((x) => !theirs.has(x.sha))) {
+        if (c.parents.length < 2) return { merges_only: false };
+        // Each merged-in side is the base branch's: one of its new commits, or an older one its tip contains.
+        for (const p of c.parents.slice(1)) {
+          if (theirs.has(p.sha)) continue;
+          const on = await compare(`${p.sha}...${base}`);
+          if (!on || (on.status !== "ahead" && on.status !== "identical")) return { merges_only: false };
+        }
+      }
+      return { merges_only: true };
     },
   ),
   pr_state: read(
@@ -946,13 +990,14 @@ export const codehostWrites: Record<string, Write> = {
 
 const PullState = z.looseObject({ state: z.string(), merged: z.boolean(), merge_commit_sha: z.string().nullish(), head: z.looseObject({ sha: z.string() }) });
 const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message: z.string() }) });
-export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" };
+// `unsupported`: no proof of this write exists, so none is coming; `unknown`: not proven yet.
+export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" | "unsupported" };
 
 /**
  * What a write whose answer was lost did (`hook:status`).
  * - An open: the PR open from its branch into its repository whose body carries this write's own mark.
  * - A merge: the PR merged at its head with this write's own mark in its merge commit.
- * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown.
+ * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown; any other write has no proof.
  */
 export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
   if (tool === "pr_open") {
@@ -965,7 +1010,7 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
     const ours = pr && pr.baseRepository.nameWithOwner.toLowerCase() === `${owner}/${name}`.toLowerCase() && pr.body.includes(mark);
     return ours ? { state: "delivered", result: { number: pr.number, html_url: pr.url } } : { state: "unknown" };
   }
-  if (tool !== "pr_merge") return { state: "unknown" };
+  if (tool !== "pr_merge") return { state: "unsupported" };
   const a = mergeInput.safeParse(args);
   if (!a.success || !a.data.mark) return { state: "unknown" };
   const { owner, name } = splitRepo(a.data.repo);

@@ -300,6 +300,8 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
+/** `run`: the run the page showed working; a Stop never ends another (one that started since stops nothing). */
+export const StopRun = z.object({ run: Id.optional() });
 // `request`: made once per send and resent on a retry, so a chat is started once.
 export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
 export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
@@ -834,6 +836,15 @@ export const SecretMapInput = z.object({
 });
 // --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
 // `name` is what the provider calls it (the id when it gives none); `created` is when the provider released it (null when unknown), the order the list comes in.
+// The release proof graduation runs (runtime/box-proof.ts): one proof per route this release's agents take, and each one's verdict.
+export const BoxProofAsk = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
+export const BoxProofs = z.object({
+  release: z.string(),
+  notConfigured: z.boolean(),
+  routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable() })),
+});
+
 export const ModelCatalog = z.object({
   provider: z.string(),
   models: z.array(

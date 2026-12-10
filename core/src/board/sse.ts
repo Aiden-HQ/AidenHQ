@@ -6,8 +6,9 @@ import { TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { type RawRoute } from "./route.ts";
 
-const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates"] as const;
+const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates", "apps"] as const;
 type BoardEvent = (typeof BOARD_EVENTS)[number];
+const APP_STATUS = new Set(["app.deploying", "app.deployed", "app.incident", "app.recovered", "app.changed"]);
 
 /** The loop's live-text bus, of which the Board only listens. */
 export type StreamBus = Pick<LoopStream, "subscribe">;
@@ -32,6 +33,8 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   if (kind === "notice.owner" || kind === "board.today") names.push("home");
   // Settings' Updates row (the running release, the updater's last error) changes with a release that settled or a problem an update found.
   if (kind === "upgrade.problem" || kind === "deploy.settled") names.push("updates");
+  // An app's state changed (a deploy under way or done, an outage or its recovery): the Apps page reads it again.
+  if (APP_STATUS.has(kind)) names.push("apps");
   return [...new Set(names)];
 }
 

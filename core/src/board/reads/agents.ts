@@ -77,7 +77,7 @@ const TeamState = Roster.pick({ key: true, name: true, enabled: true, running: t
 
 /** The agents the Home team strip shows (not paused), with their state: nothing else of the roster is read. */
 export async function teamStrip(tx: Tx, ws: WorkspaceId): Promise<{ agent: { key: string; name: string }; state: RosterAgent["state"] }[]> {
-  const { rows } = await tx.query(`select g.key, g.name, g.enabled, live.running, live.parked, ${QUEUED} as queued, ${FAILING} as failing from core.agents g ${LIVE} where g.workspace_id = $1 and g.enabled order by g.name`, [ws]);
+  const { rows } = await tx.query(`select g.key, g.name, g.enabled, live.running, live.parked, ${QUEUED} as queued, ${FAILING} as failing from core.agents g ${LIVE} where g.workspace_id = $1 and g.enabled and not g.internal order by g.name`, [ws]);
   return rows.map((x) => {
     const r = TeamState.parse(x);
     return { agent: { key: r.key, name: r.name }, state: stateOf(r) };

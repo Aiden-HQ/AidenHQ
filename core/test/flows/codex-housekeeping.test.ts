@@ -109,7 +109,7 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
     return volume;
   };
   const closed = await mk("closed", { status: "done", closed: 2, boxes: [{ state: "collected", ended: 2 }] });
-  const justClosed = await mk("just-closed", { status: "done", closed: 0.5, boxes: [{ state: "collected", ended: 0.5 }] });
+  const justClosed = await mk("just-closed", { status: "done", closed: 0.02, boxes: [{ state: "collected", ended: 0.02 }] });
   const idle = await mk("idle", { boxes: [{ state: "collected", ended: 4 }] });
   const recent = await mk("recent", { boxes: [{ state: "collected", ended: 1 }] });
   // A run started after the task closed: the closed rule no longer applies, and the box's end is recent.
@@ -205,6 +205,41 @@ test("the shared package cache is capped only while no session runs", async () =
   expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
 });
 
+test("a closed task's volume goes 1 hour after it closed; a reopen or a run started since keeps it", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const closedAt = new Date();
+  const MIN = 60_000;
+  const mk = async (name: string, c: { status: "done" | "open"; started: number }) => {
+    const task: TaskId = await x.task(a, { title: name });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    await x.db.owner.tx(async (t) => {
+      await t.query("update core.tasks set status = $3, updated_at = $4 where workspace_id = $1 and id = $2", [x.ws, task, c.status, closedAt]);
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-${name}`, a, task]);
+      const at = new Date(closedAt.getTime() + c.started * MIN);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, 'collected', '{}', $6, $6, $6, $7, 1)",
+        [x.ws, `sbx-${name}`, `wi-${name}`, a, task, at, volume],
+      );
+    });
+    return volume;
+  };
+  const closed = await mk("closed", { status: "done", started: -5 });
+  const reopened = await mk("reopened", { status: "open", started: -5 });
+  const reran = await mk("reran", { status: "done", started: 1 });
+  const removed = () => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+
+  await reclaimVolumes(x.core.store, client, new Date(closedAt.getTime() + 59 * MIN));
+  expect(removed()).toEqual([]);
+  await reclaimVolumes(x.core.store, client, new Date(closedAt.getTime() + 61 * MIN));
+  expect(removed()).toEqual([closed]);
+  expect(removed()).not.toContain(reopened);
+  expect(removed()).not.toContain(reran);
+});
+
 test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, early; never a live one; and stops once there is room", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
@@ -227,8 +262,8 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
     return volume;
   };
   // Every one of these is inside its days: with room, none would go.
-  const closedNew = await mk("closed-new", { status: "done", closed: 0.1, state: "collected", ended: 0.1 });
-  const closedOld = await mk("closed-old", { status: "done", closed: 0.5, state: "collected", ended: 0.5 });
+  const closedNew = await mk("closed-new", { status: "done", closed: 0.01, state: "collected", ended: 0.01 });
+  const closedOld = await mk("closed-old", { status: "done", closed: 0.02, state: "collected", ended: 0.02 });
   const idleLong = await mk("idle-long", { state: "collected", ended: 2 });
   const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
   const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });

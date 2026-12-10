@@ -180,17 +180,17 @@
     const typing = () => { const x = capOk(); if (x !== undefined) edit(n, { day_cap_usd: x }, true); };
     cap.addEventListener("input", () => later(typing, 200));
     cap.addEventListener("change", () => { unlater(typing); const x = capOk(); if (x !== undefined) return edit(n, { day_cap_usd: x }); cap.value = String(a.day_cap_usd ?? 5); say("The cap is dollars, from 0 to 100.", true); });
-    const txt = (k, ph, ok, bad) => {
+    const txt = (k, ph, ok, bad, norm = (v) => v) => {
       const i = h("input", { type: "text", value: a[k] ?? "", placeholder: ph, ariaLabel: `${k === "url" ? "Address" : "Repository"} (${n})`, autocomplete: "off", spellcheck: false });
       i.dataset.f = `${n}|${k}`;
-      i.addEventListener("change", () => { const v = i.value.trim(); if (v && !ok(v)) { i.value = a[k] ?? ""; return say(bad, true); } if (k === "url" && !v) { i.value = a.url; return say(bad, true); } edit(n, { [k]: v || undefined }); });
+      i.addEventListener("change", () => { const v = i.value.trim(); if (v && !ok(v)) { i.value = a[k] ?? ""; return say(bad, true); } if (k === "url" && !v) { i.value = a.url; return say(bad, true); } edit(n, { [k]: v ? norm(v) : undefined }); });
       return i;
     };
     const mdl = (k, what) => { const i = h("input", { type: "text", className: "mono", value: a.models?.[k] ?? "", placeholder: "the UI Reviewer's own", ariaLabel: `${what} model (${n})`, autocomplete: "off", spellcheck: false }); i.dataset.f = `${n}|m-${k}`; i.addEventListener("change", () => { const v = i.value.trim(); if (v && !/^~?[\w.-]+\/[\w.:~-]{1,100}$/.test(v)) { i.value = a.models?.[k] ?? ""; return say("A model is an OpenRouter id, like vendor/name.", true); } edit(n, { models: { ...(a.models ?? {}), [k]: v || undefined } }); }); return h("label", {}, what, i); };
     const l = liveOf(n);
     return [h("div", { className: "sec last" },
       srow("Address", ["Where a pass opens the app."], txt("url", "https://", (v) => /^https?:\/\//.test(v) && URL.canParse(v), "The address starts with http:// or https://.")),
-      srow("Repository", ["owner/name: a pass may build its default branch, never a PR head. Pushes to the default branch start an after-deploy pass."], txt("repo", "owner/name (optional)", (v) => /^[\w.-]+\/[\w.-]+$/.test(v), "The repository is owner/name.")),
+      srow("Repository", ["owner/name: a pass may build its default branch, never a PR head. Pushes to the default branch start an after-deploy pass."], txt("repo", "owner/name or GitHub address (optional)", (v) => !!repoName(v), `The repository is ${REPO_EXAMPLE}.`, repoName)),
       srow("An app on this AidenHQ", ["Named as it is there: a pass signs in with a read-only test-user session. Signed-in passes need this app in the test user's apps (Settings)."], seg(n, "aidenhq_app", [[false, "No"], [true, "Yes"]], own, (v) => edit(n, { aidenhq_app: v }))),
       srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs when the app has a new deploy or its repo gets a push."], seg(n, "schedule", schedFor(a), a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
       srow("Depth", ["Scan reads pages signed out. Standard also clicks through the app and renders the top fixes. Thorough goes further, on the advisor model."], seg(n, "spend", SPEND, a.spend ?? "standard", (v) => edit(n, { spend: v }))),
@@ -400,11 +400,11 @@
     const go = h("button", { type: "button", className: "primary", textContent: "Add" }), cancel = h("button", { type: "button", textContent: "Cancel" });
     const err = (t) => { msg.textContent = t; msg.className = "msg err"; };
     const submit = () => {
-      const n = name.value.trim(), u = url.value.trim(), r = repo.value.trim();
+      const n = name.value.trim(), u = url.value.trim(), r = repo.value.trim() && repoName(repo.value);
       if (!NAME.test(n)) return err("The name is lowercase letters, digits and -, starting with a letter, 2 to 31 long."), name.focus();
       if (list().some((a) => a.name === n)) return err(`${n} is already listed: change it below.`), name.focus();
       if (!/^https?:\/\//.test(u) || !URL.canParse(u)) return err("The address starts with http:// or https://."), url.focus();
-      if (r && !/^[\w.-]+\/[\w.-]+$/.test(r)) return err("The repository is owner/name."), repo.focus();
+      if (repo.value.trim() && !r) return err(`The repository is ${REPO_EXAMPLE}.`), repo.focus();
       openApp = n; closeAdder(); propose([...list(), { name: n, url: u, ...(r ? { repo: r } : {}) }]);
     };
     for (const i of [name, url, repo]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); else if (e.key === "Escape") closeAdder(); });

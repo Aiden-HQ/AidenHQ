@@ -205,7 +205,7 @@ test("input during a suspension stays owed", async () => {
   expect(seen.at(-1)).toEqual(["meanwhile"]);
 });
 
-test("failed attempt waits for new input or a retry", async () => {
+test("failed attempt parks until new input or a Retry, which runs it at once", async () => {
   w = await world();
   const a = await w.agent("a");
   w.bodies.set(a, async () => {
@@ -218,10 +218,6 @@ test("failed attempt waits for new input or a retry", async () => {
   for (let i = 0; i < 3; i++) await w.core.pass();
   expect((await w.attempts(task)).length).toBe(1);
   await w.tx((x) => retry(x, a, task, w.owner));
-  await w.core.pass();
-  expect((await w.attempts(task)).length).toBe(1);
-  w.clock.offsetMs += 61_000;
-  await w.core.pass();
   await w.settled(task, 2);
   expect((await w.attempts(task))[1]?.spawn_key).toBe(`attempt:${a}:${task}:2`);
 
@@ -337,8 +333,11 @@ test("a refused run is an authority decision: its agent still holds the task, an
   await w.q("update core.agents set enabled = false where id = $1", [a]);
   hold.resolve();
   await w.settled(task);
-  expect((await w.attempts(task))[0]).toMatchObject({ state: "refused", why: "stale_authority" });
+  expect((await w.attempts(task))[0]).toMatchObject({ state: "refused", why: "agent_off" });
   expect((await w.events("notice.owner")).length).toBe(0);
+  // Its input stays owed for when the agent is back.
+  const p = await w.pending(a, task);
+  expect(BigInt(p.revision) > BigInt(p.acked)).toBe(true);
 });
 
 test("reassignment immediately before finish refuses the outcome", async () => {

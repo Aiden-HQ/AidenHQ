@@ -12,7 +12,7 @@ import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
-import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleRoutineNeeds, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleRoutineNeeds, uncoveredRequiredConnection, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { errText } from "../kinds/index.ts";
@@ -551,6 +551,20 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   }
   // Grants seeded while a module that later refused was still in the load are retracted here.
   await settleDeclarations(store, ws, modules, o.decl.seed);
+  // A module may publish before the provider whose prospective manifest it read. Once admission is final, a required
+  // connection that provider did not make cannot run the consumer: refuse it, and settle again for what it provided.
+  for (;;) {
+    let refusedAny = false;
+    for (const m of [...modules.values()]) {
+      const why = await store.tx((tx) => uncoveredRequiredConnection({ tx, ws, all: modules, admitted: modules, settled: true }, m));
+      if (!why) continue;
+      modules.delete(m.name);
+      await refuse(m.name, m.tier, why, m.digest);
+      refusedAny = true;
+    }
+    if (!refusedAny) break;
+    await settleDeclarations(store, ws, modules, o.decl.seed);
+  }
   // Read from the live map, so a published revision's connections are served at once.
   const ownerOf = (c: string) => {
     const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));

@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import { useBuildInClaude } from "./build-in-claude";
 import { useQuery } from "../../queries";
 import { appsApi } from "./apps-api";
-import { APP_QUERIES, usePoll } from "./hooks";
+import { APP_QUERIES } from "./hooks";
+import { useEvents } from "../../events";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
 import { appStatus, lately, matching, needsYou, openBuilds, titleOf } from "./apps-model";
 import { whoOpens, type AppAccess, type AppRow, type AppsData } from "./data";
@@ -20,7 +21,8 @@ const IDEAS: [string, number][] = [["Team velocity from GitHub", 0], ["Customer 
 export function AppsView({ app, onSignIn, ...thread }: { app?: string; onSignIn: () => void } & ThreadProps) {
   const { data, error, reload } = useQuery(APP_QUERIES.apps, onSignIn);
   const { data: acc } = useQuery(APP_QUERIES.access, onSignIn);
-  usePoll(reload, 10_000);
+  // A deploy, an outage or a recovery is an event: the page reads its apps again then, never on a timer.
+  useEvents(["apps"], reload);
   const access = (name: string) => acc?.find((x) => x.app === name);
   if (app) return <Studio name={app} data={data} error={error} access={access(app)} onSignIn={onSignIn} {...thread} />;
   return <Launcher data={data} error={error} access={access} reload={reload} onSignIn={onSignIn} go={thread.go} />;
@@ -37,7 +39,7 @@ function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsDa
   const builder = builders?.app;
 
   // Broken apps first, then by title; a build whose app is listed takes that app's place.
-  const rank = (a: AppRow) => ["failed", "idle", "ok"].indexOf(appStatus(a).tone);
+  const rank = (a: AppRow) => ["failed", "needs", "busy", "idle", "ok"].indexOf(appStatus(a).tone);
   const shownApps = apps.filter((a) => !builds.some((b) => b.name === a.name)).sort((x, y) => rank(x) - rank(y) || titleOf(x).localeCompare(titleOf(y)));
   const shownBuilds = [...builds].sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
   const hits = new Set(matching(q, apps, builds).map((m) => m.name));
@@ -144,10 +146,10 @@ function AppCard({ a, who }: { a: AppRow; who?: string }) {
         name={a.name}
         title={titleOf(a)}
         face={<Monogram name={a.name} size={40} />}
-        tone={s.tone === "failed" ? "failed" : undefined}
+        tone={s.tone === "failed" ? "failed" : s.tone === "needs" ? "needs" : undefined}
         status={<span className={`apps-sub apps-sub-${s.tone}`}><i aria-hidden />{s.tone === "ok" && who ? `Live · ${who}` : s.word}</span>}
       >
-        {a.incident?.detail ?? a.does}
+        {s.line ?? a.does}
       </Tile>
     </div>
   );

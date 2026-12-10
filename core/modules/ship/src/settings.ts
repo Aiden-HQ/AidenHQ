@@ -146,7 +146,7 @@ export function effective(raw: unknown, repo: string, fleet: string[]): Settings
 /** One sentence per problem: the raw setting must be `{ defaults?, repos? }` of presets or maps of known fields. */
 export function validate(raw: unknown): string[] {
   const r = Raw.safeParse(raw ?? {});
-  const bad = Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).filter((k) => !REPO_NAME.test(k)).map((k) => `${k.slice(0, 100)} isn't owner/name`);
+  const bad = Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).filter((k) => !REPO_NAME.test(k)).map((k) => `${k.slice(0, 100)} isn't owner/name, for example acme/api`);
   return [...(r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "ship"}: ${i.message}`)), ...bad];
 }
 

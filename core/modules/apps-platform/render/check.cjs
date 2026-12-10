@@ -1,22 +1,11 @@
-// app_check's look at an app from its own network: the identity gate's requests and the quality checks its health path
-// reports (plain HTTP, no browser), then its pages in the browser. Input { origin, headers, app, probes: [{ method, path,
-// forged }], health_path, pages: [{ path }] }; answers { probes: [{ status }], quality, pages: PageFacts[], error? }.
+// app_check's look at an app from its own network: the quality checks its health path reports (plain HTTP, no browser), then its
+// pages in the browser. (The identity gate is the kernel's own, from the deployer.) Input { origin, headers, app, health_path,
+// pages: [{ path }] }; answers { quality, pages: PageFacts[], error? }.
 const results = [];
-const answers = { probes: [], quality: null, pages: results };
+const answers = { quality: null, pages: results };
 // The job's own budget, when the kernel gives one (a caller with a deadline), wins over the script's: it answers before the launcher stops it.
 setTimeout(() => out({ ...answers, error: "the check timed out" }), Math.min(VARS.checkTimeoutMs, input().budget_ms || Infinity) - 2000);
 const cap = (a, n) => a.slice(0, n).map((s) => typeof s === "string" ? s.slice(0, 300) : s);
-// A token for the app that is well formed in every way (the platform's own kid, fresh times, an agent subject) but signed
-// by a throwaway key: only a signature check refuses it.
-function forged(app, real) {
-  const { generateKeyPairSync, sign } = require("node:crypto");
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  // ignore: without a real token's header the forgery names a kid of its own
-  let kid = "aidenhq-forged-probe"; try { kid = JSON.parse(Buffer.from(String(real).split(".")[0], "base64url").toString()).kid || kid; } catch {}
-  const iat = Math.floor(Date.now() / 1000);
-  const body = b64({ alg: "EdDSA", kid, typ: "JWT" }) + "." + b64({ iss: "aidenhq-apps", aud: app, sub: "agent:deploy-check", kind: "agent", email: "", name: "deploy-check", role: "admin", idp: "aidenhq-apps", iat, exp: iat + 300 });
-  return body + "." + sign(null, Buffer.from(body), generateKeyPairSync("ed25519").privateKey).toString("base64url");
-}
 // One request, never following a redirect: its status, or 0 when nothing answered within 5 s.
 // `read`: the body too, at most 200 kB (read as it streams); otherwise the body is dropped unread.
 const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: AbortSignal.timeout(5000) }).then(async (res) => {
@@ -28,9 +17,6 @@ const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: Abo
 (async () => {
   try {
     const r = input();
-    const header = Object.keys(r.headers || {})[0] || "x-aidenhq-identity";
-    const fake = forged(r.app, (r.headers || {})[header]);
-    for (const p of r.probes || []) answers.probes.push({ status: (await ask(r.origin + p.path, { method: p.method, headers: p.forged ? { [header]: fake } : {} })).status });
     if (r.health_path) {
       // The health path answers without an identity; its `checks` (if any) are the app's quality checks.
       // `quality_error`: the checks couldn't be read, which is never "the app has none".

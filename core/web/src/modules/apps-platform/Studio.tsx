@@ -4,10 +4,9 @@ import { tasksApi } from "../../kernel-tasks";
 import { Composer, Conversation, type Mate } from "../../ChatPane";
 import { useQuery } from "../../queries";
 import { appsApi } from "./apps-api";
-import { isLocalDoor, keepsSecureCookies } from "./door";
 import { APP_QUERIES } from "./hooks";
-import { STAGES, STAGE_WORD, appStatus, buildWords, shownStages, titleOf, type Stage } from "./apps-model";
-import { BUILDER_KEYS, sharedUrl, whoOpens, type AppAccess, type AppRow, type AppsData, type BuildRow } from "./data";
+import { STAGES, STAGE_WORD, appStatus, buildWords, doorWords, shownStages, titleOf, type Stage } from "./apps-model";
+import { BUILDER_KEYS, whoOpens, type AppAccess, type AppRow, type AppsData, type BuildRow } from "./data";
 import { RunControls } from "./RunControls";
 import { Sharing } from "./Sharing";
 import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "../../ui";
@@ -49,13 +48,11 @@ const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Faile
 /** The board's CSP frames its own host name on any port (`frame-src 'self' <host>:*`, the module door's): a Primer there shows here; any other opens in its own tab. */
 const framable = (url: string) => {
   try {
-    return new URL(url).hostname === location.hostname && signsIn(url);
+    return new URL(url).hostname === location.hostname;
   } catch {
     return false;
   }
 };
-/** A door on plain http signs in with a Secure cookie, which some browsers (Safari) drop there. */
-const signsIn = (url: string) => !url.startsWith("http:") || keepsSecureCookies();
 
 const copy = (text: string, toast: (t: string) => void, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
@@ -86,7 +83,8 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
   const title = build?.title ?? titleOf(app!);
   const s = app && appStatus(app);
   const who = whoOpens(access);
-  const url = app?.url ?? sharedUrl(access);
+  // Its link only once the platform saw it open (`app.url`); until then the Live pane says why.
+  const url = app?.url;
   const sub = at === "live" ? (kind === "teammate" ? (here === false ? "Not on your team now" : "On your team") : s ? (s.tone === "ok" && who ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
   const chosen = build?.picked ?? sent ?? pick ?? build?.designs?.[0]?.name;
   return (
@@ -175,17 +173,8 @@ export function PlanPane({ build, kind }: { build: BuildRow; kind: StudioKind })
           {url ? (
             <div className="studio-card">
               <h2>{build.title}: the plan</h2>
-              {signsIn(url) ? (
-                <>
-                  <p>Your Primer opens in its own tab. Comment on any line there; the {KIND[kind].builder} reads every comment.</p>
-                  <LinkButton variant="primary" href={url} external>Open in Primer</LinkButton>
-                </>
-              ) : (
-                <>
-                  <p>This browser can't sign in to this server's Primer on plain http. Open the link in Chrome or Firefox on this Mac.</p>
-                  <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(url)}>Copy link</Button>
-                </>
-              )}
+              <p>Your Primer opens in its own tab. Comment on any line there; the {KIND[kind].builder} reads every comment.</p>
+              <LinkButton variant="primary" href={url} external>Open in Primer</LinkButton>
             </div>
           ) : (
             <EmptyState>{KIND[kind].planEmpty}</EmptyState>
@@ -313,37 +302,29 @@ function TeammateLive({ title, here }: { title: string; here?: boolean }) {
   );
 }
 
-/**
- * The way into an app: Open app where this browser can sign in; a local door doesn't open in Safari (it keeps no Secure cookie
- * on plain http), so there a Copy link.
- */
-function OpenApp({ url, secureCookies = keepsSecureCookies() }: { url: string; secureCookies?: boolean }) {
-  if (isLocalDoor(url) && !secureCookies) return <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(url)}>Copy link</Button>;
+/** The way into an app: its door, signed in by the gate. */
+function OpenApp({ url }: { url: string }) {
   return <LinkButton variant="primary" href={url} external>Open app ↗</LinkButton>;
-}
-
-/** Why there is no way in yet, or that this browser can't sign in to a local door. */
-function doorNote(url: string | undefined, secureCookies: boolean) {
-  if (!url) return "It has no address yet. Choose where it opens under Details, Access.";
-  if (isLocalDoor(url) && !secureCookies) return "Apps open in Chrome or Firefox on this Mac.";
-  return null;
 }
 
 function LivePane({ app, url, who, access, toast, details, setDetails }: { app?: AppRow; url?: string; who?: string; access?: AppAccess; toast: (t: string) => void; details: boolean; setDetails: (on: boolean) => void }) {
   const s = app && appStatus(app);
-  const note = app && doorNote(url, keepsSecureCookies());
+  const note = app && doorWords(app);
   const toggle = <button type="button" className="link-btn" onClick={() => setDetails(!details)}>{details ? "Back to the app" : "Details: deploys, logs, access"}</button>;
   return (
     <>
       <PaneBar label={s && s.tone !== "ok" ? s.word : "Live"} dot={s?.tone === "ok"} link={app && toggle}>
-        {[url?.replace(/^https?:\/\//, "").replace(/\/$/, ""), who].filter(Boolean).join(" · ")}
+        {[url ? url.replace(/^https?:\/\//, "").replace(/\/$/, "") : app?.door ? (app.door.why ? "address doesn't open" : "address not confirmed yet") : undefined, who].filter(Boolean).join(" · ")}
       </PaneBar>
       <div className="studio-body">
-        {app?.incident && (
+        {app?.failure && app.state === "update failed" && <Banner tone="warn"><b>Its update didn't go out</b>: {app.failure}</Banner>}
+        {/* An outage is red; an incident about an update while a version serves (a failed or rolled-back one) is a warning, and a
+            failed update already has the banner above. */}
+        {app?.incident && (!app.healthy || ["unhealthy", "exited"].includes(app.incident.kind) ? (
           <Banner tone="danger">
             <b>Not running</b> since {agoLabel(app.incident.at)}: {app.incident.detail}
           </Banner>
-        )}
+        ) : app.state !== "update failed" && <Banner tone="warn">{app.incident.detail}</Banner>)}
         {note && <Banner tone="warn">{note}</Banner>}
         {details && app ? (
           <AppDetails a={app} access={access} toast={toast} />
@@ -354,7 +335,7 @@ function LivePane({ app, url, who, access, toast, details, setDetails }: { app?:
                 items={[
                   !!app.does && ["What it does", app.does],
                   ["State", s && <StatusDot key="s" tone={s.tone}>{s.word}</StatusDot>],
-                  !!app.sha && ["Running", <span key="v"><code>{short(app.sha)}</code>, deployed {ago(app.deployed_at)}</span>],
+                  !!app.deployed_at && ["Running", <span key="v">deployed {ago(app.deployed_at)}</span>],
                   ["Who can open it", who ?? <span key="n" className="ui-none">only you, until you share it</span>],
                   !!app.owner && ["Looked after by", <a key="o" href={`#/agents/t/${app.owner}`}>{app.owner}</a>],
                 ]}

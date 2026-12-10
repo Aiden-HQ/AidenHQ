@@ -160,7 +160,7 @@ test("a review that landed while its line comment did not is posted, and the mis
   await deliverPr(h, [event("pull_request.opened", A)]);
   await awaitRuns(h, A, 1);
   const id = String((await runsAt(h, A))[0]?.id);
-  await finishCheck(h, id, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
+  await finishCheck(h, id, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e", place: "line" }] });
   const lineSends = async () => (await rows(h, `select count(*)::int as n from ${T}.deliveries where effects @> $1::jsonb`, [JSON.stringify([{ ref: `${id}:line:f1` }])]))[0]?.n as number;
   await until("the first send", async () => (await lineSends()) === 1 || undefined, 20_000);
   // The review's outcome is lost; on the PR its marker is there, its line comment's is not.

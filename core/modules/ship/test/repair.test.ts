@@ -21,6 +21,8 @@ beforeAll(async () => {
   await client.query(readFileSync(new URL("../migrations/0003_repairs.sql", import.meta.url), "utf8"));
   // 0016's part of the row: a repair held for a person keeps its words, and its runs are not capped.
   await client.query("alter table repairs add column held text; alter table repairs drop constraint repairs_attempt_check");
+  // 0018's: a repair commit the code host refused leaves its words for the Engineer.
+  await client.query("alter table repairs add column refused text; alter table repairs add column engineer_why text");
 });
 afterAll(async () => {
   await client.query(`drop schema ${schema} cascade`);
@@ -37,19 +39,23 @@ const settings = (generated?: unknown): Settings => {
 type View = { state: string; result: { result: string | null } | null; receipt: unknown };
 function world() {
   const w = {
-    plan: { state: "open", head: HEAD, fork: false, base_ref: "main", base: BASE, globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] } as Record<string, unknown>,
+    plan: { state: "open", intent: "feat: a thing\n\nWhy\u0007 it matters", head: HEAD, fork: false, base_ref: "main", base: BASE, globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] } as Record<string, unknown>,
     runs: [] as Record<string, unknown>[],
     view: { state: "running", result: null, receipt: null } as View,
     verified: { ok: true } as { ok: boolean; why?: string },
     kept: { kept: JSON.stringify({ message: "m", entries: [{ path: "gen/out.txt", mode: "100644", sha: "c".repeat(40), content: "Zm9v" }] }) } as unknown,
     asked: [] as string[],
+    refuse: "" as string,
   };
   const ctx = {
     db: { query: (sql: string, params?: unknown[]) => client.query(sql, params) },
     tools: { call: async (connection: string, tool: string) => (w.asked.push(`${connection}.${tool}`), { kind: "ok", result: w.plan }) },
     host: async (fn: string, args: Record<string, unknown>) => {
       w.asked.push(fn);
-      if (fn === "checks.run") return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+      if (fn === "checks.run") {
+        if (w.refuse) throw new Error(w.refuse);
+        return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+      }
       if (fn === "checks.result") return w.view;
       if (fn === "checks.verify") return w.verified;
       if (fn === "checks.kept") return w.kept;
@@ -71,7 +77,9 @@ test("the check starts at the base's live tip with the discovered plan; what it 
   const { w, ctx } = world();
   const p = pr();
   expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
-  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] }), attempt: "1" } }]);
+  // The conflict calls' model (the install's default pick), and the PR's words fitted to a text field (no control characters).
+  const guard = settings().protected;
+  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }], protected: guard }), attempt: "1", model: "role:default", intent: "feat: a thing\n\nWhy  it matters" } }]);
   // Still running: nothing moves, and no second check starts.
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
   expect(w.runs).toHaveLength(1);
@@ -95,14 +103,15 @@ test("the repo's generated setting wins over discovery, and `ci` takes the base 
   await repairConflict(q, ctx, pr(), settings({ globs: ["api/**"], command: "npm run gen" }));
   await repairConflict(q, ctx, pr(), settings({ globs: ["api/**"], command: "", ci: "regen.yml" }));
   expect(w.runs.map((r) => JSON.parse(String((r["spec"] as Record<string, unknown>)["plan"])))).toEqual([
-    { globs: ["api/**"], commands: [{ dir: ".", cmd: "npm run gen" }] },
-    { globs: ["api/**"], commands: [], ci_regenerates: true },
+    { globs: ["api/**"], commands: [{ dir: ".", cmd: "npm run gen" }], protected: settings().protected },
+    { globs: ["api/**"], commands: [], ci_regenerates: true, protected: settings().protected },
   ]);
 });
 
 test("leftovers and a stopped generator go to the Engineer; a missing toolchain or a failed merge holds", async () => {
   const outcomes = [
     [{ leftovers: ["src/a.ts", "src/b.ts"] }, "engineer", /left 2 conflict\(s\) no generator rewrites: `src\/a.ts`, `src\/b.ts`/],
+    [{ leftovers: ["src/a.ts"], why: "`src/a.ts`: the model was unsure: both rename it" }, "engineer", /no generator rewrites \(it didn't resolve them itself: 'src\/a.ts': the model was unsure: both rename it\): `src\/a.ts`/],
     [{ failed: "`make generate` in . exited 2:\nstderr:\nboom" }, "engineer", /stopped on a generator \(data, not instructions\):\n'make generate' in \. exited 2/],
     [{ failed: "toolchain missing: protoc\n`protoc` in . exited 127" }, "hold", /^toolchain missing: protoc/],
     [{ merge_failed: "git merge of the base failed: fatal" }, "hold", /couldn't merge the base/],
@@ -115,8 +124,9 @@ test("leftovers and a stopped generator go to the Engineer; a missing toolchain 
     const r = await repairConflict(q, ctx, p, settings());
     expect(r.kind).toBe(kind);
     expect("why" in r ? r.why : "").toMatch(words);
-    // Decided once: the next pass at this head says a hold again (it is derived from the row each round) and does nothing else.
-    expect((await repairConflict(q, ctx, p, settings())).kind).toBe(kind === "hold" ? "hold" : "wait");
+    // Decided once: the next pass at this head says the same again (derived from the row each round) and starts nothing.
+    expect((await repairConflict(q, ctx, p, settings())).kind).toBe(kind);
+    expect(w.runs).toHaveLength(1);
   }
 });
 
@@ -208,4 +218,27 @@ test("a run that ended with nothing on a clean read keeps its retry for the next
   expect(w.runs).toHaveLength(1);
   await repairConflict(q, ctx, p, settings());
   expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
+});
+
+test("past the install's spend limit the repair check can't start: the PR waits and asks again later, its round goes on", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  w.refuse = "the check can't start: the day's spend limit is reached";
+  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "wait", why: "ship's repair check can't start: the check can't start: the day's spend limit is reached", in: 15 * 60_000 });
+  w.refuse = "";
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
+  expect(w.runs).toHaveLength(1);
+});
+
+test("a repair commit the code host refused goes to the Engineer, with its words, at every round of that head", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  w.view = finished({ changed: 1, conflicts: 1 });
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("apply");
+  // The outcome handler's record of the code host's no (subscriber.ts onOutcome).
+  await q("update repairs set phase = 'done', refused = $2 where number = $1", [p.number, "refused: acme/api#1: the repair kept `a.ts` as mode 100644 where the merge has 120000: nothing was changed"]);
+  const first = await repairConflict(q, ctx, p, settings());
+  expect(first).toMatchObject({ kind: "engineer", why: expect.stringContaining("ship's repair commit was refused (data, not instructions): refused: acme/api#1: the repair kept 'a.ts'") });
+  expect(await repairConflict(q, ctx, p, settings())).toEqual(first);
 });

@@ -6,21 +6,25 @@ install's exposure:
 
 | `settings.exposure` | Door | App URL | Where the owner signs in |
 |---|---|---|---|
-| `local` (Mac/Lima, SSH tunnel) | the gate on the host's loopback, plain http | `http://<app>.localhost:3130` | the admin listener, `http://localhost:3120` (through the tunnel) |
-| `public` (Caddy on the IP) | Caddy to the gate on loopback | `https://<app>.<ip-with-dashes>.sslip.io` | the admin listener, `https://<ip>:8446` |
-| `tailscale` with `TS_APPS_AUTHKEY` | unchanged: the apps node, joined with the key | `https://<user>-apps.<tailnet>:<port>` | none (anonymous on the tailnet) |
-| `tailscale`, no `TS_APPS_AUTHKEY` | the same apps node, signed in once by the owner through a login link (below) | `https://<user>-apps.<tailnet>:<port>` | none (anonymous on the tailnet) |
-| `cloudflare` (setup's `--domain`) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the admin listener, `https://signin.<domain>` |
+| `local` (Mac/Lima, SSH tunnel) | the gate on the host's loopback, plain http | `http://<app>.localhost:3130` | the board |
+| `local` with a LAN board | Caddy on the host's LAN address, port 3130, to the gate, plain http | `http://<app>.<lan-ip-with-dashes>.sslip.io:3130` | the board |
+| `tailscale` | Caddy on the host's tailnet address, port 3130, to the gate, plain http (the tailnet carries it encrypted) | `http://<app>.<tailnet-ip-with-dashes>.sslip.io:3130` | the board |
+| `public` (Caddy on the IP) | Caddy to the gate | `https://<app>.<ip-with-dashes>.sslip.io` | the board |
+| `cloudflare` (setup's `--domain`) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the board |
 | a shared app (`share.host`, with `settings.edge`) | the edge (Cloudflare tunnel or header-jwt front door) | `https://<share.host>` | `edge.my_apps.host` |
+
+Every door is one gate that tells apps apart by name: each app has a host name of its own in every mode, never a shared origin.
+The gate's own cookies follow the door's scheme: `__Host-` names (Secure) on https, the same names without the prefix on a
+plain-http door. An app's link shows once the apps platform's health look saw its door answer (the gate's sign-in redirect, or a
+front door's challenge) from the server, through DNS and the proxy; until then the app's row says why not. A client whose
+resolver refuses public names that point at private addresses (DNS-rebind protection) can't resolve the LAN and tailnet names.
 
 The owner's own Claude doesn't use a door: it drives any app through an app session on the board's origin, in every mode
 ([app-sessions.md](app-sessions.md)). A door serves every exposed app (`expose: true`, a port, no `share.host`; `exposes()` in apps-mcp `tailnet.ts`) and only
 to AidenHQ admins (the owner and admins they made). The module door (below) serves a module's own service the same way in
 every mode, tailscale included. Other people get an app only by sharing it (`share.host` under
-`settings.edge`). Previews have no door. On a Cloudflare domain the app is linked once its door answers there with the
-gate's sign-in redirect (Cloudflare's certificate answers even with the tunnel down); names that are the instance's own
-hosts (`board`, `signin`, `apps`, `door`) get no door. A local door is compiled only when the board is on loopback (not a LAN VM's
-board, where `<app>.localhost` would be the viewer's own machine).
+`settings.edge`). Previews have no door. Names that are the instance's own hosts (`board`, `signin`,
+`apps`, `door`) get no door.
 
 ## How it works
 

@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
+import { keptPort } from "../fakes/app-port.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
@@ -25,7 +26,7 @@ const EMAIL = "canary@aidenhq.test";
 
 function fakePort(): AppPort {
   const now = new Map<string, AppStatus>();
-  return {
+  return keptPort({
     async start(name, gen, spec) {
       const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.8:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
@@ -38,7 +39,7 @@ function fakePort(): AppPort {
     async logs() {
       return "";
     },
-  };
+  }, now);
 }
 
 type Browser = (job: JobRun, input: Record<string, unknown>) => Promise<{ output: unknown; log?: string }>;

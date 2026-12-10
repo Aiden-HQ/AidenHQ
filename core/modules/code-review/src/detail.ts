@@ -1,10 +1,9 @@
 // The Reviews page's two drill-downs, as tools: one run with its review, findings and the PR's merge gate (`code_review_run_detail`), and a
 // finished repo review's markdown report (`code_review_report`). Both read the module's rows; the report is made by code from the audit's
 // stored findings, never by a model, and its repo-derived text is flattened to plain lines.
-import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, repoName, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { entryOf } from "./config.ts";
 import { CATALOG } from "./catalog.ts";
-import { SLUG } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { factsFor } from "./state.ts";
@@ -151,9 +150,9 @@ const HEADLINE: Record<Verdict, string> = {
  */
 export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: string; verdict: string; truncated: boolean; total_chars: number; next_from: number | null }> {
   const from = isMap(input) && typeof input.from === "number" ? Math.max(0, Math.floor(input.from)) : 0;
-  const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
+  const repo = (isMap(input) ? repoName(input.repo) : undefined)?.toLowerCase() ?? "";
   const commit = isMap(input) ? text(input.commit) : "";
-  if (!SLUG.test(repo) || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("give repo (owner/name) and commit (the full 40-character sha of the repo review)");
+  if (!repo || !/^[0-9a-f]{40}$/.test(commit)) throw new Error(`give repo (${REPO_EXAMPLE}) and commit (the full 40-character sha of the repo review)`);
   const all = (await ctx.db.query("select id, engine, model, effort, status, why, partial, audit, review, created_at from runs where repo = $1 and number = 0 and head = $2 and kind = 'oneoff' order by created_at, id", [repo, commit])).rows;
   if (!all.length) throw new Error(`no repo review of ${repo} at ${commit.slice(0, 7)}`);
   if (all.some((r) => r.status === "queued" || r.status === "running")) throw new Error(`the repo review of ${repo} at ${commit.slice(0, 7)} hasn't finished`);

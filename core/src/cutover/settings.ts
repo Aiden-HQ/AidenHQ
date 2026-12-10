@@ -642,13 +642,16 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 /** Legacy's per-channel approval settings, all folded into `push_decide`. */
 const CHANNEL_DECIDE = ["whatsapp_decide", "telegram_decide"];
-/** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine. */
-export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work" };
+/** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine; Meetings' Drive routine is its work routine. */
+export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work", "meeting-drive": "meetings.meeting-work" };
 /** Legacy routines the new core does not run, each with why. */
 export const ROUTINES_RETIRED: Record<string, string> = {
   "routing-review": "dropped deliberately in the core rebuild",
   "fork-switchback": "the new core runs no forks: it runs the official code",
   "maintainer-triage": "the Maintainer's daily sweep runs in code (its daily tick)",
+  "meeting-actions": "Meetings' code files each publication's actions as tasks",
+  "open-loops-sweep": "Open Loops' dispatcher schedules each loop in code",
+  "follow-up-chaser": "deleted: Open Loops owns every chase",
 };
 const PcRoutine = z.object({ id: z.string(), status: z.string(), triggers: z.array(z.object({ cron: z.string().nullable(), last_fired: z.coerce.date().nullable() })) });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.

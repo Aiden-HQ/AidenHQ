@@ -1,0 +1,216 @@
+// Open Loops on the real kernel and Postgres: a `waiting-on` task becomes an obligation row, code schedules it, hands the due
+// ones to the agent under a claim, and the agent's judgment moves the schedule or closes the task by key; a loop that cannot be
+// chased says why; a missed event is repaired from the open tasks.
+import { afterEach, expect, test } from "bun:test";
+import { append } from "../../../src/events/index.ts";
+import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
+import type { ToolResult } from "../../../src/writes/index.ts";
+import { close, comment, createTask } from "../../../src/work/index.ts";
+import { attachFilingToTask } from "../../../src/work/tasks.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
+import { loopsWorld, rows } from "./world.ts";
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+type Dict = Record<string, unknown>;
+const ORIGIN = { connection: "slack", account: "", conversation: "slack:C1:1700000000.000100", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" };
+const filing = (n: string, evidence: Dict = { origin: ORIGIN, counterparty: { name: "Sam", address: "u-sam" } }) => ({ key: `test:${n}`, filer: "test", evidence });
+const waitingOn = (x: HostWorld, n: string, evidence?: Dict) =>
+  x.tx((w) => createTask(w, { title: `Sam: quote ${n}`, assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"], file: filing(n, evidence) }));
+const tick = (x: HostWorld, slot: string) => x.tx((w) => append(w.tx, w.ws, { source: "open-loops", sourceId: `tick:work:${slot}`, kind: "open-loops.tick", actor: { kind: "system" }, body: { name: "work", slot } }));
+const settled = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
+  until(what, async () => {
+    await x.core.pass();
+    return check();
+  });
+const obligation = async (x: HostWorld, key: string) => (await rows(x, "select * from mod_open_loops.obligations where key = $1", [key]))[0];
+
+let step = 0;
+async function asAgent(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {
+  const agent = AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'open-loops'", [x.ws]))[0]?.id);
+  let out: ToolResult[] | undefined;
+  const mine = Promise.withResolvers<TaskId>();
+  x.bodies.set(agent, async (a) => {
+    if (a.task !== (await mine.promise)) return {};
+    const got: ToolResult[] = [];
+    for (const c of calls) got.push(await a.tool(`${c.tool}#${step++}`, { connection: c.connection ?? "open-loops", tool: c.tool, args: c.args }));
+    out = got;
+    return {};
+  });
+  mine.resolve(await x.task(agent));
+  const results = await until("the agent's calls to answer", async () => out, 30_000);
+  return results.map((r) => {
+    if (r.kind !== "ok") throw new Error(`${r.kind}: ${JSON.stringify(r)}`);
+    return (typeof r.result === "string" ? JSON.parse(r.result) : r.result) as Dict;
+  });
+}
+
+/** Makes the loop due, runs the dispatcher and returns the claim it handed the agent. */
+async function handOff(x: HostWorld, key: string, slot: string): Promise<string> {
+  await rows(x, "update mod_open_loops.obligations set next_at = now() where key = $1", [key]);
+  await tick(x, slot);
+  await settled(x, "the dispatcher hands the loop over", async () => Boolean((await obligation(x, key))?.claim));
+  return String((await obligation(x, key)).claim);
+}
+
+test("a waiting-on task is a loop; its due check hands the agent the claim, the thread code read and the way to chase", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "a");
+  await settled(x, "the task becomes a row", async () => Boolean(await obligation(x, "test:a")));
+  const claim = await handOff(x, "test:a", "1");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const loop = (due?.loops as Dict[])[0] as Dict;
+  expect(loop).toMatchObject({ key: "test:a", chase_with: "slack_send_message_draft", counterparty: { name: "Sam" } });
+  expect(JSON.stringify(loop.thread)).toContain("sending the quote tomorrow");
+  // The agent judges: a reply that is not the thing is `waiting`, which schedules the next check in code.
+  const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:a", outcome: "waiting" } }]);
+  expect(done?.settled).toBe(true);
+  const after = await obligation(x, "test:a");
+  expect(after.claim).toBeNull();
+  expect(new Date(after.next_at).getTime()).toBeGreaterThan(Date.now());
+}, 180_000);
+
+test("new evidence invalidates an older run's answer, and a reply is never a close", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "b");
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:b")));
+  const claim = await handOff(x, "test:b", "2");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const rev = ((due?.loops as Dict[])[0] as Dict).rev;
+  // The owner writes on the task while the run holds the claim: the row's rev moves.
+  await x.tx((w) => comment(w, id, { body: "Sam says Friday", by: { kind: "user", user: x.ownerId } }));
+  await settled(x, "the owner's words are evidence", async () => Number((await obligation(x, "test:b")).rev) > Number(rev));
+  const [stale] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev, key: "test:b", outcome: "waiting" } }]);
+  expect(String(stale?.refused)).toContain("stale");
+  expect((await x.q("select status from core.tasks where id = $1", [id]))[0]?.status).toBe("open");
+}, 180_000);
+
+test("delivered closes the task by key; a closed task closes its row", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "c");
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:c")));
+  const claim = await handOff(x, "test:c", "3");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const rev = ((due?.loops as Dict[])[0] as Dict).rev;
+  await asAgent(x, [{ tool: "loop_decide", args: { claim, rev, key: "test:c", outcome: "delivered", note: "https://example.test/quote" } }]);
+  await tick(x, "3b");
+  await settled(x, "the task is closed by the dispatcher", async () => (await x.q("select status from core.tasks where id = $1", [id]))[0]?.status === "done");
+  await settled(x, "and its row is closed", async () => Boolean((await obligation(x, "test:c")).closed_at));
+}, 180_000);
+
+test("a loop with no conversation (a meeting commitment) cannot be chased and says why, once, on its task", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "d", { origin: { connection: "meetings", account: "", conversation: "m1", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Dana" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:d")));
+  const claim = await handOff(x, "test:d", "4");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const loop = (due?.loops as Dict[])[0] as Dict;
+  expect(String(loop.cannot_chase)).toContain("offers no draft");
+  const [refused] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:d", outcome: "chased", draft: "x" } }]);
+  expect(String(refused?.refused)).toContain("cannot chase");
+  await tick(x, "4b");
+  await settled(x, "the reason is on the task", async () => (await x.q("select 1 from core.comments where task_id = $1 and body like '%cannot chase%'", [id])).length === 1);
+  await tick(x, "4c");
+  await x.core.pass();
+  expect((await x.q("select 1 from core.comments where task_id = $1 and body like '%cannot chase%'", [id])).length).toBe(1);
+}, 180_000);
+
+test("a conversation that cannot be read keeps the loop owed and forbids a chase", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "e", { origin: { ...ORIGIN, conversation: "slack:CFAIL:1700000000.000100", thread: "1700000000.000100" }, counterparty: { name: "Sam" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:e")));
+  const claim = await handOff(x, "test:e", "5");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const loop = (due?.loops as Dict[])[0] as Dict;
+  expect(String(loop.read_failed)).toContain("channel_not_found");
+  const [refused] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome: "chased", draft: "x" } }]);
+  expect(String(refused?.refused)).toContain("could not be read");
+  // No outcome is accepted on a read that failed: not delivered, and not a wait that would postpone the retry.
+  for (const outcome of ["delivered", "waiting"]) {
+    const [r] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome } }]);
+    expect(String(r?.refused)).toContain("could not be read");
+  }
+}, 180_000);
+
+test("an ordinary message in the chat, with no thread root, is evidence for the open ask in that chat", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "h");
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:h")));
+  const item = (id: string, author: string, at: string) => ({ position: "9", source: "slack", connection: "slack", kind: "message", at, body: { resource: "C1", id, object: id, author, text: "sent" } });
+  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
+  // Someone else in the chat, or before the ask, changes nothing; the counterparty answering with a plain message does.
+  await invoke(item("C1:1700000900.000100", "u-other", "2026-12-02T09:00:00Z"));
+  await invoke(item("C1:1700000900.000200", "u-sam", "2026-11-01T09:00:00Z"));
+  expect((await obligation(x, "test:h")).rev).toBe(0);
+  await invoke(item("C1:1700000900.000300", "u-sam", "2026-12-02T09:00:00Z"));
+  const row = await obligation(x, "test:h");
+  expect(row.rev).toBe(1);
+  expect(row.evidence).toMatchObject([{ by: "u-sam", kind: "reply" }]);
+}, 180_000);
+
+test("a waiting-on task filed while Open Loops missed the event is adopted by the tick, and a closed one is dropped", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const kept = await waitingOn(x, "f");
+  const gone = await waitingOn(x, "g");
+  await settled(x, "both rows exist", async () => Boolean(await obligation(x, "test:f")) && Boolean(await obligation(x, "test:g")));
+  // The module missed both events: its rows are gone for one task, and its row for the other still says open.
+  await rows(x, "delete from mod_open_loops.obligations where key = 'test:f'");
+  await x.tx((w) => close(w, gone, "done", { kind: "system" }));
+  await rows(x, "update mod_open_loops.obligations set closed_at = null where key = 'test:g'");
+  await tick(x, "6");
+  await settled(x, "the open task is adopted and the closed one dropped", async () => Boolean(await obligation(x, "test:f")) && Boolean((await obligation(x, "test:g")).closed_at));
+  expect(kept).toBeTruthy();
+}, 180_000);
+
+test("a waiting-on task nobody filed is adopted with an owner filing, then followed and closed by key", async () => {
+  h = await loopsWorld();
+  const x = h;
+  // Made by a plain agent's task_create: a label, no filing.
+  const id = await x.tx((w) => createTask(w, { title: "Sam owes the quote", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"] }));
+  const adopted = `open-loops:adopted:${id}`;
+  await settled(x, "the tick files its own key on it", async () => {
+    await tick(x, `7-${step++}`);
+    return (await x.q("select role, filer from core.task_markers where task_id = $1 and marker = $2", [id, adopted])).length === 1;
+  });
+  expect((await x.q("select role, filer from core.task_markers where task_id = $1 and marker = $2", [id, adopted]))[0]).toMatchObject({ role: "owner", filer: "open-loops" });
+  await settled(x, "the next look follows it", async () => {
+    await tick(x, `7-${step++}`);
+    return Boolean(await obligation(x, adopted));
+  });
+  const claim = await handOff(x, adopted, "7z");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const rev = ((due?.loops as Dict[])[0] as Dict).rev;
+  await asAgent(x, [{ tool: "loop_decide", args: { claim, rev, key: adopted, outcome: "delivered", note: "https://example.test/quote" } }]);
+  await tick(x, "7y");
+  await settled(x, "it is closed by key", async () => (await x.q("select status from core.tasks where id = $1", [id]))[0]?.status === "done");
+}, 180_000);
+
+test("an adoption is refused on a task without the label, a closed task, and a second adoption by the same module", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const mk = (labels: string[]) => x.tx((w) => createTask(w, { title: "t", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels }));
+  const adopt = (task: TaskId, key: string) => x.tx(async (w) => {
+    const r = await attachFilingToTask(w, task, { key, filer: "open-loops" }, { kind: "system" }, ["waiting-on"]);
+    return typeof r === "object" ? r.why : "adopted";
+  });
+  expect(await adopt(await mk(["todo"]), "open-loops:adopted:a")).toMatch(/no label this module closes/);
+  const done = await mk(["waiting-on"]);
+  await x.tx((w) => close(w, done, "done", { kind: "system" }));
+  expect(await adopt(done, "open-loops:adopted:b")).toMatch(/only an open task is adopted/);
+  const open = await mk(["waiting-on"]);
+  expect(await adopt(open, "open-loops:adopted:c")).toBe("adopted");
+  expect(await adopt(open, "open-loops:adopted:c")).toBe("adopted");
+  expect(await adopt(open, "open-loops:adopted:d")).toMatch(/already carries a filing of open-loops/);
+}, 180_000);

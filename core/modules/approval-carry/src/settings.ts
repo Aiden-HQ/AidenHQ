@@ -14,7 +14,7 @@ export function validate(raw: unknown): string[] {
   const r = Setting.safeParse(raw ?? {});
   const problems = r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "approval_carry"}: ${i.message}`);
   const repos = r.success ? Object.keys(r.data.repos) : [];
-  return [...problems, ...repos.filter((k) => !REPO_NAME.test(k)).map((k) => `${k} is not owner/name`)];
+  return [...problems, ...repos.filter((k) => !REPO_NAME.test(k)).map((k) => `${k} is not owner/name, for example acme/api`)];
 }
 
 /** One repo's entry (matched case-insensitively), or null when the repo has none or the setting does not parse. */
