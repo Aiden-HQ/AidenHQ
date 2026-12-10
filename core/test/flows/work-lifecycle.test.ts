@@ -153,7 +153,8 @@ test("a child that closes silently still tells its requester, and a run closing 
 
 test("a parent blocked on its child gets one run when the child closes: its result, no separate unblocked", async () => {
   w = await world();
-  const f = await family();
+  // The kid's first run does nothing; the finishing body replaces it between settled runs.
+  const f = await family({ childBody: async () => ({}) });
   const [kid] = f.kids;
   if (!kid) throw new Error("no kid");
   await w.settled(kid);

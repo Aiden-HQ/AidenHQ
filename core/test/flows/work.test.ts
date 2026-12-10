@@ -168,6 +168,9 @@ describe("shells", () => {
   test("a returning assignee processes fresh input", async () => {
     w = await world();
     const [a, b] = [await w.agent("a"), await w.agent("b")];
+    // Both first runs do nothing; the recording body replaces a's between settled runs.
+    w.bodies.set(a, async () => ({}));
+    w.bodies.set(b, async () => ({}));
     const task = await w.task(a);
     await w.settled(task);
     await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner" }));

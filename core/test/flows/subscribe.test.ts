@@ -898,6 +898,8 @@ test("a stop batched after the owner's message stops the run that message starts
 test("a stop in a thread with no chat of its own stops nothing, never the DM's chat", () =>
   run(async (s) => {
     const agent = await s.w.agent("aide");
+    // The DM's first turn runs a body that does nothing, installed before its task so the live one replaces it between settled runs.
+    s.w.bodies.set(agent, async () => ({}));
     const dm = await s.w.task(agent, { title: "Chat with aide" });
     await s.w.settled(dm);
     await channelChat(s.w.q, agent, dm);
