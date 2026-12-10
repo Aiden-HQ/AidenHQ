@@ -260,7 +260,10 @@ cite them) for any change under `core/`.
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/baseline.test.ts`.
 - **[R:core.migrations-forward]** Migrations are forward-only and expand then contract. A release adds what the new code
   needs and keeps reading the old shape; dropping or rewriting a column, table or value lands only in a later release, after
-  a release that no longer reads it. No migration edits or deletes an applied file. A squash into a baseline lands only in
+  a release that no longer reads it. The one exception is a source table's key, which cannot be widened beside the old one
+  (the source loader refuses a changed key): its migration rewrites it before the new declaration loads, guarded with
+  `to_regclass` and run per `core.source_schemas` row, so a release before it cannot write that table again
+  (`202612101930_google_docs_account.sql`, `src_docs.doc` by account). No migration edits or deletes an applied file. A squash into a baseline lands only in
   a required stop release ([R:core.release-stops]), so every host runs the squashed files before it.
 - **[R:core.release-stops]** A required stop is a core release that a promoted release names as `min_from`. Every release the
   stable channel (`core/stable.json` in the distro) lists, its `newest` and each stop, keeps its GitHub release, assets and

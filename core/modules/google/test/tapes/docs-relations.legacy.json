@@ -30,6 +30,7 @@
  },
  "doc": {
   "columns": {
+   "account": "text",
    "baseline": "boolean",
    "container": "text",
    "created_at_src": "timestamp with time zone",
@@ -37,6 +38,7 @@
    "first_seen_at": "timestamp with time zone",
    "ingested_at": "timestamp with time zone",
    "last_modified_by": "text",
+   "listed_at": "timestamp with time zone",
    "mime_type": "text",
    "owner_email": "text",
    "owner_name": "text",
@@ -59,6 +61,7 @@
  },
  "docs": {
   "columns": {
+   "account": "text",
    "baseline": "boolean",
    "container": "text",
    "created_at_src": "timestamp with time zone",
