@@ -1,5 +1,9 @@
 import { z } from "zod";
+import { read } from "../events/index.ts";
+import { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { Selector } from "./selector.ts";
+import { moduleSelects } from "./subscribe.ts";
 
 // The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
 // the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
@@ -30,6 +34,10 @@ const SILENT_LOOKBACK_MS = 6 * HOUR;
 const SPEND_FACTOR = 2;
 const SPEND_BASELINE_DAYS = 3;
 const SPEND_FLOOR_USD = 10;
+/** A module subscription with events waiting this long is behind (the legacy readers view's window). */
+const LAG_MS = 10 * MIN;
+/** The events one waiting count scans, as the legacy readers view did. */
+const WAITING_SCAN = 50_000;
 
 type List<T> = { items: T[]; more: boolean };
 const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
@@ -52,8 +60,47 @@ export type DetectorLists = {
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
+  feed_lag: List<{ reader: string; connection: string; position: string; waiting: number; since: Date }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
 };
+
+const Sub = z.object({ module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector });
+type ModuleReader = { reader: string; connection: string; position: string; waiting: number; oldest: Date | null };
+
+/**
+ * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
+ * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
+ */
+async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
+  const { rows } = await tx.query(
+    "select module, handler, position, filter from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' order by module, handler",
+    [ws],
+  );
+  const head = z.coerce.bigint().parse((await tx.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as position", [ws])).rows[0]?.position ?? 0);
+  const out: ModuleReader[] = [];
+  for (const row of rows) {
+    const s = Sub.parse(row);
+    const reader = `module:${s.module}:${s.handler}`;
+    if (s.position >= head) {
+      out.push({ reader, connection: s.filter.connection, position: s.position.toString(), waiting: 0, oldest: null });
+      continue;
+    }
+    // The same selector delivery applies, so an event the subscription would never be handed is not counted as waiting.
+    const pending = (await read(tx, WorkspaceId.parse(ws), s.position, { limit: WAITING_SCAN, through: head, ...(s.filter.kind ? { kinds: s.filter.kind } : {}) })).rows
+      .filter((e) => moduleSelects(e, s.filter, s.module) !== undefined);
+    const oldest = pending.reduce<Date | null>((o, e) => (o === null || e.at < o ? e.at : o), null);
+    out.push({ reader, connection: s.filter.connection, position: s.position.toString(), waiting: pending.length, oldest });
+  }
+  return out;
+}
+
+/** The legacy `feedLag` rule: a subscription with events waiting over ten minutes, oldest first; `since` is the oldest event. */
+function feedLag(readers: ModuleReader[], t: number): { reader: string; connection: string; position: string; waiting: number; since: Date }[] {
+  return readers
+    .filter((r): r is ModuleReader & { oldest: Date } => r.waiting > 0 && r.oldest !== null && t - r.oldest.getTime() > LAG_MS)
+    .sort((a, b) => a.oldest.getTime() - b.oldest.getTime())
+    .map((r) => ({ reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, since: r.oldest }));
+}
 
 /** The same failure on several tasks is one component down: failed runs of the last 30 minutes (the newest 30), grouped by their
  * normalized error, listed when 3 or more distinct tasks share one. The error is the run's own words: the tool fences it. */
@@ -300,6 +347,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
     duplicate_tasks: cut(duplicates),
     blocked_cycles: cut(blockedCycles(edges)),
     unanswered_chats: cut(unanswered),
+    feed_lag: cut(feedLag(await moduleReaders(tx, ws), now.getTime())),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };
 }

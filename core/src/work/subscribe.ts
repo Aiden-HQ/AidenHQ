@@ -316,6 +316,33 @@ async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, throug
   await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "retention removed events this subscription had not read", position: from, detail: { from: from.toString(), to: through.toString() } });
 }
 
+// A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
+const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
+  const b = Changed.safeParse(body);
+  if (!b.success) return undefined;
+  const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
+  return keys.length ? { revision: b.data.revision, keys } : undefined;
+};
+
+/**
+ * What a module subscription's selector takes of one logged event, as delivery reads it: the connection it arrives on,
+ * the source connection for the read gate, and the module's own `settings.changed` body. Undefined when it does not take it.
+ */
+export function moduleSelects(e: Logged, filter: Selector, module: string): { connection: string; source: string | undefined; settings: { revision: unknown; keys: string[] } | undefined } | undefined {
+  if (receipt(e) && e.source !== module) return undefined;
+  // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
+  // the module's own settings changes, and a run's start where the selector names it).
+  const kernel = e.source === "core";
+  const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, module) : undefined;
+  if (kernel && (filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && filter.kind?.includes(e.kind))))) return undefined;
+  // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
+  // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
+  const source = kernel ? undefined : connectionOf(e);
+  if (!kernel && source === undefined && !((emitted(e) || ticked(e, module)) && filter.connection === e.source)) return undefined;
+  const connection = kernel ? "core" : (source ?? e.source);
+  return matches(filter, selected(e, connection)) ? { connection, source, settings } : undefined;
+}
+
 // Each subscription turns new log events into owed input on its standing task (agents) or into its handler's effects
 // (modules), keyed by position so each is owed once, and advances its checkpoint in the same transaction.
 // `route` is the router's pass, run first on every kick so subscribers read what it has just routed.
@@ -418,14 +445,6 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     return agent?.rowCount ? readable(tx, ws, AgentId.parse(agent.rows[0]?.id), connection, null) : false;
   };
 
-  // A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
-  const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
-    const b = Changed.safeParse(body);
-    if (!b.success) return undefined;
-    const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
-    return keys.length ? { revision: b.data.revision, keys } : undefined;
-  };
-
   const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<Delivered[]> => {
     const routes = await routesOf(tx, ws, rows);
     const originals = await originalsOf(tx, ws, rows);
@@ -436,18 +455,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.
       const copy = e.source.startsWith(RELEASE);
       if (copy && routes.get(e.position) !== "released") continue;
-      if (receipt(e) && e.source !== s.module) continue;
-      // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
-      // the module's own settings changes, and a run's start where the selector names it).
-      const kernel = e.source === "core";
-      const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, s.module) : undefined;
-      if (kernel && (s.filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && s.filter.kind?.includes(e.kind))))) continue;
-      // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
-      // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
-      const source = kernel ? undefined : connectionOf(e);
-      if (!kernel && source === undefined && !((emitted(e) || ticked(e, s.module)) && s.filter.connection === e.source)) continue;
-      const connection = kernel ? "core" : (source ?? e.source);
-      if (!matches(s.filter, selected(e, connection))) continue;
+      const selectedEvent = moduleSelects(e, s.filter, s.module);
+      if (!selectedEvent) continue;
+      const { connection, source, settings } = selectedEvent;
       if (source !== undefined) {
         if (!canRead.has(source)) canRead.set(source, await moduleReads(tx, ws, s.module, source));
         if (!canRead.get(source)) continue;
@@ -459,7 +469,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         connection,
         kind: e.kind,
         actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
-        body: settings ?? (kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
+        body: settings ?? (e.source === "core" ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
         at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),

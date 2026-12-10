@@ -103,6 +103,11 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   hourly and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
   connection row stays connected through its secret map, so the owner is never asked to connect it, and the agent's own
   credential on its module page fixes it.
+- `feed_lag` (a module subscription whose selector has events waiting over 10 minutes: `reader` is `module:<module>:<handler>`,
+  with its `connection`, `position` and `waiting`): the module is not consuming its events, so its work (a PR review, a
+  message) is silently stale. Read its `degraded_modules` row and logs; a hung service is restarted with `fleet_operate`
+  (`op: restart_service`), otherwise file a product bug naming the reader, its position and the wait. It recovers when the
+  subscription drains and the row leaves the list.
 - `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):
   one incident, key `connection:<name>`. The owner is never asked to connect an extra, so this is yours: tell the affected
   agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the

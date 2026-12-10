@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, RecheckSlice } from "../../src/work/index.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
@@ -198,6 +199,24 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).long_runs.items).toEqual([]);
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
+
+test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes is listed; a current one is quiet", async () => {
+  w = await world();
+  // Two subscriptions on one connection, each a different resource, so one event cannot age both.
+  await w.tx((x) =>
+    syncModuleSubscriptions(x.tx, x.ws, "watcher", [
+      { handler: "on_old", filter: { connection: "github", resource: ["old"], kind: ["pull_request.opened"] } },
+      { handler: "on_new", filter: { connection: "github", resource: ["new"], kind: ["pull_request.opened"] } },
+    ]),
+  );
+  const now = new Date("2026-12-10T04:30:00Z");
+  const event = (id: string, resource: string, minsAgo: number) =>
+    w!.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: id, kind: "pull_request.opened", actor: { kind: "connector", connection: "github", externalId: "u", attestedOwner: false }, body: { resource, id }, at: new Date(now.getTime() - minsAgo * 60_000) }));
+  await event("old-1", "old", 11);
+  await event("new-1", "new", 1);
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.feed_lag.items).toEqual([{ reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, since: new Date(now.getTime() - 11 * 60_000) }]);
+}, 30_000);
 
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {
   w = await world();
