@@ -144,9 +144,10 @@ export async function startQueued(ctx: HostApi, position: string | undefined, ro
       const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
-      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 returning status", [r.id, check.id, check.hash]));
-      // A newer head superseded this run while its box was being laid: nobody will read it, so it stops now.
-      if (linked.rows[0]?.status === "skipped") await ctx.host("checks.stop", { id: check.id });
+      // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
+      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $4 returning status", [r.id, check.id, check.hash, r.created_at]));
+      // A newer head superseded this run while its box was being laid, or a tier change re-queued it: nobody will read it, so it stops now.
+      if (!linked.rowCount) await ctx.host("checks.stop", { id: check.id });
     } catch (e) {
       await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`));
       heads.push(r);
