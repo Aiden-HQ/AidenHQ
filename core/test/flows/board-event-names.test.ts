@@ -18,6 +18,7 @@ const NAMED: Record<string, string[]> = {
   "module.live": ["fleet"],
   "notice.owner": ["home"],
   "settings.changed": ["settings"],
+  "source.replayed": ["connections"],
   "task.blocker": ["tasks", "home"],
   "task.project": ["tasks", "home"],
   "upgrade.problem": ["updates"],

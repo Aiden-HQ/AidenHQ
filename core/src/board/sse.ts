@@ -25,7 +25,7 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   // A connection's web hosts ride the board read (`appHosts`), which opens links in the vendor's app.
   if (kind === "connection.hosts") names.push("tasks");
   // A source that fell behind or was repaired changes the Connections page's warehouse sources.
-  if (kind === "source.resync_needed" || kind === "source.resynced") names.push("connections");
+  if (kind === "source.resync_needed" || kind === "source.resynced" || kind === "source.replayed") names.push("connections");
   if (is("setup")) names.push("setup", "home");
   if (kind === "settings.changed") names.push("settings");
   // Home's Since digest lists the owner's notices; its Today card is the board's own calendar slot (`board.today`).

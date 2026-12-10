@@ -23,7 +23,7 @@ let heard = 0;
 let backstop: ReturnType<typeof setInterval> | undefined;
 
 /** Refetch every mounted view: its cached queries and its own loaders. */
-function refetchMounted() {
+export function refetchMounted() {
   reloadMounted();
   for (const f of mounted) f();
 }

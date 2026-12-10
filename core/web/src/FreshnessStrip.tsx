@@ -1,8 +1,8 @@
 // The one strip that says a page may be out of date: a read that failed to refresh (the page keeps what it last read), or live updates
 // that stopped arriving while a read has grown old. Quiet otherwise. It replaces each page's own "Offline" line.
 import { useEffect, useState } from "react";
-import { reloadMounted, useFrameHealth } from "./cache";
-import { live } from "./events";
+import { useFrameHealth } from "./cache";
+import { live, refetchMounted } from "./events";
 import { agoLabel } from "./util";
 
 const OLD_MS = 60_000;
@@ -18,7 +18,7 @@ export function FreshnessStrip() {
     return (
       <div className="fresh warn" role="status">
         <span>Couldn't refresh. Showing what was read {agoLabel(new Date(h.failedSince).toISOString(), now)}.</span>
-        <button type="button" className="btn" onClick={() => reloadMounted()}>Try again</button>
+        <button type="button" className="btn" onClick={() => refetchMounted()}>Try again</button>
       </div>
     );
   }
@@ -26,7 +26,7 @@ export function FreshnessStrip() {
     return (
       <div className="fresh" role="status">
         <span>Live updates paused. Updated {agoLabel(new Date(h.oldest).toISOString(), now)}.</span>
-        <button type="button" className="btn" onClick={() => reloadMounted()}>Refresh</button>
+        <button type="button" className="btn" onClick={() => refetchMounted()}>Refresh</button>
       </div>
     );
   }
