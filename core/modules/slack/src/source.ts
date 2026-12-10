@@ -409,8 +409,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     if (!got) {
       // A page after the first can't be taken over by another reader (its cursor is the first reader's).
       if (!first) throw new SlackError("conversations.history", "channel_not_found");
-      // A scope an earlier pass or live push served is a real loss; one never served was never readable, so it is skipped.
-      const served = strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
+      // A scope an earlier pass or push served is a real loss; one never served was never readable, so it is skipped.
+      const served = state.served !== undefined || strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
       if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
       // None of our readers sees it now: what it holds cannot be served, said with the stretch asked for.
       return { lost: { from: iso(since), to: iso(from.until === undefined ? now : Date.parse(from.until)), why: "no sign-in, bot or agent app of this instance can read the conversation" } };
@@ -637,7 +637,8 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     // The weekly sweep proves deletions against the last week's live read: a recovery walk of its range has nothing to add.
     if (week && from.until !== undefined) return { page: { items: [], done: true } };
     const p = await channelPage(env, channel, from, state, week);
-    if ("unreadable" in p) return { page: { items: [], done: true, ...(from.until === undefined ? { next: liveCursor(nowIso) } : {}) } };
+    // Nothing was read: keep the live cursor and coverage where they were, so a conversation that becomes readable is backfilled from before the skip.
+    if ("unreadable" in p) return { page: { items: [], done: true, unread: true as const } };
     if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], ...(from.until === undefined ? { next: liveCursor(nowIso) } : {}) } };
     if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state, ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }) } };
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
@@ -708,7 +709,8 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
   await route.observe?.(str(ev.text) ?? "");
   const e = eventOf(body, owner, route)?.event;
   if (!e?.to_agent || e.entry !== entry) return nothing;
-  return { account, scope: str(ev.channel) ?? "-", items: [{ at: tsDate(ev.ts) ?? iso(push.now()), events: [e], requiredBy: ["intake"] }] };
+  // An app's DM is event-only (no warehouse row), so its scope state is the durable proof that the conversation was served.
+  return { account, scope: str(ev.channel) ?? "-", items: [{ at: tsDate(ev.ts) ?? iso(push.now()), events: [e], requiredBy: ["intake"] }], state: { set: { served: true } } };
 }
 
 const ROOT_CHARS = 500;
@@ -790,7 +792,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const requiredBy = needed ? ["intake"] : [];
     // An agent app's own DMs stay out of the warehouse, whichever credential brought them.
     const eventOnly = dm?.target?.entry.startsWith(APP_ENTRY) === true;
-    if (!w || eventOnly) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e], requiredBy }] : [] };
+    if (!w || eventOnly) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e], requiredBy }] : [], ...(eventOnly && e ? { state: { set: { served: true } } } : {}) };
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner. A live
     // edit or deletion is news at its own time, not at the edited or deleted message's original timestamp.
     const when = w.tombstone ? at : (str(w.row.edited_at) ?? tsDate(String(w.row.ts)) ?? at);

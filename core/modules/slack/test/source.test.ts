@@ -516,12 +516,12 @@ test("a poll of the bot's workspace attests the paired owner, never the signed-i
 test("a conversation no reader of ours has ever served is skipped, one served before is a lost stretch, and a missing permission fails loudly", async () => {
   const failing = (code: string): Env => ({ ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, code)) });
   for (const code of ["channel_not_found", "not_in_channel", "is_archived"]) {
-    expect(await fetchScope(failing(code), "D1", from("D1"), {})).toEqual({ page: { items: [], done: true, next: { kind: "time", high: ISO(NOW) } } });
+    expect(await fetchScope(failing(code), "D1", from("D1"), {})).toEqual({ page: { items: [], done: true, unread: true } });
     const lost = await fetchScope(failing(code), "D1", from("D1"), { polled: [String(NOW - 1000)] });
     expect(lost).toMatchObject({ page: { items: [], done: true, lost: [{ from: from("D1").since, why: expect.stringContaining("can read the conversation") }] } });
   }
   // A recovery walk of a scope never served finishes plainly, with no next cursor.
-  expect(await fetchScope(failing("channel_not_found"), "D1", { ...from("D1"), until: ISO(NOW) }, {})).toEqual({ page: { items: [], done: true } });
+  expect(await fetchScope(failing("channel_not_found"), "D1", { ...from("D1"), until: ISO(NOW) }, {})).toEqual({ page: { items: [], done: true, unread: true } });
   // A walk's own saved progress is evidence it was served, too.
   const byWalk = await fetchScope(failing("channel_not_found"), "D1", from("D1"), { "live.newest": ["1700000000.000100"] });
   if (!("page" in byWalk)) throw new Error("no page");
@@ -538,6 +538,17 @@ test("a conversation no reader of ours has ever served is skipped, one served be
   // A page that is not a whole one is an error, not a shorter history.
   const page = (r: Obj): Env => ({ ...tapeEnv(), api: async () => r });
   for (const bad of [{ ok: true }, { ok: true, messages: [], has_more: true }, { ok: true, messages: [], is_limited: true }]) await expect(fetchScope(page(bad), "C7", from("C7"), { type: ["public"] })).rejects.toThrow();
+});
+
+test("a push to an agent's app is durable evidence its event-only conversation was served", async () => {
+  forgetDms();
+  const owner: Paired = { user: "UOWNER", channel: "D0", apps: [ADA] };
+  const pushed = await webhook(pushOf({ owner }), { type: APP_EVENTS, payload: appFrame({ type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" }) });
+  if (!("items" in pushed)) throw new Error("not a delivery");
+  expect(pushed).toMatchObject({ scope: "D5", state: { set: { served: true } } });
+  const unreadable = await fetchScope({ ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) }, "D5", from("D5"), pushed.state?.set ?? {});
+  if (!("page" in unreadable)) throw new Error("no page");
+  expect(unreadable.page).toMatchObject({ items: [], done: true, lost: [{ why: expect.stringContaining("can read the conversation") }] });
 });
 
 test("a conversation only the bot is in is read as the bot, and the reader is kept with the scope", async () => {
@@ -837,6 +848,7 @@ test("the instance's own stream sees an owner DM with an agent's bot as that age
   const viaApp = await webhook(pushOf({ owner, ask }), { type: APP_EVENTS, payload: appFrame(dm.event) });
   if (!("items" in viaApp)) throw new Error("not a delivery");
   expect(viaInstance.items).toHaveLength(1);
+  expect(viaInstance).toMatchObject({ state: { set: { served: true } } });
   expect(viaInstance.items[0]).not.toHaveProperty("table");
   expect(viaInstance.items[0]?.events?.[0]).toMatchObject({ ns: "T1", id: "D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
   expect(viaApp.items[0]?.events).toEqual(viaInstance.items[0]?.events);
