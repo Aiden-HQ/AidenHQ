@@ -886,6 +886,43 @@ test("a Board replay of a poison being retried automatically shares its one deli
     expect(calls).toBe(4);
   }));
 
+test("a replay of an older poison holds the subscription's newer events back until it settles", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let broken = true;
+    const seen: string[] = [];
+    s.ref.handle = async (events) => {
+      seen.push(...ids(events));
+      if (broken) throw new Error("down");
+      return [];
+    };
+    await s.post({ id: "old" });
+    await drained(s, sub);
+    expect(seen).toEqual(["old", "old", "old"]);
+    broken = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let entered = false;
+    s.ref.handle = async (events) => {
+      seen.push(...ids(events));
+      if (ids(events).includes("old")) {
+        entered = true;
+        await gate;
+      }
+      return [];
+    };
+    await s.post({ id: "new" });
+    await s.w.core.pass();
+    await until("the replay of the older event", async () => entered);
+    // The newer event waits while the older one is being delivered again: an older event must never apply after it.
+    for (let i = 0; i < 3; i++) await s.w.core.pass();
+    expect(seen).not.toContain("new");
+    release();
+    await until("the newer event to follow", async () => seen.includes("new"));
+    expect(seen.filter((x) => x === "old")).toHaveLength(4);
+    expect(seen.lastIndexOf("old")).toBeLessThan(seen.indexOf("new"));
+  }));
+
 test("a slow automatic replay does not hold the consumer pass open", () =>
   run(async (s) => {
     const sub = await s.sub();
