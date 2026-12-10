@@ -1182,15 +1182,23 @@ test("a routine held on a required connection keeps its checkpoint; the window f
     const r = await routine(s, "needy", "billing.needy");
     await s.w.q("update core.schedules set needs = '{slack}' where id = $1", [r.sched]);
     const sub = z.string().parse((await s.w.q("select id from core.subscriptions where routine = 'billing.needy'"))[0]?.id);
+    const expired = () => s.w.q("select position, detail from core.dispositions where subject = $1 and outcome = 'window_expired' and resolved_at is null", [`subscription:${sub}`]);
+    // Traffic it would never read passes out of the window with no record of a loss.
+    await s.post({ id: "x1", text: "lunch?" });
+    await s.w.core.pass();
+    await s.w.q("update events.log set at = now() - interval '8 days' where source_id = 'x1'");
+    await s.post({ id: "x2", text: "coffee?" });
+    await s.w.core.pass();
+    expect(await expired()).toEqual([]);
     const stood = BigInt((await s.subRow(sub)).position);
+    expect(stood).toBe((await s.position("x2")) - 1n);
     await s.post({ id: "n1", text: "invoice while slack is down" });
     await s.w.core.pass();
     expect(await r.task()).toBeNull();
     expect(BigInt((await s.subRow(sub)).position)).toBe(stood);
-    const expired = () => s.w.q("select position, detail from core.dispositions where subject = $1 and outcome = 'window_expired' and resolved_at is null", [`subscription:${sub}`]);
     expect(await expired()).toEqual([]);
     // The replay window no longer covers n1: the checkpoint moves to the floor and the skipped interval is one open record.
-    await s.w.q("update events.log set at = now() - interval '8 days' where source_id = 'n1'");
+    await s.w.q("update events.log set at = now() - interval '8 days' where source_id in ('x2', 'n1')");
     await s.post({ id: "n2", text: "invoice later" });
     await s.w.core.pass();
     const floor = BigInt((await s.subRow(sub)).position);

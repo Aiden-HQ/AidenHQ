@@ -273,11 +273,13 @@ const withinWindow = async (tx: Tx, ws: WorkspaceId, from: bigint, through: bigi
   return from > floor ? from : floor < through ? floor : through;
 };
 
-// A held routine keeps its checkpoint while the replay window covers it. What the floor passes is recorded with the move:
-// one open window_expired row, extended while the floor keeps passing the same held checkpoint.
-async function holdWithinWindow(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint): Promise<void> {
+// A held routine keeps its checkpoint while the replay window covers it. What the floor passes is recorded with the move
+// when it held anything the routine would have read (`missed`): one open window_expired row, extended while the floor
+// keeps passing the same held checkpoint.
+async function holdWithinWindow(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint, missed: (from: bigint, to: bigint) => Promise<boolean>): Promise<void> {
   const to = await withinWindow(tx, ws, from, through);
   if (to === from) return;
+  if (!(await missed(from, to))) return void (await tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [ws, sub, to.toString()]));
   const extended = await tx.query(
     "update core.dispositions set detail = detail || jsonb_build_object('to', $4::text) where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null and detail ? 'held' and detail->>'to' = $3",
     [ws, `subscription:${sub}`, from.toString(), to.toString()],
@@ -287,15 +289,12 @@ async function holdWithinWindow(tx: Tx, ws: WorkspaceId, sub: string, from: bigi
 }
 
 // A connection the subscriber was never granted a read of: one open, payload-free `refused` per (subscription, connection),
-// written under the subscription's row lock with its checkpoint move. Retention keeps it while it is open.
+// written under the subscription's row lock with its checkpoint move. Retention keeps it while it is open; each later
+// refusal moves its time, so the fleet's recent view shows it while events keep being refused.
 async function refuseUngranted(tx: Tx, ws: WorkspaceId, sub: string, connections: Iterable<string>): Promise<void> {
   for (const c of connections) {
-    await tx.query(
-      `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail)
-       select $1, 'subscription', $2, 'refused', $3, $4
-       where not exists (select 1 from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'refused' and resolved_at is null and detail->>'connection' = $5)`,
-      [ws, `subscription:${sub}`, `not granted a read of ${c}: its events are not delivered to this subscriber`, JSON.stringify({ subscription: sub, connection: c }), c],
-    );
+    const open = await tx.query("update core.dispositions set at = now() where workspace_id = $1 and subject = $2 and outcome = 'refused' and resolved_at is null and detail->>'connection' = $3", [ws, `subscription:${sub}`, c]);
+    if (!open.rowCount) await subscriptionDisposition(tx, ws, sub, { outcome: "refused", why: `not granted a read of ${c}: its events are not delivered to this subscriber`, detail: { connection: c } });
   }
 }
 
@@ -405,10 +404,13 @@ export async function moduleReadable(tx: Tx, ws: WorkspaceId, module: string, co
   return (await moduleAccess(tx, ws, module, connection, gate)) === "read";
 }
 
-// `off`: its `calls.as` agent holds the read grant but is disabled, a temporary state that is no refusal.
-async function moduleAccess(tx: Tx, ws: WorkspaceId, module: string, connection: string, gate: ModuleGate): Promise<"read" | "off" | "ungranted"> {
+// `off`: no loaded module serves the source now, or its `calls.as` agent holds the read grant but is disabled: temporary
+// states that are no refusal.
+type Access = "read" | "off" | "ungranted";
+async function moduleAccess(tx: Tx, ws: WorkspaceId, module: string, connection: string, gate: ModuleGate): Promise<Access> {
   const reads = gate.readsOf?.(connection);
   if (reads === undefined || gate.ownerOf?.(connection) === module) return "read";
+  if (!reads.length) return "off";
   const as = gate.callsOf?.(module)?.as;
   const agent = as ? await tx.query("select id, enabled from core.agents where workspace_id = $1 and key = $2 and module = $3", [ws, as, module]) : undefined;
   const row = agent?.rows[0];
@@ -420,10 +422,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const ports = o.ports ?? {};
   // A source connection's events reach an agent only while it holds one of that source's designated read tools (and,
   // for a recipe's routine, only through the recipe's own tools).
-  const readable = async (tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null): Promise<boolean> => {
+  // `off`: no loaded module serves that source now (its events wait on nothing and are no refusal).
+  const readable = async (tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null): Promise<Access> => {
     const reads = ports.readsOf?.(connection);
-    if (reads === undefined) return true;
-    return grantedRead(tx, ws, agent, connection, scope, reads);
+    if (reads === undefined) return "read";
+    if (!reads.length) return "off";
+    return (await grantedRead(tx, ws, agent, connection, scope, reads)) ? "read" : "ungranted";
   };
 
   const agentPass = async (listed: { workspace_id: WorkspaceId; id: string }) => {
@@ -451,9 +455,22 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // passed and recorded.
       if (s.held && s.history && s.task_id === null) return;
       if (s.held && s.paused) return void (await advance(through));
-      if (s.held) return void (await holdWithinWindow(tx, s.workspace_id, s.id, after, through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
-      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}), limit: BATCH, through });
+      const narrow = { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}) };
+      // Whether events the routine would have read lie in (from, to]; a range retention already removed can't be told, so it counts.
+      const missed = async (from: bigint, to: bigint): Promise<boolean> => {
+        for (let at = from; at < to; ) {
+          const page = await read(tx, s.workspace_id, at, { ...narrow, limit: BATCH, through: to });
+          if (page.gap) return true;
+          if ((await agentInputs(w, s, page.rows)).owed.length) return true;
+          const last = page.rows.at(-1)?.position;
+          if (page.rows.length < BATCH || last === undefined) return false;
+          at = last;
+        }
+        return false;
+      };
+      if (s.held) return void (await holdWithinWindow(tx, s.workspace_id, s.id, after, through, missed));
+      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...narrow, limit: BATCH, through });
       // A history routine that has not run yet reads whatever is still retained: retention moving past it is no gap.
       if (gap && s.history && s.task_id === null) return void (await advance(prunedThrough));
       if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
@@ -477,7 +494,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const agentInputs = async (w: W, s: z.infer<typeof AgentSub>, rows: Logged[]) => {
     const routes = await routesOf(w.tx, w.ws, rows);
     const originals = await originalsOf(w.tx, w.ws, rows);
-    const canRead = new Map<string, boolean>();
+    const canRead = new Map<string, Access>();
     const refused = new Set<string>();
     const out: { position: bigint; agent: AgentId; input: { sender: Actor; authority: Authority; body: unknown }; due?: Date; tools?: string[] }[] = [];
     for (const e of rows) {
@@ -494,11 +511,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (s.filter && connection === undefined && !(s.filter.connection === e.source && (emitted(e) || (e.source === "core" && PUBLIC_CORE.has(e.kind))))) continue;
       if (s.filter && !matches(s.filter, selected(e, connection ?? e.source))) continue;
       if (connection !== undefined) {
-        if (!canRead.has(connection)) canRead.set(connection, await readable(w.tx, w.ws, s.agent_id, connection, s.tools));
-        if (!canRead.get(connection)) {
-          refused.add(connection);
-          continue;
-        }
+        const a = canRead.get(connection) ?? (await readable(w.tx, w.ws, s.agent_id, connection, s.tools));
+        canRead.set(connection, a);
+        if (a === "ungranted") refused.add(connection);
+        if (a !== "read") continue;
       }
       const copy = e.source.startsWith(RELEASE);
       const sender: Actor = copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor;
@@ -516,7 +532,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const originals = await originalsOf(tx, ws, rows);
     const events: Delivered[] = [];
     const refused = new Set<string>();
-    const access = new Map<string, "read" | "off" | "ungranted">();
+    const access = new Map<string, Access>();
     for (const e of rows) {
       // A summons released without a task hands its held lines back once, as their original sender's: code readers get
       // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.

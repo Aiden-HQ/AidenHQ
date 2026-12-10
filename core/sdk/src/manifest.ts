@@ -603,7 +603,7 @@ const Routine = z.strictObject({
   // Phase 4's event routines.
   event: z.record(z.string(), z.unknown()).optional(),
   status: z.enum(["active", "paused"]).optional(),
-  // Connections its slots wait on: a slot passes unrun, with its reason, while one is not connected; `name?` waits only while a loaded module declares it.
+  // Connections its slots wait on: a slot passes unrun, with its reason, while one is not connected; a `name?` one is never waited on.
   needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection name, with ? when optional")).optional(),
   after_connect: name.optional(),
   after_setup: z.boolean().optional(),
@@ -922,7 +922,7 @@ export const Manifest = z.strictObject({
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
   // A recipe: one routine on an existing agent, held to the tools in `uses` (plus the web search when `web_search`).
   kind: z.literal("recipe").optional(),
-  // Connections, or connection modules, a recipe's slots wait on; `name?` drops while absent.
+  // Connections, or connection modules, a recipe's slots wait on; a `name?` one is never waited on.
   needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection or module name, with ? when optional")).optional(),
   uses: Grants.optional(),
   web_search: z.literal(true).optional(),
