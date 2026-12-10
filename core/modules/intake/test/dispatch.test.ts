@@ -17,14 +17,14 @@ afterEach(async () => {
 });
 
 const actor = (externalId: string): Actor => ({ kind: "connector", connection: "google_workspace", externalId, attestedOwner: false });
-const mail = (x: IW, id: string, o: { author?: string; parties?: string[]; text?: string } = {}) =>
+const mail = (x: IW, id: string, o: { author?: string; parties?: string[]; text?: string; body?: Record<string, unknown> } = {}) =>
   x.tx((w) =>
     append(w.tx, w.ws, {
       source: "google_workspace",
       sourceId: `google_workspace:${id}`,
       kind: "message",
       actor: actor(o.author ?? "dana@acme.com"),
-      body: { connection: "google_workspace", resource: "owner@example.com", id: `owner@example.com:${id}`, thread: id, author: o.author ?? "dana@acme.com", author_name: "Dana", text: o.text ?? "Can you sign off?", ...(o.parties ? { parties: o.parties } : {}) },
+      body: { connection: "google_workspace", resource: "owner@example.com", id: `owner@example.com:${id}`, thread: id, author: o.author ?? "dana@acme.com", author_name: "Dana", text: o.text ?? "Can you sign off?", ...(o.parties ? { parties: o.parties } : {}), ...o.body },
     }),
   );
 // Slack attests its senders, so the kernel takes its owner flag as the owner's own word.
@@ -110,4 +110,17 @@ test("waiting files the owner's obligation once per thing owed; the same promise
   expect(await call(x, "intake_decide", { decisions: [{ item: item("m5"), outcome: "waiting", waiting: [{ party: "dana@acme.com", title: "Dana: the contract", text: "Dana restated the contract for Friday.", same: obKey(item("m4"), 1) }] }] }, ref2)).toMatchObject({ decided: 1 });
   await settledOn(x, "the later origin joins the obligation as evidence", async () => (await x.q("select 1 from core.task_markers where marker = $1 and role = 'evidence'", [obKey(item("m5"), 1)])).length === 1);
   expect(await x.q("select count(*)::int as n from core.tasks where 'waiting-on' = any(labels)")).toEqual([{ n: 2 }]);
+}, 120_000);
+
+test("a Day 0 message keeps its vendor time: the owner's later reply in its history answers it", async () => {
+  h = await intakeWorld();
+  const x = h;
+  // The sources kernel announces history as recovered events: the log's time is now, `occurred_at` is when it happened.
+  const day0 = (at: string) => ({ occurred_at: at, recovered: true, day0: true });
+  await mail(x, "d1", { body: day0("2026-12-01T09:00:00.000Z") });
+  await mail(x, "d1r", { author: "owner@example.com", text: "Signed.", body: { ...day0("2026-12-01T10:00:00.000Z"), thread: "d1", data: { from_owner: true } } });
+  await settledOn(x, "both are claimed", async () => (await rows(x, "select 1 from intake.items where claim is not null")).length === 2);
+  const ref = runRef(x);
+  const read = (await call(x, "intake_items", {}, ref)) as { items: Record<string, unknown>[] };
+  expect(read.items.find((i) => i.item === item("d1"))).toMatchObject({ at: "2026-12-01T09:00:00.000Z", day0: true, answered: true, answered_at: "2026-12-01T10:00:00.000Z" });
 }, 120_000);

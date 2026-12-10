@@ -68,8 +68,12 @@ export function itemOf(e: Delivered): Ev | undefined {
   // The kernel's connection and kind win over anything the body carries.
   const ev = asEv({ ...e.body, connection: e.connection ?? e.source, kind: e.kind });
   if (!ev) return undefined;
-  // When the source gives no time of its own, the log's is the message's (answered asks compare them).
-  if (ev.at === undefined && typeof e.at === "string") ev.at = e.at;
+  // The message's time is when it happened at the vendor (a recovered Day 0 message is older than its log entry); answered
+  // asks compare them. Without one, the log's.
+  if (ev.at === undefined) {
+    const at = typeof e.body.occurred_at === "string" ? e.body.occurred_at : e.at;
+    if (typeof at === "string") ev.at = at;
+  }
   const actor = isMap(e.actor) ? e.actor : {};
   if (actor.attestedOwner === true || actor.kind === "owner") ev.from_owner = true;
   // A summons held or pending for a teammate is never a candidate for the owner's rules.

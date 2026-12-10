@@ -33,6 +33,8 @@ export type Ev = {
   held?: true;
   // The vendor ids of the other parties the source names (recipients, the DM peer, mentioned users): routing facts in code.
   parties?: string[];
+  // A message of the source's history before its account was connected (its Day 0 look back).
+  day0?: true;
 };
 type SelectorValue = string | number | boolean | null;
 export type Match = {

@@ -35,7 +35,7 @@ Outcomes for `intake_decide` (`decisions: [{ item, outcome, agent?, title?, body
 - **`closed`**: the owner's own message or the asked thing arriving answers its conversation's open task: close it as skill `owner-triage` says, citing the item, then record `closed`.
 - **`alert`**: production down, a security incident, or a direct ask from the owner's manager or a company executive needing an answer now. Unsure: `owner`. An alert files no task. Record `alert` with `text`: one line saying what, who and what is needed (the item's link is added for you). Intake sends the alert, once per conversation an hour; do not call `notify`. A later message of that conversation that adds nothing is `nothing`; one that changes the ask (a new decision or action is needed, or it got worse) is `alert` again with `changed: true`. An answer that lists `quiet` names the alerts held back this way; one that lists `refused` names alerts the owner's notice limit refused: their items stay waiting.
 
-An item from a source's first look back over its history is judged like any other: read the thread before filing, and pick nothing when it was answered since.
+An item with `day0` comes from a source's first look back over its history from before it was connected; it is judged like any other: read the thread before filing, and pick nothing when it was answered since.
 
 An item marked as answering an open task (the owner writing in it, or the task's asker writing again) arrives with `open_task`: decide whether it answers that task (`closed`, on its evidence) or adds to it (`note`).
 
