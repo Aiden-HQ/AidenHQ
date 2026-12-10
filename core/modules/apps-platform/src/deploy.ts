@@ -513,12 +513,17 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
     autoAsk = asked;
     // The ask this one replaces ends with it: its waiting task is told it was superseded, whether or not its build watch survives a restart.
-    const replaced = (await ctx.db.query("select req from pending_deploys where app = $1", [name])).rows[0];
-    await ctx.db.query(
-      "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
-      [name, req, shorter ?? null, autoAsk],
-    );
-    if (replaced && typeof replaced.req === "string" && replaced.req !== req) await endDeployWait(ctx, name, replaced.req, superseded);
+    // One statement takes the ask it replaces (the row is locked, so two asks arriving together each replace the other's in turn).
+    const replaced = (
+      await ctx.db.query(
+        `with old as (select req from pending_deploys where app = $1 for update)
+         insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4)
+         on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()
+         returning (select req from old) as replaced`,
+        [name, req, shorter ?? null, autoAsk],
+      )
+    ).rows[0];
+    if (replaced && typeof replaced.replaced === "string" && replaced.replaced !== req) await endDeployWait(ctx, name, replaced.replaced, superseded);
   }
   let image = given;
   // A built image's compose settings (a digest-pinned image given as is has none).
