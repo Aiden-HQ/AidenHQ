@@ -192,6 +192,17 @@ test("module login cannot leave its schema", async () => {
   expect(await h.q("select 1 from pg_tables where schemaname = 'core' and tablename in ('x', 'y')")).toEqual([]);
 }, 30_000);
 
+test("an event delivery does database work only: the first other host call is refused and fails the whole call, caught or not", async () => {
+  const fetch = { fn: "http.fetch", args: { url: at("/api/items") } };
+  const tool = { fn: "tools.call", args: { connection: "probe", tool: "peek", args: {} } };
+  const dbOnly = { ref: { dbOnly: true } };
+  // The probe catches each refusal and answers; the call still ends db_only, naming the first refused function.
+  expect(await probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }, fetch, tool], dbOnly)).toEqual({ error: "db_only", why: expect.stringContaining("http.fetch belongs in the module's work pass") });
+  expect(await probe(h, [tool], dbOnly)).toEqual({ error: "db_only", why: expect.stringContaining("tools.call belongs in the module's work pass") });
+  expect(await results(probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }], dbOnly))).toEqual([{ ok: { rows: [{ one: 1 }], rowCount: 1 } }]);
+  // Outside an event delivery the same calls run.
+  expect(await results(probe(h, [fetch]))).toEqual([{ ok: expect.objectContaining({ status: expect.any(Number) }) }]);
+});
 test("vendor write credential never leaves through module http", async () => {
   const r = await results(probe(h, [
     { fn: "http.fetch", args: { url: at("/api/messages"), method: "POST", body: "{}", credential: true } },
