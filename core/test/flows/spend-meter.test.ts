@@ -113,6 +113,32 @@ test("a timezone change moves past spend into the owner's new day, as the rows d
   }
 });
 
+test("with no owner timezone the windows are UTC, whatever the session's zone", async () => {
+  const x = await setup();
+  // 20:00 UTC yesterday is already today in Auckland.
+  await x.sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at) values ($1, 'utc-a', 's', 'settled', 1.25, date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' - interval '4 hours')", [x.ws]);
+  const read = (session: string, timezone?: string) =>
+    x.db.store.tx(async (tx) => {
+      await tx.query("select set_config('timezone', $1, true)", [session]);
+      return readTotals(tx, { dayUsd: 100, monthUsd: 1000, ...(timezone ? { timezone } : {}) });
+    });
+  expect(await read("Pacific/Auckland")).toEqual(await read("UTC", "UTC"));
+});
+
+test("a warm meter under budget checks a call without a query", async () => {
+  const x = await setup();
+  const l: Limits = { dayUsd: 1000, monthUsd: 10000, timezone: "Asia/Kolkata", meter: spendMeter(x.db.store, readTotals) };
+  await x.db.store.tx((tx) => spent(tx, x.ws, l));
+  const n = await x.db.store.tx(async (tx) => {
+    let queries = 0;
+    const query = tx.query.bind(tx) as (...a: unknown[]) => unknown;
+    (tx as { query: unknown }).query = (...a: unknown[]) => (queries++, query(...a));
+    await spent(tx, x.ws, l);
+    return queries;
+  });
+  expect(n).toBe(0);
+});
+
 test("the meter admits on its running total, counts calls in flight and refuses once over", async () => {
   const x = await setup();
   let clock = Date.now();
