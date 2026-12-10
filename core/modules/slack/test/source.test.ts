@@ -277,10 +277,10 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   expect("items" in pin && pin.items[0]?.events?.[0]).toMatchObject({ id: "T1:C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER" });
 });
 
-test("an extra workspace maps its messages as the bot workspace does, its conversations named by team, the signed-in owner attested", async () => {
+test("an extra workspace posts only what needs the owner, with the bot workspace's ids, its conversations named by team and the signed-in owner attested", async () => {
   const items = (await walk(tapeEnv(), "C1")).items.concat((await walk(tapeEnv(), "D1")).items);
   const events = items.flatMap((i) => i.events ?? []);
-  expect(events.map((e) => e.id).sort()).toEqual(["T1:C1:1701000060.000100", "T1:C1:1701000400.000100", "T1:D1:1701000100.000100:edit:1701000120.000000", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
+  expect(events.map((e) => e.id).sort()).toEqual(["T1:C1:1701000400.000100", "T1:D1:1701000100.000100:edit:1701000120.000000", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
   expect(events.every((e) => e.resource?.startsWith("T1:") && e.data?.team === "T1" && e.to_agent === undefined)).toBe(true);
   expect(events.find((e) => e.id === "T1:D1:1701000200.000100")).toMatchObject({ from_owner: true });
   expect(events.filter((e) => e.data?.catch_up === true).map((e) => e.id).sort()).toEqual(["T1:C1:1701000400.000100", "T1:D1:1701000100.000100:edit:1701000120.000000", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);

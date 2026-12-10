@@ -208,7 +208,9 @@ export type Extra = { team: string; domain: string; name?: string };
 export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; team: Team; extra?: Extra | undefined }): SourceEvent | null {
   const x = o.extra;
   const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }], team_id: o.team.team }, o.ownerId, o.route);
-  if (!e) return null;
+  // A workspace without the bot posts only what needs the owner (a DM, a mention of them, their own words) until polls tag what Intake
+  // needs per item; the bot workspace's live feed is not filtered here.
+  if (!e || (x && e.data?.catch_up !== true && e.from_owner !== true)) return null;
   const named = name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {};
   const data = { ...e.data, ...(x ? { team: x.team, ...(x.name ? { workspace: x.name } : {}) } : {}), ...named };
   return { ...e, ...(x ? { resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain) } : {}), ...(Object.keys(data).length ? { data } : {}) };
