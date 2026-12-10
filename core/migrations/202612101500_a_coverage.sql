@@ -53,6 +53,42 @@ create view src_meta.scopes as
 comment on view src_meta.scopes is 'Each source scope''s cursor and state, one row per account and scope: covered_to is where its verified coverage starts, owed_from where the range it still owes (read back by a recovery walk) starts; auth is set while it waits on the owner to authorize.';
 grant select on table src_meta.scopes to aidenhq_app;
 
+-- Slack (lane S): every retained Slack receipt is translated to the team-namespaced key Slack emits from its namespace switch
+-- (`team/<channel>:<ts>/<edited.ts>`, see the Slack module), through the module's own account-to-team map. An account the map
+-- does not name keeps only its old receipt: its next overlapping read may announce a message once more. An install without
+-- the Slack module has no map and no Slack receipts to translate.
+do $slack$
+begin
+  if to_regclass('mod_slack.teams') is not null then
+    execute $q$
+insert into events.keys (workspace_id, source, source_id, at)
+select k.workspace_id, k.source,
+       replace(replace(t.team, '%', '%25'), '/', '%2F') || '/' ||
+       replace(replace(p.id, '%', '%25'), '/', '%2F') || '/' ||
+       replace(replace(p.revision, '%', '%25'), '/', '%2F'),
+       k.at
+from events.keys k
+join lateral (select split_part(k.source_id, '/', 1) as enc, substr(k.source_id, strpos(k.source_id, '/') + 1) as rest) a on true
+join mod_slack.teams t on t.account = (
+  -- encodeURIComponent undone for the characters an account name can carry
+  replace(replace(replace(replace(a.enc, '%2F', '/'), '%3A', ':'), '%40', '@'), '%20', ' ')
+)
+join lateral (
+  select
+    case when a.rest ~ '^[TE][A-Z0-9]+:[CGD][A-Z0-9]+:' then substr(a.rest, strpos(a.rest, ':') + 1) else a.rest end as bare
+) b on true
+join lateral (
+  select
+    case when b.bare ~ ':edit:[0-9]+\.[0-9]+$' then regexp_replace(b.bare, ':edit:[0-9]+\.[0-9]+$', '') else b.bare end as id,
+    case when b.bare ~ ':edit:[0-9]+\.[0-9]+$' then substring(b.bare from ':edit:([0-9]+\.[0-9]+)$') else '' end as revision
+) p on true
+where k.source = 'slack' and strpos(k.source_id, '/') > 0
+on conflict do nothing
+    $q$;
+  end if;
+end
+$slack$;
+
 -- C2: a source event's receipt is now `ns/id/revision` (each part with `%` and `/` escaped). Every retained connector event is
 -- seeded under that key from its own body, keeping its time, so a re-read across the switch is a duplicate, not news.
 insert into events.keys (workspace_id, source, source_id, at)
