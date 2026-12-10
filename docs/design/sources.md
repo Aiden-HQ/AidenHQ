@@ -170,8 +170,8 @@ apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools
   (`apps.workspace_export`): the kernel checks the box is the calling attempt's own (same agent, task and generation), reads
   with the same agents' reader login and filter SQL, then re-checks the caller's authority in a short transaction before and
   again after the launcher writes through that generation's container only, under `.aidenhq/exports`, never elsewhere in the
-  volume: a grant revoked before the write withholds the file, one revoked during the write refuses the result and advances no
-  cursor, and no connection or row lock is held across the write.
+  volume: a grant revoked before the write withholds the file, one revoked during the write removes the file it wrote, refuses
+  the result and advances no cursor, and no connection or row lock is held across the write.
 - `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
   handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
   only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows

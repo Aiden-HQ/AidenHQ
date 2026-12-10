@@ -875,11 +875,9 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
-  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
-  // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
-  async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
-    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
-    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+  // A running session generation's image and its own workspace volume, for an export file's write or removal: only a volume
+  // the run itself mounts at /workspace, never one the caller names.
+  async function workspaceVolume(id: string, gen: number) {
     const box = latest(await boxes(id));
     if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
     const seen = await docker(["inspect", "-f", "{{.Config.Image}}\t{{json .Mounts}}", box.name]);
@@ -888,6 +886,15 @@ export function controlServer(cfg: Config, runtime: string) {
     if (seen.exitCode !== 0 || !/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || !mount?.Name || !/^ws-[0-9a-f]{12}$/.test(mount.Name)) {
       throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
     }
+    return { image, mount };
+  }
+
+  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
+  // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
+  async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
     const buf = await body(req, WORKSPACE_MAX);
     const dir = runDir(cfg.state, id);
     mkdirSync(dir, { recursive: true });
@@ -922,6 +929,19 @@ export function controlServer(cfg: Config, runtime: string) {
       rmSync(tmp, { force: true });
     }
     return { file: `/workspace/.aidenhq/exports/${name}`, bytes: buf.length };
+  }
+
+  // A refused export (a grant revoked during its write) removes the file again through the same workspace-only helper, so
+  // the caller keeps none of the rows. A file already gone counts as removed.
+  async function deleteWorkspace(id: string, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+    const r = await docker(["run", "--rm", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", 'rm -f -- "/workspace/.aidenhq/exports/$1"', "sh", name], { timeoutMs: 60_000 });
+    if (r.timedOut) await docker(["rm", "-f", helper]);
+    if (r.exitCode !== 0) throw new Problem(500, "workspace_remove_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+    return { ok: true };
   }
 
   // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
@@ -1154,6 +1174,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "POST" && sub === "workspace") return json(res, 200, await putWorkspace(id, req, url));
+    if (m === "DELETE" && sub === "workspace") return json(res, 200, await deleteWorkspace(id, url));
     if (m === "DELETE" && !sub) {
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");

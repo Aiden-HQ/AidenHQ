@@ -940,6 +940,11 @@ test("an export file is written into the running session's own workspace and now
     const [count = "", ...lines] = got.split("\n");
     expect(count.trim()).toBe("5");
     expect(lines.join("\n").trim()).toBe(text.trim());
+    // A refused export removes its file again; a name already gone counts as removed, another generation is refused.
+    await client.workspaceRemove(id, 1, name);
+    expect(sh("docker", ["exec", `aidenhq-sbx-${id}-g1`, "sh", "-c", `test ! -e /workspace/.aidenhq/exports/${name} && echo gone`]).trim()).toBe("gone");
+    await client.workspaceRemove(id, 1, name);
+    await expect(client.workspaceRemove(id, 2, name)).rejects.toThrow("not_running");
     // A symlinked export folder cannot redirect the bytes into another mount of the box: the write goes through a helper
     // that mounts only the workspace volume, and the path's canonical form must be the export path itself.
     const container = `aidenhq-sbx-${id}-g1`, escape = "/aidenhq-cache/export-escape";

@@ -20,8 +20,8 @@ export type AppsData = {
   vault: Vault;
   port: AppPort;
   reader: ReturnType<typeof warehouseReader>;
-  /** Writes a bounded export file into the calling attempt's own workspace; absent when this build runs no launcher. */
-  workspace?: WorkspaceWrite;
+  /** Writes and removes a bounded export file in the calling attempt's own workspace; absent when no launcher runs. */
+  workspace?: WorkspaceFiles;
   /** Rechecks the caller's authority before and after the export file is written. */
   exportAuthority: ExportAuthority;
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
@@ -29,7 +29,10 @@ export type AppsData = {
 };
 
 /** The one channel from a module into an attempt's workspace: a name the kernel made and bytes the kernel bounded. */
-export type WorkspaceWrite = (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => Promise<{ file: string; bytes: number }>;
+export type WorkspaceFiles = {
+  write(box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>): Promise<{ file: string; bytes: number }>;
+  remove(box: { sandbox: string; gen: number }, name: string): Promise<void>;
+};
 
 /**
  * A write's authority is checked again after the read that gathered it and once more after the file exists: a revocation that
@@ -380,13 +383,21 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (!lines.length) return { file: null, rows: 0, first_seq: null, last_seq: null, bytes: 0 };
     const data = new TextEncoder().encode(`${lines.join("\n")}\n`);
     if (data.length > EXPORT.file) throw new HostRefused(`this batch is ${data.length} bytes, larger than a 32 MB export file: read it with source_new and ack its cursor, then export again; nothing was written or advanced`);
-    const write = d.workspace;
+    const workspace = d.workspace;
     const name = `source-export-${randomBytes(6).toString("hex")}.jsonl`;
     let out: { file: string; bytes: number } | undefined;
     const checked = await d.exportAuthority(ref, async () => {
-      out = await write(box, name, data);
+      out = await workspace.write(box, name, data);
     });
-    if ("refused" in checked) throw new HostRefused(checked.refused);
+    if ("refused" in checked) {
+      // A grant revoked during the write leaves no file behind: the refused caller keeps none of the rows it asked for.
+      try {
+        await workspace.remove(box, name);
+      } catch (e) {
+        throw new HostRefused(`${checked.refused}; the written file could not be removed: ${errText(e)}`);
+      }
+      throw new HostRefused(checked.refused);
+    }
     if (!out) throw new HostRefused("the export file was not written");
     return { file: out.file, rows: lines.length, first_seq: first, last_seq: last, bytes: data.length };
   });

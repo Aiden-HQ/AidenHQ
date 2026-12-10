@@ -85,13 +85,16 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
       port,
       images,
       toolsUrl: "http://gate:3130/apps/v1",
-      workspace: async (box, name, data) => {
-        if (exportState.fail) throw new Error("the workspace write failed");
-        exportState.entered?.();
-        if (exportState.hold) await exportState.hold;
-        boxes.push(box);
-        files.set(name, data);
-        return { file: `/workspace/.aidenhq/exports/${name}`, bytes: data.length };
+      workspace: {
+        write: async (box, name, data) => {
+          if (exportState.fail) throw new Error("the workspace write failed");
+          exportState.entered?.();
+          if (exportState.hold) await exportState.hold;
+          boxes.push(box);
+          files.set(name, data);
+          return { file: `/workspace/.aidenhq/exports/${name}`, bytes: data.length };
+        },
+        remove: async (_box, name) => void files.delete(name),
       },
       ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }),
     },
@@ -626,6 +629,8 @@ test("source_export holds no lock across the write, and a grant revoked during i
   await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
   release();
   expect(await running).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  // The file the revoked caller's write left is removed again: it keeps none of the rows it asked for.
+  expect(a.files.size).toBe(0);
   expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot' and view = 'src_test.messages'")).toEqual([]);
 }, 120_000);
 

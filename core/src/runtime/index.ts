@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
-import type { AppsHost, AppsPart, ExportAuthority, WorkspaceWrite } from "../apps/index.ts";
+import type { AppsHost, AppsPart, ExportAuthority, WorkspaceFiles } from "../apps/index.ts";
 import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
@@ -104,7 +104,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceWrite };
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles };
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: Summon; chats?: boolean }[];
@@ -441,9 +441,12 @@ export async function startCore(
   if (host && deps.apps && appsPart && deps.modules && schemaDeps) {
     // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
     // or a kernel with no computers) answers that an export has nowhere to write, and source_new stays the path.
-    const workspace = deps.apps.workspace ?? (launcher ? (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => launcher.workspace(box.sandbox, box.gen, name, data) : undefined);
-    // A grant revoked before the write withholds the file; one revoked during the launcher call refuses the result, so no
-    // cursor advances. Both checks are short transactions: no pooled connection or row lock is held across that slow write.
+    const workspace: WorkspaceFiles | undefined = deps.apps.workspace ?? (launcher ? {
+      write: (box, name, data) => launcher.workspace(box.sandbox, box.gen, name, data),
+      remove: (box, name) => launcher.workspaceRemove(box.sandbox, box.gen, name),
+    } : undefined);
+    // A grant revoked before the write withholds the file; one revoked during the launcher call removes it and refuses the
+    // result, so no cursor advances. Both checks are short transactions: no pooled connection or lock is held across the write.
     const exportAuthority: ExportAuthority = async (ref, write) => {
       const check = () => store.tx(async (tx) => authorize(tx, ref, { connection: "apps", tool: "source_export" }, await limits(tx, ref.ws)));
       const before = await check();
