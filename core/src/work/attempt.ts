@@ -39,6 +39,7 @@ import {
   requestUnarmed,
   waitOn,
   type NewTask,
+  UNARMED,
   type W,
   type WorkDeps,
 } from "./tasks.ts";
@@ -109,6 +110,9 @@ export type AttemptCtx = {
 // `unfinished`: the run did not finish, why, and whose it is to resume (`Unfinished`). Its work item is kept either way.
 // `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
 // fence holds and before its close, so a refused finish records nothing.
+/** The task label a filer sets on work that is one run: the run's end closes it (see the finish step). */
+export const ONE_RUN = "one-run";
+
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void> }>;
 /**
  * How a run that did not finish ended:
@@ -363,7 +367,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             // The run is still recorded as not finished, but its close stands: the work is the closed task's, not a parked item.
             const unfinished = out.unfinished && !(out.close && !unread) ? out.unfinished : undefined;
             // What the child said on its task before this run's answer: the requester hears it with the close or failure.
-            const earlier = out.close || unfinished ? await saidOn(w, i.task) : [];
+            // Read before this run's own reply lands, whether or not it closes (a one-run close is known only after the pending step).
+            const said = await saidOn(w, i.task);
+            const earlier = out.close || unfinished ? said : [];
             const ended: Outcome = out.unfinished ? { kind: "failed", why: out.unfinished.why } : { kind: "done" };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
@@ -397,7 +403,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             if (out.settle) await out.settle(w);
             // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.
             // The close delivers the child's result to whoever asked (`close`), with this run's answer and what it said before.
-            if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier });
+            // A task its filer labelled one run (`ONE_RUN`) ends with a run that ended done and left it open, waiting on no one and with
+            // nothing armed to wake it: what follows that run is its filer's code, not another run of the agent.
+            const oneRun =
+              !out.close && !out.unfinished && next.revision <= next.acked &&
+              Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
+            const closeAs = out.close ?? (oneRun ? "done" : undefined);
+            if (closeAs && next.revision <= next.acked) await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
             // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
             await requestUnarmed(w, [i.task]);
             if (out.unfinished) await emit(w, "attempt.failed", { actor, task: i.task, body: { why: out.unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
