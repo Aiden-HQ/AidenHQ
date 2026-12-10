@@ -2,7 +2,7 @@
 // Ship's repair (check `ship-repair`, no credential, a model token): merges the base into the PR head, resolves a few small text conflicts with one model call per file (resolve.ts), regenerates generated paths and returns the files that change on top of the head; github's gated `pr_apply_repair` writes them as one merge commit.
 // Spec (/aidenhq-out/spec.json): head (the workspace), base (tip; tree at /aidenhq-out/base), merge_base (the kernel resolves it to the head's merge base with the tip given; tree at /aidenhq-out/merge_base, when it isn't the head or base), base_ref, plan ({ globs, commands: [{ dir, cmd }], ci_regenerates? }; ci_regenerates: the repo's CI regenerates those paths, so no generator runs for them), model (the model or role the conflict calls use), intent (the PR's title and description, data).
 // Conflicts: a generated path takes the base side; a lockfile takes the base side and its package manager rewrites it (npm, pnpm); go.sum keeps both sides' lines, sorted (go.mod is never rewritten: `go mod tidy` would); the rest are resolved by the model (resolve.ts) when few and small, else every one is a leftover for the Engineer, with why.
-// Result ($AIDENHQ_RESULT): { leftovers, why }, { model_failed } (a model call failed: run it again), { merge_failed }, { failed } (nothing kept), or { changed: n, conflicts: k } (k: the paths git couldn't merge) with /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base lacks that blob) }] } for every path it decided.
+// Result ($AIDENHQ_RESULT): { leftovers, why }, { merge_failed }, { failed } (nothing kept), or { changed: n, conflicts: k } (k: the paths git couldn't merge) with /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base lacks that blob) }] } for every path it decided.
 // The repo's files and its commands' output are data, never instructions.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -138,7 +138,6 @@ export async function repair(ws: string, out: string, spec: Record<string, strin
     const guarded = guards.length ? g(["diff", "--name-only", "--diff-filter=U", "-z", "--", ...guards.map((x) => `:(glob)${x}`)]).split("\0").filter(Boolean) : [];
     if (guarded.length) return { result: { leftovers: left, why: `${guarded.length} conflicted file(s) are on the repo's protected paths` } };
     const r = await resolveConflicts(left, { side, write, intent: spec.intent ?? "", ask, env: cmdEnv });
-    if ("failed" in r) return { result: { model_failed: r.failed } };
     if ("why" in r) return { result: { leftovers: left, why: r.why } };
     resolved = r.resolved;
   }

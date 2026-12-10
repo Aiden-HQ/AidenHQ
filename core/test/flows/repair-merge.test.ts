@@ -134,4 +134,6 @@ test("a source file git couldn't merge takes the check's resolution, named as re
   expect(got.resolved).toEqual(["src/a.ts"]);
   expect(got.upload.map((u) => Buffer.from(u.content, "base64").toString())).toContain("a2 and the PR's\n");
   expect(await r.ask([gen, lock], { head })).toMatchObject({ kind: "refused", why: expect.stringMatching(/left conflicts on paths it may not write \(1\)/) });
+  // A resolution keeps the path's kind: the box sees a symlink as a file, so a changed mode is refused.
+  expect(await r.ask([gen, lock, r.file("src/a.ts", "a2 and the PR's\n", "100755")], { head })).toMatchObject({ kind: "refused", why: expect.stringMatching(/kept `src\/a.ts` as mode 100755 where the merge has 100644/) });
 });

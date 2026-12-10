@@ -110,6 +110,9 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
         continue;
       }
       if (!allowed(e.path)) return refuse(`changed \`${e.path}\`, which is neither a generated path nor one git couldn't merge`);
+      // A resolved source path keeps what it is in git's merge: the check's box sees a symlink as a plain file, so a mode change
+      // there would turn a link into a file.
+      if (!generated(e.path) && mode !== undefined && e.sha !== null && e.mode !== mode) return refuse(`kept \`${e.path}\` as mode ${e.mode} where the merge has ${mode}`);
       // A symlink only where git's merge already has one: a new link could point outside the repo.
       if (e.mode === "120000" && mode !== "120000") return refuse(`kept \`${e.path}\` as a symlink where the merge has none`);
       if (e.path.startsWith(".github/") && !baseOwn) return refuse(`changed \`${e.path}\` under .github/`);

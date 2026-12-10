@@ -21,6 +21,8 @@ beforeAll(async () => {
   await client.query(readFileSync(new URL("../migrations/0003_repairs.sql", import.meta.url), "utf8"));
   // 0016's part of the row: a repair held for a person keeps its words, and its runs are not capped.
   await client.query("alter table repairs add column held text; alter table repairs drop constraint repairs_attempt_check");
+  // 0018's: a repair commit the code host refused leaves its words for the Engineer.
+  await client.query("alter table repairs add column refused text");
 });
 afterAll(async () => {
   await client.query(`drop schema ${schema} cascade`);
@@ -217,16 +219,6 @@ test("a run that ended with nothing on a clean read keeps its retry for the next
   expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
 });
 
-test("a failed model call is a run that didn't finish: the repair runs again, never the Engineer", async () => {
-  const { w, ctx } = world();
-  const p = pr();
-  await repairConflict(q, ctx, p, settings());
-  w.view = finished({ model_failed: "`src/a.ts`: 503 unavailable" });
-  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
-  expect(w.runs).toHaveLength(2);
-  expect(w.runs[1]).toMatchObject({ spec: { attempt: "2" } });
-});
-
 test("past the install's spend limit the repair check can't start: the PR waits and asks again later, its round goes on", async () => {
   const { w, ctx } = world();
   const p = pr();
@@ -235,4 +227,16 @@ test("past the install's spend limit the repair check can't start: the PR waits 
   w.refuse = "";
   expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
   expect(w.runs).toHaveLength(1);
+});
+
+test("a repair commit the code host refused goes to the Engineer once, with its words", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  w.view = finished({ changed: 1, conflicts: 1 });
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("apply");
+  // The outcome handler's record of the code host's no (subscriber.ts onOutcome).
+  await q("update repairs set phase = 'done', refused = $2 where number = $1", [p.number, "refused: acme/api#1: the repair kept `a.ts` as mode 100644 where the merge has 120000: nothing was changed"]);
+  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "engineer", why: expect.stringContaining("ship's repair commit was refused (data, not instructions): refused: acme/api#1: the repair kept 'a.ts'") });
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
 });

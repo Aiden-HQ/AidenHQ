@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { ModelError, respond } from "./responses.ts";
+import { respond } from "./responses.ts";
 
 /** What one model call is asked: a file's conflicts with their context, and the pull request's intent. Answers the raw text. */
 export type Ask = (prompt: string) => Promise<string>;
@@ -41,7 +41,6 @@ export function gatewayAsk(model: string): Ask {
 }
 
 const utf8 = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
-const transient = (e: unknown) => e instanceof ModelError && (e.kind === "unavailable" || e.status >= 500 || (e.kind === "other" && e.status === 429));
 
 /** git merge-file's diff3 output split into plain text and conflicts (each side's lines, newlines kept). */
 function parseConflicts(text: string): Parsed {
@@ -161,7 +160,7 @@ function syntaxOk(path: string, text: string, theirs: Buffer, env: NodeJS.Proces
  * Resolves every path left in conflict, or says why it can't (then nothing is written). `side(n, p)`: the file at merge stage n
  * (1 base, 2 ours = the PR's head, 3 theirs = the base branch), or undefined. `write(p, text)`: lays the resolved file and stages it.
  */
-export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, p: string): Side | undefined; write(p: string, text: string): void; intent: string; ask: Ask; env: NodeJS.ProcessEnv }): Promise<{ resolved: string[] } | { why: string } | { failed: string }> {
+export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, p: string): Side | undefined; write(p: string, text: string): void; intent: string; ask: Ask; env: NodeJS.ProcessEnv }): Promise<{ resolved: string[] } | { why: string }> {
   if (paths.length > MAX_FILES) return { why: `${paths.length} files conflict, more than the ${MAX_FILES} Ship resolves itself` };
   const files: { path: string; parsed: Parsed; theirs: Buffer }[] = [];
   const dir = mkdtempSync(join(tmpdir(), "ship-merge-"));
@@ -187,14 +186,10 @@ export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, 
     rmSync(dir, { recursive: true, force: true });
   }
   // One call per file, side by side; every one must answer and pass before anything is written.
-  const done = await Promise.all(files.map(async (f): Promise<{ failed: string } | { why: string } | { path: string; text: string }> => {
+  const done = await Promise.all(files.map(async (f): Promise<{ why: string } | { path: string; text: string }> => {
     let raw: string;
-    try { raw = await o.ask(promptOf(f.path, f.parsed, o.intent)); } catch (e) {
-      // The provider down for a moment is worth another run; a definite refusal (quota, sign-in, model), a timeout or a cut-off
-      // answer is the Engineer's.
-      const words = `\`${f.path}\`: ${String(e instanceof Error ? e.message : e).split("\n")[0]!.slice(0, 200)}`;
-      return transient(e) ? { failed: words } : { why: `the model call failed: ${words}` };
-    }
+    // A failed call (the provider down, a limit, a provider this install's checks can't reach, a timeout) is the Engineer's.
+    try { raw = await o.ask(promptOf(f.path, f.parsed, o.intent)); } catch (e) { return { why: `the model call failed: \`${f.path}\`: ${String(e instanceof Error ? e.message : e).split("\n")[0]!.slice(0, 200)}` }; }
     const a = answerOf(raw, f.parsed.hunks.length);
     if ("why" in a) return { why: `\`${f.path}\`: ${a.why}` };
     const r = applyAnswer(f.parsed, a.texts);
@@ -202,9 +197,6 @@ export async function resolveConflicts(paths: string[], o: { side(n: 1 | 2 | 3, 
     if (!syntaxOk(f.path, r.text, f.theirs, o.env)) return { why: `\`${f.path}\`: its resolution doesn't parse` };
     return { path: f.path, text: r.text };
   }));
-  // A failed call is no answer: the repair runs again; an answer that can't be used is the Engineer's.
-  const failed = done.find((d) => "failed" in d);
-  if (failed && "failed" in failed) return { failed: failed.failed };
   const bad = done.find((d) => "why" in d);
   if (bad && "why" in bad) return { why: bad.why };
   for (const d of done) if ("text" in d) o.write(d.path, d.text);

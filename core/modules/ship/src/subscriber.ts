@@ -873,7 +873,9 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
   if (rp && (outcome === "failed" || outcome === "refused")) {
     const [repo, n, head] = [rp[1]!, Number(rp[2]), rp[3]!];
     const held = outcome === "failed" && refused.test(said) ? `GitHub refused ship's repair commit: ${said.replace(refused, "").slice(0, 300)}` : null;
-    await q("update repairs set phase = 'done', held = $4 where repo = $1 and number = $2 and head = $3 and phase = 'apply'", [repo, n, head, held]);
+    // The code host's own no to what the check kept (the kernel's merge took none of it): the conflicts are the Engineer's.
+    const left = outcome === "refused" && /refused: [^\n]*the repair /.test(said) ? said.slice(0, 300) : null;
+    await q("update repairs set phase = 'done', held = $4, refused = $5 where repo = $1 and number = $2 and head = $3 and phase = 'apply'", [repo, n, head, held, left]);
     await due(q, repo, n);
     return [];
   }
