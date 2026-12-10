@@ -386,6 +386,23 @@ test("a repo the checker App is not installed on is recorded once, not retried o
   expect(await reads()).toEqual([{ n: 0 }]);
 });
 
+test("the checker App removed after a repo was judged is recorded on the next PR event, merge group or due pass, never retried", async () => {
+  const x = await open("observe", A);
+  await x.openPrs([{ number: 7, head: A }]);
+  await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
+  // The App is removed: every read is refused.
+  await x.openPrs("app_required");
+  await x.db.owner.pool.query(`insert into mod_github.answers (k, v) values ('pr:7', '"app_required"') on conflict (k) do update set v = excluded.v`);
+  const gone = () => rows(x, `select repo from "mod_approval_carry".needs_app`);
+  expect(await gone()).toEqual([]);
+  expect(await push(x, H)).toEqual([]);
+  expect(await gone()).toEqual([{ repo: REPO }]);
+  // Later events for it are skipped; the repo keeps its record until the hourly look finds the App back.
+  expect(await push(x, H2)).toEqual([]);
+  expect(await x.github("merge_group.checks_requested", { head: sha("f"), base_ref: "main", prs: [{ number: 7, head: H2 }] })).toEqual([]);
+  expect(await gone()).toEqual([{ repo: REPO }]);
+});
+
 test("the page shows each enabled repo's PRs with their verdicts, and the configure tool only proposes a setting change", async () => {
   const x = await open("enforce", A);
   await push(x, A);

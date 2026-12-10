@@ -6,7 +6,7 @@
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 //   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { appRequired, call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
+import { AppRequired, call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
 import { backOff, bindingOf, changedRepos, drain, evaluate, haveApp, needApp, waitingForApp, moreDue, oldestDue, groupClosed, groupRequested, groupsAgain, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
@@ -28,9 +28,20 @@ const events = (input: unknown): Ev[] =>
     return p.success ? [p.data] : [];
   });
 
+/** A read the checker App cannot send, met anywhere in an event's work: recorded as the repo's set-up state (the settings pass looks again in an hour) and the event is done, never retried. */
+async function pausing(ctx: HostApi, work: () => Promise<Effect[]>): Promise<Effect[]> {
+  try {
+    return await work();
+  } catch (err) {
+    if (!(err instanceof AppRequired) || !err.repo) throw err;
+    await needApp(ctx.db.query, err.repo);
+    return [];
+  }
+}
+
 async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const e of events(input)) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
+  for (const e of events(input)) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => pausing(ctx, () => work(e)))));
   return out;
 }
 
@@ -54,7 +65,7 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
       await haveApp(ctx.db.query, repo);
     } catch (err) {
       // The checker App missing is a set-up state: said once on the page, looked at again in an hour, never retried per event.
-      if (appRequired(err)) {
+      if (err instanceof AppRequired) {
         await needApp(ctx.db.query, repo);
         continue;
       }
@@ -67,7 +78,7 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
 }
 
 export const onGithub = (input: unknown, ctx: HostApi) =>
-  each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
+  each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await pausing(ctx, () => github(ctx, e, e.body.resource.toLowerCase())))]);
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
   // While the checker App is missing nothing can be read: snapshots and PRs wait, a merge group is only noted (it is never re-sent)
@@ -151,8 +162,12 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
       });
     } catch (err) {
       const failed = await oldestDue(ctx.db.query);
-      console.error(`approval-carry: judging ${failed ? `${failed.repo}#${failed.number}` : "a due PR"} failed; it is tried again after a backoff`, err);
-      if (failed) await backOff(ctx.db.query, failed);
+      // The checker App cannot read the repo: its set-up state is recorded (its due rows go) instead of a backoff.
+      if (err instanceof AppRequired && err.repo) await needApp(ctx.db.query, err.repo);
+      else {
+        console.error(`approval-carry: judging ${failed ? `${failed.repo}#${failed.number}` : "a due PR"} failed; it is tried again after a backoff`, err);
+        if (failed) await backOff(ctx.db.query, failed);
+      }
       mine = await moreDue(ctx.db.query, e.position);
       await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [e.position, JSON.stringify(mine)]);
     }

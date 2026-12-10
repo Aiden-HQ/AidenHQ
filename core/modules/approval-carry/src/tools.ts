@@ -67,7 +67,7 @@ async function overview(_input: unknown, ctx: HostApi) {
       try {
         open = await gh.openPrs(ctx, repo);
       } catch (err) {
-        if (!gh.appRequired(err)) throw err;
+        if (!(err instanceof gh.AppRequired)) throw err;
         missing = true;
       }
     }
