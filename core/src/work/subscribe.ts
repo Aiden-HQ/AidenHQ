@@ -1187,7 +1187,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         for (const row of open.rows) {
           const task = TaskId.parse(row.id);
           assertLocked(locked, task, "close_marked");
-          if (e.unarmed_item !== undefined && (await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
+          if (e.unarmed_item !== undefined) {
+            // The head lock first: it waits out any input another transaction is enqueueing to this task, so the recheck reads it.
+            await lockHead(w.tx, w.ws);
+            if ((await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
+          }
           await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
           await close(w, task, "cancelled", { kind: "system" }, { key: `${k}:close:${task}`, item });
         }
