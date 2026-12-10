@@ -90,24 +90,31 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     seqs.push({ name: String(q.s), last: String(v?.last_value), called: Boolean(v?.is_called) });
   }
   // Rows are replaced with the foreign keys and triggers switched off (a restore is not a write the system would see), by row
-  // deletes in one transaction, never truncate: a worker still finishing the last test's write must not deadlock on a table lock.
-  const put = async () => {
+  // deletes in one transaction, never truncate. A kernel loop can still be writing as the restore starts (an attempt locks its
+  // task, then updates its attempt row: the opposite order to the restore's), so the restore first takes every table it
+  // writes at once, NOWAIT: it never waits while holding a lock, so it can never be half of a deadlock. A writer in
+  // flight makes the lock fail; the restore lets go, and tries again once it has finished.
+  const locked = `lock table ${[...tables.map((x) => x.t), "events.log"].join(", ")} in exclusive mode nowait`;
+  const put = async (): Promise<boolean> => {
     const c = await pool.connect();
     try {
       await c.query("begin");
+      await c.query(locked);
       await c.query("set local session_replication_role = replica");
       await c.query(tables.map((x, i) => `delete from ${x.t};\ninsert into ${x.t} (${x.cols}) overriding system value select ${x.cols} from ${schema}.t${i}`).join(";\n"));
       await c.query(seqs.map((q) => `select setval('${q.name}', ${q.last}, ${q.called})`).join(";\n"));
       await c.query("delete from events.log where position > $1", [base]);
       await c.query("commit");
+      return true;
     } catch (err) {
       await c.query("rollback").catch(() => undefined);
+      if (err instanceof Error && "code" in err && err.code === "55P03") return false;
       throw err;
     } finally {
       c.release();
     }
   };
-  const restore = put;
+  const restore = async () => void (await until("the restore's table locks", async () => (await put()) || undefined, 30_000));
   return { key, world, restore };
 }
 
