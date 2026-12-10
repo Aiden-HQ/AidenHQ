@@ -52,7 +52,7 @@ async function setup(o: Opts = {}) {
   const idle = (name: string) =>
     until(`scope ${name} is idle`, async () => {
       const s = await scope(name);
-      return s && s.live_run === null && s.state === "live" && s.polled_at !== null && s;
+      return s && s.live_run === null && s.state === "live" && s.covered_to !== null && s;
     });
   const nextPass = async (name: string) => {
     const before = Number((await scope(name)).runs);

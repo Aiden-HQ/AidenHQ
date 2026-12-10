@@ -6,7 +6,7 @@ import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index
 import { fleetStatus } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, objectOf, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
@@ -43,13 +43,21 @@ async function setup(o: Opts = {}) {
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
   const scope = async (name = "c1") => (await w.q("select * from core.source_scopes where scope = $1", [name]))[0];
-  const events = async () => (await w.q("select source_id from events.log where source = 'test' order by position")).map((r) => String(r.source_id));
+  const events = async () => (await w.q("select source_id from events.log where source = 'test' order by position")).map((r) => objectOf(String(r.source_id)));
   const coreEvents = (kind: string) => w.q("select body from events.log where kind = $1", [kind]);
   // Idle after at least one pass: started, not running, and polled once when live.
   const idle = (name = "c1") =>
     until(`scope ${name} is idle`, async () => {
       const s = await scope(name);
-      return s && s.live_run === null && s.state !== "starting" && (s.state !== "live" || s.polled_at !== null) && s;
+      return s && s.live_run === null && s.state !== "starting" && (s.state !== "live" || s.covered_to !== null) && s;
+    });
+  // Passes until the scope owes nothing: no debt, no recovery walk, no pass running.
+  const settled = (name = "c1") =>
+    until(`scope ${name} owes nothing`, async () => {
+      const sc = await scope(name);
+      if (sc && sc.state === "live" && sc.owed_from === null && sc.resync === null && sc.live_run === null) return sc;
+      await nextPass(name);
+      return undefined;
     });
   // Moves the clock past the scope's next pass and waits for that pass to finish.
   const nextPass = async (name = "c1") => {
@@ -72,6 +80,7 @@ async function setup(o: Opts = {}) {
     coreEvents,
     idle,
     nextPass,
+    settled,
     now,
     connect: () => api.connect(w.ws, "test", "acct"),
     dispositions: () => w.q("select outcome, why, detail, resolved_at from core.dispositions order by at"),
@@ -119,81 +128,84 @@ test("dead time cursor re-reads with overlap", () =>
     await s.nextPass();
     await until("all four are read", async () => (await s.events()).length === 4 || (await s.nextPass(), false));
     expect((await s.events()).sort()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c", "acct/message:c1/d"]);
-    const d = await s.dispositions();
-    expect(d.map((x) => x.outcome)).toEqual(["repaired"]);
-    const repairStart = v.log.filter((l) => l.startsWith("start:c1:") && !l.endsWith(":now"));
-    expect(repairStart.length).toBe(1);
+    // The dead cursor restarts from now and owes the gap since its coverage; the recovery walk reads it back.
+    await s.settled();
+    expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired", "resynced"]);
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
     expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(1);
   }), 30_000);
 
-test("dead token cursor repairs by listing since", () =>
+test("a dead token cursor restarts from now and owes the gap since its coverage", () =>
   run({ cursor: "token", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
     await s.connect();
     await s.idle();
     s.w.clock.offsetMs += 30 * MIN;
     await s.nextPass();
-    const T = new Date((await s.scope()).polled_at).getTime();
+    const T = new Date((await s.scope()).covered_to).getTime();
     v.add("c1", "m1", T - MIN);
     v.add("c1", "m5", T + 5 * MIN);
     v.add("c1", "m20", T + 20 * MIN);
     s.w.clock.offsetMs += 30 * MIN;
+    // An item lands inside the owed range while the recovery walk pages: the walk still reads it.
     let added = false;
-    v.script.push(() => ({ cursorInvalid: true }));
-    for (let i = 0; i < 2; i++) v.script.push(() => undefined);
-    v.script.push((from) => {
-      if ("repair" in from && !added) {
+    const during = (_: unknown, mode: "live" | "history") => {
+      if (mode === "history" && !added) {
         added = true;
         v.add("c1", "during", T + 25 * MIN);
       }
+      if (!added) v.script.unshift(during);
       return undefined;
-    });
+    };
+    v.script.push(() => ({ cursorInvalid: true }), during);
     await s.nextPass();
-    await until("the listing and the new token are read", async () => (await s.events()).length >= 4 || (await s.nextPass(), false), 20_000);
+    await s.settled();
     expect((await s.events()).sort()).toEqual(["acct/message:c1/during", "acct/message:c1/m1", "acct/message:c1/m20", "acct/message:c1/m5"]);
-    const repairStart = v.log.find((l) => l.startsWith("start:c1:2"));
-    expect(repairStart).toBe(`start:c1:${new Date(T - 10 * MIN).toISOString()}`);
-    // The replacement token was taken before the listing ran, so the listing pages each carry it.
-    const listing = v.log.filter((l) => l.includes('"repair"'));
-    expect(listing.length).toBeGreaterThanOrEqual(3);
+    // A fresh token from now replaced the dead one; the walk read from the coverage boundary less the overlap.
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
+    const walked = v.log.filter((l) => l.includes(":history:"));
+    expect(walked[0]).toContain(`"since":"${new Date(T - 10 * MIN).toISOString()}"`);
     expect((await s.scope()).live.repair).toBeUndefined();
   }), 30_000);
 
-test("a crash mid-repair resumes the listing, never from now", () =>
+test("a crash mid-walk resumes the recovery walk at its page, never from now", () =>
   run({ cursor: "token", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
     await s.connect();
     await s.idle();
     s.w.clock.offsetMs += 30 * MIN;
     await s.nextPass();
-    const T = new Date((await s.scope()).polled_at).getTime();
+    const T = new Date((await s.scope()).covered_to).getTime();
     for (const [id, dt] of [["r1", MIN], ["r2", 2 * MIN], ["r3", 3 * MIN]] as const) v.add("c1", id, T + dt);
     s.w.clock.offsetMs += 30 * MIN;
     const engineRuns = async () => Number((await s.w.q("select count(*)::int as n from absurd.t_runs where task_name = 'source'"))[0].n);
     const before = await engineRuns();
-    v.script.push(() => ({ cursorInvalid: true }), () => undefined, () => undefined, () => "throw");
-    // The live poll that met the dead cursor commits its replacement and hands the listing to one engine run, which fails partway.
-    await s.nextPass();
-    await until("the repair listing ran to its failure", async () => {
-      const sc = await s.scope();
-      return (sc.live?.repair?.page === "2" && sc.live_run === null) || (await s.api.due(), false);
-    });
-    expect(await engineRuns()).toBe(before + 1);
-    const cursor = (await s.scope()).live;
-    expect(cursor.repair.page).toBe("2");
+    // The dead cursor, then the walk reads two pages and the third fetch crashes. The live poll that met the dead cursor
+    // commits its replacement and the debt; the recovery walk is an engine run.
+    let history = 0;
+    const crash = (_: unknown, mode: "live" | "history") => {
+      if (mode === "history" && ++history === 3) return "throw" as const;
+      v.script.unshift(crash);
+      return undefined;
+    };
+    v.script.push(() => ({ cursorInvalid: true }), crash);
+    await until("the walk stops mid-range", async () => ((await s.scope()).resync?.fails ?? 0) >= 1 || (await s.nextPass(), false));
+    // The walk's failure is its own: the live read is not counted as failing.
+    expect((await s.scope()).fails).toBe(0);
+    expect((await s.scope()).history.page).toBe("2");
+    expect(await engineRuns()).toBeGreaterThan(before);
+    v.script.length = 0;
     s.w.clock.offsetMs += 2 * HOUR;
-    await until("the listing resumes", async () => (await s.events()).length === 3 || (await s.nextPass(), false));
+    await s.settled();
     expect((await s.events()).sort()).toEqual(["acct/message:c1/r1", "acct/message:c1/r2", "acct/message:c1/r3"]);
-    const resumed = v.log.filter((l) => l.includes('"repair"')).at(-1);
-    expect(resumed).toContain('"page":"2"');
-    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
+    expect(v.log.filter((l) => l.includes(":history:")).at(-1)).toContain('"page":"2"');
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
   }), 30_000);
-
 test("only the unlistable range is exposed", () =>
   run({}, async (s, v) => {
     await s.connect();
     await s.idle();
     const live = new Date((await s.scope()).live_since).getTime();
     const lost = { from: new Date(live - 3 * HOUR).toISOString(), to: new Date(live - HOUR).toISOString() };
-    v.script.push(() => ({ page: { items: [], done: true, lost } }));
+    v.script.push(() => ({ page: { items: [], done: true, lost: [lost] } }));
     await s.nextPass();
     const d = await s.dispositions();
     expect(d.map((x) => [x.outcome, x.detail])).toEqual([["window_expired", lost]]);
@@ -201,14 +213,17 @@ test("only the unlistable range is exposed", () =>
     expect((await s.scope()).state).toBe("live");
     v.add("c1", "gap1", live - 2 * HOUR);
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
-    await until("the range walk ends", async () => (await s.scope()).state === "live" && (await s.scope()).live_run === null);
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(lost.from);
+    await s.settled();
     const walked = v.log.filter((l) => l.includes(":history:"));
-    expect(walked.every((l) => l.includes(`"since":"${lost.from}","until":"${lost.to}"`))).toBe(true);
-    expect(await s.events()).toEqual([]);
+    expect(walked.length).toBeGreaterThan(0);
+    expect(walked.every((l) => l.includes(`"since":"${lost.from}"`))).toBe(true);
+    // The owed range is announced as it is read back.
+    expect(await s.events()).toEqual(["acct/message:c1/gap1"]);
     expect((await s.dispositions()).find((x) => x.outcome === "window_expired")?.resolved_at).not.toBeNull();
   }), 30_000);
 
-test("range resync keeps its bounds and stays silent", () =>
+test("a resync owes the lost range, announces it once and survives a crash mid-walk", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();
     await s.idle();
@@ -218,9 +233,9 @@ test("range resync keeps its bounds and stays silent", () =>
     await s.nextPass();
     const lost = { from: new Date(live + MIN).toISOString(), to: new Date(live + 10 * MIN).toISOString() };
     for (const [id, dt] of [["x1", 2 * MIN], ["x2", 3 * MIN], ["x3", 4 * MIN]] as const) v.add("c1", id, live + dt);
-    v.script.push(() => ({ page: { items: [], done: true, lost } }));
+    v.script.push(() => ({ page: { items: [], done: true, lost: [lost] } }));
     await s.nextPass();
-    // Armed before the resync: the range walk's second page fetch crashes, whenever the scheduler claims the pass.
+    // Armed before the resync: the walk's second page fetch crashes, whenever the scheduler claims the pass.
     let historyFetches = 0;
     const crash = (_: unknown, mode: "live" | "history") => {
       if (mode === "history" && ++historyFetches === 2) return "throw" as const;
@@ -229,20 +244,21 @@ test("range resync keeps its bounds and stays silent", () =>
     };
     v.script.push(crash);
     await s.api.resync(s.w.ws, "test", "acct", "c1");
-    await until("the walk stops mid-range", async () => (await s.scope()).fails === 1 && (await s.scope()).live_run === null);
-    expect((await s.scope()).resync).toEqual(lost);
-    expect((await s.scope()).state).toBe("history");
+    await until("the walk stops mid-range", async () => ((await s.scope()).resync?.fails ?? 0) >= 1 || (await s.nextPass(), false));
+    const held = await s.scope();
+    expect(held.resync).toMatchObject({ from: lost.from, owed: true });
+    // The failing walk keeps its own clock: live reads go on meanwhile.
+    expect(held.state).toBe("history");
     v.script.length = 0;
     s.w.clock.offsetMs += 2 * HOUR;
-    await until("the walk resumes and ends", async () => (await s.scope()).state === "live" || (await s.nextPass(), false));
+    await s.settled();
     const walked = v.log.filter((l) => l.includes(":history:"));
     expect(walked.length).toBeGreaterThan(2);
-    expect(walked.every((l) => l.includes(`"since":"${lost.from}","until":"${lost.to}"`))).toBe(true);
-    expect(await s.events()).toEqual([]);
-    expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(3);
+    expect(walked.every((l) => l.includes(`"since":"${lost.from}"`))).toBe(true);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/x1", "acct/message:c1/x2", "acct/message:c1/x3"]);
     expect((await s.coreEvents("source.resynced")).length).toBe(1);
+    expect((await s.dispositions()).find((x) => x.outcome === "window_expired")?.resolved_at).not.toBeNull();
   }), 30_000);
-
 test("a resync on an empty live scope starts the history walk", () =>
   run({ historyDays: 7 }, async (s, v) => {
     await s.connect();
@@ -289,8 +305,10 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     await s.idle("c1");
     v.add("c1", "after", s.now().getTime() + 1000);
     await s.nextPass("c1");
-    expect(await s.events()).toEqual(["acct/message:c2/one", "acct/message:c1/after"]);
-    expect((await s.w.q("select baseline from src_test.message where ts = 'while-away'"))[0].baseline).toBe(true);
+    // What arrived while the account was away is owed from its last proven coverage and read back once, announced.
+    await s.settled("c1");
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/after", "acct/message:c1/while-away", "acct/message:c2/one"]);
+    expect((await s.w.q("select baseline from src_test.message where ts = 'while-away'"))[0].baseline).toBe(false);
     expect((await s.w.q("select live from core.source_accounts"))[0].live).toBe(true);
     // An account imported with live = false gets no pass after a reconnect.
     await s.w.db.owner.pool.query("update core.source_accounts set live = false");
@@ -437,7 +455,7 @@ test("after a limit the account's passes in flight stay within its bound", () =>
     expect((await s.w.q("select count(*)::int as n from core.source_scopes where live_run is not null"))[0].n).toBe(2);
     release();
     // Each good page widens the bound by one, so the rest follow.
-    await until("every scope was read again", async () => (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and polled_at > $1", [new Date(s.now().getTime() - MIN)]))[0].n === 6 || undefined);
+    await until("every scope was read again", async () => (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and covered_to > $1", [new Date(s.now().getTime() - MIN)]))[0].n === 6 || undefined);
     expect((await account(s)).limits).toBe(0);
   }), 30_000);
 
@@ -682,25 +700,24 @@ test("a history refusal's streak survives the live page that commits before it",
     expect(backoffMs).toBeLessThan(31 * MIN);
   }), 60_000);
 
-test("a resync after an authorization wait replaces the cursor, never reads the wait as a reconnect", () =>
+test("a replay on a scope in an authorization wait owes the range and clears the wait once the walk reads", () =>
   run({ historyDays: 7 }, async (s, v) => {
-    v.earliest = s.now().getTime() - DAY;
-    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
     await s.connect();
-    await until("the scope needs a resync", async () => (await s.scope())?.state === "needs_resync");
-    // A refusal lands while the scope waits on its resync: the authorization streak sits on a scope whose cursor is dead.
+    await s.idle("c1");
+    const from = new Date(s.now().getTime() - 2 * HOUR).toISOString();
+    v.add("c1", "old", s.now().getTime() - HOUR);
     await s.w.q(
       `update core.source_scopes set auth = '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":3,"walk":"live"}', fails = 3 where scope = 'c1'`,
     );
-    // The owner's Resync replaces the cursor and schedules the walk: it does not merely clear the wait and stay put.
-    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
-    await until("the resync walks the gap", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    // A replay is not the owner's reset of the wait: it owes the range.
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
+    await s.settled();
     const after = await s.scope();
     expect(after.auth).toBeNull();
-    expect(after.live).not.toBeNull();
+    expect(await s.events()).toEqual(["acct/message:c1/old"]);
     expect((await s.dispositions()).map((d) => d.outcome)).toContain("resynced");
   }), 60_000);
-
 test("a resync clears a run of refusals still under the bound, so the next refusal is not the third", () =>
   run({ historyDays: 7 }, async (s, v) => {
     v.earliest = s.now().getTime() - DAY;
@@ -853,7 +870,7 @@ test("a resync that walks an empty scope's gap restores the writes its history n
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
     // The gap walk writes the unrequired tables too, so the connection keeps bulk ingest on.
     expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
-    expect((await s.scope()).resync).toEqual({ from, to });
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
   }), 30_000);
 
 test("a resync on a scope with a pass in flight is refused", () =>
@@ -892,12 +909,12 @@ test("an empty resync that keeps its live cursor keeps its repair checkpoints", 
     await s.w.q("update core.source_scopes set high_committed = now() where scope = 'c1'");
     const before = await s.scope();
     expect(before.live).not.toBeNull();
-    expect(before.polled_at).not.toBeNull();
+    expect(before.covered_to).not.toBeNull();
     expect(before.high_committed).not.toBeNull();
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
     const after = await s.scope();
     expect(after.live).toEqual(before.live);
-    expect(after.polled_at).toEqual(before.polled_at);
+    expect(after.covered_to).toEqual(before.covered_to);
     expect(after.high_committed).toEqual(before.high_committed);
   }), 30_000);
 
@@ -967,8 +984,8 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
   run({}, async (s, v) => {
     v.add("c1", "m1", s.now().getTime() + 1000);
     for (const account of ["a/b", "a"]) expect(await s.api.connect(s.w.ws, "test", account)).toBeUndefined();
-    const status = () => s.w.q("select account, scope, state, cursor, polled_at from src_meta.scopes where source = 'test' order by account");
-    await until("both accounts polled", async () => (await status()).filter((r) => r.state === "live" && r.polled_at !== null).length === 2);
+    const status = () => s.w.q("select account, scope, state, cursor, covered_to from src_meta.scopes where source = 'test' order by account");
+    await until("both accounts polled", async () => (await status()).filter((r) => r.state === "live" && r.covered_to !== null).length === 2);
     // One row per account: neither overwrote the other's cursor.
     expect((await status()).map((r) => [r.account, r.scope, r.cursor?.kind])).toEqual([["a", "c1", "time"], ["a/b", "c1", "time"]]);
     // Account `a/b` scope `c1` and account `a` scope `b/c1` share the text `test/a/b/c1`: an uncovered range recorded for
@@ -980,7 +997,7 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
     );
     await s.w.db.owner.pool.query(
       `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms)
-       values ($1, 'test', 'a', 'b/c1', 'needs_resync', 'keep', now(), '{"kind":"time","high":"2026-01-01T00:00:00Z"}', 0, 60000)`,
+       values ($1, 'test', 'a', 'b/c1', 'live', 'keep', now(), '{"kind":"time","high":"2026-01-01T00:00:00Z"}', 0, 60000)`,
       [s.w.ws],
     );
     expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
@@ -1154,7 +1171,7 @@ test("a reconcile overlapping a pass's scope write never deadlocks", () =>
     expect(Number((await s.scope()).fails)).toBeGreaterThan(0);
   }), 30_000);
 
-test("source_replay is a reviewed destructive core write that re-reads from a chosen time and keeps the live position", () => {
+test("source_replay is an unreviewed core write that owes from a chosen time, announces it once and keeps the live position", () => {
   const seen: unknown[] = [];
   return run({ historyDays: 7, overlapMs: 10 * MIN, pageSize: 3, review: async (r) => (seen.push(r.write.args), { decision: "approve" as const, reason: "checked" }) }, async (s) => {
     await s.connect();
@@ -1179,67 +1196,45 @@ test("source_replay is a reviewed destructive core write that re-reads from a ch
     expect(results[0]).toMatchObject({ kind: "ok" });
 
     const after = await s.scope();
-    expect(after.state).toBe("history");
-    expect(after.resync.from).toBe(from);
+    expect(new Date(after.owed_from).toISOString()).toBe(from);
     expect(after.live).toEqual(before.live);
     expect(after.live_since).toEqual(before.live_since);
     expect(after.module_state).toEqual({ kept: true });
     expect(after.live_run).toBeNull();
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ source: "test", account: "acct", scope: "c1", reason: "backfill the missing day", bound: { from, to: after.resync.to } });
-    expect((await s.w.q("select access, review, needs_owner from core.tools where connection = 'core' and tool = 'source_replay'"))[0]).toEqual({ access: "destructive", review: "ai", needs_owner: false });
+    // A re-read destroys nothing: no review runs.
+    expect(seen).toHaveLength(0);
+    expect((await s.w.q("select access, review, needs_owner from core.tools where connection = 'core' and tool = 'source_replay'"))[0]).toEqual({ access: "write", review: "none", needs_owner: false });
+    expect((await s.coreEvents("source.replayed")).map((e) => e.body)).toEqual([expect.objectContaining({ source: "test", account: "acct", scope: "c1", from, reason: "backfill the missing day" })]);
 
-    await s.api.due();
-    await until("the replay walk ends", async () => {
-      const sc = await s.scope();
-      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
-    });
-    const rows = await s.w.q("select baseline from src_test.message where ts = 'missed'");
-    expect(rows).toEqual([{ baseline: true }]);
-    expect(await s.events()).toEqual([]);
+    await s.settled();
+    expect(await s.w.q("select baseline from src_test.message where ts = 'missed'")).toHaveLength(1);
+    expect(await s.events()).toEqual(["acct/message:c1/missed"]);
 
     // A second replay of the same range re-reads the same rows: no duplicate and no news.
     const count = Number((await s.w.q("select count(*) as n from src_test.message"))[0].n);
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
-    await s.api.due();
-    await until("the second replay walk ends", async () => {
-      const sc = await s.scope();
-      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
-    });
+    await s.settled();
     expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(count);
-    expect(await s.events()).toEqual([]);
+    expect(await s.events()).toEqual(["acct/message:c1/missed"]);
   });
 }, 30_000);
 
-test("source_replay clamps to the retained start: live_since - history_days, never now - history_days", () =>
+test("source_replay owes from any instant; a second replay merges into the same debt", () =>
   run({ historyDays: 7 }, async (s) => {
     await s.connect();
     await s.idle();
     const sc = await s.scope();
-    const floor = new Date(new Date(sc.live_since).getTime() - 7 * DAY).toISOString();
-    const tooOld = new Date(new Date(sc.live_since).getTime() - 30 * DAY).toISOString();
-    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", tooOld)).toMatchObject({ from: floor });
-    // A walk the replay started is never replaced: the older range would be lost.
-    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "superseded" });
+    const old = new Date(new Date(sc.live_since).getTime() - 30 * DAY).toISOString();
+    const later = new Date(new Date(sc.live_since).getTime() - DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", later)).toMatchObject({ from: later });
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", old)).toMatchObject({ from: old });
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(old);
     await s.api.due();
-    await until("the first replay walk ends", async () => {
+    await until("the replay walk ends", async () => {
       const row = await s.scope();
-      return row.state === "live" && row.live_run === null && row.resync === null && row;
+      return row.state === "live" && row.live_run === null && row.resync === null && row.owed_from === null && row;
     });
-    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ from: floor });
-    await s.api.due();
-    await until("the second replay walk ends", async () => {
-      const row = await s.scope();
-      return row.state === "live" && row.live_run === null && row.resync === null && row;
-    });
-    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", undefined)).toMatchObject({ from: floor });
-  }), 30_000);
-
-test("source_replay refuses a scope that keeps no history", () =>
-  run({}, async (s) => {
-    await s.connect();
-    await s.idle();
-    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "not_replayable" });
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "bad_args" });
   }), 30_000);
 
 test("source_replay announces a row a vendor lists beyond the replay's end", () =>
@@ -1283,13 +1278,16 @@ test("source_replay repairs a live row whose update the live feed missed", () =>
     });
     const [row] = await s.w.q("select text, baseline from src_test.message where ts = 'm1'");
     expect(row).toEqual({ text: "after", baseline: false });
-    expect(await s.events()).toEqual([]);
+    // The edit the live feed missed is news once the recovery walk reads it.
+    expect(await s.events()).toEqual(["acct/message:c1/m1"]);
   }), 30_000);
 
-test("source_replay refuses superseded while a pass holds the scope", () =>
+test("source_replay while a pass holds the scope owes the range for the pass to end into", () =>
   run({}, async (s) => {
     await s.connect();
     await s.idle();
     await s.w.q("update core.source_scopes set live_run = 'held' where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
-    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "superseded" });
+    const from = new Date(s.now().getTime() - HOUR).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
   }), 30_000);

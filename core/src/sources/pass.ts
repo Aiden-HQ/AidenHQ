@@ -514,7 +514,13 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     };
     const owedWalk = walk === "history" && s.resync?.owed === true;
     const fetchMs = deadline();
-    const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, fetchMs, fetchedAt), fetchMs);
+    let raw: unknown;
+    try {
+      raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, fetchMs, fetchedAt), fetchMs);
+    } catch (err) {
+      if (!owedWalk || isEngineControl(err)) throw err;
+      return walkFail(errText(err).slice(0, 500));
+    }
     const res = FetchResult.safeParse(raw);
     if (!res.success) return (owedWalk ? walkFail : fail)(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
@@ -590,7 +596,7 @@ async function repair(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: Loa
     await apply({ kind: "failed", run: ctx.runId, error: "the vendor refused a cursor from now" });
     return stop;
   }
-  const r = await apply({ kind: "relived", run: ctx.runId, live: c });
+  const r = await apply({ kind: "relived", run: ctx.runId, live: c, gap: gapFrom(s, src.decl.overlapMs) });
   return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
 }
 
@@ -836,7 +842,9 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       // Dropped by the bulk rule: stop and keep the rows. No longer declared at all: retire as the source asked.
       const purge = !declaredNames.has(scope) && s?.retire === "purge";
       const bulk = declaredNames.has(scope);
-      await transition(tx, ws, key, s, { kind: "retired", purge, bulk, ...(bulk ? { why: "bulk ingest is off: the connection keeps only what its features need" } : {}) }, { decl: src.decl, now });
+      // A disconnect owes what the account had not proven, read back when it reconnects.
+      const gap = o.disconnect && s ? { gap: gapFrom(s, src.decl.overlapMs) } : {};
+      await transition(tx, ws, key, s, { kind: "retired", purge, bulk, ...gap, ...(bulk ? { why: "bulk ingest is off: the connection keeps only what its features need" } : {}) }, { decl: src.decl, now });
     }
     // A retirement recorded before it carried the bulk marker: a scope the source still declares and bulk-off leaves out
     // is bulk-retired, so the Board must list it and Resync must find it. Its reason comes from the declaration and the
@@ -1005,7 +1013,8 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
       await lockHead(tx, ws);
       const s = await loadScope(tx, ws, key, { lock: true });
       if (!s) return;
-      const point = o.at ?? (o.from && gapFrom(s) ? (o.from < (gapFrom(s) ?? o.from) ? o.from : gapFrom(s)) : gapFrom(s));
+      const gap = gapFrom(s, src.decl.overlapMs);
+      const point = o.at ?? (o.from && gap && o.from < gap ? o.from : gap);
       if (!point) return;
       await transition(tx, ws, key, s, { kind: "owe", from: point }, { decl: src.decl, now: deps.now() });
     });
@@ -1061,6 +1070,7 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   if (!retired && owedAt !== undefined) {
     const t = new Date(owedAt);
     if (Number.isNaN(t.getTime()) || t >= deps.now()) return refuse("bad_args", "from is an ISO 8601 instant before now");
+    if (restoreBulk) await deps.store.tx(async (tx) => restoreBulkIntent(tx, await lockConnection(tx)));
     return owe(deps, ws, source, account, [scope], { at: t });
   }
   if (!retired && !empty) return refuse("nothing_to_resync", "the scope has no uncovered range and its tables hold rows");

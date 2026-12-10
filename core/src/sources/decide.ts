@@ -153,7 +153,11 @@ export function fetchFrom(s: ScopeState, src: SourceShape, walk: Walk): FetchFro
 }
 
 // Where a gap starts: the last proven boundary, else activation.
-export const gapFrom = (s: Pick<ScopeState, "coveredTo" | "liveSince">): Date | null => s.coveredTo ?? s.liveSince;
+// Where a gap's debt starts: the last proven boundary less the source's overlap, the same margin a live read re-reads.
+export const gapFrom = (s: Pick<ScopeState, "coveredTo" | "liveSince">, overlapMs: number): Date | null => {
+  const at = s.coveredTo ?? s.liveSince;
+  return at ? new Date(at.getTime() - overlapMs) : null;
+};
 
 // The owed range a committed history page of `s` belongs to, when it is a recovery walk.
 export const owedOf = (s: Pick<ScopeState, "resync">): Owed | undefined => (s.resync?.owed ? { from: new Date(s.resync.from), to: new Date(s.resync.to) } : undefined);
@@ -179,7 +183,7 @@ export type ScopeEvent =
   // S4: the history listing was refused; its page restarts inside the same frozen range.
   | { kind: "repaired"; run: string; cursor: Cursor }
   // S4: the live cursor was refused; `live` is a fresh one from now, and everything since the last proven boundary is owed.
-  | { kind: "relived"; run: string; live: Cursor }
+  | { kind: "relived"; run: string; live: Cursor; gap: Date | null }
   // A gap (C1): a reconnect, a pause, a connector's signal, an owner's or agent's replay "from T". Widens the owed range.
   | { kind: "owe"; from: Date }
   // The fetch decision: a live scope that owes claims its debt into a recovery walk, before any vendor call.
@@ -201,7 +205,7 @@ export type ScopeEvent =
   | { kind: "rebuild"; live: Cursor; history: Cursor | null; liveSince: Date; from: string; to: string; kept: boolean }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it. A disconnect keeps the
   // scope's activation, coverage and debt for its return.
-  | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean; disconnect?: boolean }
+  | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean; gap?: Date | null }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
   // S10: the run died without ending the pass.
@@ -304,7 +308,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || !running(s)) return { refused: "superseded" };
       // The replacement reads forward from now; what the dead cursor had not proven is owed and read back by a walk.
       return {
-        state: { ...s, live: e.live, owedFrom: minDate(s.owedFrom, gapFrom(s)) },
+        state: { ...s, live: e.live, owedFrom: minDate(s.owedFrom, e.gap) },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the live cursor was refused and replaced; its gap is owed", detail: { walk: "live" } } },
           { kind: "ingest_run", status: "gap", detail: "live cursor refused; reading on from now and recovering the gap" },
@@ -395,7 +399,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       ];
       if (e.purge) effects.push({ kind: "purge" });
       // A disconnect owes everything since the last proven boundary (and the walk it drops) for when the account is back.
-      const owedFrom = e.disconnect ? minDate(foldWalk(s), gapFrom(s)) : null;
+      const owedFrom = e.gap !== undefined ? minDate(foldWalk(s), e.gap) : null;
       return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, resync: null, auth: null, owedFrom }, effects };
     }
     case "ended": {

@@ -545,8 +545,8 @@ test("a store upgraded before finding_seq existed republishes its findings as hi
     expect([...byId.values()].every((i) => String(i.row.finding_seq) === moved.find((r) => r.finding_id === i.row.finding_id)?.seq)).toBe(true);
     // Writing a republished row is history: it fills finding_seq without announcing the finding as new.
     const liveSince = new Date("2000-01-01T00:00:00Z");
-    expect(classify({ at: String(byId.get("f2")?.at) }, "changed", liveSince, false)).toEqual({ baseline: true, announce: false });
-    expect(classify({ at: String(byId.get("f3")?.at) }, "new", liveSince, false)).toEqual({ baseline: false, announce: true });
+    expect(classify({ at: String(byId.get("f2")?.at) }, "changed", liveSince, { silent: false })).toEqual({ baseline: true, announce: false, recovered: false });
+    expect(classify({ at: String(byId.get("f3")?.at) }, "new", liveSince, { silent: false })).toEqual({ baseline: false, announce: true, recovered: false });
     // The mark clears only once the cursor proves the last page committed, so a retried page is still history.
     expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 1 }]);
     await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" });

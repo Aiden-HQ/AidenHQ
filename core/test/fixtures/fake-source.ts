@@ -45,7 +45,7 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
       v.log.push(`start:${scope}:${since === "now" ? "now" : since.toISOString()}`);
       if (since !== "now" && since.getTime() < v.earliest) return { windowExpired: { earliest: iso(v.earliest) } };
       if (o.cursor === "time") return { kind: "time", high: (since === "now" ? o.now() : since).toISOString() };
-      return since === "now" ? { kind: "token", token: String(v.seq) } : { kind: "token", token: String(v.seq), repair: { since: since.toISOString() } };
+      return { kind: "token", token: String(v.seq) };
     },
     async fetch(_src, _account, scope, from, mode): Promise<FetchResult> {
       v.log.push(`fetch:${scope}:${mode}:${JSON.stringify(from)}`);
@@ -58,12 +58,6 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
         const p = slice(list, from.page);
         const next: Cursor = o.cursor === "time" ? { kind: "time", high: from.since, page: p.nextPage } : { kind: "token", token: "history", page: p.nextPage };
         return { page: { items: p.got.map(item), done: p.done, ...(p.done ? {} : { next }) } };
-      }
-      if ("repair" in from) {
-        const list = mine.filter((i) => i.at >= Date.parse(from.repair.since)).sort(byTime);
-        const p = slice(list, from.repair.page);
-        const next: Cursor = p.done ? { kind: "token", token: from.token } : { kind: "token", token: from.token, repair: { since: from.repair.since, page: p.nextPage } };
-        return { page: { items: p.got.map(item), done: p.done, next } };
       }
       if ("token" in from) {
         const list = mine.filter((i) => i.seq > Number(from.token)).sort((a, b) => a.seq - b.seq);
