@@ -1,6 +1,6 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap, Refused, repoArg, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, Refused, numberedRef, repoArg, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
@@ -19,7 +19,10 @@ async function config(ctx: HostApi) {
 // `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
 function ref(a: unknown): { repo: string; number: number } {
   // Number 0 is the whole-repository reviews (audits): their findings are read with it.
-  if (isMap(a) && a.number === 0) return { repo: repoArg(a.repo).toLowerCase(), number: 0 };
+  if (isMap(a) && a.number === 0) {
+    if (numberedRef(a.repo)) throw new Refused("repo is a pull request's address but number is 0 (the whole-repository reviews): give one");
+    return { repo: repoArg(a.repo).toLowerCase(), number: 0 };
+  }
   const at = repoNumberArgs(isMap(a) ? a : {});
   return { repo: at.repo.toLowerCase(), number: at.number };
 }

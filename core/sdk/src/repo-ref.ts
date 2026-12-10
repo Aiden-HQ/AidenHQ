@@ -25,7 +25,7 @@ function split(input: unknown, tail = false): Split | undefined {
   const parts = path.split("/");
   while (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
   // A dot segment is resolved by a browser before it navigates: refuse it rather than read a different repository than the address opens.
-  if (parts.some((p) => p === "." || p === "..")) return undefined;
+  if (parts.some((p) => /^(?:\.|%2e){1,2}$/i.test(p))) return undefined;
   const [owner, rawName, ...rest] = parts;
   const name = rawName?.replace(/\.git$/, "");
   if (owner === undefined || name === undefined || !PART.test(owner) || !PART.test(name)) return undefined;

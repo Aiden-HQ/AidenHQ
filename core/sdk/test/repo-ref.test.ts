@@ -28,7 +28,7 @@ const ACCEPT: [string, string][] = [
   ["git@github.com:acme/api.git", "acme/api"],
   ["ssh://git@github.com/acme/api.git", "acme/api"],
 ];
-const REFUSE = ["", "   ", "acme", "acme/", "/api", "acme/api/x", "acme/api/tree/main", "a b/c", "https://gitlab.com/acme/api", "https://github.com.evil.io/acme/api", "git@gitlab.com:acme/api.git", "https://github.com/acme", "https://github.com/acme/api/nonsense", "acme:x/api", "../api", "acme/..", "https://github.com/acme/api/tree/../../evil/repo", "https://github.com/acme/./api", "https://example.com/github.com/acme/api", `${"a".repeat(101)}/x`, 12, null, undefined];
+const REFUSE = ["", "   ", "acme", "acme/", "/api", "acme/api/x", "acme/api/tree/main", "a b/c", "https://gitlab.com/acme/api", "https://github.com.evil.io/acme/api", "git@gitlab.com:acme/api.git", "https://github.com/acme", "https://github.com/acme/api/nonsense", "acme:x/api", "../api", "acme/..", "https://github.com/acme/api/tree/../../evil/repo", "https://github.com/acme/./api", "https://github.com/acme/api/tree/%2e%2e/%2E%2e/evil/repo", "https://github.com/%2e%2e/api", "https://example.com/github.com/acme/api", `${"a".repeat(101)}/x`, 12, null, undefined];
 
 test("repoName reads every form people paste and keeps owner/name as given", () => {
   for (const [input, want] of ACCEPT) {

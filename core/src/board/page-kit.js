@@ -326,7 +326,7 @@ const repoName = (input) => {
   if (!url && /[:@]/.test(s.replace(/#\d+$/, ""))) return undefined;
   const parts = (url?.[1] ?? s).replace(/[?#].*$/, "").split("/");
   while (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
-  if (parts.some((p) => p === "." || p === "..")) return undefined;
+  if (parts.some((p) => /^(?:\.|%2e){1,2}$/i.test(p))) return undefined;
   const [owner, rawName, ...rest] = parts;
   const name = rawName?.replace(/\.git$/, "");
   const PART = /^[\w.-]{1,100}$/;

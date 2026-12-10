@@ -1,4 +1,4 @@
-import { z, numberedRef, repoName, REPO_EXAMPLE, Refused, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
+import { z, isMap, numberedRef, repoName, REPO_EXAMPLE, Refused, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { readAgain } from "./api.ts";
 import { watched } from "./needs.ts";
 import { RateLimitedRead, type Rates } from "./rate.ts";
@@ -36,12 +36,11 @@ export function parseRef(input: { url?: string | undefined; repo?: string | unde
 
 /** A `repo` or `url` that is a pull request's or issue's address, beside a `number` that names another: refused before any read or write picks one of the two. */
 export function agree(input: unknown): void {
-  if (typeof input !== "object" || input === null) return;
-  const a = input as { repo?: unknown; url?: unknown; number?: unknown };
-  if (typeof a.number !== "number") return;
+  if (!isMap(input) || typeof input.number !== "number") return;
+  const a = input;
   for (const field of [a.repo, a.url]) {
     const at = numberedRef(field);
-    if (at && at.number !== a.number) throw new Refused(`the address names #${at.number} but number is ${a.number}: give one`);
+    if (at && at.number !== a.number) throw new Refused(`the address names #${at.number} but number is ${String(a.number)}: give one`);
   }
 }
 
