@@ -118,7 +118,6 @@ const HANDLER_FNS: ReadonlyMap<string, (args: unknown) => boolean> = new Map([
   // Without a check id, verify hashes the recipe's files in the kernel.
   ["checks.verify", (a) => typeof a === "object" && a !== null && "id" in a && typeof a.id === "string" && a.id.length > 0],
 ]);
-export const handlerFns = (): string[] => [...HANDLER_FNS.keys()];
 const PRE_REVIEW = new Set(["hook:args", "hook:result", "hook:answer"]);
 
 // The op namespaces every worker speaks, plus those later phases register; an op outside them is refused at parse.
