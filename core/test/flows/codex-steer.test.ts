@@ -312,8 +312,8 @@ test("a held input ask looks once, waits for a comment on its own task, and look
   const b = await box(l, task);
   const gen = Number((await l.q("select gen from core.sandboxes where id = $1", [b.id]))[0]?.gen);
   const real = inboxOf(l);
-  let looks = 0;
-  const inbox: AgentInbox = { next: (c) => (looks++, real.next(c)), read: (c, ids) => real.read(c, ids) };
+  let looks = 0, looked = 0;
+  const inbox: AgentInbox = { next: async (c) => { looks++; const r = await real.next(c); looked++; return r; }, read: (c, ids) => real.read(c, ids) };
   const routes = sandboxRoutes(l.core.store, {
     launcherKey: () => "launcher-key", read: () => ({ id: b.id, gen }), codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }), git: {} as never, listed: () => false,
     tokenRefusal: async () => undefined, tools: {} as never, render: () => "", gateway: {} as never, wake: () => {}, agentInbox: inbox,
@@ -323,7 +323,7 @@ test("a held input ask looks once, waits for a comment on its own task, and look
   const ask = (wait: number) => route.handler(new Request(`http://k/sandbox/input?wait=${wait}`, { headers: { authorization: "Bearer good", "x-aidenhq-launcher": "launcher-key" } }), {});
 
   const held = ask(20);
-  await until("the ask looked once", async () => looks === 1);
+  await until("the ask looked once", async () => looked === 1);
   // A comment on another task is no news for this box.
   await l.tx((x) => comment(x, other, { body: "Elsewhere.", by: l.owner }));
   const said = await l.tx((x) => comment(x, task, { body: "Also check staging.", by: l.owner }));
@@ -331,6 +331,7 @@ test("a held input ask looks once, waits for a comment on its own task, and look
   expect(looks).toBe(2);
 
   looks = 0;
+  looked = 0;
   expect(((await (await ask(1)).json()) as { comments: unknown[] }).comments.length).toBe(1);
   expect(looks).toBe(1);
 }, 30_000);

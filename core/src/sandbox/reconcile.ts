@@ -250,7 +250,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
-           queued_at = case when $8 then now() else queued_at end, spec = spec || coalesce($9::jsonb, '{}'),
+           queued_at = case when $8 then now() else queued_at end, spec = case when $9::jsonb is null then spec else spec || $9::jsonb end,
            -- A provider pause the replaced generation met is its own: the replacement's end says whether it met one too.
            run_state = case when $8 then run_state - 'paused' else run_state end
          where workspace_id = $1 and id = $2 and gen = $3 and state = $10 and stop_reason is not distinct from $11`,
@@ -652,7 +652,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     const volume = z.string().parse(r.volume);
     try {
       return await store.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A volume a trim or a launch holds is left for the next pass: waiting here would hold the reconciler's lock.
+        if (!(await tx.query("select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as ok", [volume])).rows[0]?.ok) return false;
         // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
         if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
         if (!(await due(tx, ages, volume, 1)).rowCount) return false;
@@ -668,8 +669,10 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   };
   const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
   const batched = (await due(store.pool, days)).rows;
-  for (const r of batched) await reclaim(r, days);
-  const more = batched.length >= batch;
+  let reclaimed = 0;
+  for (const r of batched) if (await reclaim(r, days)) reclaimed++;
+  // Only a batch that made progress asks for another: one Docker keeps whole would be chosen again at once.
+  const more = batched.length >= batch && reclaimed > 0;
 
   try {
     const left = async () => {

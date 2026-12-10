@@ -62,7 +62,7 @@ export type RunState = z.infer<typeof RunState>;
 
 // The journal of a box's calls, a row per step (`core.sandbox_answers`): a retried request is not applied twice and reads its first
 // answer back rather than running its handler again against newer state (the advisor cap, a counter, a list that has since moved on).
-// The newest REPLAY_ANSWERS steps are readable (a retry follows its lost response at once) and the last REPLAY_STEPS stay applied;
+// The newest REPLAY_ANSWERS answers are readable (a retry follows its lost response at once) and the last REPLAY_STEPS stay applied;
 // older rows go in blocks of REPLAY_BLOCK, so a call writes one row, not a delete too.
 const REPLAY_STEPS = 200;
 const REPLAY_ANSWERS = 16;
@@ -72,7 +72,7 @@ type Box = { ws: string; sandbox: string; gen: number };
 
 async function lookup(q: Pick<Tx, "query">, c: Box, state: RunState, step: string): Promise<Journaled> {
   const { rows } = await q.query(
-    `select text, is_error, seq > (select coalesce(max(seq), 0) from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3) - $5 as recent
+    `select text, is_error, step in (select step from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and text is not null order by seq desc limit $5) as recent
      from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and step = $4`,
     [c.ws, c.sandbox, c.gen, step, REPLAY_ANSWERS],
   );
