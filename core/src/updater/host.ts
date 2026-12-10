@@ -225,8 +225,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
-  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
-  const capBuildCache = async () => {
+  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb). `tight` is the disk
+  // alert's condition: every unused build-cache record goes, with no age filter.
+  const capBuildCache = async (tight = false) => {
     const startedAt = Math.floor(now() / 1000);
     const file = buildCachePruneFile(paths);
     const record = (lastSuccess: number | null) => {
@@ -241,6 +242,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
+    if (tight) {
+      const all = await prune();
+      if (all.code !== 0) throw new Error(`pruning the build cache failed (${all.code}): ${all.err.trim().slice(0, 300)}`);
+      record(Math.floor(now() / 1000));
+      return;
+    }
     const aged = await prune("--filter", "until=168h");
     const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
     const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);

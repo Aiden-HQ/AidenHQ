@@ -7,7 +7,7 @@ const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
-function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean } = {}) {
+function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; df?: [string, string]; dfFail?: boolean; tight?: boolean } = {}) {
   const calls: string[][] = [];
   const seen = new Set<string>();
   const fail = (what: string) => (o.fail ?? []).includes(what);
@@ -42,7 +42,7 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
     }
     return { code: 0, out: "", err: "" };
   };
-  const deps: ReclaimDeps = { run, now: () => NOW };
+  const deps: ReclaimDeps = { run, now: () => NOW, ...(o.tight ? { tight: true } : {}) };
   return { calls, run: () => reclaimDocker(deps), order: () => calls.map((c) => c.join(" ")) };
 }
 
@@ -100,6 +100,24 @@ test("images unused for 48 h go, keeping aidenhq.keep, and no volume is ever pru
   // `label!=<key>` matches images without the label at all, so `=true` and `=1` images both stay.
   expect(image).toBe("timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep");
   expect(out.removed_images).toBe(2);
+  expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
+  expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
+});
+
+test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and running ones, and drops the image age filter", async () => {
+  const w = world([
+    { id: "young", finishedAt: new Date(NOW - 60_000).toISOString(), labels: { "aidenhq.oneoff": "1" } },
+    { id: "running", running: true, finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
+    { id: "service", finishedAt: ago(0.02), labels: { "aidenhq.oneoff": "1", "com.docker.compose.service": "warehouse" } },
+    { id: "sandbox", finishedAt: ago(0.02), labels: { "aidenhq.oneoff": "1", "aidenhq.sandbox": "job-9" } },
+    { id: "never", labels: { "aidenhq.oneoff": "1" } },
+  ], { tight: true, deleted: ["sha256:aaa"] });
+  const out = await w.run();
+  expect(w.order().filter((c) => c.startsWith("docker rm"))).toEqual(["docker rm young"]);
+  expect(out.removed_containers).toBe(1);
+  const image = w.order().find((c) => c.includes("image prune"));
+  expect(image).toBe("timeout -k 30s 10m docker image prune -af --filter label!=aidenhq.keep");
+  expect(image).not.toContain("until=");
   expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
   expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
 });
