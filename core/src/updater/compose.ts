@@ -47,6 +47,8 @@ export const INTERNAL_NETWORK = `${PROJECT}_internal`;
 export const UID = 10001;
 const BOARD_PORT = 3121;
 const APPS_PORT = 3130;
+/** Caddy's own listener for the apps' doors reached from a LAN or tailnet (published on the host's address there as 3130). */
+const APPS_OUTSIDE_PORT = 3132;
 /** The module door's port on the board's own host name, in public and tailscale (cloudflare's door is its own name; local's is the gate's port). */
 export const DOOR_PORT = 8447;
 /** `${settings.door_url}` in a module service's environment: filled here from the exposure (the manifest's own name for it; the updater imports no SDK). */
@@ -107,17 +109,21 @@ export function withoutFront(e: Exposure, front: Front | null | undefined): { ex
   return { exposure: { mode: "tailscale", name: e.name, ip: e.ip, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
 }
 
-/** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
-function appOriginOf(e: Exposure): string | undefined {
+/** On a LAN or a tailnet each app's door is a name of its own that resolves to the host's address there (the gate tells apps apart by
+ * name), served over plain http on the apps' port: no certificate can be had for a private address. */
+const privateAppOrigin = (ip: string) => `http://{app}.${ip.replaceAll(".", "-")}.sslip.io:${APPS_PORT}`;
+
+/** The origin template the kernel names app doors by (`{app}` is the app's name): one host per app in every mode. */
+function appOriginOf(e: Exposure): string {
   switch (e.mode) {
     case "local":
-      return `http://{app}.localhost:3130`;
+      return e.lan ? privateAppOrigin(e.ip) : `http://{app}.localhost:${APPS_PORT}`;
     case "public":
       return `https://{app}.${e.ip.replaceAll(".", "-")}.sslip.io`;
     case "cloudflare":
       return `https://{app}.${e.domain}`;
     case "tailscale":
-      return undefined;
+      return privateAppOrigin(e.ip);
   }
 }
 
@@ -297,7 +303,10 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
 function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyfile?: string, web: TrustedWeb[] = []): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
-  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
+  // A LAN or tailnet client reaches the apps' doors on the apps' port at the host's address there, a site of its own inside Caddy
+  // (the loopback 3130 keeps the updater's probe header; this one never does).
+  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`, `${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
+  if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
   if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${p}:${p}`), ...web.map((t) => `${t.port}:${t.port}`));
   if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
@@ -337,7 +346,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_MASTER_KEY_FILE: masterKeyFile(paths), AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_MASTER_KEY_FILE: masterKeyFile(paths), AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, AIDENHQ_APP_ORIGIN: appOriginOf(e), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
       // The container files, the master key and the updater's socket directory are the kernel process's alone: the worker's sandbox binds none.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${masterKeyFile(paths)}:${masterKeyFile(paths)}:ro`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],

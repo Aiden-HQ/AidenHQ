@@ -43,7 +43,7 @@ const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
     pg: { db },
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-    exposeLocal: async () => undefined,
+
     selfReplace: async () => undefined,
   });
 const listable = async () => (await exec([...compose, "exec", "-T", "postgres", "pg_restore", "--list"], { stdinFile: join(dumps, "pre-upgrade.dump") })).code === 0;

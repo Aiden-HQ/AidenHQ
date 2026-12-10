@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountHttpTimings, openCanaryTargets, settleCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, mountHttpTimings, openCanaryTargets, settleCanary, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -132,6 +132,11 @@ export async function runKernel(env: Env): Promise<void> {
     // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
     authFailed: (id, startedAt) => lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
     log: (m, f) => console.error(m, f ?? ""),
+    // Each provider's last good price list survives a restart, so a start whose provider is slow still has prices.
+    catalogs: {
+      load: async (provider, account) => (await lcStore.tx((tx) => tx.query("select models from core.model_catalogs where workspace_id = $1 and provider = $2 and account = $3", [ws, provider, account]))).rows[0]?.models,
+      save: async (provider, account, list) => void (await lcStore.tx((tx) => tx.query("insert into core.model_catalogs (workspace_id, provider, account, models, fetched_at) values ($1, $2, $3, $4, now()) on conflict (workspace_id, provider, account) do update set models = excluded.models, fetched_at = excluded.fetched_at", [ws, provider, account, JSON.stringify(list)]))),
+    },
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
@@ -231,7 +236,17 @@ export async function runKernel(env: Env): Promise<void> {
   started = { registry: core.modules?.registry };
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
-  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  await models.hydrate();
+  // A start with a saved list does not wait on the vendor; one with none does, and fails its calls loudly if it cannot load.
+  const refreshed = models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const noList = () => {
+    try {
+      return models.catalog() === "cold";
+    } catch {
+      return false;
+    }
+  };
+  if (noList()) await refreshed;
   bound();
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {
@@ -245,6 +260,8 @@ export async function runKernel(env: Env): Promise<void> {
   // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
   // what fails is the fleet's incident, probed again hourly until it answers (`settleCanary`).
   let canary: ReturnType<typeof startCanary> | undefined;
+  mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
+  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
   mountHttpTimings(core.http, { probeKey: env.AIDENHQ_PROBE_KEY });
   const gateway = core.gateway;
   if (gateway) {

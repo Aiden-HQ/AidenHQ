@@ -97,7 +97,9 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
 }
 
 /** Runs `ensureGrafanaToken` every `ms`, never two at once; what it makes is said, a failure is logged once per cause. */
-export function startGrafanaToken(d: GrafanaTokenDeps, ms = GRAFANA_TOKEN_MS): { stop(): void } {
+/** `guard`: the round runs whole under the updater's lock and only while no update is unfinished (it writes the vault through the
+ * kernel image, a database writer an update's quiesce does not see); a busy lock skips the round. */
+export function startGrafanaToken(d: GrafanaTokenDeps & { guard?<T>(fn: () => Promise<T>): Promise<T | undefined> }, ms = GRAFANA_TOKEN_MS): { stop(): void } {
   const dep = { refused: {}, held: {}, ...d };
   let busy = false;
   let last = "";
@@ -105,7 +107,7 @@ export function startGrafanaToken(d: GrafanaTokenDeps, ms = GRAFANA_TOKEN_MS): {
     if (busy) return;
     busy = true;
     try {
-      const line = await ensureGrafanaToken(dep);
+      const line = d.guard ? await d.guard(() => ensureGrafanaToken(dep)) : await ensureGrafanaToken(dep);
       if (line) console.error(`updater: ${line}`);
       last = "";
     } catch (e) {

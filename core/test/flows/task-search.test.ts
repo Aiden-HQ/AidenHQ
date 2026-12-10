@@ -323,6 +323,9 @@ function summarizer(state: { on: boolean; fail: boolean }) {
     embed: nope,
     resolveAgent: nope,
     refresh: nope,
+    hydrate: nope,
+    account: () => "",
+    memory: { get: () => undefined, set: () => undefined, remove: () => undefined, clear: () => undefined },
     catalog: nope,
     close: () => undefined,
   };

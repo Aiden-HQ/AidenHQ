@@ -5,7 +5,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { NIGHT_RETRIES, compareCore, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, compareCore, phaseSeconds, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
@@ -76,14 +76,12 @@ export type ApiDeps = {
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const refuse = (status: number, error: string, extra: Record<string, unknown> = {}) => json({ error, ...extra }, status);
 
-/** The last run, for the Instance page: how long each phase took, and the error that ended it. */
-type LastRun = { phases: Record<string, number>; error?: string };
-
 export function createApi(d: ApiDeps) {
   // The one run this process has going (a second POST /update while it runs is `busy`, before the file lock is even asked).
   let running: Promise<unknown> | undefined;
-  const phaseAt: Record<string, number> = {};
-  let lastRun: LastRun = { phases: {} };
+  // A request refused before it recorded an attempt (a hard failure waiting for its repair, an unfinished run): state.json still
+  // describes the attempt before it, so the refusal is said here until the next request.
+  let refused: string | null = null;
   // The last push of the owner's host settings and what became of it, so a kernel that lost the reply can read it.
   let lastConfig: ConfigResult | null = null;
   const clock = d.now ?? (() => new Date());
@@ -118,7 +116,8 @@ export function createApi(d: ApiDeps) {
       // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
       failed: s && s.phase.startsWith("failed") ? s.to.release : null,
       retry: await retry(s),
-      last_run: lastRun,
+      // How long each phase of the last run took (from state.json, so a restart mid-run loses nothing), and what ended it.
+      last_run: { phases: s ? phaseSeconds(s, s.at) : {}, ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
       disk: { ...(await d.disk()), used_by: d.usedBy?.() ?? null },
       alerts,
     };
@@ -159,14 +158,13 @@ export function createApi(d: ApiDeps) {
     }
     const release = await d.lock();
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
-    const started = Date.now();
+    refused = null;
     const run = d
       .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly !== false })
-      .then((end) => {
-        lastRun = { phases: { ...phaseAt, total: Math.round((Date.now() - started) / 1000) }, ...(end.phase === "failed" || end.phase === "failed_forward" || end.phase === "failed_hard" ? { error: end.why } : {}) };
-      })
+      // The outcome is state.json's; a run that stopped short (a database not up yet) is resumed from it.
       .catch((e: unknown) => {
-        lastRun = { phases: {}, error: errText(e) };
+        if (e instanceof Refused || e instanceof Busy) refused = errText(e);
+        console.error("updater: the update stopped:", errText(e));
       })
       .finally(() => {
         release();

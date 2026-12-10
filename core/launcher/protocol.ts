@@ -54,6 +54,8 @@ export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
 /** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
 export const PLAN_LOGIN = "/claude-login";
 
+// Where a coding session's replacement resumes: the session and its checkpoint.
+const ResumeFrom = z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional();
 // A coding session (ADR 0022): one repo, one branch, its declared evidence.
 export const CodeSessionSpec = z
   .object({
@@ -77,7 +79,7 @@ export const CodeSessionSpec = z
     computerFrom: sha,
     declared: z.array(EvidenceName),
     deadlineAt: z.iso.datetime(),
-    resumeFrom: z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional(),
+    resumeFrom: ResumeFrom,
     kernelUrl: z.url(),
     // On the owner's Claude plan (the owner chose Claude as the model provider): the launcher mounts the plan login and the
     // unmodified CLI calls Anthropic itself, held to this budget (legacy engine-claude's --max-budget-usd).
@@ -151,6 +153,35 @@ const AgentSessionRow = z.object(AgentSessionFields.omit(textsOf).shape);
 /** A session's row `spec` without its long texts: what a hot read needs (the mode, the models, the repos). */
 export const SessionRow = z.union([CodeSessionSpec, AgentSessionRow]);
 export type SessionRow = z.infer<typeof SessionRow>;
+/** Why a stored session `spec` is no row its reader takes, field by field (its own variant's words, not the union's). */
+export function sessionRowError(spec: unknown): string | undefined {
+  const agent = typeof spec === "object" && spec !== null && "mode" in spec && spec.mode === "agent";
+  const r = (agent ? AgentSessionRow : CodeSessionSpec).safeParse(spec);
+  return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "spec"}: ${i.message}`).join("; ");
+}
+
+/**
+ * What the kernel may change on a session's stored `spec` after launch, each field by the spec's own schema; any other key is refused.
+ * `patchedSpec` applies one: a patch the row's reader would refuse is never written.
+ */
+const SessionSpecPatch = {
+  agent: z.object({ toolCatalog: AgentSessionFields.shape.toolCatalog, toolCatalogGen: AgentSessionFields.shape.toolCatalogGen, replaced: AgentSessionFields.shape.replaced }).strict(),
+  code: z.object({ resumeFrom: ResumeFrom }).strict(),
+};
+type SessionSpecPatch = z.infer<(typeof SessionSpecPatch)["agent"]> | z.infer<(typeof SessionSpecPatch)["code"]>;
+/**
+ * The stored spec with `patch` applied: the patch by the fields the kernel may change on that mode's spec (any other key is refused),
+ * the result read back as the row's reader reads it. Every other stored key is kept as it is (a row from before its texts moved apart
+ * holds them inline). Throws on a patch or a result the reader would refuse, so neither is ever written.
+ */
+export function patchedSpec(stored: unknown, patch: SessionSpecPatch): Record<string, unknown> {
+  const row = z.record(z.string(), z.unknown()).parse(stored);
+  const checked = (row["mode"] === "agent" ? SessionSpecPatch.agent : SessionSpecPatch.code).parse(patch);
+  const merged = { ...row, ...checked };
+  const wrong = sessionRowError(merged);
+  if (wrong !== undefined) throw new Error(`the patched session spec would not be read: ${wrong}`);
+  return merged;
+}
 
 export const SessionSpec = z.union([CodeSessionSpec, AgentSessionSpec]);
 export type SessionSpec = z.infer<typeof SessionSpec>;
@@ -269,16 +300,22 @@ export type AppPort = {
   // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
-  // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named.
-  logs(name: string, o?: { service?: string; tail?: number }): Promise<string>;
+  // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named; `since`: only
+  // lines written in the last that many seconds.
+  logs(name: string, o?: { service?: string; tail?: number; since?: number }): Promise<string>;
+  // A start's verdict failed: generation `from` goes and the generation it replaced (kept stopped by the start) runs again at its
+  // own addresses. Refused when nothing is kept, or another generation than `from` runs now.
+  restore(name: string, gen: number, from: number): Promise<AppStatus>;
+  // Generation `gen` is routed: every older one's containers go (their data and network stay).
+  release(name: string, gen: number): Promise<void>;
   // Every running app's CPU and memory, by app name, in one read. A deployer that cannot read them leaves it out.
   stats?(): Promise<Record<string, AppStats>>;
   // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
   // cannot run commands in an app leaves it out.
   run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
   // One HTTP request to the running generation `gen`, sent by the deployer from where the app's own network is reached, to the
-  // address it inspects itself (never one the caller names). A deployer that cannot reach an app leaves it out.
-  request?(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
+  // address it inspects itself (never one the caller names).
+  request(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
 };
 // What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped. The request
 // carries the caller's own time budget (an app that commits a write and answers late is still answered); one that names none (a kernel
@@ -521,7 +558,9 @@ export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app na
 export const AppBuildView = z.discriminatedUnion("state", [
   z.object({ state: z.literal("ready"), image: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),
   z.object({ state: z.literal("building"), since: z.number() }).strict(),
-  z.object({ state: z.literal("failed"), log: z.string() }).strict(),
+  // `deterministic`: the build ran and one of its steps exited non-zero (the commit's own failure); a timeout, a build that could
+  // not run or named no image may pass on another try.
+  z.object({ state: z.literal("failed"), log: z.string(), deterministic: z.boolean().optional() }).strict(),
   z.object({ state: z.literal("missing") }).strict(),
 ]);
 export type AppBuildView = z.infer<typeof AppBuildView>;
@@ -551,6 +590,26 @@ export const CONTEXT_MAX = 2 * 1024 ** 3;
 
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";
+// Every answer of the kernel's box route carries this header: an answer without it (a proxy's 502 while the kernel restarts) is one the
+// kernel never gave, which the launcher's box listener holds and resends only where nothing can have run twice (launcher/forward.ts).
+export const KERNEL_ANSWER = "x-aidenhq-kernel";
+// A box's session is over for good (its generation replaced, its work item gone, its record unreadable): the 410 the runner reads as
+// terminal. A harness may still retry it a few times; the kernel's stop of that generation is what ends the box.
+export const SANDBOX_ENDED = "sandbox_ended";
+/**
+ * One line of a runner's `progress.jsonl` beside its time: the liveness contract both harness adapters write and the kernel's judge
+ * reads (src/sandbox/stall.ts). `step`: work that finished (a command that ended, an applied edit, an MCP call that succeeded, a web
+ * search, a message). `busy`: output from work still running. `same`: a shell command's fingerprint, so a read repeated with the
+ * same result counts once. A line with neither `step` nor `busy` is the runner's own words.
+ */
+export const ProgressFact = z.object({
+  line: z.string(),
+  step: z.literal(true).optional(),
+  busy: z.literal(true).optional(),
+  // A finished shell command's fingerprint (its command, exit and output): the same one again in a generation is no progress.
+  same: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+});
+export type ProgressFact = z.infer<typeof ProgressFact>;
 // Label names: the launcher's only memory.
 export const LABEL = { sandbox: "aidenhq.sandbox", gen: "aidenhq.gen", kind: "aidenhq.kind" } as const;
 export const containerName = (id: string, gen: number) => `aidenhq-sbx-${id}-g${gen}`;

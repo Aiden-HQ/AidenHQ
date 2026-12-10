@@ -472,7 +472,7 @@ export function createExecutor(d: Deps): Executor {
         if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
         // A token short of a permission is told once per target (the next such write is refused when filed), in words that name what is missing.
         if (app && i === 0 && LACKED.test(`${res.status} ${text}`)) {
-          d.mints?.[app.identity]?.refused?.(app.target, app.permissions);
+          d.mints?.[app.identity]?.refused?.(app.target, app.permissions, app.operation);
           return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
         }
         if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
@@ -533,7 +533,7 @@ export function createExecutor(d: Deps): Executor {
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark
   // (a merge commit's trailer, say). Only its `delivered` or `failed` counts; no handler, an error or anything else is
   // unknown, and a changed row proves nothing.
-  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown"]) })]);
+  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown", "unsupported"]) })]);
   async function proven(effectKey: string, m: LoadedModule): ReturnType<NonNullable<Executor["status"]>> {
     const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
     const r = rows[0] ? await load(String(rows[0].id)) : undefined;
@@ -541,6 +541,7 @@ export function createExecutor(d: Deps): Executor {
     const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, d.timeoutOf(r.connection), {
       bound: { connection: r.connection, account: r.account ?? "default" },
     });
+    if (!("ok" in out) && out.error === "no_handler") return "unsupported";
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
     if (!a?.success) return "unknown";
     if (a.data.state !== "delivered") return a.data.state;
@@ -613,9 +614,9 @@ export function createExecutor(d: Deps): Executor {
       }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
-      if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);
-      // A vendor MCP server cannot prove what it received.
-      return "unknown";
+      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m);
+      // A vendor MCP server cannot prove what it received, and no other transport can say more than the code above did.
+      return "unsupported";
     },
   };
 }

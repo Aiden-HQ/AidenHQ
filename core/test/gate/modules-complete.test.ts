@@ -17,6 +17,8 @@ const recipe = row("Task 2", "3b");
 const INVENTORY: Record<string, Row> = {
   "chief-of-staff": row("Task 2", "3b"),
   "open-loops": row("Task 2", "3b"),
+  // Deleted (owner, 2026-12-10): Open Loops owns every chase.
+  "follow-up-chaser": row("owner decision 2026-12-10", "retired"),
   engineering: row("Task 2", "3b"),
   "agent-builder": row("Task 2", "3b"),
   memory: row("Task 2", "3b"),
@@ -25,7 +27,6 @@ const INVENTORY: Record<string, Row> = {
   platform: row("Task 2", "3b"),
   "calendar-guard": recipe,
   "end-of-day-wrap": recipe,
-  "follow-up-chaser": recipe,
   "inbox-zero": recipe,
   "jira-sprint-pulse": recipe,
   "meeting-prep": recipe,
@@ -112,7 +113,6 @@ const LANDED = new Set<string>([
   "platform",
   "calendar-guard",
   "end-of-day-wrap",
-  "follow-up-chaser",
   "inbox-zero",
   "jira-sprint-pulse",
   "meeting-prep",

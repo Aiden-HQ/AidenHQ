@@ -89,12 +89,16 @@ subscribes:
     handler: on_previews
     filter:
       kind: [apps-platform.tick, call.outcome]
+# app.deploying: a deploy, restart or rollback took the app's claim (the Apps page shows it under way).
+# app.recovered: a look found the app healthy again after an outage (its incident closed).
+# app.changed: what the Apps page shows of an app changed otherwise: a deploy, restart or rollback let go of its claim, a health
+# look saw it differently (its state, health or address check), or its build record moved.
 # app.deployed: one per healthy deploy (data { sha, image }), read by the design module's after-deploy UI review.
 # app.incident: a deploy whose app never answered healthy, or a running app that stopped answering (the health tick, once a minute; data { kind, detail }); it wakes the app-incident routine.
 # app.request: a person asked about their access in an app; it wakes the app-request routine.
 # app.feedback: an app's own intake got something new (one per signal): the routine its module subscribes wakes on it.
 events:
-  kinds: [app.deployed, app.incident, app.request, app.feedback]
+  kinds: [app.deploying, app.deployed, app.incident, app.recovered, app.changed, app.request, app.feedback]
 agents:
   app-maintainer:
     name: Iris

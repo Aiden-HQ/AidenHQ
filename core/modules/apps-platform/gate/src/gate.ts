@@ -20,13 +20,21 @@ import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket
 const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
 const APP_SESSION_HEADER = "x-aidenhq-app-session";
 const APP_SESSION_SHAPE = /^ahq[sb]_[A-Za-z0-9_-]{43}$/;
-// The gate's own session cookie on an app host: host-only (__Host- forbids Domain), its own name so no Board cookie is touched.
-export const SESSION_COOKIE = "__Host-aidenhq-gate.session";
-// The handoff's browser binding (login CSRF): a random nonce set here and sent as `state`; the kernel binds the code to it.
-const STATE_COOKIE = "__Host-aidenhq-gate.state";
+// The gate's own cookies on an app host, by its origin's scheme: on https, `__Host-` names (host-only, Secure); on a plain-http door
+// (localhost, a LAN or tailnet address, where no certificate exists) the same names without the prefix, which a browser keeps only
+// over https. Either way host-only and named apart from every Board cookie. One policy for setting, reading and clearing them.
+// `state`: the handoff's browser binding (login CSRF): a random nonce set here and sent as `state`; the kernel binds the code to it.
+type Jar = { session: string; state: string; secure: boolean };
+const jarOf = (origin: string): Jar => {
+  const secure = origin.startsWith("https:");
+  const prefix = secure ? "__Host-" : "";
+  return { session: `${prefix}aidenhq-gate.session`, state: `${prefix}aidenhq-gate.state`, secure };
+};
+export const SESSION_COOKIE = jarOf("https:").session;
 const STATE = /^[0-9a-f]{32}$/;
-const STATE_CLEAR = `${STATE_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
-const SESSION_CLEAR = `${SESSION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+/** A Set-Cookie of the jar's (`maxAge` 0 clears it). */
+const setOf = (jar: Jar, name: string, value: string, maxAge?: number) => `${name}=${value}; Path=/;${maxAge === undefined ? "" : ` Max-Age=${maxAge};`}${jar.secure ? " Secure;" : ""} HttpOnly; SameSite=Lax`;
+const clearOf = (name: string, jar: Jar) => setOf(jar, name, "", 0);
 // Board and gate cookies (and a sign-in provider's): never to an app, and no app may set one.
 const AUTH_COOKIE = /^(__secure-|__host-)?(better-auth\.|aidenhq-)/i;
 const ENCODED = /%2e|%2f|%5c|\\/i;
@@ -138,7 +146,7 @@ type Refusal = { status: number; msg: string; location?: string; cookies?: strin
 type Pass = { app: string; role: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string; frame?: string[] };
 type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
 type Access = { who: { host: string; session: string } | { host: string; email: string }; write: boolean };
-type Decision = { refuse: Refusal } | { mine: Mine } | { access: Access } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
+type Decision = { refuse: Refusal } | { mine: Mine } | { access: Access } | { handoff: URLSearchParams; jar: Jar } | { signOut: string; jar: Jar } | { intake: Intake } | { pass: Pass };
 const ASK_ONE = /^\/\.aidenhq\/ask\/(req_[0-9a-f]{12})$/;
 /** The gate's own intake paths on an app host: a visitor's ask or action, one of their own, and their own list. */
 const intakeOf = (method: string, path: string): { op: Intake["op"]; id?: string } | undefined => {
@@ -259,6 +267,7 @@ export function createGate(d: GateDeps): Server {
     if (!site) return no(404, "not found");
     const origin = site.origin;
     const sessions = site.door === true || t.login === "password";
+    const jar = jarOf(origin);
 
     const fe = await frontEmail(req, t, site, host);
     if (fe && "status" in fe) return { refuse: fe };
@@ -266,19 +275,19 @@ export function createGate(d: GateDeps): Server {
     if (under(norm, raw, "auth")) {
       if (ENCODED.test(raw)) return no(400, "bad request");
       if (!sessions || upgrade) return no(404, "not found");
-      if (read && norm.pathname === "/.auth/handoff") return { handoff: norm.searchParams };
-      if (req.method === "POST" && norm.pathname === "/.auth/sign-out") return sameOrigin(req, origin) ? { signOut: t.signin } : no(403, "forbidden: cross-origin");
+      if (read && norm.pathname === "/.auth/handoff") return { handoff: norm.searchParams, jar };
+      if (req.method === "POST" && norm.pathname === "/.auth/sign-out") return sameOrigin(req, origin) ? { signOut: t.signin, jar } : no(403, "forbidden: cross-origin");
       return no(404, "not found");
     }
 
     // No session yet: a page load goes to the Board to sign in (or straight back with a code); anything else is refused.
     const toSignIn = (clear: boolean): Decision => {
-      if (upgrade || !read) return no(401, "sign in first", clear ? { cookies: [SESSION_CLEAR] } : {});
+      if (upgrade || !read) return no(401, "sign in first", clear ? { cookies: [clearOf(jar.session, jar)] } : {});
       const state = randomBytes(16).toString("hex");
       const location = `${t.signin}/auth/app-handoff?${new URLSearchParams({ to: origin, state, next: url })}`;
-      return no(302, "sign in", { location, cookies: [`${STATE_COOKIE}=${state}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax`, ...(clear ? [SESSION_CLEAR] : [])] });
+      return no(302, "sign in", { location, cookies: [setOf(jar, jar.state, state, 300), ...(clear ? [clearOf(jar.session, jar)] : [])] });
     };
-    const session = sessions ? cookieValue(req, SESSION_COOKIE) : "";
+    const session = sessions ? cookieValue(req, jar.session) : "";
     if (sessions && !OPAQUE_SHAPE.test(session)) return toSignIn(false);
     if (!sessions && !fe) return no(503, "unavailable: misconfigured"); // access and header-jwt hosts always verify a token above
     const idp = sessions ? "password" : (fe?.idp ?? "access");
@@ -346,27 +355,27 @@ export function createGate(d: GateDeps): Server {
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
     void res.writeHead(status, { "content-type": "text/plain", "cache-control": "no-store", ...headers }).end(`${msg}\n`);
 
-  async function handoff(req: IncomingMessage, res: ServerResponse, q: URLSearchParams) {
+  async function handoff(req: IncomingMessage, res: ServerResponse, q: URLSearchParams, jar: Jar) {
     const code = q.get("code") ?? "";
     const state = q.get("state") ?? "";
-    const clear = { "set-cookie": [STATE_CLEAR] };
+    const clear = { "set-cookie": [clearOf(jar.state, jar)] };
     if (!code || code.length > 512 || !STATE.test(state)) return plain(res, 400, "bad request", clear);
-    const mine = cookies(req).filter((c) => cookieName(c) === STATE_COOKIE).map((c) => c.slice(STATE_COOKIE.length + 1).trim());
+    const mine = cookies(req).filter((c) => cookieName(c) === jar.state).map((c) => c.slice(jar.state.length + 1).trim());
     if (mine.length !== 1 || !safeEqual(mine[0] ?? "", state)) {
       log({ msg: "handoff refused", host: hostOf(req), why: "state mismatch" });
       // The state cookie stays: it may be another tab's sign-in, still on its way back.
-      return plain(res, 403, mine.length ? "forbidden: this sign-in didn't start in this browser; open the app again" : "forbidden: this browser kept no sign-in cookie for this app (Safari keeps none on http://localhost: use Chrome or Firefox)");
+      return plain(res, 403, mine.length ? "forbidden: this sign-in didn't start in this browser; open the app again" : "forbidden: this browser kept no sign-in cookie for this app; open the app again");
     }
     const token = await d.kernel.redeem({ code, host: hostOf(req), state });
     if (!token || !OPAQUE_SHAPE.test(token)) return plain(res, 403, "forbidden: this sign-in link is used or expired; open the app again", clear);
-    plain(res, 302, "signed in", { location: localPath(q.get("next")), "set-cookie": [`${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax`, STATE_CLEAR], "referrer-policy": "no-referrer" });
+    plain(res, 302, "signed in", { location: localPath(q.get("next")), "set-cookie": [setOf(jar, jar.session, token), clearOf(jar.state, jar)], "referrer-policy": "no-referrer" });
   }
 
-  async function signOut(req: IncomingMessage, res: ServerResponse, board: string) {
-    const session = cookieValue(req, SESSION_COOKIE);
+  async function signOut(req: IncomingMessage, res: ServerResponse, board: string, jar: Jar) {
+    const session = cookieValue(req, jar.session);
     if (session) await d.kernel.signOut({ host: hostOf(req), session });
     // To the Board, not the app: the app's root would hand a still signed-in Board session straight back.
-    plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: `${board}/` });
+    plain(res, 303, "signed out", { "set-cookie": [clearOf(jar.session, jar)], location: `${board}/` });
   }
 
   const replyJson = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -428,8 +437,8 @@ export function createGate(d: GateDeps): Server {
     if ("refuse" in a) return answer(res, a.refuse);
     if ("access" in a) return accessRequest(req, res, a.access);
     if ("mine" in a) return void res.writeHead(200, PAGE).end(req.method === "HEAD" ? undefined : myAppsPage(a.mine));
-    if ("handoff" in a) return handoff(req, res, a.handoff);
-    if ("signOut" in a) return signOut(req, res, a.signOut);
+    if ("handoff" in a) return handoff(req, res, a.handoff, a.jar);
+    if ("signOut" in a) return signOut(req, res, a.signOut, a.jar);
     if ("intake" in a) return intake(req, res, a.intake);
     const p = a.pass;
     proxyHttp(req, res, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: false, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (h: IncomingHttpHeaders) => {

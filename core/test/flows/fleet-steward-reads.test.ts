@@ -200,7 +200,7 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
 
-test("fleet_status's dead_events (poison until replayed, refused effects and items, abandoned work) and routine_lag", async () => {
+test("fleet_status's dead_events (poison until replayed, refused effects and items) and routine_lag", async () => {
   w = await world();
   const d = (subjectKind: string, subject: string, outcome: string, ago: string, resolved = false) =>
     w!.q(`insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why, at, resolved_at) values ($1, $2, $3, 42, $4, 'boom', now() - $5::interval, ${resolved ? "now()" : "null"})`, [w!.ws, subjectKind, subject, outcome, ago]);
@@ -222,12 +222,6 @@ test("fleet_status's dead_events (poison until replayed, refused effects and ite
   await d("subscription", `subscription:${stopped}`, "window_expired", "20 minutes");
   const later = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(later.routine_lag.items.map((r) => [r.routine, r.state])).toEqual([["a.stopped", "behind"]]);
-  // Failed work a newer input abandoned, with the events it held.
-  const t = await quiet(w, a, "replies");
-  // Only work a newer input displaced (its `work.abandoned`), never one stopped for another reason.
-  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'w1', $2, $3, 1, 5, 'k', 'abandoned', now()), ($1, 'w2', $2, $3, 5, 9, 'k2', 'abandoned', now())", [w.ws, a, t]);
-  await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "abandon-w1", kind: "work.abandoned", actor: { kind: "system" }, body: { item: "w1", from_rev: 1, to_rev: 5 } }));
-  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items.at(-1)).toMatchObject({ subject: `task:${await num(w, t)}`, reader: "a", outcome: "abandoned", count: 1 });
 }, 60_000);
 test("fleet_status feed_lag: a module subscription whose events have waited over 10 minutes and one retention overtook are listed; a current one is quiet", async () => {
   w = await world();

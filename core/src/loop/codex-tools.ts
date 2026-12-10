@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
-import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
+import { ModelErrorKind } from "../models/index.ts";
+import { catalogDigest, patchedSpec, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { holds, PolicyRefused } from "../policy/index.ts";
 import { lockNumbering, OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
@@ -45,6 +46,8 @@ export const RunState = z.object({
   stalled: z.string().optional(),
   // The provider refused a call for its limit or a lost sign-in (the box gateway): the run waits it out and goes on.
   paused: z.object({ kind: z.enum(["quota", "auth"]), resetAt: z.string().optional(), message: z.string() }).optional(),
+  // How the provider answered a call that ended the run for good (the box gateway's typed outcome): its kind and words.
+  provider: z.object({ kind: ModelErrorKind, message: z.string() }).optional(),
   // What a box that ran before the journal became rows (`core.sandbox_answers`) journaled here: read, never added to.
   applied: z.array(z.string()).optional(),
   answers: z.record(z.string(), z.object({ text: z.string(), isError: z.boolean() })).optional(),
@@ -151,15 +154,15 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // box that starts a replacement thread (Codex could not find the session it resumed) lists again, and its own catalog
       // replaces the one the run meant to resume: the record follows the thread the harness actually started, not `fresh`.
       const catalog = catalogDigest(names);
-      await store.tx((tx) =>
-        tx.query(
-          // The box keeps the catalog of the thread it started: a later listing in the same generation (a connection disabled
-          // for a moment) must not replace it, while a replacement box (a new generation) records the thread it started.
-          `update core.sandboxes set spec = jsonb_set(jsonb_set(spec, '{toolCatalog}', $4::jsonb, true), '{toolCatalogGen}', to_jsonb($3::int), true)
-           where workspace_id = $1 and id = $2 and gen = $3 and spec->>'toolCatalogGen' is distinct from $3::text`,
-          [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
-        ),
-      );
+      await store.tx(async (tx) => {
+        // The box keeps the catalog of the thread it started: a later listing in the same generation (a connection disabled
+        // for a moment) must not replace it, while a replacement box (a new generation) records the thread it started.
+        const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
+        const spec = rows[0]?.spec;
+        if (spec === undefined || z.object({ toolCatalogGen: z.number().optional() }).loose().parse(spec).toolCatalogGen === caller.gen) return;
+        // Typed: a field the row's reader would refuse is never written, so the box keeps a record it can be served by.
+        await tx.query("update core.sandboxes set spec = $4 where workspace_id = $1 and id = $2 and gen = $3", [caller.ws, caller.sandbox, caller.gen, JSON.stringify(patchedSpec(spec, { toolCatalog: catalog, toolCatalogGen: caller.gen }))]);
+      });
     },
     async offers(caller, name) {
       return (await offered(caller))?.tools.some((t) => t.name === name) === true;

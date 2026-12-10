@@ -21,9 +21,8 @@ in skill `fleet-check`.
   operator ask: `task_create` for `chief-of-staff`, titled "Operator ask: <the command>", with the command and its done
   condition (core's operator channel is the chief of staff's chat), and keep the security task open until the next scan clears it. A step that
   needs new automation (a root unit, a setup change) is a gap in automation, not a task for any agent or the owner: a product
-  bug through `fleet-check`'s reference. A pending reboot is the owner's own step (its timing is theirs): one task for the
-  owner naming the installed fix and the reboot it needs, priority `high` for critical or high; once they name a window, put
-  the execution in an operator ask with that window.
+  bug through `fleet-check`'s reference. A pending reboot is the host's own: the updater reboots it when idle, in the quiet window, and records a
+  `host.reboot` event, so file nothing for it and ask the owner nothing.
 - **A repo that doesn't take security PRs**: the finding is the owner's to receive privately: comment it back to
   `security-watch` to report, and close your routing.
 
