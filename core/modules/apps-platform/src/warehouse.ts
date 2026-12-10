@@ -181,6 +181,8 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const { stream: s, siblings } = await pick(ctx, view);
   const key = filterKey(filter);
   newRowsSql(s, filter, null, limit);
+  // A view may keep a null tsv column only so views over it keep working: q on it would read nothing and say nothing.
+  if (filter.q && !(await read(ctx, `SELECT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)} WHERE tsv IS NOT NULL) AS ok`))[0]?.ok) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
   await checkScopes(ctx, s, filter, siblings);
   // A filtered read starts after the later of its own cursor and the unfiltered one (whose reads covered every scope), or a day back.
   const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
