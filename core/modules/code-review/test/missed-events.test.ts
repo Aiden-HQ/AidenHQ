@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
+import { resultHash, signReceipt } from "../../../src/sandbox/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { deliverPr, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
@@ -291,5 +292,46 @@ test("a starter whose check is refused after its run was re-queued fails only th
     await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
     hold.release();
     await spend(50);
+  }
+});
+
+test("a starter whose link was refused never settles the run from that stale check", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  const spend = await h.core.store.pool.connect();
+  const row = await h.db.owner.pool.connect();
+  try {
+    // The starter is held where it would lay its box, so the run can be claimed by a newer attempt first.
+    await spend.query("select pg_advisory_lock(hashtext('core.spend.limits'))");
+    const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
+    await until("the run to be claimed", async () => {
+      const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
+      return (r?.status === "running" && r.check_id === null) || undefined;
+    });
+    // The newer attempt's claim holds the row while the older starter lays and links its check.
+    await row.query("begin");
+    await row.query(`select 1 from ${T}.runs where number = 7 for update`);
+    await spend.query("select pg_advisory_unlock(hashtext('core.spend.limits'))");
+    await until("the older attempt's check to be laid", async () => (await rows(h, "select count(*)::int as n from core.sandboxes where kind = 'check'"))[0].n === 1 || undefined);
+    const stale = (await rows(h, "select id, spec from core.sandboxes where kind = 'check'"))[0];
+    // It finishes clean before the link is tried: the newer attempt's row is the one stored, at a newer claim.
+    const review = { findings: [] };
+    const result = JSON.stringify(review);
+    const receipt = signReceipt("receipt-signer-for-tests", {
+      check: stale.id, repo: REPO, head: A, run: "code-review", judge: null, policy: null, hash: stale.spec.recipe.hash,
+      verdict: "pass", ran: true, summary: "the code review came out", at: new Date().toISOString(), result: resultHash(result),
+    });
+    await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [stale.id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result, log: "" }), JSON.stringify(receipt)]);
+    await row.query(`update ${T}.runs set status = 'running', check_id = $1, check_hash = 'newer', created_at = now(), started_at = now() where number = 7`, [stale.id]);
+    await row.query("commit");
+    await delivery;
+    // The link named the attempt it claimed and was refused: the stale check is stopped, and the newer attempt is still the one running.
+    expect(await rows(h, `select status from ${T}.runs where number = 7`)).toEqual([{ status: "running" }]);
+    expect(await rows(h, `select count(*)::int as n from ${T}.run_findings`)).toEqual([{ n: 0 }]);
+    expect(await rows(h, `select posted from ${T}.runs where number = 7`)).toEqual([{ posted: null }]);
+  } finally {
+    await spend.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
+    await row.query("rollback").catch(() => undefined);
+    spend.release();
+    row.release();
   }
 });

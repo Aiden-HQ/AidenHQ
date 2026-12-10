@@ -146,8 +146,11 @@ export async function startQueued(ctx: HostApi, position: string | undefined, ro
       check = { id: started.id, hash: started.hash };
       // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
       const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $4 returning status", [r.id, check.id, check.hash, r.created_at]));
-      // A newer head superseded this run while its box was being laid, or a tier change re-queued it: nobody will read it, so it stops now.
-      if (!linked.rowCount) await ctx.host("checks.stop", { id: check.id });
+      // A newer head superseded this run or a tier change re-queued it: its result belongs to no attempt here, so stop it and skip it.
+      if (!linked.rowCount) {
+        await ctx.host("checks.stop", { id: check.id });
+        continue;
+      }
     } catch (e) {
       // Only the attempt this starter claimed fails: a tier change may have skipped and re-queued the run while its box was being
       // laid, and if a newer starter already has that attempt, its own result is the one read.
