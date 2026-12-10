@@ -33,11 +33,11 @@ const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "
 // A JSON document serialized inside a log line escapes its members' quotes: `\"password\":\"...\"` is a member too.
 const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")(?=\s*[,}]|$)`, "gi");
 
-// `password=…`, `secret: …`, `api_key = "…"` (16+ characters, quoted values may hold anything but their quote): the value is
+// `password=…`, `secret: …`, `api_key = "…"` (any value, quoted ones may hold anything but their quote): the value is
 // masked, the name and the delimiters stay. Found in linear time: a single regex retries its leading class at every word
 // boundary of a run, which is quadratic on a long hyphenated line.
 const CREDENTIAL_WORD = /password|passwd|secret|token|api[_-]?key/gi;
-const ASSIGNED = /[A-Za-z0-9_-]*["'`]?\s*[:=]\s*("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/y;
+const ASSIGNED = /[A-Za-z0-9_-]*["'`]?\s*[:=]\s*("[^"\n]+"|'[^'\n]+'|`[^`\n]+`|[^\s"'`,;]+)/y;
 const NAME_RUN = /[A-Za-z0-9_-]*/y;
 // A placeholder or code reference is not a credential: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`.
 const REFERENCE = /^(?:\$\{[^{}]*\}$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$|(?:process|import|os|env|config|settings|options|props|this|ctx|context|secrets|secret|vars)\.[A-Za-z_$][\w$.]*$)/;
@@ -74,27 +74,23 @@ function maskAssigned(text: string): string {
 function maskSqlValues(body: string): string {
   return body
     .replace(/'([^']|'')*'/g, `'${LOG_MASK}'`)
-    .replace(/(Failing row contains\s*)\([^)]*\)/gi, `$1(${LOG_MASK})`)
+    .replace(/(Failing row contains\s*)\([^\n]*\)/gi, `$1(${LOG_MASK})`)
     .replace(/(\)=)\([^)]*\)/g, `$1(${LOG_MASK})`)
     .replace(/(\$\d+\s*=\s*)(?!\[secret masked\])[^,\s;]+/g, `$1${LOG_MASK}`);
 }
 
-// A STATEMENT may run on past its first line (Docker prefixes one stamp per entry); the lines after a PostgreSQL marker are
-// values too, until the next entry.
+// A STATEMENT may run on past its first line, and Docker may stamp each of those lines; once a line names a PostgreSQL
+// marker, every value after it in the tail is private, so masking runs to the end rather than guessing where the entry did.
 const SQL_MARKER = /\b(?:DETAIL|STATEMENT|HINT|QUERY|CONTEXT):[ \t]+/i;
-const DOCKER_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})[ \t]/;
 
 function maskSql(text: string): string {
   let inSql = false;
   return text.split("\n").map((line) => {
     const marker = SQL_MARKER.exec(line);
-    if (marker) {
-      inSql = true;
-      const start = (marker.index ?? 0) + marker[0].length;
-      return `${line.slice(0, start)}${maskSqlValues(line.slice(start))}`;
-    }
-    if (DOCKER_STAMP.test(line)) inSql = false;
-    return inSql ? maskSqlValues(line) : line;
+    if (marker) inSql = true;
+    if (!inSql) return line;
+    const start = marker === null ? 0 : (marker.index ?? 0) + marker[0].length;
+    return `${line.slice(0, start)}${maskSqlValues(line.slice(start))}`;
   }).join("\n");
 }
 
