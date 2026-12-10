@@ -142,15 +142,17 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
  * The event path: the PR's row, a close's skipped runs, and the PR marked due for the work pass (`reviewDue`). One statement for
  * an ordinary event: the row before and after, the queued reviews of an older head skipped, and the due mark.
  */
-async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, authorAt: string, live: boolean): Promise<{ retargeted: boolean; authorChanged: boolean }> {
+async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, authorAt: string, stateAt: string | null): Promise<{ retargeted: boolean; authorChanged: boolean }> {
   const p = prOf(e.body, e.kind);
   // A re-judged author re-reads the tier at this head, so the head's old success must not stand until it does.
   const authorChanged = e.kind === "pull_request.edited" && isMap(e.body) && isMap(e.body.data) && e.body.data.changed === "author";
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
   if (!p || !entry) return { retargeted: false, authorChanged: false };
   // An event logged before the live read that last wrote the row tells of an older GitHub: only an opening's words are kept.
-  const was = (await tx.query("select state_pos, association, own, author_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0];
-  if (!live && was?.state_pos !== null && was?.state_pos !== undefined && BigInt(String(was.state_pos)) > BigInt(e.position)) {
+  // The feed's newest word on the author the row holds: its own, or the repo's last snapshot taken (which either agreed with the
+  // row or marked the PR with its judgement), so an older event's author word never undoes it.
+  const was = (await tx.query("select state_pos, association, own, greatest(author_pos, (select position from snapshots where repo = $1)) as author_pos from prs where repo = $1 and number = $2 for update", [p.repo, p.number])).rows[0];
+  if (stateAt === null && was?.state_pos !== null && was?.state_pos !== undefined && BigInt(String(was.state_pos)) > BigInt(e.position)) {
     const words = intentOf(e);
     if (words) await tx.query("update prs set intent = coalesce(intent, $3) where repo = $1 and number = $2", [p.repo, p.number, words]);
     // Its author judgement is still the feed's word, kept when newer than the row's (a live read has none of its own); a
@@ -170,8 +172,8 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent, author_pos, state_pos) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15::bigint, $16::bigint)
        on conflict (repo, number) do update set state_pos = coalesce(excluded.state_pos, prs.state_pos), head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
          -- The author's kind is the feed's judgement, kept from the newest word on it by log position (an edge or a snapshot).
-         association = case when prs.author_pos > excluded.author_pos then prs.association else excluded.association end,
-         own = case when prs.author_pos > excluded.author_pos then prs.own else excluded.own end, author_pos = greatest(prs.author_pos, excluded.author_pos), open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
+         association = case when greatest(prs.author_pos, $18::bigint) > excluded.author_pos then prs.association else excluded.association end,
+         own = case when greatest(prs.author_pos, $18::bigint) > excluded.author_pos then prs.own else excluded.own end, author_pos = greatest(prs.author_pos, excluded.author_pos), open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
          intent = coalesce(excluded.intent, prs.intent), updated_at = now(),
          -- A retarget at the same head reads the tier again: until the pass does, the gate waits on no tier.
          tier_head = case when prs.head = excluded.head and prs.base_ref <> '' and prs.base_ref <> excluded.base_ref then null else prs.tier_head end
@@ -195,7 +197,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        returning 1)
      select coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false) as retargeted`,
     // A head the batch's later event has already replaced is neither classified nor reviewed: the later event is the PR's head.
-    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, authorAt, live ? e.position : null, e.position],
+    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, authorAt, stateAt, e.position, (await tx.query("select position from snapshots where repo = $1", [p.repo])).rows[0]?.position ?? null],
   );
   if (closed) await closeRuns(tx, p);
   // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
@@ -490,8 +492,8 @@ const asWork = (x: unknown): Effect[] =>
     : [];
 
 /** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
-async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, live?: { authorAt: string }): Promise<CallEffect[]> {
-  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken, live?.authorAt ?? e.position, live !== undefined);
+async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean, live?: { authorAt: string; stateAt: string }): Promise<CallEffect[]> {
+  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken, live?.authorAt ?? e.position, live?.stateAt ?? null);
   const p = prOf(e.body, e.kind);
   // A retarget or a re-judged author clears the head's tier: its status says so at once, so an earlier success never stands while the work pass reads the stricter tier.
   if (!p) return [];
@@ -661,10 +663,10 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     // The claim takes the due row and its PR's row together, skipping a PR an event batch holds (which locks the PR row, then
     // the due row); a due PR with no row yet (a snapshot's drift) is claimed alone.
     const d = (await tx.query(
-      `select d.repo, d.number, d.retargeted, d.intent, d.drift, d.author_kind, d.author_pos, true as has_row, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.author_pos as row_author_pos, p.intent is null as wordless
+      `select d.repo, d.number, d.retargeted, d.intent, d.drift, d.drift_pos, d.author_kind, d.author_pos, true as has_row, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.author_pos as row_author_pos, p.intent is null as wordless
        from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now() order by d.ready_at limit 1 for update of d, p skip locked`,
     )).rows[0] ?? (await tx.query(
-      "select d.repo, d.number, d.retargeted, d.intent, d.drift, d.author_kind, d.author_pos, false as has_row from due d where d.ready_at <= now() and not exists (select 1 from prs p where p.repo = d.repo and p.number = d.number) order by d.ready_at limit 1 for update of d skip locked",
+      "select d.repo, d.number, d.retargeted, d.intent, d.drift, d.drift_pos, d.author_kind, d.author_pos, false as has_row from due d where d.ready_at <= now() and not exists (select 1 from prs p where p.repo = d.repo and p.number = d.number) order by d.ready_at limit 1 for update of d skip locked",
     )).rows[0];
     if (!d) return undefined;
     const key: [string, number] = [text(d.repo), Number(d.number)];
@@ -677,9 +679,11 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       // row and marks it due again, so the drain's next item reconciles it (carrying this mark's flags).
       const missed = d.drift === true ? await driftEvent(ctx, key, row, d, position) : undefined;
       // A live read that found the row right still fences the events logged before it.
-      if (d.drift === true && !missed && row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, position]);
+      // The live read is at least as new as the snapshot that asked for it, even when this pass's own position is older.
+      const readAt = String(BigInt(position) > BigInt(String(d.drift_pos ?? 0)) ? position : String(d.drift_pos));
+      if (d.drift === true && !missed && row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, readAt]);
       if (missed) {
-        const effects = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt });
+        const effects = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt, stateAt: readAt });
         await tx.query("update due set intent = intent or $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [...key, d.intent === true || missed.event.kind === "pull_request.opened", d.retargeted === true]);
         return kept(tx, effects);
       }

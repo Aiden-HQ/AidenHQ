@@ -416,6 +416,12 @@ test("a snapshot only marks drift: an older one delivered after a newer edge rew
   // The same snapshot again is a replay: nothing is marked.
   await deliverState(h, [old]);
   expect(await rows(h, `select 1 from ${T}.due where drift`)).toEqual([]);
+  // A newer snapshot that agrees with the row, then an older edge's other author word arriving late: the snapshot's stands.
+  const late = event("pull_request.edited", { ...pr(7, B, { author_kind: "outside" }), changed: "author" });
+  await gitHubHas(h, [pr(7, B)]);
+  await deliverState(h, [snapshot([pr(7, B)])]);
+  await deliver(h, late);
+  expect(await rows(h, `select association from ${T}.prs`)).toEqual([{ association: "MEMBER" }]);
 });
 
 test("a close, a reopen and a lost status the edges never brought converge from the snapshot and GitHub's live state", async () => {
