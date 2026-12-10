@@ -86,8 +86,10 @@ code="${PIPESTATUS[0]}"
 set -e
 last="$(grep '^cutover: ' "$out" | tail -n 1 | cut -c10- || true)"
 phase="${last%% *}"
-# `good` is also a progress line before the move finishes: it is the result only when the verb exited 0.
-[ "$phase" != good ] || [ "$code" = 0 ] || phase="$code"
+# The updater's own record decides `good`: the same line is also a progress line before the move finishes, and a run killed after the
+# record settled (its after-move checks) has still moved.
+recorded="$(node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (s.phase === "good" && s.settled) console.log("good"); } catch {}' /var/lib/aidenhq/updater/cutover.json)"
+if [ "$recorded" = good ]; then phase=good; elif [ "$phase" = good ]; then phase=unfinished; fi
 case "$phase" in
   good | rolled_back | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
   *)

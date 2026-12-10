@@ -138,9 +138,11 @@ function updatesPage(u: UpdateState, form: (inner: string) => string): string {
   // While the move to the new core is offered, no legacy release or reinstall is taken (kernel/src/updates.ts cutoverPass).
   const moving = !!a && CORE_NAME.test(a.name);
   const auto = moving
-    ? u.auto
+    ? u.auto && !(u.failed ?? []).includes(a.name)
       ? `Auto-updates are on: the move runs between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}), with no approval card.`
-      : "Auto-updates are off: the move waits for your Update now."
+      : u.auto
+        ? "The move stopped once, so the night won't try it again: it waits for your Update now."
+        : "Auto-updates are off: the move waits for your Update now."
     : u.auto
       ? `Auto-updates are on: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes.`
       : "Auto-updates are off: you're told, and Update now files it for your approval.";
