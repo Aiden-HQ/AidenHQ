@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { until } from "../../../test/until.ts";
 import { deliverPr, finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A new head supersedes the reviews of older heads (legacy), and one head gets one review.
@@ -38,12 +37,12 @@ test("a push supersedes the review of the head it replaced: it posts nothing, an
   await finishCheck(h, open!, { findings: [] });
   await postOutcome(h, open!);
   await deliver(h, event("pull_request.synchronize", B));
-  // B's push review is started and linked to its box before C arrives (whichever pass starts it): a start still in flight when
-  // superseded stops its box unlinked.
-  const atB = await until("B's review linked to its box", async () => String((await h!.db.owner.pool.query(`select id from ${T}.runs where head = $1 and check_id is not null`, [B])).rows[0]?.id ?? "") || undefined, 20_000);
+  // B's push review is started and linked to its box before C arrives.
+  const linked = async (head: string) => String((await h.db.owner.pool.query(`select id from ${T}.runs where head = $1 and check_id is not null`, [head])).rows[0]?.id);
+  const atB = await linked(B);
   // C comes in its own delivery while B's push review runs: B's is superseded and C gets the one push round.
   await deliver(h, event("pull_request.synchronize", C));
-  const atC = await until("C's review linked to its box", async () => String((await h!.db.owner.pool.query(`select id from ${T}.runs where head = $1 and check_id is not null`, [C])).rows[0]?.id ?? "") || undefined, 20_000);
+  const atC = await linked(C);
   expect(await runs(h)).toEqual([
     { head: A, moment: "open", status: "done", why: null },
     { head: B, moment: "push", status: "skipped", why: "superseded: a newer head is being reviewed" },
@@ -108,8 +107,5 @@ test("a PR reopened at the head its close cut short gets that review again", asy
   await deliver(h, event("pull_request.closed", A));
   expect((await runs(h)).map((r) => r.status)).toEqual(["skipped"]);
   await deliver(h, event("pull_request.reopened", A));
-  // The close's own `code-review.due` may still be in a live pass that holds the PR's due row, so this delivery's pass skips it and
-  // the requeued review starts in that live pass: wait for the state, not for who started it.
-  await until("the reopened review to start", async () => ((await h!.db.owner.pool.query(`select 1 from ${T}.runs where head = $1 and status = 'running' and check_id is not null`, [A])).rowCount === 1 ? true : undefined), 20_000);
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "running", why: null }]);
 });

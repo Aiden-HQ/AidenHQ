@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { bootReviewWorld, resetReviewWorld, workPass, type ReviewWorld } from "./world.ts";
+import { bootReviewWorld, resetReviewWorld, settle, type ReviewWorld } from "./world.ts";
 
 // The event path is database work only: a burst of pull request events records each PR and marks it due, with no GitHub read or
 // host call, and the work pass then classifies each PR once at its newest head and queues and starts its reviews.
@@ -32,7 +32,8 @@ test("a burst of events across many PRs costs milliseconds each, and the work pa
   expect((Array.isArray(res.value) ? res.value : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")).toHaveLength(1);
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due`)).rows[0]?.n).toBe(PRS);
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows[0]?.n).toBe(0);
-  await workPass(h);
+  // The pass, and the next ones it asks for while its budget runs out (a slow machine), until nothing is owed now.
+  await settle(h);
   // Nothing is due now; each started review's PR is looked at again later (its probe), never at once.
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due where ready_at <= now()`)).rows[0]?.n).toBe(0);
   // Each PR's events are one: its opening review at its newest head, started as a check.
@@ -50,7 +51,7 @@ test("a reopen and a push coalesced before the pass still get the push's round w
   const send = async (...events: unknown[]) => {
     const r = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 30_000, {});
     if (!("ok" in r)) throw new Error(r.why);
-    await workPass(h);
+    await settle(h);
   };
   await send(ev("pull_request.opened", A));
   await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted', ended_at = now() where number = 7`);

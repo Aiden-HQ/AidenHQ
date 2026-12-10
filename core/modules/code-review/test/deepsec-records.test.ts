@@ -8,8 +8,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { layCarried, leave } from "../recipe/deepsec.ts";
 import { INPUT_MAX, mergeRecords, mergeText } from "../src/deepsec-store.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { until } from "../../../test/until.ts";
-import { finishCheck, keptFiles, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { drain, finishCheck, keptFiles, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // deepsec's records between runs (legacy deepsec-store.ts and the engine's `deepsecData`/`absorbDeepsec`): handed in as a check input
 // (base64 text of the gzip), the changed ones laid over the held ones when the check ends.
@@ -85,8 +84,9 @@ const deepsecAudit = async (x: HostWorld, commit: string) => {
   const r = await x.host.workers.invoke("code-review", "tool:code_review.code_review_audit", { repo: REPO, commit, options: ["sec.deepsec"], paths: ["go.mod"] }, 20_000, { bound: { connection: "code_review", account: "default" }, ref: { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } as never });
   if (!("ok" in r)) throw new Error(r.why);
   const run = (r.value as { runs: { run: string }[] }).runs[0]!.run;
-  // The tool only queues: the live subscription's pass starts the run as its check.
-  await until(`audit ${run} to start`, async () => (await x.db.owner.pool.query(`select 1 from ${T}.runs where id = $1 and check_id is not null`, [run])).rowCount === 1 || undefined, 20_000);
+  // The tool only queues and asks for the work pass, which the kernel delivers: it starts the run as its check.
+  await drain(x);
+  expect((await x.db.owner.pool.query(`select 1 from ${T}.runs where id = $1 and check_id is not null`, [run])).rowCount).toBe(1);
   return run;
 };
 const checkOf = async (x: HostWorld, run: string) => String((await x.db.owner.pool.query(`select check_id from ${T}.runs where id = $1`, [run])).rows[0]?.check_id);

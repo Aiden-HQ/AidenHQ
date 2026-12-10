@@ -2,8 +2,7 @@
 // again for the same episode, and resolved only on observed progress.
 import { expect, test } from "bun:test";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { until } from "../../../test/until.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
@@ -25,7 +24,7 @@ test("a review waiting past its bound raises one incident, a replay raises nothi
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliverPr(h, [event("pull_request.opened", pr(7, A))]);
   await newRuns(h);
-  const run = await until("the review running", async () => (await h.db.owner.pool.query(`select id from ${T}.runs where status = 'running' and check_id is not null`)).rows[0]?.id as string | undefined, 20_000);
+  const run = String((await h.db.owner.pool.query(`select id from ${T}.runs where status = 'running' and check_id is not null`)).rows[0]?.id);
   // Running, but within its bound: nothing is raised.
   await tick(h);
   expect(await incidents()).toEqual([]);
@@ -42,7 +41,8 @@ test("a review waiting past its bound raises one incident, a replay raises nothi
   expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
   // Its post lands: the review is no longer owed, and the incident is resolved.
   await postOutcome(h, run);
-  await until("the review posted", async () => { await workPass(h); return (await h.db.owner.pool.query(`select 1 from ${T}.runs where posted = 'posted'`)).rowCount || undefined; }, 20_000);
+  await settle(h);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.runs where posted = 'posted'`)).rowCount).toBe(1);
   await tick(h);
   expect(await open()).toEqual([]);
   expect(await incidents()).toEqual([{ cause: "pr:acme/app/7:review-open", status: "done" }]);

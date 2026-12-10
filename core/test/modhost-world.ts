@@ -91,6 +91,37 @@ export const accountsSynced = (h: HostWorld) =>
     return r[0]?.n >= 1 && r[0]?.open === 0;
   }, 20_000);
 
+// A module world whose journeys drive the module's handlers by hand holds the kernel's delivery to that module: otherwise the
+// consumer hands it the same events beside the journey (a second pass over the same rows, real call outcomes landing next to
+// the ones a journey names). Held, its subscriptions take the one state the consumer never delivers (`behind`: it lists and
+// commits only `active` ones), and their events wait in the log at their positions. `drainModule` is the kernel delivering at a
+// moment the journey chose: everything owed, in order, with its real effects, then held again once nothing is moving.
+export async function holdModule(h: HostWorld, module: string): Promise<void> {
+  await until(`the kernel's delivery to ${module} to settle`, async () => {
+    // The consumer's pass is joined, so none is in flight; the hold then commits only where that pass left nothing owed and
+    // the engine has nothing to run (a call's send is a run, and its outcome a new event), checked in the same statement.
+    await h.core.pass();
+    const failed = await h.q("select subject, why from core.dispositions where workspace_id = $1 and subject_kind = 'subscription' and outcome = 'poison' and subject in (select 'subscription:' || id from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2)", [h.ws, module]);
+    if (failed.length) throw new Error(`the kernel's delivery to ${module} poisoned an event: ${JSON.stringify(failed)}`);
+    const held = await h.q(
+      `update core.subscriptions set state = 'behind' where workspace_id = $1 and owner_kind = 'module' and module = $2
+         and not exists (select 1 from absurd.t_runs where state in ('pending', 'running'))
+         and not exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and s.module = $2 and s.state = 'active'
+           and s.position < (select coalesce(max(position), 0) from events.log where workspace_id = $1))
+       returning id`,
+      [h.ws, module],
+    );
+    return held.length > 0 || undefined;
+  }, 20_000);
+  // A pass the backstop timer started between the join above and the hold listed these subscriptions while they were active, and
+  // would hand the module whatever a journey logs next: it is joined too, so none is left holding them.
+  await h.core.pass();
+}
+export async function drainModule(h: HostWorld, module: string): Promise<void> {
+  await h.q("update core.subscriptions set state = 'active' where workspace_id = $1 and owner_kind = 'module' and module = $2", [h.ws, module]);
+  await holdModule(h, module);
+}
+
 // The probe's tool runs these host calls in order and returns each result or error.
 // A `tag` keeps the run's results in the worker once it finishes, for a later `{ recall: tag }` step.
 export const probe = (h: HostWorld, steps: unknown[], o: { deadlineMs?: number; ref?: Parameters<ModuleHost["workers"]["invoke"]>[4]; tag?: string } = {}) =>
