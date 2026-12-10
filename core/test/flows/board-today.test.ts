@@ -87,13 +87,13 @@ test("Today is read by the board's own pass, kept with its age, and a request ne
   at += 5 * 60_000;
   await port.tick();
   expect((await port.today(x.ws, user))?.read.error).toBeNull();
-  // The day it was read for ends: its events are not today's, and the Board is told even though no read has landed.
+  // The day it was read for ends: its events are not today's before the pass has read again, and the pass tells the Board.
   const before = await events();
   at += 30 * 3_600_000 - 5 * 60_000;
-  const slow = port.tick();
   expect((await port.today(x.ws, user))?.today).toBeUndefined();
-  await slow;
+  await port.tick();
   expect(await events()).toBeGreaterThan(before);
+  expect((await port.today(x.ws, user))?.today?.events).toHaveLength(2);
   // Read once more, then not again a minute later: only a different account moves it before its five minutes.
   at += 6 * 60_000;
   await port.tick();
@@ -102,8 +102,9 @@ test("Today is read by the board's own pass, kept with its age, and a request ne
   at += 60_000;
   await port.tick();
   expect((await port.today(x.ws, user))?.read.at).toBe(readAt);
-  // The account is another one now: what was read from the old one is dropped and read again at once.
+  // The account is another one now: what was read from the old one is not shown, even before the pass; the pass reads again at once.
   await x.db.owner.pool.query("update core.connections set account = 'other' where workspace_id = $1 and name = 'agenda'", [x.ws]);
+  expect(await port.today(x.ws, user)).toEqual({ read: { at: null, error: null } });
   at += 60_000;
   await port.tick();
   expect((await port.today(x.ws, user))?.read.at).toBe(new Date(at).toISOString());

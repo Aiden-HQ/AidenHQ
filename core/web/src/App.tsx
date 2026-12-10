@@ -340,6 +340,8 @@ export function App() {
   const sessionQ = useQuery(QUERIES.session, signInNeeded);
   // Held in state: adopting the account (setAccount below) can clear the cache entry it came from.
   const [session, setSession] = useState<SessionView | null>(null);
+  // The account whose device cache is in use (set once the session has been checked against it): nothing cached shows before that.
+  const [adopted, setAdopted] = useState<string | null>(null);
   useEffect(() => void (sessionQ.data && setSession(sessionQ.data)), [sessionQ.data]);
   // Home's badge: the one Home entry Home itself reads (one event, one server build), refetched on Home's events.
   const homeQ = useHome(signInNeeded);
@@ -417,6 +419,7 @@ export function App() {
     if (!session) return;
     setNeedsSignIn(false);
     setAccount(session.role === "owner" ? session.user : null);
+    setAdopted(session.user);
     void reloadBoard();
     // ignore: a phone without its key still gets notifications, only without Approve and Reject; the next start tries again
     if (session.role === "owner") void keepDeviceKey().catch(() => {});
@@ -488,7 +491,7 @@ export function App() {
   // Nothing of the board shows before the session is confirmed: a cached copy may be another account's or a revoked one's. The frame then
   // paints at once: the board's inventory (Tasks, the door's live dot and spend) fills in when it lands, from this device's copy first.
   const unreachable = session ? null : sessionQ.error;
-  if (!session)
+  if (!session || adopted !== session.user)
     return unreachable ? (
       <div className="splash">
         Can't reach the board: {unreachable}
@@ -568,7 +571,7 @@ export function App() {
       {view === "costs" && <Suspense fallback={<PageLoading />}><CostsView onSignIn={signInNeeded} /></Suspense>}
       {view === "agents" && page.kind === "agent" && <Suspense fallback={<PageLoading />}><AgentPage key={page.key} agentKey={page.key} tab={page.tab} go={go} onSignIn={signInNeeded} /></Suspense>}
       {view === "agents" && page.kind !== "agent" && <Suspense fallback={<PageLoading />}><CrewView onSignIn={signInNeeded} /></Suspense>}
-      {view === "tasks" && !tasks.board && <PageLoading />}
+      {view === "tasks" && !tasks.board && (tasks.error ? <EmptyState action={<Button onClick={() => void reloadBoard()}>Try again</Button>}><strong>Couldn't load your tasks.</strong> {tasks.error}</EmptyState> : <PageLoading />)}
       {view === "tasks" && tasks.board && <TasksPage t={tasks} mobile={mobile} toast={toast} view={page.kind === "tasks" ? page.view : undefined} show={page.kind === "tasks" ? page.show : undefined} create={creating} onCreate={() => setCreating(false)} />}
       </ErrorBoundary>
 

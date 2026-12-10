@@ -32,11 +32,17 @@ export interface Query<T> {
 }
 const q = <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true, gcTime?: number): Query<T> => ({ key, fetch, persist, ...(gcTime === undefined ? {} : { gcTime }) });
 
-/** The part of Home a device keeps: the count, the team and today's events when they are still of today. */
+/** Today's events only while the day they were read for is still the day in their zone. */
+const stillToday = (today: Home["today"], asOf: string) => {
+  if (!today) return undefined;
+  const day = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: today.timezone }).format(new Date(iso));
+  return day(asOf) === day(new Date().toISOString()) ? today : undefined;
+};
+
+/** The part of Home a device keeps: the count, the team and today's events. */
 export function paintedOf(d: Home | HomePainted): HomePainted {
-  const day = (iso: string, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date(iso));
-  const same = d.today && day(d.asOf, d.today.timezone) === day(new Date().toISOString(), d.today.timezone);
-  return { painted: true, asOf: d.asOf, greeting: d.greeting, team: d.team, ...(same && d.today ? { today: d.today } : {}), ...(d.todayRead ? { todayRead: d.todayRead } : {}) };
+  const today = stillToday(d.today, d.asOf);
+  return { painted: true, asOf: d.asOf, greeting: d.greeting, team: d.team, ...(today ? { today } : {}), ...(d.todayRead ? { todayRead: d.todayRead } : {}) };
 }
 
 export const QUERIES = {
@@ -81,7 +87,8 @@ export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chat
 export function useHome(onSignIn?: () => void) {
   const q = useQuery(QUERIES.home, onSignIn);
   const live = q.data && !("painted" in q.data) ? q.data : undefined;
-  const painted = q.data && "painted" in q.data ? q.data : undefined;
+  // A copy kept before midnight shows no events of a day that has ended.
+  const painted = q.data && "painted" in q.data ? paintedOf(q.data) : undefined;
   return { ...q, data: live, painted, count: q.data?.greeting.needs ?? 0 };
 }
 

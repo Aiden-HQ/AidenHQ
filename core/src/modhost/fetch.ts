@@ -332,31 +332,35 @@ export async function fetchThirdParty(f: FetchOpts, root: string, name: string, 
 // concurrent request joins the read in flight.
 const KEPT = 64;
 const FAILED_MS = 5 * 60_000;
-const kept = new Map<string, { value: Promise<unknown>; until: number }>();
-function keep<T>(key: string, make: () => Promise<T>, o: { ttl?: (v: T) => number | undefined } = {}): Promise<T> {
-  const hit = kept.get(key);
-  if (hit && hit.until > Date.now()) return hit.value as Promise<T>;
-  const value = make();
-  // In flight, then for as long as the answer says; a thrown read is not kept.
-  kept.delete(key);
-  kept.set(key, { value, until: Infinity });
-  for (const k of kept.keys()) if (kept.size > KEPT) kept.delete(k);
-  value.then(
-    (v) => {
-      const ttl = o.ttl?.(v);
-      const e = kept.get(key);
-      if (e?.value === value) e.until = ttl === undefined ? Infinity : Date.now() + ttl;
-    },
-    () => {
-      if (kept.get(key)?.value === value) kept.delete(key);
-    },
-  );
-  return value;
+class Kept<T> {
+  private readonly held = new Map<string, { value: Promise<T>; expires: number }>();
+  get(key: string, make: () => Promise<T>, ttl?: (v: T) => number | undefined): Promise<T> {
+    const hit = this.held.get(key);
+    if (hit && hit.expires > Date.now()) return hit.value;
+    const value = make();
+    // In flight, then for as long as the answer says; a thrown read is not kept.
+    this.held.delete(key);
+    this.held.set(key, { value, expires: Infinity });
+    for (const k of this.held.keys()) if (this.held.size > KEPT) this.held.delete(k);
+    value.then(
+      (v) => {
+        const e = this.held.get(key);
+        const t = ttl?.(v);
+        if (e?.value === value) e.expires = t === undefined ? Infinity : Date.now() + t;
+      },
+      () => {
+        if (this.held.get(key)?.value === value) this.held.delete(key);
+      },
+    );
+    return value;
+  }
 }
+const indexes = new Kept<{ name: string; source: unknown }[]>();
+const browsed = new Kept<{ listings: Listing[]; problems: string[] }>();
 const pinKey = (f: FetchOpts, m: Marketplace) => `${f.cacheDir}\0${m.name}\0${m.at.url}\0${m.at.path}\0${m.at.sha}`;
 
 /** A marketplace's index at its pin: only its marketplace.json is read, so one bad module never hides the others. */
-const entriesOf = (f: FetchOpts, m: Marketplace, deadline?: number) => keep(`entries\0${pinKey(f, m)}`, () => readEntries(f, m, deadline));
+const entriesOf = (f: FetchOpts, m: Marketplace, deadline?: number) => indexes.get(pinKey(f, m), () => readEntries(f, m, deadline));
 async function readEntries(f: FetchOpts, m: Marketplace, deadline?: number): Promise<{ name: string; source: unknown }[]> {
   const repo = await repoAt(m.at, f, deadline);
   const file = posix.join(m.at.path, "marketplace.json");
@@ -384,12 +388,12 @@ const BROWSE_MS = 90_000;
 
 /** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out; kept by the pins. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
 export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
-  // Every listing at these pins, kept by them; what is installed (`skip`) is left out of the kept answer on the way out.
-  const all = await keep(`browse\0${marketplaces.map((m) => pinKey(f, m)).join("\0")}`, () => browseAll(f, marketplaces), { ttl: (v) => (v.problems.length ? FAILED_MS : undefined) });
-  return { listings: all.listings.filter((l) => !skip.has(l.name)), problems: all.problems };
+  // Kept by the pins and by what is installed (`skip`: an installed module's manifest is never fetched for the list).
+  const key = `${marketplaces.map((m) => pinKey(f, m)).join("\0")}\0${[...skip].sort().join(",")}`;
+  return browsed.get(key, () => browseAll(f, marketplaces, skip), (v) => (v.problems.length ? FAILED_MS : undefined));
 }
 
-async function browseAll(f: FetchOpts, marketplaces: Marketplace[]): Promise<{ listings: Listing[]; problems: string[] }> {
+async function browseAll(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
   const deadline = Date.now() + BROWSE_MS;
   const listings: Listing[] = [];
   const problems: string[] = [];
@@ -402,6 +406,7 @@ async function browseAll(f: FetchOpts, marketplaces: Marketplace[]): Promise<{ l
       continue;
     }
     for (const e of entries) {
+      if (skip.has(e.name)) continue;
       if (Date.now() > deadline) {
         problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
         break;

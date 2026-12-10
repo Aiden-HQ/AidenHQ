@@ -157,9 +157,12 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
     },
     async today(ws) {
       if (ws !== m.registry.ws) return undefined;
+      // A slot is the owner's only while its source is the one declared now (a disconnect, another default account or a disabled module
+      // ends it at once, not at the next pass). No slot yet (the kernel just started) is a calendar not yet read, which is not an empty day.
+      const decl = await declared(ws);
+      if (!decl) return undefined;
       const slot = slots.get(ws);
-      // No slot yet (the kernel just started): a calendar that is declared is not yet read, which is not an empty day.
-      if (!slot) return (await declared(ws)) ? { read: { at: null, error: null } } : undefined;
+      if (!slot || slot.print !== decl.print) return { read: { at: null, error: null } };
       const read = { at: slot.readAt ? slot.readAt.toISOString() : null, error: slot.error ?? null };
       const { day } = view(slot, new Date(now()));
       if (!day || !day.events.length) return { read };

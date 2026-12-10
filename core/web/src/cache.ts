@@ -240,17 +240,18 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
  */
 type FrameHealth = { failedSince: number | null; oldest: number | null };
 function frameHealth(): string {
-  let failedSince: number | null = null;
-  let oldest: number | null = null;
+  let failedSince = "";
+  let oldest = "";
   for (const q of queryClient.getQueryCache().findAll({ type: "active" })) {
     if (q.state.data === undefined) continue;
     const at = q.state.dataUpdatedAt;
-    oldest = oldest === null ? at : Math.min(oldest, at);
-    if (q.state.status === "error" && !signedOut(q.state.error)) failedSince = failedSince === null ? at : Math.min(failedSince, at);
+    oldest = oldest === "" ? String(at) : String(Math.min(Number(oldest), at));
+    if (q.state.status === "error" && !signedOut(q.state.error)) failedSince = failedSince === "" ? String(at) : String(Math.min(Number(failedSince), at));
   }
-  return JSON.stringify({ failedSince, oldest });
+  return `${failedSince}|${oldest}`;
 }
 const subscribeFrame = (notify: () => void) => queryClient.getQueryCache().subscribe(notify);
 export function useFrameHealth(): FrameHealth {
-  return JSON.parse(useSyncExternalStore(subscribeFrame, frameHealth)) as FrameHealth;
+  const [failed = "", oldest = ""] = useSyncExternalStore(subscribeFrame, frameHealth).split("|");
+  return { failedSince: failed === "" ? null : Number(failed), oldest: oldest === "" ? null : Number(oldest) };
 }
