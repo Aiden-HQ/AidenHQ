@@ -29,11 +29,18 @@ export const GEvent = z
     attachments: z.array(z.object({ fileId: z.string().optional(), title: z.string().optional(), fileUrl: z.string().optional() }).loose()).optional(),
     htmlLink: z.string().optional(),
     organizer: z.object({ email: z.string().optional(), self: z.boolean().optional() }).loose().optional(),
+    guestsCanModify: z.boolean().optional(),
     attendeesOmitted: z.boolean().optional(),
     etag: z.string().optional(),
   })
   .loose();
 export type GEvent = z.infer<typeof GEvent>;
+
+/**
+ * Whether the account can change this event: it organizes it, or the organizer lets guests modify it. An event that names no
+ * organizer is the account's own. The one answer every calendar read shows and every change checks.
+ */
+export const ownerCanModify = (e: { organizer?: { self?: boolean | undefined } | undefined; guestsCanModify?: boolean | undefined }): boolean => !e.organizer || e.organizer.self === true || e.guestsCanModify === true;
 
 export interface NormalizedEvent {
   id: string;
@@ -49,6 +56,8 @@ export interface NormalizedEvent {
   status?: string;
   attendees: { name?: string; email?: string; self?: boolean; response_status?: string }[];
   organizer?: { email?: string; self?: boolean };
+  /** False when someone else organizes the event and guests may not modify it: it can't be moved or edited from here, only the organizer can. */
+  owner_can_modify: boolean;
   location?: string;
   /** The event's agenda or notes, exactly as Google holds them; `""` when it has none. calendar_update_event replaces it whole. */
   description: string;
@@ -88,6 +97,7 @@ export function normalizeEvent(e: GEvent, ownerZone: string): NormalizedEvent {
     ...(e.status ? { status: e.status } : {}),
     attendees: (e.attendees ?? []).filter((a) => !a.resource).map((a) => ({ ...(a.displayName ? { name: a.displayName } : {}), ...(a.email ? { email: a.email } : {}), ...(a.self !== undefined ? { self: a.self } : {}), ...(a.responseStatus ? { response_status: a.responseStatus } : {}) })),
     ...(e.organizer ? { organizer: { ...(e.organizer.email ? { email: e.organizer.email } : {}), ...(e.organizer.self !== undefined ? { self: e.organizer.self } : {}) } } : {}),
+    owner_can_modify: ownerCanModify(e),
     ...(e.location ? { location: e.location } : {}),
     description: e.description ?? "",
     ...(meet ? { meet_link: meet } : {}),
@@ -113,6 +123,7 @@ export function compactEvent(e: NormalizedEvent) {
     ...(mine?.response_status ? { my_response: mine.response_status } : {}),
     attendee_count: e.attendees.length,
     ...(e.organizer?.self ? { organizer_self: true } : {}),
+    ...(e.owner_can_modify ? {} : { owner_can_modify: false }),
     has_description: e.description !== "",
     ...(e.etag ? { etag: e.etag } : {}),
   };
@@ -144,7 +155,7 @@ export function conflictRange(e: { start: string; end: string; timezone?: string
 }
 
 export const EVENT_FIELDS =
-  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,description,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
+  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),guestsCanModify,location,description,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
 
 /** The calendar's events collection (or one event) on the account's primary calendar. */
 export const eventsUrl = (g: Google, id?: string) => `${g.api.www}/calendar/v3/calendars/primary/events${id ? `/${encodeURIComponent(id)}` : ""}`;

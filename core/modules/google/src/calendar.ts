@@ -1,6 +1,6 @@
 import { z, DAY_MS, isoZ, NeedsAuthorization } from "@aidenhq/core-sdk";
 import { GoogleApiError, type Google } from "./client.ts";
-import { compactEvent, eventsUrl, EVENT_FIELDS, GEvent, normalizeEvent, rawEvents, type NormalizedEvent } from "./events.ts";
+import { compactEvent, eventsUrl, EVENT_FIELDS, GEvent, normalizeEvent, ownerCanModify, rawEvents, type NormalizedEvent } from "./events.ts";
 import {
   blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, findTimes, HISTORY_DAYS, hhmm, inferHours, locationsOf, LOOKBACK_MS, minutes, windowOf,
   type AttendeeFreebusy, type AttendeeStatus, type FindTimesArgs, type LocationDay, type PersonInput, type PersonView,
@@ -73,7 +73,7 @@ export async function calendarToday(c: Ctx, zone: string, now = Date.now()) {
 }
 
 const OccurrencePage = z.object({ items: z.array(GEvent).optional() }).loose();
-const OCCURRENCE_FIELDS = "items(id,etag,status,recurrence,recurringEventId,start,end,organizer(self),attendees(email,self,responseStatus,resource))";
+const OCCURRENCE_FIELDS = "items(id,etag,status,recurrence,recurringEventId,start,end,organizer(self),guestsCanModify,attendees(email,self,responseStatus,resource))";
 
 /** One occurrence by iCalUID (what an invitation's REPLY or COUNTER names) and original start: `events.list` by iCalUID finds the event or master; a series answers through `events.instances`. */
 async function findOccurrence(c: Ctx, icalUid: string, originalStart?: string) {
@@ -94,6 +94,7 @@ async function findOccurrence(c: Ctx, icalUid: string, originalStart?: string) {
     id: hit.id,
     ...(hit.etag ? { etag: hit.etag } : {}),
     organizer_self: hit.organizer?.self === true,
+    owner_can_modify: ownerCanModify(hit),
     attendees: (hit.attendees ?? []).filter((a) => !a.resource).slice(0, 50).map((a) => ({ email: a.email, response_status: a.responseStatus, ...(a.self ? { self: true } : {}) })),
     ...(start ? { start } : {}),
     ...(end ? { end } : {}),
@@ -257,7 +258,7 @@ async function checkTimesView(c: Ctx, a: { candidates: { start: string; end: str
 }
 
 const DESCRIPTION_NOTE = "its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole)";
-const ROW_NOTE = "One compact row per event: id, series_id (a recurring event's master, whose calendar_get_event has the recurrence), title, start/end, owner_start/owner_end, all_day, status, my_response (the owner's own answer), attendee_count, organizer_self, has_description, etag. Its attendees, description, location, call link and attachments come from calendar_get_event with the row's id (or `full: true` on the list)";
+const ROW_NOTE = "One compact row per event: id, series_id (a recurring event's master, whose calendar_get_event has the recurrence), title, start/end, owner_start/owner_end, all_day, status, my_response (the owner's own answer), attendee_count, organizer_self, owner_can_modify (shown only when false: someone else organizes it and guests may not modify it, so it can't be moved or edited from here), has_description, etag. Its attendees, description, location, call link and attachments come from calendar_get_event with the row's id (or `full: true` on the list)";
 const hhmmText = z.string().regex(/^\d{1,2}:\d{2}$/).describe("HH:MM on the owner's wall clock");
 const windows = z.array(z.tuple([hhmmText, hhmmText])).max(8);
 const email = z.string().email().max(320);
@@ -303,17 +304,17 @@ export const calendarReads: Record<string, Read> = {
     async (a, c) => (await listEvents(c, await c.zone(), { start: a.start, end: a.end, query: a.query, max: 50 })).map(compactEvent),
   ),
   calendar_get_event: read(
-    `Get one calendar event by ID, with ${DESCRIPTION_NOTE}. Its \`etag\` is what calendar_update_event takes to refuse a change if the event moved on.`,
+    `Get one calendar event by ID, with ${DESCRIPTION_NOTE}. \`owner_can_modify\` is false when someone else organizes it and guests may not modify it: then it can't be moved or edited from here. Its \`etag\` is what calendar_update_event takes to refuse a change if the event moved on.`,
     z.object({ id: z.string().min(1).max(1024), account }),
     async (a, c) => normalizeEvent(await c.g.get(GEvent, eventsUrl(c.g, a.id)), await c.zone()),
   ),
   calendar_find_occurrence: read(
-    "Find one occurrence of an event by its iCalUID and, for a recurring event, the occurrence's original start (an invitation reply's `uid` and `recurrence_id`; leave it out for a single event): its `id` and `etag` (calendar_update_event takes both), whether the owner organizes it (`organizer_self`), attendees with their answers, start and end (UTC), status; or `{ none: true }`. Searches every account unless one is given.",
+    "Find one occurrence of an event by its iCalUID and, for a recurring event, the occurrence's original start (an invitation reply's `uid` and `recurrence_id`; leave it out for a single event): its `id` and `etag` (calendar_update_event takes both), whether the owner organizes it (`organizer_self`) and can modify it (`owner_can_modify`), attendees with their answers, start and end (UTC), status; or `{ none: true }`. Searches every account unless one is given.",
     z.object({ ical_uid: z.string().min(1).max(500), original_start: z.string().min(1).max(64).optional().describe("ISO-8601 instant; a recurring event's occurrence only"), account }),
     (a, c) => findOccurrence(c, a.ical_uid, a.original_start),
   ),
   calendar_find_times: read(
-    "Candidate meeting times, ranked. Every constraint is a signal you may weigh against the situation, not a rule: ask again with other settings when the first answer is too thin. A slot needs the owner and `required` people free (their calendars: see below); `optional` people only raise optional_free. Owner hours: owner_hours strict (working_hours only), stretch (default: up to stretch_hours, default 2, beyond them) or any. Times are on the owner's wall clock in the zone the owner is in that day (flights, stays and working locations that carry their own time zone, organised or accepted by the owner, move it). Also: buffer_min, min_notice_hours, max_per_day (none when omitted), days (weekdays), preferred (owner-local ranges ranked higher), movable_event_ids (the owner's events whose time counts as free), weeks N (the same weekday and time must be free in each of the next N weeks). Ranking: everyone required in core hours, then fewer people outside their hours, then fewer in stretch (people with a known zone only, never excluded for hours), then preferred, then tier (best, ok, last_resort: outside the call windows), then back-to-back with a meeting, then more optional people free, then earliest. Each slot has its own timezone, `people` ({email, status free|busy|unknown, tier core|stretch|outside|unknown}) and optional_free. " +
+    "Candidate meeting times, ranked. Every constraint is a signal you may weigh against the situation, not a rule: ask again with other settings when the first answer is too thin. A slot needs the owner and `required` people free (their calendars: see below); `optional` people only raise optional_free. Owner hours: owner_hours strict (working_hours only), stretch (default: up to stretch_hours, default 2, beyond them) or any. Times are on the owner's wall clock in the zone the owner is in that day (flights, stays and working locations that carry their own time zone, organised or accepted by the owner, move it). Also: buffer_min, min_notice_hours, max_per_day (none when omitted), days (weekdays), one_per_day (only each day's best slot: what to give someone who asks when the owner is free), preferred (owner-local ranges ranked higher), movable_event_ids (the owner's events whose time counts as free), weeks N (the same weekday and time must be free in each of the next N weeks). Ranking: everyone required in core hours, then fewer people outside their hours, then fewer in stretch (people with a known zone only, never excluded for hours), then preferred, then tier (best, ok, last_resort: outside the call windows), then back-to-back with a meeting, then more optional people free, then earliest. Each slot has its own timezone, `people` ({email, status free|busy|unknown, tier core|stretch|outside|unknown}) and optional_free. " +
       PEOPLE +
       " `attendees` gives each person's freebusy state, whether their zone was known and the hours used; attendee_freebusy is the summary (used only if everyone was read).",
     z.object({
@@ -331,6 +332,7 @@ export const calendarReads: Record<string, Read> = {
       movable_event_ids: z.array(z.string().max(1024)).max(50).optional(),
       weeks: z.number().int().min(1).max(8).optional(),
       days: z.array(weekday).max(7).optional(),
+      one_per_day: z.boolean().optional().describe("Answer only the best slot of each day: the way to share the owner's availability with someone, one specific time per day, never a range"),
       preferred: windows.optional().describe("Owner-local ranges ranked higher"),
       attendees_local: peopleLocal,
       default_hours: z.tuple([hhmmText, hhmmText]).optional().describe("Core hours of a person with a timezone but no hours; default 09:00-18:00"),

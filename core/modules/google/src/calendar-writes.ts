@@ -1,6 +1,6 @@
 import { z, type PlanResult } from "@aidenhq/core-sdk";
 import { GoogleApiError, request, Refused } from "./client.ts";
-import { conflictRange, eventIdFor, eventsUrl, GEvent, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
+import { conflictRange, eventIdFor, eventsUrl, GEvent, ownerCanModify, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
 import { blocksOf, conflictWith } from "./find-times.ts";
 import { account, type Ctx, type Write } from "./tool.ts";
 import { renderInZone } from "./zones.ts";
@@ -152,6 +152,9 @@ export const calendarWrites: Record<string, Write> = {
       const body = eventFields(a);
       const held = await c.g.get(GEvent, eventsUrl(c.g, a.id));
       if (a.etag && held.etag && a.etag !== held.etag) throw new Refused(CHANGED);
+      // Only the organizer (or anyone, where the organizer allows it) changes an event; inviting more guests is the one change a guest may make.
+      const guestsOnly = a.add_attendees?.length && [a.title, a.start, a.end, a.remove_attendees, a.location, a.recurrence, a.description].every((v) => v === undefined);
+      if (!guestsOnly && !ownerCanModify(held)) throw new Refused(`This event is organized by ${held.organizer?.email ?? "someone else"}, and guests may not modify it, so it can't be moved or edited from here. Nothing was changed: ask the organizer to change it, or propose the times to them`);
       // Turning a timed event into a series: Google expands it from a zone, so start and end go out zoned, built from the held times.
       if (a.recurrence?.length && !held.recurrence?.length) {
         const [s0, e0] = [a.start ?? held.start?.dateTime, a.end ?? held.end?.dateTime];
