@@ -49,8 +49,8 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
   for (const repo of changed.repos) {
     try {
       const prs = await openPrs(ctx, repo);
-      await haveApp(ctx.db.query, repo);
       for (const p of prs) out.push(...(await evaluate(ctx, repo, p.number, position)));
+      await haveApp(ctx.db.query, repo);
     } catch (err) {
       // The checker App missing is a set-up state: said once on the page, looked at again in an hour, never retried per event.
       if (appRequired(err)) {
@@ -69,7 +69,9 @@ export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
-  if (await waitingForApp(ctx.db.query, repo)) return [];
+  // Merge-group events still run (they are never re-sent); a PR's own events and snapshots wait for the App.
+  const paused = (e.kind === "github.pr_state" || PR_KINDS.has(e.kind)) && (await waitingForApp(ctx.db.query, repo));
+  if (paused) return [];
   if (e.kind === "github.pr_state") return snapshot(ctx, repo, e.body.data, e.position);
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));

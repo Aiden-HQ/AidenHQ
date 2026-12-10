@@ -92,7 +92,7 @@
     return h("div", { className: "card repo-card" },
       h("div", { className: "top" }, h("div", { className: "name", textContent: r.repo }),
         h("div", { className: "facts" }, h("span", { className: "chip", textContent: r.mode === "observe" ? "Observing: never blocks" : "Enforcing" }), h("span", { className: "chip", textContent: r.model }))),
-      r.needs_app ? h("div", { className: "empty", textContent: `Install the checker App on ${r.repo}. Nothing is judged there until it is installed; this page picks it up by itself within an hour of the install.` }) :
+      r.needs_app ? h("div", { className: "empty", textContent: `The checker App is not working on ${r.repo}: install it on the repository, and finish its set-up (App id and key) in the GitHub connection's checker-App setup if you have not. Nothing is judged there until it works; this page picks it up by itself within an hour.` }) :
       r.prs.length ? h("div", {}, ...r.prs.map((pr) => prRow(pr, r))) : h("div", { className: "empty", textContent: "No open pull requests." }));
   }
 
