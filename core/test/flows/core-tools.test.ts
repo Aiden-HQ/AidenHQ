@@ -591,7 +591,8 @@ test("fan-out covers each item once and marks failures", async () => {
     agent,
     { events: calls(call("c1", "core__fanout_map", { instruction: "summarise", items: ["one", "two", "three"] })) },
     { events: answer("A") },
-    { status: 500, body: "down" },
+    // A request the provider refuses stays failed; a 5xx would be asked again by the call's one owner.
+    { status: 400, body: JSON.stringify({ error: { message: "bad item" } }) },
     { events: answer("C") },
     { events: answer("NO_REPLY") },
   );
