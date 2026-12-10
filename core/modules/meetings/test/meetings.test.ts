@@ -87,6 +87,17 @@ async function connect(x: HostWorld) {
 const store = async (x: HostWorld, sql: string) => (await x.db.owner.tx((t) => t.query(sql))).rows;
 const published = (x: HostWorld) => x.q("select source_id, kind from events.log where source = 'meetings' and kind = 'meeting_published' order by position");
 
+const HAND_ACTIONS = [
+  "- [ ] Sam Owner — Send the budget to finance (due: Friday)",
+  "- [ ] Dana Example — Book the venue for the offsite",
+];
+// A note the owner edited by hand: only its Actions section is compared on publish; the rest is their text.
+async function handEdit(x: HostWorld, actions: string[]): Promise<string> {
+  const note = ["# Launch review", "", "## Summary", "", "My own words.", "", "## Actions", "", ...actions, "", "## Open Questions", "", "- None recorded", ""].join("\n");
+  await x.db.owner.tx((t) => t.query("update mod_meetings.meetings set note = $1, note_hash = 'edited', note_edited = true where id = 'evt-1'", [note]));
+  return note;
+}
+
 test("every declared input schema is one the kernel checks arguments against", () => {
   for (const [name, t] of Object.entries(DECLARED.meetings)) expect(() => z.fromJSONSchema(JSON.parse(JSON.stringify(t.input_schema))), name).not.toThrow();
 });
@@ -388,6 +399,162 @@ test("a publish over a note the owner edited by hand keeps its text and still st
   const [again] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A longer summary." } } }]);
   expect(again).toMatchObject({ state: "kept_user_edits" });
   expect((await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'"))[0]).toEqual({ n: 3 });
+}, 60_000);
+
+test("a publish over a hand-edited note refuses an action only the note lists, and takes it into the extraction on retry", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const added = "- [ ] Mudit — Self-review the deck";
+  const note = await handEdit(h, [...HAND_ACTIONS, added]);
+  const meeting = () =>
+    store(h, "select note, extraction, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'");
+  const [before] = await meeting();
+  expect(before).toMatchObject({ note, pubs: 1 });
+
+  const [refused] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  expect(String(refused?.refused)).toContain(added);
+  expect(String(refused?.refused)).toContain("keep_as_prose");
+  expect(await meeting()).toEqual([before]);
+
+  const resolved = { ...EXTRACTION, actions: [...EXTRACTION.actions, { owner: "Mudit", action: "Self-review the deck", deadline: null }] };
+  const [pub, acts] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: resolved } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 3 });
+  const list = (acts?.actions ?? []) as Dict[];
+  expect(list.map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example", "Mudit"]);
+  const selfReview = list.find((a) => a.owner === "Mudit");
+  expect(String(selfReview?.action)).toContain("Self-review the deck");
+  expect(String(selfReview?.key)).toMatch(/^[0-9a-f]{12}$/);
+  expect(new Set(list.map((a) => a.key)).size).toBe(3);
+  const [after] = await meeting();
+  expect(after).toMatchObject({ note, pubs: 2 });
+}, 60_000);
+
+test("a publish over a hand-edited note keeps a deliberate prose line in keep_as_prose without adding an action", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const prose = "- [ ] Mudit — Self-review the deck";
+  const note = await handEdit(h, [...HAND_ACTIONS, prose]);
+  const [pub, acts] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, keep_as_prose: [prose] } } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  expect(((acts?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example"]);
+  const [row] = await store(h, "select note, extraction, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'");
+  expect(row).toMatchObject({ note, pubs: 2 });
+  expect((row?.extraction as { keep_as_prose?: string[] }).keep_as_prose).toEqual([prose]);
+}, 60_000);
+
+test("a publish over a hand-edited note names an action added with another Markdown bullet", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const added = "* [ ] Mudit — Self-review the deck";
+  await handEdit(h, [...HAND_ACTIONS, added]);
+  const [refused] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  expect(String(refused?.refused)).toContain(added);
+  expect(await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'")).toEqual([{ n: 1 }]);
+}, 60_000);
+
+test("a publish over a hand-edited note matches its actions written with another bullet or a checked box", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, [
+    "* [ ] Sam Owner — Send the budget to finance (due: Friday)",
+    "+ [x] Dana Example — Book the venue for the offsite",
+  ]);
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits" });
+  expect(await store(h, "select note, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note, pubs: 1 }]);
+}, 60_000);
+
+test("a correction to an action in a hand-edited note saves and leaves the note as written", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, HAND_ACTIONS);
+  const [fixed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Sam Owner", replace: "Samuel Owner" } }]);
+  expect(fixed).toMatchObject({ meeting_id: "evt-1" });
+  expect(Number(fixed?.replaced)).toBeGreaterThanOrEqual(1);
+  const [row] = await store(h, "select note, extraction->'actions'->0->>'owner' as owner from mod_meetings.meetings where id = 'evt-1'");
+  expect(row).toEqual({ note, owner: "Samuel Owner" });
+}, 60_000);
+
+test("a re-extraction that rewords an action does not block later publishes of a hand-edited note", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const note = await handEdit(h, HAND_ACTIONS);
+  const reworded = {
+    ...EXTRACTION,
+    actions: [
+      { owner: "Sam Owner", action: "Send the budget to the finance team", deadline: "Friday", source_quote: "I will send the budget to the finance team by Friday." },
+      EXTRACTION.actions[1],
+    ],
+  };
+  const [first, acts] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: reworded } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(first).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  const before = (acts?.actions ?? []) as Dict[];
+  // The next publish still reads the note's original line: the reword must not reopen the refusal.
+  const [second, again] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: reworded } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(second).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  expect(((again?.actions ?? []) as Dict[]).map((a) => a.key)).toEqual(before.map((a) => a.key));
+  expect(await store(h, "select note, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note, pubs: 2 }]);
+}, 60_000);
+
+test("a keep_as_prose entry written as plain prose accounts for its note line", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const prose = "- [ ] Mudit — Self-review the deck";
+  const note = await handEdit(h, [...HAND_ACTIONS, prose]);
+  const [pub, acts] = await run(h, [
+    { tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, keep_as_prose: ["Mudit — Self-review the deck"] } } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits", actions: 2 });
+  expect(((acts?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example"]);
+  expect(await store(h, "select note from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note }]);
 }, 60_000);
 
 // The event a notes file is attached to keeps it when a later candidate has no title evidence, while a file whose earlier

@@ -443,6 +443,19 @@ test("an image absent from a complete batch retires, against its replacement whe
   expect((await rows(h, "select present from mod_security.findings where finding_id = 'n1'"))[0]).toEqual({ present: false });
 });
 
+test("an app absent from a fresh pass retires as no longer enabled, and a later pass revives it", async () => {
+  h = await fresh();
+  const app = { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "app:warehouse", findings: [finding({ target: "app:warehouse", target_kind: "app", finding_id: "a1" })] }], zerowire: [] };
+  await scanned(h, app);
+  // A fresh pass that no longer lays the target proves the app is gone: its finding retires with no unverified note.
+  expect(await scanned(h, result([]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const got = await rows(h, "select present, out_of_scope_reason from mod_security.findings where target = 'app:warehouse'");
+  expect(got).toEqual([{ present: false, out_of_scope_reason: expect.stringContaining("app is no longer enabled") }]);
+  // The app scanned again: a fresh clean pass revives the row and clears the reason.
+  await scanned(h, app);
+  expect(await rows(h, "select present, out_of_scope_reason from mod_security.findings where target = 'app:warehouse'")).toEqual([{ present: true, out_of_scope_reason: null }]);
+});
+
 test("red teamer reports and never patches", async () => {
   h = await fresh();
   const m = h.host.registry.modules.get("security")?.manifest;

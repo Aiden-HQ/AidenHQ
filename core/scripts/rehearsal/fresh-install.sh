@@ -120,7 +120,7 @@ restore() {
   # Paperclip: backup.sh leaves a running instance's database to its dump (restore.sh only prints a note). Import it into the restored
   # Paperclip and compare every table's row count with the counts the backup recorded; then apply, as the operator does after a restore.
   local home pc pg18 want got
-  pg18=pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+  pg18=pgvector/pgvector:1.0.0-pg18-trixie@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
   home="$(getent passwd "$svc" | cut -d: -f6)/aidenhq"
   if [ -s "$bk/paperclip.dump" ] && [ -s "$bk/paperclip.counts" ]; then
     runuser -u "$svc" -- bash -c "cd '$home' && docker compose up -d --no-deps paperclip" >/dev/null 2>&1

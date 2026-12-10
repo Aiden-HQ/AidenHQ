@@ -144,15 +144,18 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 
 ## Reading
 
-apps-mcp (`modules/apps-platform/apps-mcp/src/sources.ts`) gives agents three tools:
+apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents three tools:
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
 - `source_new(view, filter, limit)`: rows of a view newer than the caller's cursor, oldest first. Filters are code: channel ids,
   repos, projects (the column each view maps them to in its module's `warehouse.sources` entry) and a full-text `q` on views
-  that have one. Baseline rows are skipped. A page is at most `limit` rows (max 500) and 1 MB of row JSON, each row cut to
-  20 KB; a page ended early by the size guard returns fewer rows with `capped: true`, and `more` stays true while rows remain.
-  Rows younger than five seconds wait, so a transaction that took a lower `seq` but committed later is not missed.
+  that have one. Baseline rows are skipped. A page is at most `limit` rows (max 500) and at most `page_chars` (12,000)
+  characters of row JSON, each row cut to `row_chars` (3,000); a size guard that ends it early returns fewer rows with
+  `capped: true`, `byte_cap` present only when the internal fetch guard ended it, and `more` true while rows remain.
+  `rows_truncated` marks a delivered row that was cut to `row_chars`. The page fits the agent-facing tool result, and its
+  cursor names the last delivered row, so no omitted row is skipped. Rows younger than five seconds wait, so a transaction
+  that took a lower `seq` but committed later is not missed.
 - `source_ack(view, cursor)`: advances the cursor to what `source_new` returned, after the rows were handled.
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed

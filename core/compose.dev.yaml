@@ -1,7 +1,7 @@
 # The one Postgres 18 pin for core: local dev (`bun run db`, where Docker is) and the CI job core-pg both start this file.
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa # 2026-11-12: Postgres 18 with pgvector (task search)
+    image: pgvector/pgvector:1.0.0-pg18-trixie@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d # 2026-12-08: Postgres 18 with pgvector 1.0.0 (task search)
     ports: ["127.0.0.1:54318:5432"]
     environment:
       POSTGRES_PASSWORD: postgres
