@@ -36,6 +36,7 @@ title: Sign-in vendor
 description: Connections that sign in to the test vendor.
 connections:
   sgn-dyn: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }", "many")}
+  sgn-loop: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
   sgn-bound: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: bound_id }, scopes: { always: [read] } } }")}
@@ -50,6 +51,7 @@ signins:
   - { id: sgn-install, label: Install, connection: sgn-install, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-loop, label: Loop, connection: sgn-loop, route: { loopback_only: true }, callback_path: /loop/callback, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
   - { id: google, label: Google, connection: sgn-google, route: { named_host: true }, missing: not connected, stopped: stopped }
   - { id: sgn-bound, label: Bound, connection: sgn-bound, route: {}, missing: not connected, stopped: stopped }

@@ -1,11 +1,14 @@
-# Community pull requests: a CLA check and a triage label and comment (CONTRIBUTING.md, "For agent contributors";
-# scripts/community.ts). pull_request_target so a fork's PR gets a token that can label and comment; that is safe only
-# because nothing from the PR is checked out or run: the script comes from the base commit and reads the PR's text as
-# data. Always a GitHub-hosted runner, never ours. Triage never approves a merge.
+# Community pull requests: the CLA check (CONTRIBUTING.md, "For agent contributors"; scripts/community.ts). Plain `pull_request`,
+# GitHub's recommended event for anything that needs no secret or write token: a fork's PR gets a read-only token, and the job
+# only reads the PR body from the event payload. The label and triage comment need a write token, so they live in
+# community-triage.yml (workflow_run), which never checks out PR code. (`pull_request_target` is blocked by GitHub's default
+# event policy for public repos since 2026-12-02: every run of the old version ended startup_failure.)
+# The cost is tamper resistance: a PR's own copy of this file and script is the one that runs, so a PR could edit its check.
+# Accepted: the check is a reminder to sign, and the maintainer reads every community PR. Always a GitHub-hosted runner.
 name: community
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions: {}
@@ -16,7 +19,7 @@ concurrency:
 
 jobs:
   cla:
-    # Only community PRs (from forks, by people, not bots): our own PRs skip both jobs, so they never wait on a hosted runner.
+    # Only community PRs (from forks, by people, not bots): our own PRs skip the job, so they never wait on a hosted runner.
     if: github.event.pull_request.head.repo.full_name != github.repository && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -25,30 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
       - run: node scripts/community.ts cla
-
-  triage:
-    # Only community PRs (from forks, by people, not bots): our own PRs skip both jobs, so they never wait on a hosted runner.
-    if: github.event.pull_request.head.repo.full_name != github.repository && github.event.pull_request.user.type != 'Bot'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - run: node scripts/community.ts triage
-        env:
-          GITHUB_TOKEN: ${{ github.token }}

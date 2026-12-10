@@ -817,10 +817,12 @@ subscribes:
     filter: { kind: [deploy.settled, upgrade.problem] }
     # The live deploy is known only from this event: a module enabled after the release settled reads the retained one.
     history: true
-# The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
+# The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`), and the owner decision a
+# needs-decision label asked for (`announceDecision`, read by the Maintainer's subscriber).
 events:
   kinds:
     - codehost.pr_changed
+    - github.decision_asked
 # A pull request is one journey, correlated by its subject (pr:<repo>#<n>) and head: opened, then closed or merged.
 journeys:
   pull_request:
