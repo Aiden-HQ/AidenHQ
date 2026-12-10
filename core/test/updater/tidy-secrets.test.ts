@@ -1,7 +1,7 @@
 // The move off the old encrypted vault folder, once a release keeps its secrets in the database: the order of the host steps (on a
 // recording exec), never deleting the old vault before the release runs again on the files the database vault writes.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
@@ -465,7 +465,7 @@ test("a plain non-empty view is moved aside so the old vault mounts, then rebuil
   expect(rebuilt).toBeGreaterThan(provisioned);
   expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
   expect(w.cutover()).toMatchObject({ state: "complete" });
-  expect(readdirSync(dirname(w.paths.secrets)).filter((f) => f.startsWith("secrets.plain-"))).toEqual([]);
+  expect(readdirSync(dirname(w.paths.secrets)).filter((f) => f.startsWith("secrets.plain"))).toEqual([]);
 });
 
 test("a vault that cannot mount over a plain view is reset and its exact reason is reported", async () => {
@@ -480,5 +480,17 @@ test("a vault that cannot mount over a plain view is reset and its exact reason 
   expect(existsSync(join(w.paths.secrets, "delivered"))).toBe(true);
   expect(w.cutover().state).toBe("failed");
   expect(w.cutover().detail).toContain("mountpoint is not empty");
-  expect(readdirSync(dirname(w.paths.secrets)).filter((f) => f.startsWith("secrets.plain-"))).toEqual([]);
+  expect(readdirSync(dirname(w.paths.secrets)).filter((f) => f.startsWith("secrets.plain"))).toEqual([]);
+});
+
+test("a moved plain folder left by an interrupted run is taken in before the cutover finishes", async () => {
+  const w = world({ unmounted: true, failed: true });
+  const moved = `${w.paths.secrets}.plain`;
+  writeFileSync(join(w.paths.secrets, "delivered"), "x");
+  renameSync(w.paths.secrets, moved);
+  mkdirSync(w.paths.secrets);
+  expect(await w.host.tidySecrets(async () => void w.log.push("backup"))).toContain("removed");
+  expect(w.log).toContain("provision extra=delivered");
+  expect(existsSync(moved)).toBe(false);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
 });

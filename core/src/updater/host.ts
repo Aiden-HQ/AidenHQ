@@ -168,11 +168,7 @@ const assignments = (text: string): [string, string][] => splitExec(text).flatMa
 /** The environment systemd gives a unit, for the `${VAR}` words `systemctl show` leaves unexpanded. */
 const unitEnvironment = async (name: string, file: string, run: Exec): Promise<Map<string, string>> => {
   const env = new Map<string, string>();
-  const shown = await run(["systemctl", "show", "-p", "Environment", "--value", name]);
-  if (shown.code === 0) for (const [key, value] of assignments(shown.out)) env.set(key, value);
   const files: string[] = [];
-  const shownFiles = await run(["systemctl", "show", "-p", "EnvironmentFiles", "--value", name]);
-  if (shownFiles.code === 0) files.push(...shownFiles.out.split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
   try {
     for (const line of readFileSync(file, "utf8").split("\n")) {
       const text = line.trim();
@@ -182,6 +178,8 @@ const unitEnvironment = async (name: string, file: string, run: Exec): Promise<M
   } catch {
     // An unreadable unit is reported by the ExecStart read that finds no words either.
   }
+  const shownFiles = await run(["systemctl", "show", "-p", "EnvironmentFiles", "--value", name]);
+  if (shownFiles.code === 0) files.push(...shownFiles.out.split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
   for (const path of files) {
     try {
       for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -194,6 +192,9 @@ const unitEnvironment = async (name: string, file: string, run: Exec): Promise<M
       // An optional environment file that is absent gives systemd an empty value.
     }
   }
+  // The effective property, drop-ins included, is authoritative over the base unit's words.
+  const shown = await run(["systemctl", "show", "-p", "Environment", "--value", name]);
+  if (shown.code === 0) for (const [key, value] of assignments(shown.out)) env.set(key, value);
   return env;
 };
 /** systemd's `${VAR}` is one word with the exact value; a word that is only `$VAR` splits its value at whitespace. */
@@ -1025,46 +1026,38 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       };
       // A plain folder is what renders write while the old vault unit is down. gocryptfs refuses to mount over one that holds
       // files, so it is moved aside and the vault mounts on an empty view; the database rebuilds the plain folder after the unmount.
-      let aside: string | null = null;
+      // The fixed name lets a run interrupted after the move find the copy and finish importing it.
+      const asidePath = `${paths.secrets}.plain`;
+      let aside: string | null = existsSync(asidePath) ? asidePath : null;
+      const viewHasFiles = (): boolean => {
+        try {
+          return statSync(paths.secrets).isDirectory() && readdirSync(paths.secrets).length > 0;
+        } catch {
+          return false;
+        }
+      };
       const setAside = async (): Promise<void> => {
         if (await mounted()) return;
-        try {
-          if (!statSync(paths.secrets).isDirectory() || readdirSync(paths.secrets).length === 0) return;
-        } catch {
+        if (aside) {
+          if (viewHasFiles()) throw new Error(`both ${paths.secrets} and the moved plain folder ${aside} hold files: reconcile them before the cutover`);
           return;
         }
+        if (!viewHasFiles()) return;
         const was = statSync(paths.secrets);
-        let to = `${paths.secrets}.plain-${now()}`;
-        for (let i = 1; existsSync(to); i++) to = `${paths.secrets}.plain-${now()}-${i}`;
-        renameSync(paths.secrets, to);
+        renameSync(paths.secrets, asidePath);
         // gocryptfs runs as the vault's user: the empty mountpoint must keep the folder's owner and mode.
         mkdirSync(paths.secrets, { recursive: true, mode: was.mode & 0o777 });
         chmodSync(paths.secrets, was.mode & 0o777);
         if (process.getuid?.() === 0) chownSync(paths.secrets, was.uid, was.gid);
-        aside = to;
+        aside = asidePath;
       };
       const discardAside = (): void => {
         if (!aside) return;
         rmSync(aside, { recursive: true, force: true });
         aside = null;
       };
-      const restoreAside = async (): Promise<void> => {
-        if (!aside) return;
-        // A partial start may already have mounted the vault at the view: never remove a mountpoint's contents.
-        if (await mounted()) {
-          discardAside();
-          return;
-        }
-        try {
-          rmSync(paths.secrets, { recursive: true, force: true });
-          renameSync(aside, paths.secrets);
-          aside = null;
-        } catch (e) {
-          console.error(`updater: restoring the plain secrets folder from ${aside} failed:`, errText(e));
-        }
-      };
-      // Files in the plain folder that have no row (an installer's own) are taken in when a vault opens: put those the old vault
-      // does not already hold into the mounted view before provision opens it, so moving the plain folder aside never loses them.
+      // Files in the plain folder that have no row (an installer's own) are taken in when a vault opens: copy them into the mounted
+      // view before provision opens it, and let the live plain copy win where the old vault holds an older file of the same name.
       const keepAsideFiles = (): void => {
         if (!aside) return;
         const from = aside;
@@ -1096,13 +1089,36 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
             const parent = folder(rel);
             if (!parent) continue;
             const to = join(parent, entry.name);
-            if (lstatSync(to, { throwIfNoEntry: false })) continue;
+            const found = lstatSync(to, { throwIfNoEntry: false });
+            if (found && !found.isFile()) throw new Error(`${to} is not a regular file: reconcile it before the cutover`);
+            // The live release serves the plain folder; a same-named file there is newer than the old vault's copy.
             copyFileSync(join(from, name), to);
             chmodSync(to, 0o600);
             own(to);
           }
         };
         walk("");
+      };
+      const restoreAside = async (): Promise<void> => {
+        if (!aside) return;
+        // A partial start may already have mounted the vault at the view: never remove a mountpoint's contents, and take the
+        // plain folder's files in before giving up so a later run can finish from the vault.
+        if (await mounted()) {
+          try {
+            keepAsideFiles();
+            discardAside();
+          } catch (e) {
+            console.error(`updater: taking the plain secrets folder ${aside} into the mounted vault failed:`, errText(e));
+          }
+          return;
+        }
+        try {
+          rmSync(paths.secrets, { recursive: true, force: true });
+          renameSync(aside, paths.secrets);
+          aside = null;
+        } catch (e) {
+          console.error(`updater: restoring the plain secrets folder from ${aside} failed:`, errText(e));
+        }
       };
       // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
       // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.

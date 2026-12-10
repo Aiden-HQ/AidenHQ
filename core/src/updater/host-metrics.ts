@@ -53,10 +53,11 @@ export function renderUnits(listed: string, enabled: string): string {
 
 /** `secrets.prom`: the old vault's last cutover state and its one-line reason, so a live check needs no host shell. */
 function renderSecretsCutover(state: SecretsCutoverState | null): string {
+  const detail = (state?.detail ?? "no cutover recorded").slice(0, 300);
   return [
     "# HELP aidenhq_secrets_cutover 1 for the last state the secrets cutover recorded.",
     "# TYPE aidenhq_secrets_cutover gauge",
-    `aidenhq_secrets_cutover{state="${labelValue(state?.state ?? "none")}",detail="${labelValue(state?.detail ?? "no cutover recorded").slice(0, 300)}"} 1`,
+    `aidenhq_secrets_cutover{state="${labelValue(state?.state ?? "none")}",detail="${labelValue(detail)}"} 1`,
   ].join("\n") + "\n";
 }
 
