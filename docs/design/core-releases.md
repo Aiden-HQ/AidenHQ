@@ -54,6 +54,11 @@ The updater checks hourly, and the kernel files the update at night (02:00 to 05
    candidate's own `min_from` says. An installer rerun with nothing newer repairs the running release, even one the owner
    named outside the channel.
 
+Before the night takes a release, the kernel checks the modules the install added (local and third-party) against the module
+API the release's manifest names (`module_api`, written by the cut from the product's `MODULE_API`). Each module whose `core:`
+range misses it is an incident for the fleet with the fix (`core/src/lifecycle/module-compat.ts`), as is a module refused at
+load now; the update is not held for it.
+
 A release the channel does not list is taken only when the owner names it (`aidenhq-updater update <name>` as root, or
 Update now with a release). It passes the same checks.
 

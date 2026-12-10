@@ -18,7 +18,7 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
 export const MODULE_API = "2.1.0";
-/** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any 1.x kernel can load it. */
+/** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
@@ -32,12 +32,16 @@ const triple = (v: string) => {
 const API_BREAKS: Record<number, string> = {
   2: "parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid",
 };
-/** Why a `core:` range that misses `api` is refused: the module is told what the major changed, when it is an older one. */
+/**
+ * Why a `core:` range that misses `api` is refused, with the fix: a module made for an older major is told what that major
+ * changed and the range to declare once it works with it; one made for a newer API needs a newer AidenHQ.
+ */
 export function coreMiss(range: string, api: string = MODULE_API): string {
   const major = triple(api).major;
-  const older = range.split(" || ").every((term) => triple(term.slice(1)).major < major);
-  const change = older ? API_BREAKS[major] : undefined;
-  return `core: this module works with module API ${range}, and this AidenHQ provides ${api}${change ? ` (module API ${major} changed: ${change})` : ""}: use a version of the module made for it, or update AidenHQ`;
+  const head = `core: this module works with module API ${range}, and this AidenHQ provides ${api}`;
+  if (!range.split(" || ").every((term) => triple(term.slice(1)).major < major)) return `${head}: update AidenHQ, or use a version of the module made for module API ${api}`;
+  const change = API_BREAKS[major];
+  return `${head}${change ? ` (module API ${major} changed: ${change})` : ""}: once the module works with module API ${major}, set \`core: ^${major}.0.0\` in its manifest.yaml, or use a version of it made for module API ${major}`;
 }
 /** Whether a `core:` range covers a module API version: some caret term has its major and is at or below it. */
 export function coreCovers(range: string, api: string = MODULE_API): boolean {

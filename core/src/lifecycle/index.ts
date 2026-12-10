@@ -9,6 +9,7 @@ export { CheckDeferred, createUpdateLoop, deployPort, httpCall, PLATFORM_MANAGED
 export { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals } from "./updates.ts";
 export { upgradeProblems } from "./problems.ts";
+export { checkModuleCompat, type AddedModule, type NextRelease } from "./module-compat.ts";
 export { runProvision } from "./provision.ts";
 export { adapterAt } from "./adapters.ts";
 export { envVault, runReset, runSetupLink, withVault } from "./links.ts";

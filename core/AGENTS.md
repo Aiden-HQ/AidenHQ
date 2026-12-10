@@ -19,7 +19,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
 - The module contract is versioned ([R:design.module-api], ADR 0027). Every manifest starts `protocol: 2`, `version: <its own
   SemVer>`, `core: ^2.1.0` (caret ranges of the module API, `MODULE_API`); a module whose range misses the running API is
-  refused with a line saying so. Module API 2.1 holds event deliveries to database work in 5 s (`dbOnlyEvents`); a module whose
+  refused with a line saying so and the fix. A local or third-party module refused at load, or one the waiting release's
+  `module_api` would refuse, is an incident for the fleet (`core/src/lifecycle/module-compat.ts`); a local module's files run
+  only once a reviewed change (`propose_module`, `apply`, `library_change`) pins it at the commit it landed. Module API 2.1 holds event deliveries to database work in 5 s (`dbOnlyEvents`); a module whose
   range still admits 2.0 keeps 2.0's delivery in its own lane until module API 3. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`

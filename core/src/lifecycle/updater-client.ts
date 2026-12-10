@@ -7,6 +7,7 @@ import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import type { FleetHost } from "../runtime/index.ts";
+import type { NextRelease } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
@@ -190,6 +191,8 @@ type UpdateLoopDeps = {
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
   problems?: { run(release: string, product: string): Promise<void> };
+  /** The modules the install added that this core or the waiting release (its module API) can't run, raised for the fleet (module-compat.ts). */
+  modules?: { check(next?: NextRelease): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
   /** A platform picks this install's release (`exposure: gateway`): the loop finds and files nothing, and keeps the status, alerts and incidents. */
@@ -285,6 +288,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async tick(): Promise<void> {
       let s = await d.client.state();
       await alerts(s);
+      // A waiting release that names its module API is checked against the modules the install added, before the night takes it.
+      const api = s.available && s.available.release !== s.running ? s.available.manifest.module_api : undefined;
+      await d.modules?.check(s.available && typeof api === "string" ? { release: s.available.release, api } : undefined).catch((e: unknown) => console.error("update loop: the module check failed", e));
       // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
       if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
         await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });

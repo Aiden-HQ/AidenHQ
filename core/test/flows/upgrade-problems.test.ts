@@ -55,7 +55,7 @@ test("a problem is filed once on the repository the release came from; before an
   await check.run(RELEASE, PRODUCT);
   expect(await notices()).toBe(1);
   // Once a release from upstream-org/product settles, the next official problem is filed there, on the same subscription; the
-  // local module beside it is told to the owner, never filed.
+  // local module beside it, and the official name a local folder claims, are the fleet's incidents (module-compat.ts), never filed.
   await fileDeploySettled(h.core.store, h.ws, { release: RELEASE, product: PRODUCT, previous: null, at: new Date(), repo: "upstream-org/product" });
   await refused("kit2");
   await refused("acme-ledger", "local");
@@ -73,9 +73,9 @@ test("a problem is filed once on the repository the release came from; before an
   const recorded = (await h.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
   expect(recorded).toEqual(["product-bug:upgrade-module-kit", "product-bug:upgrade-module-kit2"]);
   const info = await h.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'");
-  expect(info).toHaveLength(3);
-  expect(info.filter((n) => String((n.body as { text?: string }).text).includes("acme-ledger"))).toHaveLength(1);
-  expect(info.filter((n) => String((n.body as { text?: string }).text).includes("probe"))).toHaveLength(1);
+  expect(info).toHaveLength(1);
+  expect(JSON.stringify(info)).not.toContain("acme-ledger");
+  expect(JSON.stringify(info)).not.toContain("probe");
 }, 90_000);
 
 test("with no filer the owner gets each problem once as a link, and nothing public names the install", async () => {
@@ -124,25 +124,12 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
     "product-bug:upgrade-setting-undeclared",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
-  // The local module's refusal, and the official name a third-party folder claims, are the owner's own: told at once and
-  // never filed. Their loader text (a path, an address) stays on their Modules pages; the notice names the module and where
-  // it shows. The lost chat sign-in is paged at once. Within the wait no link is sent; past it, the notices hold every link,
-  // each ending with its fingerprint; then never again.
+  // The local module's refusal, and the official name a third-party folder claims, are the install's own: the fleet's incidents
+  // (module-compat.ts), never filed and never an owner notice here. The lost chat sign-in is paged at once. Within the wait no
+  // link is sent; past it, the notices hold every link, each ending with its fingerprint; then never again.
   const info = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info' order by position";
   expect((await w.q("select body->>'subject' as s from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).map((r) => r.s)).toEqual(["connection:chat"]);
-  const first = await w.q(info);
-  expect(first).toHaveLength(2);
-  const localText = String((first[0]?.body as { text?: string } | undefined)?.text ?? "");
-  expect(localText).toContain("acme-ledger");
-  expect(localText).toContain("local");
-  expect(localText).toContain(RELEASE);
-  expect(localText).toContain("Modules");
-  expect(localText).not.toContain("agent ledger reports to ada@acme.test at 10.1.2.3");
-  const reservedText = String((first.find((n) => String((n.body as { text?: string }).text).includes("probe"))?.body as { text?: string } | undefined)?.text ?? "");
-  expect(reservedText).toContain("probe");
-  expect(reservedText).toContain("official names are reserved");
-  expect(reservedText).toContain(RELEASE);
-  expect(reservedText).not.toContain("/srv/acme-private");
+  expect(await w.q(info)).toHaveLength(0);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   const notices = await w.q(info);
@@ -151,9 +138,9 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   for (const p of problems) expect(text).toContain(encodeURIComponent(`Fingerprint: ${p.fingerprint}`));
   expect(text).toContain("https://github.com/Aiden-HQ/AidenHQ/issues/new?title=");
   for (const s of secret) expect(decodeURIComponent(text)).not.toContain(s);
-  // The notices are the install's own: one names the local module, never its loader text, which the public links never do.
-  expect(notices.filter((n) => String((n.body as { text?: string }).text).includes("acme-ledger"))).toHaveLength(1);
-  expect(notices.filter((n) => String((n.body as { text?: string }).text).includes("ada@acme.test"))).toHaveLength(0);
+  // No notice names the local module or its loader text.
+  expect(JSON.stringify(notices)).not.toContain("acme-ledger");
+  expect(JSON.stringify(notices)).not.toContain("ada@acme.test");
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await w.q(info)).toHaveLength(notices.length);

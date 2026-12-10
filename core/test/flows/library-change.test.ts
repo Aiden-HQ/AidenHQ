@@ -25,6 +25,15 @@ test("a skill, the skill list and a routine make a manifest the module checks ac
   expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
 });
 
+test("a library an older kernel wrote (a module API range this one refuses) takes this kernel's header on its next change", () => {
+  const stale = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n", "skills/owner-taste/SKILL.md": SKILL };
+  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: stale, plan: "p" })?.why).toContain("set `core: ^2.0.0`");
+  const built = applyLibrary(stale, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
+  if ("kind" in built) throw new Error(built.why);
+  expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ core: "^2.0.0", title: "library", agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
+  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
+});
+
 test("a routine key with `_` (the seed compile's shape) is accepted, and another agent's is still theirs", () => {
   const built = applyLibrary(undefined, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Read the taste skill and add a line.", schedules: [{ schedule: "0 9 * * 1" }] } }]));
   if ("kind" in built) throw new Error(built.why);
