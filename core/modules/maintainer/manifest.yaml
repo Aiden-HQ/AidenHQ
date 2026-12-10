@@ -137,7 +137,6 @@ subscribes:
         - issues.closed
         - issues.reopened
         - issue_comment.created
-        - github.decision_asked
         - github.resync
       resource: "*"
   # The Engineer tasks the Maintainer filed for a fix: learned at creation, and their end re-reads the issue. A settled deploy

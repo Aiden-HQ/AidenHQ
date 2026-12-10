@@ -64,9 +64,8 @@ test("labels change only the Maintainer's own labels, and never on an issue whos
   const [add] = writes(g);
   expect(path(add!)).toBe("/repos/acme/api/issues/7/labels");
   expect(json(add)).toEqual({ labels: ["needs-decision"] });
-  // Delivered, it says once which authority is at stake, for the Maintainer's subscriber to ask the owner.
-  const asked = (await g.h.q("select body from events.log where workspace_id = $1 and kind = 'github.decision_asked'", [g.h.ws])).map((e) => e.body);
-  expect(asked).toEqual([expect.objectContaining({ resource: "acme/api", data: { number: 7, authority: "user_visible", evidence: "The fix adds a banner every user sees.", decision_ref: "docs/DECISIONS-ours.md O-14" } })]);
+  // Nothing else goes anywhere: the issue waits on the owner's answer on GitHub, with no event, task or notice.
+  expect(await g.h.q("select 1 from events.log where workspace_id = $1 and kind like 'github.decision%'", [g.h.ws])).toEqual([]);
   g.vendor.state.answer = labelled([event("mallory")]);
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "duplicate" })).toMatchObject({ kind: "refused", why: expect.stringContaining("untrusted") });
   expect(writes(g)).toHaveLength(1);

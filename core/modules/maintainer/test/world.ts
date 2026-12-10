@@ -25,7 +25,7 @@ export default {
       if (a.number === 15) throw new Error("GitHub 502");
       if (a.number === 13) return { repo: a.repo, number: a.number, events: [], unreadable: "#13's timeline is longer than 1000 events" };
       const labels = a.label ? [a.label] : ["agent-fix", "agent-build", "needs-decision"];
-      return { repo: a.repo, number: a.number, events: labels.map((label) => ({ label, action: "labeled", trusted: a.number % 2 === 1, actor: a.number === 25 ? "fleet[bot]" : "owen", app_id: a.number === 25 ? 9 : null })) };
+      return { repo: a.repo, number: a.number, events: labels.map((label) => ({ label, action: "labeled", trusted: a.number % 2 === 1, created_at: "2000-01-01T00:00:00Z", actor: a.number === 25 ? "fleet[bot]" : "owen", app_id: a.number === 25 ? 9 : null })) };
     },
     github_decision_comment: (a) => ({ trusted: a.comment % 2 === 0 }),
     // 41 carries needs-decision again after a removal the feed has not delivered: its old removal must not close the new ask.
