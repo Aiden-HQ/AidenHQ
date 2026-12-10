@@ -61,17 +61,26 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
 
 /**
  * The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base.
- * The update names the head it classified: a push that landed while the files were read is never overwritten with the older head's
- * tier (the push event classifies its own). Whether this head is now classified (false: a newer head took it meanwhile).
+ * The update names the head it classified and the state it read: a push that landed while the files were read is never
+ * overwritten with the older head's tier, and a classification computed from the pre-change author kind or rules never
+ * overwrites the newer one at the same head. Whether this head is now classified (false: a newer head or state took it).
  */
 async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<boolean> {
   const author = authorKind(p.author, p.association, p.own, p.fork);
   const stamp = tierStamp(entry, author);
-  const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) return true;
+  const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  // A cached classification still reconciles what its tier names: a head that was ineligible when the tier was read (a draft, a manual
+  // fork) becomes eligible without a new classification, and the run retired then must gate again rather than hide behind a posted one.
+  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) {
+    if (!(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual")) await restoreNamed(tx, entry, p, text(row.tier));
+    return true;
+  }
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author, base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
-  const updated = await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp]);
+  const updated = await tx.query(
+    "update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6 and tier_head is not distinct from $8 and tier_config is not distinct from $9",
+    [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp, row?.tier_head ?? null, row?.tier_config ?? null],
+  );
   if (!updated.rowCount) return false;
   await retireObsolete(ctx, tx, entry, p, c.tier);
   // A draft or a manual fork is not reviewed by itself: what its tier retired is not started here either.

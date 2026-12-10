@@ -41,7 +41,14 @@ worker: { entry: src/main.ts }`,
 const ans = async (ctx) => (await ctx.db.query("select f from answers")).rows[0].f;
 export default { tools: { github: {
   // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
-  github_pr_files: async (a, ctx) => { await ctx.db.query("insert into reads (tool) values ('github_pr_files')"); const FILES = (await ans(ctx)).files; return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }; },
+  github_pr_files: async (a, ctx) => {
+    await ctx.db.query("insert into reads (tool) values ('github_pr_files')");
+    const answer = await ans(ctx);
+    // A journey may hold a classification between its row read and its write: the file read waits on a named advisory lock.
+    if (answer.hold) await ctx.db.query("select pg_advisory_xact_lock($1)", [Number(answer.hold)]);
+    const FILES = answer.files;
+    return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] };
+  },
   repo_permission: (a) => ({ member: a.login === "maya" }),
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr, github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
