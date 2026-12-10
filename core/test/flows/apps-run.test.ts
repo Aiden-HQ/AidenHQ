@@ -8,6 +8,7 @@ import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
+import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
@@ -1208,3 +1209,21 @@ test("an agent's deploy that outlasts its call wakes its task once, when the wai
   expect(woken).toHaveLength(2);
   expect(woken[1]).toContain("did not run");
 }, 120_000);
+
+// The newer ask's statement names the ask it displaced, so only that ask's wait ends as superseded. A waited deploy that claimed
+// (deleted) its own row first is not in conflict: the newer call must leave that running deploy's wait alone.
+test("a replacement names the ask it displaced in the same statement, and names none once that ask was claimed", async () => {
+  const a = await runWorld({ launcher: false });
+  const client = await a.db.owner.pool.connect();
+  try {
+    await client.query('set search_path to "mod_apps_platform"');
+    await mod(a, "insert into <m>.pending_deploys (app, req) values ($1, $2)", ["dash", "old-ask"]);
+    expect(await replaceAsk(client, "dash", "new-ask", null, null)).toBe("old-ask");
+    // The waited deploy's own claim deletes the row before the newer ask's statement: nothing is displaced, so no wait ends.
+    await mod(a, "delete from <m>.pending_deploys where app = $1 and req = $2", ["dash", "new-ask"]);
+    expect(await replaceAsk(client, "dash", "next-ask", null, null)).toBeNull();
+  } finally {
+    await client.query("reset search_path");
+    client.release();
+  }
+}, 60_000);

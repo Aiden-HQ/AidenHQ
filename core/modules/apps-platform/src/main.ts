@@ -7,6 +7,8 @@ import { statefulArgs } from "./stateful.ts";
 import { previewCheck } from "./previews.ts";
 import { appCheck, appView, pageCanary, webView } from "./render.ts";
 
+export { replaceAsk } from "./deploy.ts";
+
 export default defineModule({
   tools: {
     apps: {
