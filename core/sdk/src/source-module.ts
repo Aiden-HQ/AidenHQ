@@ -47,6 +47,13 @@ export class NeedsAuthorization extends Error {
   }
 }
 
+/** The need a `NeedsAuthorization` carries, by name as well as class: a module's bundle may carry its own copy of the SDK. */
+export const authNeedOf = (err: unknown): AuthNeed | undefined => {
+  if (!(err instanceof Error) || err.name !== "NeedsAuthorization" || !("need" in err)) return undefined;
+  const r = AuthNeed.safeParse(err.need);
+  return r.success ? r.data : undefined;
+};
+
 // A vendor answer that is not the shape the mapper reads: it fails the pass loudly, never skips.
 export class ShapeError extends Error {}
 
@@ -90,7 +97,8 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
         try {
           return await (a.now === undefined ? start() : kernelNow.run(new Date(a.now), start));
         } catch (err) {
-          if (err instanceof NeedsAuthorization) return { needsAuthorization: err.need } satisfies StartResult;
+          const need = authNeedOf(err);
+          if (need) return { needsAuthorization: need } satisfies StartResult;
           throw err;
         }
       }
@@ -101,9 +109,10 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
           return { page: await (a.now === undefined ? fetch() : kernelNow.run(new Date(a.now), fetch)) } satisfies FetchResult;
         } catch (err) {
           // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
+          const need = authNeedOf(err);
+          if (need) return { needsAuthorization: need } satisfies FetchResult;
           const sent = "repair" in a.from ? a.from.repair.page : a.from.page;
           if (sent !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
-          if (err instanceof NeedsAuthorization) return { needsAuthorization: err.need } satisfies FetchResult;
           if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } } satisfies FetchResult;
           throw err;

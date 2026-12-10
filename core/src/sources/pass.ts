@@ -485,7 +485,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const r = res.data;
     if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs, r.rateLimited.why);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
-    if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
+    if ("cursorInvalid" in r) return await repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
     if (!page.done && !page.next) return fail("fetch answered an unfinished page with no next cursor");
