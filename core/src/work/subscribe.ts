@@ -179,16 +179,19 @@ const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.sc
 
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
 
-// The title a routine's standing task carries: `createTask` splits a title with a line break in it (`taskTitle`), so a
-// re-registration looks for the task as it was actually filed.
-const standingTitle = (t: z.infer<typeof Template>): string => taskTitle(t.title, t.body).title;
+// The title and body a routine's standing task carries: `createTask` splits a title with a line break in it, or cuts a
+// long one and leads the body with the whole text (`taskTitle`), so a re-registration looks for the task as it was filed.
+const standingFiled = (t: z.infer<typeof Template>): { title: string; body: string } => {
+  const filed = taskTitle(t.title, t.body);
+  return { title: filed.title, body: filed.body ?? "" };
+};
 
 // An open standing task a re-registration of `sub` can carry on: one its predecessor filed for the same agent, title and
-// body (the template it filed, never rendered) and left unowned when a load dropped its subscription row (a release or
-// restart, a rename, a module turned off and on). The predecessor is demonstrable, never just a title: a task a module
-// stamped at retraction (`created_by.module`) is only adopted by that module, so another module's routine of the same
-// title and body cannot take it. Two candidates are no guess, so none is adopted; the next event files a fresh task and
-// the scheduler retires the rest.
+// body (the title and body `createTask` stored, never rendered) and left unowned when a load dropped its subscription row
+// (a release or restart, a rename, a module turned off and on). The predecessor is demonstrable, never just a title: a
+// task a module stamped at retraction (`created_by.module`) is only adopted by that module, so another module's routine
+// of the same title and body cannot take it. Two candidates are no guess, so none is adopted; the next event files a
+// fresh task and the scheduler retires the rest.
 async function adoptStandingTask(
   tx: Tx,
   ws: WorkspaceId,
@@ -229,7 +232,8 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   if (!sc.rowCount) return undefined;
   const t = Template.parse(sc.rows[0]?.task_template);
   // A row that lost its task (a load that dropped it, a rename) carries on the open task its predecessor left.
-  const adopted = await adoptStandingTask(w.tx, w.ws, s, standingTitle(t), t.body);
+  const filed = standingFiled(t);
+  const adopted = await adoptStandingTask(w.tx, w.ws, s, filed.title, filed.body);
   if (adopted) return adopted;
   // The task a move left behind is locked before the new one is made (task, then numbering and head: the order its runs take).
   const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
@@ -1515,7 +1519,8 @@ export async function syncRoutineSubscription(
     const tpl = await tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [ws, r.schedule]);
     if (tpl.rowCount) {
       const t = Template.parse(tpl.rows[0]?.task_template);
-      await adoptStandingTask(tx, ws, cur, standingTitle(t), t.body);
+      const filed = standingFiled(t);
+      await adoptStandingTask(tx, ws, cur, filed.title, filed.body);
     }
   }
 }

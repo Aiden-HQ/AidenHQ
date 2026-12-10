@@ -783,6 +783,28 @@ test("a routine registered again after its schedule row was retracted reuses the
     expect(await standingTasks(s)).toEqual([{ id: before }]);
   }));
 
+test("a routine whose title was split still adopts the standing task it filed", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("biller");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, agent, CONN]);
+    const title = `routine ${Array.from({ length: 20 }, () => "biller").join(" ")}`;
+    const sched = await respawn(s, "billing.long", agent, title);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "billing.long", agent, filter, schedule: sched }));
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const before = TaskId.parse((await s.w.q("select task_id from core.subscriptions where routine = 'billing.long'"))[0]?.task_id);
+    // `createTask` cut the long title and led the body with the whole text: a re-registration must look for that, not the raw one.
+    const [filed] = await s.w.q("select title, body from core.tasks where id = $1", [before]);
+    expect(filed?.title?.length).toBe(120);
+    expect(filed?.title?.endsWith("...")).toBe(true);
+    expect(filed?.body).toBe(title);
+    // A load drops the schedule and its subscription while the standing task stays open.
+    await s.w.q("delete from core.schedules where id = $1", [sched]);
+    const again = await respawn(s, "billing.long", agent, title);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "billing.long", agent, filter, schedule: again }));
+    expect(TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = 'billing.long'"))[0]?.task_id ?? null)).toBe(before);
+  }));
+
 test("a run filed by a schedule that is then removed is not taken for a standing task", () =>
   run(async (s) => {
     const r = await routine(s, "biller", "billing.invoices");
