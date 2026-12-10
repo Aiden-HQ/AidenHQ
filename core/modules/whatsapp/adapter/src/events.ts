@@ -21,7 +21,13 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     msg: db.prepare(`INSERT OR IGNORE INTO message (chat, id, sender, from_me, ts, text, quoted_id, media_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     edit: db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0 AND (edited_at IS NULL OR edited_at <= ?)`),
     tombstone: db.prepare(`INSERT OR IGNORE INTO message (chat, id, ts, deleted) VALUES (?, ?, ?, 1)`),
-    revoke: db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
+    revoke: db.prepare(`UPDATE message SET text = NULL, update_body = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
+    base: db.prepare(`SELECT deleted, key, update_body FROM message WHERE chat = ? AND id = ?`),
+    editSeen: db.prepare(`INSERT OR IGNORE INTO edit_seen (id) VALUES (?)`),
+    pend: db.prepare(`INSERT INTO pending_edit (chat, id, ts, text) VALUES (?, ?, ?, ?) ON CONFLICT (chat, id) DO UPDATE SET ts = excluded.ts, text = excluded.text WHERE excluded.ts >= pending_edit.ts`),
+    pending: db.prepare(`SELECT ts, text FROM pending_edit WHERE chat = ? AND id = ?`),
+    unpend: db.prepare(`DELETE FROM pending_edit WHERE chat = ? AND id = ?`),
+    setText: db.prepare(`UPDATE message SET update_body = ? WHERE chat = ? AND id = ?`),
     hasName: db.prepare(`SELECT name FROM chat WHERE jid = ?`),
     chat: db.prepare(`SELECT name, kind, muted_until, archived, member_count FROM chat WHERE jid = ?`),
     contact: db.prepare(`SELECT name, push_name FROM contact WHERE jid = ?`),
@@ -36,7 +42,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
   const fetching = new Set<string>();
   const keys = chatKeys(store, aliases);
   settleAliases(store, aliases);
-  const setBody = db.prepare(`UPDATE message SET update_body = ? WHERE chat = ? AND id = ?`);
+  const setBody = db.prepare(`UPDATE message SET update_body = ?, key = ? WHERE chat = ? AND id = ?`);
   const ownerLine = db.prepare(`INSERT OR IGNORE INTO owner_line (id, body) VALUES (?, ?)`);
 
   /** A chat as the source needs it: its name (a DM's is the contact's), and whether it is muted now. */
@@ -46,6 +52,12 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     const muted = !!c && (c.muted_until === -1 || c.muted_until > now() / 1000);
     return { jid, key: keys.of(jid), type: kindOf(jid), name: c?.name ?? k?.name ?? k?.push_name ?? null, muted, archived: !!c?.archived, member_count: c?.member_count ?? null };
   }
+  /** A chat as it was keyed when the message under it was queued: a later edit, revoke or reaction names the row the message made, even if two pins have merged since. */
+  const factsOf = (jid: string, id: string): Chat => {
+    const f = facts(jid);
+    const k = (q.base.get(jid, id) as { key: string | null } | undefined)?.key; // as: the columns selected
+    return k ? { ...f, key: k } : f;
+  };
   const contactName = (jid: string | null) => {
     const k = jid ? (q.contact.get(jid) as { name: string | null; push_name: string | null } | undefined) : undefined; // as: the columns selected
     return k?.name || k?.push_name || null;
@@ -106,7 +118,17 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     };
     feed.push(update);
     // Kept as queued, so a replay carries the message's original routing and provenance.
-    setBody.run(JSON.stringify(update), chat, m.id);
+    setBody.run(JSON.stringify(update), update.kind === "message" ? update.chat.key : null, chat, m.id);
+  }
+
+  /** An edit of a stored message: the stored row takes the latest (the later arrival on a tie), the edit is queued named by its time and text, and the retained body follows. */
+  function applyEdit(chat: string, id: string, text: string | null, ts: number): boolean {
+    const base = q.base.get(chat, id) as { deleted: number; update_body: string | null } | undefined; // as: the columns selected
+    if (!base || base.deleted) return false;
+    const changed = Number(q.edit.run(text, ts, chat, id, ts).changes) > 0;
+    feed.push({ kind: "edit", chat: factsOf(chat, id), message_id: id, text, at: new Date(secs(ts) * 1000).toISOString(), revision: `${secs(ts)}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}` });
+    if (changed && base.update_body) q.setText.run(JSON.stringify({ ...JSON.parse(base.update_body), text }), chat, id);
+    return changed;
   }
 
   /**
@@ -145,7 +167,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     if (d.reaction) {
       const { target, emoji } = d.reaction;
       // Kept as observed, even before its target is stored: the row is written whenever the message turns up.
-      store.tx(() => feed.push({ kind: "reaction", chat: facts(chat), message_id: target, reactor: canon(d.sender), emoji }));
+      store.tx(() => feed.push({ kind: "reaction", chat: factsOf(chat, target), message_id: target, reactor: canon(d.sender), emoji }));
       return false;
     }
     // A revoke that arrives before its message (history is still coming) leaves a tombstone, so the message never shows once it lands.
@@ -153,19 +175,20 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
       return store.tx(() => {
         q.tombstone.run(chat, d.revoke_target!, secs(d.ts));
         const had = Number(q.revoke.run(chat, d.revoke_target!).changes) > 0;
-        const at = facts(chat);
+        const at = factsOf(chat, d.revoke_target!);
         if (had) feed.push({ kind: "revoke", chat: at, message_id: d.revoke_target!, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) });
         return had;
       });
     }
     if (d.is_edit && d.edit_target) {
       return store.tx(() => {
-        // The stored row takes the latest edit (the later arrival on a tie); the edit itself is queued whether or not it applied (an edit
-        // before its message is stored, or one in the same second), named by its time and text.
-        const changed = Number(q.edit.run(d.text ?? null, d.ts, chat, d.edit_target!, d.ts).changes) > 0;
-        const text = d.text ?? null;
-        feed.push({ kind: "edit", chat: facts(chat), message_id: d.edit_target!, text, at: new Date(secs(d.ts) * 1000).toISOString(), revision: `${secs(d.ts)}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}` });
-        return changed;
+        if (!Number(q.editSeen.run(d.id).changes)) return false; // a redelivery
+        // Before its message is stored an edit waits for it, so the row it makes is never a partial one.
+        if (!q.base.get(chat, d.edit_target!)) {
+          q.pend.run(chat, d.edit_target!, d.ts, d.text ?? null);
+          return false;
+        }
+        return applyEdit(chat, d.edit_target!, d.text ?? null, d.ts);
       });
     }
     const text = typeof d.text === "string" && d.text !== "" ? d.text : null;
@@ -178,6 +201,13 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
       queue(chat, { id: d.id, sender, from_me: d.from_me, ts: secs(d.ts), text, quoted, media_kind: d.media_kind || null, mentions: d.mentions ?? [], forwarded: !!d.forwarded }, history, store.sends.take(chat, d.id));
       return true;
     });
+    if (kept)
+      store.tx(() => {
+        const p = q.pending.get(chat, d.id) as { ts: number; text: string | null } | undefined; // as: the columns selected
+        if (!p) return;
+        q.unpend.run(chat, d.id);
+        applyEdit(chat, d.id, p.text, p.ts);
+      });
     if (kept && kind === "group") fetchGroup(chat);
     return kept;
   }

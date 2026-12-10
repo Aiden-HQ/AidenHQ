@@ -6,6 +6,7 @@ import { createIngest, revisionOf } from "../src/ingest.js";
 import { backoffMs, chatStates } from "../src/readback.js";
 import { sender, confirmations } from "../src/send.js";
 import { openStore } from "../src/store.js";
+import { TdError } from "../src/td.js";
 import type { Update } from "../src/updates.js";
 import { DatabaseSync } from "node:sqlite";
 import { FakeTd } from "./fake-td.js";
@@ -127,4 +128,24 @@ test("a chat's checkpoint moves only when its read-back completes; a failing cha
   expect(backoffMs(30)).toBe(3_600_000);
   s.advance(8, 9, T0 + 1);
   expect(s.get(8)).toMatchObject({ fails: 0, next_at: 0 });
+});
+
+test("a failed read-back leaves the checkpoint where it was, so a later live message cannot raise the floor past what was missed", async () => {
+  const w = boot(tmp("h.sqlite"));
+  const msg = (id: number) => ({ id, chat_id: 7, date: T0 + id, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 9 }, content: text(`m${id}`) });
+  const last = (id: number) => ({ ...chat(7), last_message: { id, date: T0 + id } });
+  await w.emit({ _: "updateNewMessage", message: msg(5) });
+  w.td.on("getChat", last(5));
+  await w.ingest.reconcile(); // complete: everything up to 5 is queued
+  expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 5 });
+  // Messages 6-8 arrive while the read-back cannot reach TDLib; then a live 9 raises the newest seen.
+  w.td.on("getChat", () => { throw new TdError(500, "Timeout"); });
+  await w.ingest.reconcile();
+  await w.emit({ _: "updateNewMessage", message: msg(9) });
+  expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 5, fails: 1 });
+  w.td.on("getChat", last(9));
+  w.td.on("getChatHistory", { messages: [msg(9), msg(8), msg(7), msg(6), msg(5)] });
+  await w.ingest.reconcile();
+  expect(w.updates().flatMap((u) => (u.kind === "message" ? [u.message_id] : []))).toEqual(["5", "9", "6", "7", "8"]);
+  expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 9, fails: 0 });
 });

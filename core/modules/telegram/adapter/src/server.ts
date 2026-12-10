@@ -74,7 +74,8 @@ export function buildServer(d: ServerDeps): McpServer {
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => {
     const r = d.guard.status(args);
     // The kernel settled this send: an agent send that never got a final id is closed, so it stops marking the chat's outgoing messages unresolved.
-    if (r.state !== "in_flight") d.sends?.settle(StatusArgs.parse(args).effectKey);
+    // Only a verdict closes it: `unknown` is neither delivery nor refusal, and the message may still arrive.
+    if (r.state === "delivered" || r.state === "failed") d.sends?.settle(StatusArgs.parse(args).effectKey);
     return toolResult(r);
   });
   for (const [name, w] of Object.entries(WRITES)) {

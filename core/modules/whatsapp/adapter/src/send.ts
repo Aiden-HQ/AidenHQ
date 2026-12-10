@@ -47,7 +47,7 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
     own: d.store.db.prepare(`INSERT OR IGNORE INTO message (chat, id, sender, from_me, ts, text, quoted_id) VALUES (?, ?, ?, 1, ?, ?, ?)`),
     chat: d.store.db.prepare(`INSERT OR IGNORE INTO chat (jid, kind) VALUES (?, ?)`),
     edit: d.store.db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0`),
-    revoke: d.store.db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
+    revoke: d.store.db.prepare(`UPDATE message SET text = NULL, update_body = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
   };
   const stored = (chat: string, mid: string) => msg.get(chat, mid) as Stored | undefined; // as: the columns selected
   let lock: Promise<unknown> = Promise.resolve();

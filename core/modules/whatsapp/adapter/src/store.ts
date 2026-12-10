@@ -24,7 +24,7 @@ export type Store = {
 };
 
 /** Everything per account: another account linking next inherits none of it. */
-export const ACCOUNT_TABLES = ["kv", "alias", "message", "chat", "contact", "updates", "agent_send", "chat_key", "owner_line"] as const;
+export const ACCOUNT_TABLES = ["kv", "alias", "message", "chat", "contact", "updates", "agent_send", "chat_key", "owner_line", "pending_edit", "edit_seen"] as const;
 
 let savepoints = 0;
 
@@ -58,9 +58,14 @@ export function openStore(path: string): Store {
     CREATE TABLE IF NOT EXISTS chat_key (jid TEXT PRIMARY KEY, key TEXT NOT NULL, pinned INTEGER NOT NULL);
     -- what the owner wrote in their Aiden group, as queued (a replay reads it from here)
     CREATE TABLE IF NOT EXISTS owner_line (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+    -- an edit that arrived before its message: queued once the message is, so the row it makes is never a partial one
+    CREATE TABLE IF NOT EXISTS pending_edit (chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT, PRIMARY KEY (chat, id));
+    -- the edits already applied, by their own message id: a redelivery changes nothing, even in the same second as a later edit
+    CREATE TABLE IF NOT EXISTS edit_seen (id TEXT PRIMARY KEY);
   `);
   // The normalized update a stored message was queued as, so a later replay carries its original routing and provenance (additive: an older file is upgraded in place).
-  if (!(db.prepare("PRAGMA table_info(message)").all() as { name: string }[]).some((c) => c.name === "update_body")) db.exec("ALTER TABLE message ADD COLUMN update_body TEXT"); // as: the pragma's columns
+  const have = (db.prepare("PRAGMA table_info(message)").all() as { name: string }[]).map((c) => c.name); // as: the pragma's columns
+  for (const col of ["update_body", "key"]) if (!have.includes(col)) db.exec(`ALTER TABLE message ADD COLUMN ${col} TEXT`);
   const sendQ = {
     begin: db.prepare("INSERT OR IGNORE INTO agent_send (chat, id) VALUES (?, ?)"),
     take: db.prepare("DELETE FROM agent_send WHERE chat = ? AND id = ?"),
@@ -71,6 +76,15 @@ export function openStore(path: string): Store {
     drop: (chat, id) => void sendQ.take.run(chat, id),
   };
   db.exec(UPDATES_TABLE);
+  // Updates queued by an earlier adapter that the source would now reject (a chat without its key, an edit without a revision): completed, so nothing unread is lost in the upgrade.
+  for (const r of db.prepare("SELECT seq, body FROM updates").all() as { seq: number; body: string }[]) { // as: the queue's own columns
+    const b = JSON.parse(r.body) as { kind?: string; revision?: string; chat?: { key?: string; jid: string } }; // as: a queued update, any version
+    const chat = b.chat && typeof b.chat === "object" ? b.chat : undefined;
+    if (!(chat && chat.key === undefined) && !(b.kind === "edit" && b.revision === undefined)) continue;
+    if (chat && chat.key === undefined) chat.key = chat.jid;
+    if (b.kind === "edit" && b.revision === undefined) b.revision = `queued-${r.seq}`;
+    db.prepare("UPDATE updates SET body = ? WHERE seq = ?").run(JSON.stringify(b), r.seq);
+  }
   const get = db.prepare("SELECT v FROM kv WHERE k = ?");
   const set = db.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v");
   return {

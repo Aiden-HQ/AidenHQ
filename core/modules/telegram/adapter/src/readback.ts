@@ -23,7 +23,7 @@ export function chatStates(db: DatabaseSync) {
   const q = {
     get: db.prepare("select * from chat_state where chat_id = ?"),
     seed: db.prepare("insert or ignore into chat_state (chat_id, checkpoint_id, checkpoint_date) values (?, ?, ?)"),
-    advance: db.prepare("update chat_state set checkpoint_id = max(checkpoint_id, ?), checkpoint_date = max(checkpoint_date, ?), walk_from = 0, fails = 0, next_at = 0 where chat_id = ?"),
+    advance: db.prepare("insert into chat_state (chat_id, checkpoint_id, checkpoint_date) values (?, ?, ?) on conflict (chat_id) do update set checkpoint_id = max(checkpoint_id, excluded.checkpoint_id), checkpoint_date = max(checkpoint_date, excluded.checkpoint_date), walk_from = 0, fails = 0, next_at = 0"),
     walk: db.prepare("update chat_state set walk_from = ?, fails = 0, next_at = 0 where chat_id = ?"),
     fail: db.prepare("update chat_state set fails = fails + 1, next_at = ? where chat_id = ?"),
     due: db.prepare("select * from chat_state where next_at <= ? order by chat_id"),
@@ -33,7 +33,7 @@ export function chatStates(db: DatabaseSync) {
     /** A chat seen for the first time, proven up to its newest message (first sight) or left unproven when there is none. A known chat keeps its checkpoint. */
     seed: (chat: number, id: number, date: number) => void q.seed.run(chat, id, date),
     /** The read-back of a chat finished: everything up to `id` is queued. */
-    advance: (chat: number, id: number, date: number) => void q.advance.run(id, date, chat),
+    advance: (chat: number, id: number, date: number) => void q.advance.run(chat, id, date),
     /** A walk's position, saved with the items its page queued. */
     walk: (chat: number, from: number) => void q.walk.run(from, chat),
     /** A failed read: the chat waits, the others go on. */

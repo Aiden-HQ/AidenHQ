@@ -127,7 +127,7 @@ export function settleAliases(store: Pick<Store, "db" | "tx">, names: Aliases): 
   const keys = chatKeys(store, names);
   store.tx(() => {
     for (const { lid, phone } of db.prepare(`SELECT lid, phone FROM alias`).all() as { lid: string; phone: string }[]) { // as: the alias table
-      db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND deleted = 0 AND id IN (SELECT id FROM message WHERE chat = ? AND deleted = 1)`).run(phone, lid);
+      db.prepare(`UPDATE message SET text = NULL, update_body = NULL, deleted = 1 WHERE chat = ? AND deleted = 0 AND id IN (SELECT id FROM message WHERE chat = ? AND deleted = 1)`).run(phone, lid);
       db.prepare(`DELETE FROM message WHERE chat = ? AND id IN (SELECT id FROM message WHERE chat = ?)`).run(lid, phone);
       db.prepare(`DELETE FROM chat WHERE jid = ? AND EXISTS (SELECT 1 FROM chat WHERE jid = ?)`).run(lid, phone);
       db.prepare(`DELETE FROM contact WHERE jid = ? AND EXISTS (SELECT 1 FROM contact WHERE jid = ?)`).run(lid, phone);

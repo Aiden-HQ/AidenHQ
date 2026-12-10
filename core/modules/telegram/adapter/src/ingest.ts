@@ -3,10 +3,10 @@
 // Which chats are stored, and which messages wake triage, is the source's policy. Nothing here marks anything read (td.ts refuses those calls).
 import { createHash } from "node:crypto";
 import { chatKind, formatted, fromService, isMuted, mentionsMe, ownerAuthored, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
-import { readPage } from "./readback.js";
+import { chatStates, readPage } from "./readback.js";
 import { fullContent } from "./rich.js";
 import type { Store } from "./store.js";
-import { loadChatList, type Me, type TdClient, type TdUpdate } from "./td.js";
+import { loadChatList, TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import type { Chat, Media, Update } from "./updates.js";
 
@@ -30,8 +30,8 @@ function mediaOf(content: Td.MessageContent): Media | null {
   return { kind: content._.replace(/^message/, "").replace(/^./, (x) => x.toLowerCase()), ...(typeof size === "number" && size > 0 ? { size } : {}), ...(typeof name === "string" && name ? { file_name: name } : {}) };
 }
 
-type ChatState = { id: number; type: Td.ChatType; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number } };
-const fromTd = (c: Td.chat): ChatState => ({ id: c.id, type: c.type, title: c.title, notif: c.notification_settings, lists: [...(c.chat_lists ?? [])], ...(c.last_message ? { last: { id: c.last_message.id } } : {}) });
+type ChatState = { id: number; type: Td.ChatType; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
+const fromTd = (c: Td.chat): ChatState => ({ id: c.id, type: c.type, title: c.title, notif: c.notification_settings, lists: [...(c.chat_lists ?? [])], ...(c.last_message ? { last: { id: c.last_message.id, date: c.last_message.date } } : {}) });
 
 export type Ingest = ReturnType<typeof createIngest>;
 
@@ -47,6 +47,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     setEdit: store.db.prepare("update msg set edit_date = ? where chat_id = ? and message_id = ?"),
     last: store.db.prepare("select max(message_id) as last from msg where chat_id = ?"),
   };
+  const states = chatStates(store.db);
   const chats = new Map<number, ChatState>();
   const scopes = new Map<Scope, number>();
   const folders = new Map<number, string>();
@@ -63,7 +64,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     const who = (o.me() ?? me)!;
     // Another account than the last one: nothing of it stays, neither what ingest remembers nor what the source has not read yet.
     const had = store.getKv("account");
-    if (had !== String(who.user_id)) store.tx(() => (had && store.db.exec("delete from msg; delete from updates"), store.setKv("account", String(who.user_id))));
+    if (had !== String(who.user_id)) store.tx(() => (had && store.db.exec("delete from msg; delete from updates; delete from agent_send; delete from chat_state"), store.setKv("account", String(who.user_id))));
     return who;
   }
 
@@ -146,9 +147,9 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       case "updateMessageContent": {
         const c = (x as unknown as Td.updateMessageContent); // as: the case names the update's TDLib type
         if (!(await kept(c.chat_id, c.message_id))) return;
-        // The content and its edit time are read together, so the edit's identity is the same live and when read back: the edit time and a hash of the text.
+        // This update's text with the message's edit time: the edit's identity is the same live and when read back (the edit time and a hash of the text), and two edits in one second still differ.
         const now = await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: c.chat_id, message_id: c.message_id });
-        const content = await fullContent(td, { chat_id: c.chat_id, id: c.message_id }, now.content);
+        const content = await fullContent(td, { chat_id: c.chat_id, id: c.message_id }, c.new_content); // this update's own text, never a later edit's
         const text = formatted(content)?.text ?? null;
         const chat = await facts(await chatOf(c.chat_id));
         const edit = { kind: "edit" as const, chat, message_id: String(c.message_id), text, media: mediaOf(content), edit_date: iso(now.edit_date), revision: revisionOf(now.edit_date, text) };
@@ -229,7 +230,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     const seen = q.seen.all() as { chat_id: number; last: number }[]; // as: the columns selected
     // A fresh start has no chat loaded, and getChat refuses every one ("Chat not found"): the lists are loaded first, so what arrived while the adapter was down is found.
     for (const list of [{ _: "chatListMain" }, { _: "chatListArchive" }]) await loadChatList(td, list).catch((err: unknown) => o.log.warn({ err: String(err).slice(0, 200) }, "loading the chat list before the read-back failed; chats not loaded are skipped"));
-    for (const { chat_id, last } of seen) await recover(chat_id, last);
+    // A chat's floor is its checkpoint when a completed read-back set one (a live message never raises it), else the newest message seen.
+    for (const { chat_id, last } of seen) await recover(chat_id, states.get(chat_id)?.checkpoint_id ?? last);
   }
 
   /** One chat's messages above `last` (up to `upTo`), read back from history and queued in order. */
@@ -238,7 +240,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     try {
       const c = fromTd(await td.invoke<Td.chat>({ _: "getChat", chat_id }));
       chats.set(c.id, c);
-      if (!c.last || c.last.id <= last) return;
+      if (!c.last || c.last.id <= last) return void states.advance(chat_id, last, 0);
       const missed: Td.message[] = [];
       // TDLib answers a page from its local copy first, often only the newest message: an empty page is asked once more before it counts as the end.
       for (let from = 0, stalled = false; ; ) {
@@ -254,8 +256,11 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
         if (from <= last || page.some((m) => m.date < floor)) break;
       }
       for (const m of missed.sort((a, b) => a.id - b.id)) if (!known(m.chat_id, m.id)) await enqueue(m);
+      // Complete: only now is everything up to the newest message proven (an upTo read, a failed live update's, proves nothing past it).
+      if (upTo === Infinity) states.advance(chat_id, c.last.id, c.last.date);
     } catch (err) {
-      o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; it is tried again at the next start");
+      states.fail(chat_id, now(), err instanceof TdError ? err.retryAfterS : undefined);
+      o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; its checkpoint stays where it was");
     }
   }
   const enqueue = async (m: Td.message) => emit(await message(m));

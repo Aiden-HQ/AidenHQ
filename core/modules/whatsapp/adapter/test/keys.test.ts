@@ -59,20 +59,45 @@ test("an install from before the key merges what a LID left beside the phone num
   expect(db.db.prepare("SELECT jid, key FROM chat_key ORDER BY jid").all()).toEqual([{ jid: "5551@s.whatsapp.net", key: "5551@s.whatsapp.net" }, { jid: "abc@lid", key: "5551@s.whatsapp.net" }]);
 });
 
-test("an edit in the same second, an edit before its message is stored and a reaction before its target are all queued, the stored row takes the latest", () => {
+test("an early edit waits for its message, a same-second edit is queued, a redelivery changes nothing, and the stored row takes the latest", () => {
   const s = setup();
   const chat = "5551@s.whatsapp.net";
   const edit = (id: string, text: string, ts: number) => s.handle({ event: "message", data: { chat, id, sender: chat, from_me: false, ts, text, is_edit: true, edit_target: "M1" } });
-  edit("E0", "early", 90); // before M1 is stored
+  edit("E0", "early", 90); // before M1 is stored: held, so the row it makes is never a partial one
+  expect(updates(s)).toEqual([]);
   s.handle(message(chat, { id: "M1", text: "first", ts: 100 }));
   edit("E1", "second", 200);
   edit("E2", "third", 200); // the same second, arriving later
+  edit("E1", "second", 200); // E1 redelivered: it must not roll the row back
   s.handle({ event: "message", data: { chat, id: "RX", sender: chat, from_me: false, ts: 210, reaction: { target: "NOT-YET", emoji: "+" } } });
+  const kinds = updates(s).map((u) => u.kind);
+  expect(kinds.slice(0, 2)).toEqual(["message", "edit"]); // the held edit follows its message
   const edits = updates(s).filter((u) => u.kind === "edit");
   expect(edits.map((u) => u.text)).toEqual(["early", "second", "third"]);
   expect(new Set(edits.map((u) => u.revision)).size).toBe(3);
   expect(s.store.db.prepare("SELECT text FROM message WHERE id = 'M1'").get()).toEqual({ text: "third" });
+  expect(JSON.parse((s.store.db.prepare("SELECT update_body FROM message WHERE id = 'M1'").get() as { update_body: string }).update_body)).toMatchObject({ text: "third" }); // as: the column read
   expect(updates(s).filter((u) => u.kind === "reaction")).toHaveLength(1);
+});
+
+test("a revoke scrubs the retained body, and an edit after two pins merged names the row the message made", () => {
+  const s = setup();
+  s.handle(message("abc@lid", { id: "L1", sender: "abc@lid", text: "secret" }));
+  s.handle(message("5551@s.whatsapp.net", { id: "P1" }));
+  s.handle(message("abc@lid", { id: "L2", sender: "abc@lid", sender_alt: "5551@s.whatsapp.net" })); // the pins merge: 5551 is older and wins
+  s.handle({ event: "message", data: { chat: "abc@lid", id: "E1", sender: "abc@lid", from_me: false, ts: 500, text: "edited", is_edit: true, edit_target: "L1" } });
+  expect(updates(s).find((u) => u.kind === "edit")).toMatchObject({ message_id: "L1", chat: { key: "abc@lid" } }); // L1 was stored under its first key
+  s.handle({ event: "message", data: { chat: "abc@lid", id: "R1", sender: "abc@lid", from_me: false, ts: 600, is_revoke: true, revoke_target: "L1" } });
+  expect(s.store.db.prepare("SELECT text, update_body FROM message WHERE id = 'L1'").get()).toEqual({ text: null, update_body: null });
+});
+
+test("updates an earlier adapter queued are completed, not lost, when the file is opened", () => {
+  const path = tmp("q.sqlite");
+  const old = openStore(path);
+  old.db.prepare("INSERT INTO updates (body) VALUES (?)").run(JSON.stringify({ kind: "edit", chat: { jid: "5551@s.whatsapp.net", type: "dm", name: null, muted: false, archived: false, member_count: null }, message_id: "M1", text: "x", at: "2026-12-01T00:00:00.000Z" }));
+  old.db.close();
+  const body = openStore(path).db.prepare("SELECT body FROM updates").get() as { body: string }; // as: the queue's column
+  expect(JSON.parse(body.body)).toMatchObject({ chat: { key: "5551@s.whatsapp.net" }, revision: "queued-1" });
 });
 
 test("a message is kept as it was queued, so a replay carries its routing; an older file gains the column", () => {
