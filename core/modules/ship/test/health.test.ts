@@ -189,3 +189,27 @@ test("while whether GitHub refuses a merge is unknown, no ok is claimed, whateve
   await health.report(ctx);
   expect(told[1]).toEqual({ state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) });
 });
+
+test("paused, whether GitHub still refuses a merge is unknown: no ok is claimed for the refusals until Ship works again", async () => {
+  const { told, ctx, q } = await hostOf();
+  const health = new Health();
+  await q("update adoptions set refused = '403 no workflows permission', refused_at = now() where number = 7");
+  const paused = { ...ctx, host: async (fn: string, args: unknown) => (fn === "settings.read" ? { ...SETTINGS, ship_paused: { value: true } } : ctx.host(fn, args)) } as unknown as HostApi;
+  await tracked("ship.on_github", { events: [prEvent(7)] }, ctx, async () => [], health);
+  expect(told).toEqual([{ state: "degraded", detail: expect.stringContaining("403 no workflows permission") }]);
+  await tracked("ship.on_github", { events: [prEvent(7)] }, paused, async () => [], health);
+  expect(told).toHaveLength(1);
+});
+
+test("a PR's pass that succeeds by any path ends every failing pass of that PR", async () => {
+  const { told, ctx, q } = await hostOf();
+  const health = new Health();
+  await health.failed(ctx.db, "the round of acme/api#7", "boom");
+  await health.failed(ctx.db, "quiet PR acme/api#7", "boom");
+  await health.failed(ctx.db, "the round of acme/api#8", "boom");
+  await q("update health_failing set since = since - interval '16 minutes'");
+  await health.report(ctx);
+  await health.passed(ctx.db, "acme/api#7");
+  expect((await q("select key from health_failing order by key")).rows).toEqual([{ key: "the round of acme/api#8" }]);
+  expect(told).toHaveLength(1);
+});

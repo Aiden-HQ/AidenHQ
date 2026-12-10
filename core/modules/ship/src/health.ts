@@ -28,9 +28,12 @@ export class Health {
     await db.query("insert into health_failing (key, since, last, count, err) values ($1, now(), now(), 1, $2) on conflict (key) do update set last = now(), count = health_failing.count + 1, err = $2", [key, words]);
   }
 
-  /** A pass that was failing succeeded: that is the evidence an ok carries. */
+  /** A pass that was failing succeeded: that is the evidence an ok carries. A PR's pass that succeeds, by whatever path (an event, its
+   *  round, the quiet duty), ends every failing pass of that PR: they are its work, and it is working. */
   async passed(db: Db, key: string): Promise<void> {
-    await retire(db, key, `${key} passed at ${new Date().toISOString()}`);
+    const pr = PR_KEY.exec(key);
+    const same = pr ? (await db.query("select key from health_failing")).rows.map((r) => String(r.key)).filter((k) => PR_KEY.exec(k)?.slice(1, 3).join("#").toLowerCase() === pr.slice(1, 3).join("#").toLowerCase()) : [];
+    await retire(db, [...new Set([key, ...same])], `${key} passed at ${new Date().toISOString()}`);
   }
 
   /** `works`: whether Ship still works a repo (from its settings; absent when they could not be read). */
@@ -41,12 +44,12 @@ export class Health {
       const pr = PR_KEY.exec(key);
       const repo = (pr?.[1] ?? REPO_KEY.exec(key)?.[1])?.toLowerCase();
       if (repo && works && !works(repo)) {
-        await retire(db, key, `${key}: Ship no longer works ${repo}`);
+        await retire(db, [key], `${key}: Ship no longer works ${repo}`);
         continue;
       }
       if (!pr) continue;
       const closed = await db.query("select 1 from adoptions where repo = $1 and number = $2 and state = 'closed'", [repo, Number(pr[2])]);
-      if (closed.rowCount) await retire(db, key, `${key}: its pull request closed, so Ship no longer works it`);
+      if (closed.rowCount) await retire(db, [key], `${key}: its pull request closed, so Ship no longer works it`);
     }
     const { rows } = await db.query("select key, count, err, to_json(since) #>> '{}' as since from health_failing where last - since >= $1 * interval '1 millisecond' order by since, key", [DEGRADED_MS]);
     const f = rows[0];
@@ -76,7 +79,7 @@ export class Health {
       // Whether GitHub still refuses a merge could not be read: no ok is claimed while it is unknown.
       if (refused === "unknown") return;
       // The refusals ended: each PR merged, moved to a new head, or left Ship (read from its rows).
-      const evidence = told.said === REFUSED ? "no merge GitHub refused is left: each merged, moved to a new head or left Ship" : told.evidence;
+      const evidence = told.said === REFUSED ? "no merge GitHub refused is left among the PRs Ship works: each merged, moved to a new head, left Ship or its repo was turned off" : told.evidence;
       if (typeof evidence !== "string") return;
       await ctx.host("module.health", { state: "ok", evidence });
       await ctx.db.query("update health_told set said = 'ok', evidence = null, sent = true");
@@ -91,8 +94,8 @@ export class Health {
 
 /** A failing pass is over: its row goes and its evidence is kept, in one statement. After an upgrade (`unknown`: what the release
  *  before told), any pass that succeeds is that evidence. */
-async function retire(db: Db, key: string, evidence: string): Promise<void> {
-  await db.query("with gone as (delete from health_failing where key = $1 returning key) update health_told set evidence = $2 where said <> $3 and (exists (select 1 from gone) or said = 'unknown')", [key, evidence.slice(0, 300), REFUSED]);
+async function retire(db: Db, keys: string[], evidence: string): Promise<void> {
+  await db.query("with gone as (delete from health_failing where key = any($1::text[]) returning key) update health_told set evidence = $2 where said <> $3 and (exists (select 1 from gone) or said = 'unknown')", [keys, evidence.slice(0, 300), REFUSED]);
 }
 
 export const health = new Health();
@@ -100,10 +103,10 @@ export const health = new Health();
 /** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
  *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again hourly. Read from Ship's
  *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
-async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
-  // Only what Ship still asks: none while it is paused, none of a repo it is off for.
+async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown"> {
+  // Only what Ship still asks, none of a repo it is off for. Paused, nothing is asked or observed: whether a refusal stands is unknown.
   const cfg = await readConfig(ctx);
-  if (cfg.paused) return undefined;
+  if (cfg.paused) return "unknown";
   const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by refused_at desc nulls last, number");
   const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
   const first = rows[0];
