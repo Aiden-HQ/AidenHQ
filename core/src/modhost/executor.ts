@@ -35,6 +35,8 @@ type Deps = {
   mints?: AppMints;
   // Holds the Web Push VAPID key.
   vault: Vault;
+  // The board's own origin: a refusal that names an optional scope links the connection's Connect dialog.
+  board?: string;
   timeoutOf(connection: string): number;
   // Foreign-runtime adapters' client (Task 8); absent, an adapter write fails before anything is sent.
   adapter?: Executor;
@@ -376,6 +378,19 @@ export function createExecutor(d: Deps): Executor {
       if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
       headers = { authorization: `Bearer ${minted.token}` };
     } else if (auth !== "none") {
+      // An optional scope group this send needs: the grant is checked here, before the first request, because a module
+      // cannot tell whether `drive.file` covers a Doc (the write's own 403 is the first reliable signal).
+      const need = c.sends?.[r.tool]?.requires_scope;
+      if (need && typeof auth === "object" && "oauth" in auth) {
+        const group = auth.oauth.scopes.optional?.[need.group];
+        const scopes = group ? await d.creds.grantedScopes(r.connection, r.account ?? undefined) : undefined;
+        if (group && scopes && !group.every((scope) => scopes.includes(scope))) {
+          const label = auth.oauth.scopes.labels?.[need.group];
+          const has = label ? `${label}; ${group.join(", ")}` : group.join(", ");
+          const link = d.board ? `${d.board}/#/settings/connections?connect=${encodeURIComponent(r.connection)}` : undefined;
+          return failed(`${r.connection}'s grant does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${r.connection}: ${link}` : `Connect ${r.connection} in Settings → Connections`}`);
+        }
+      }
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
       let outage: SignInUnavailable | undefined;
       const note = (err: unknown) => {

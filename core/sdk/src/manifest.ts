@@ -219,6 +219,9 @@ const Send = z
     // Fields of the answer saved as the module's secrets, never recorded (Slack's new app's client id and signing secret).
     save: Saves.optional(),
     recheck: z.literal(true).optional(),
+    // An optional scope group the account must have granted at Connect for this write to be sent: the executor refuses
+    // before the first request when its grant lacks any scope in the group. `detail` says what works without it.
+    requires_scope: z.strictObject({ group: text, detail: text }).optional(),
   })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
@@ -336,6 +339,11 @@ const Connection = z
     if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: none" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+      if (send.requires_scope) {
+        const oauth = c.transport.kind === "http" && typeof c.transport.auth === "object" && "oauth" in c.transport.auth ? c.transport.auth.oauth : undefined;
+        if (!oauth) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope"], message: "requires_scope is checked against an http connection's sign-in: only an http oauth connection can declare it" });
+        else if (!Object.hasOwn(oauth.scopes.optional ?? {}, send.requires_scope.group)) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope", "group"], message: `requires_scope names ${send.requires_scope.group}, which is not one of the connection's optional scope groups` });
+      }
     }
     const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });

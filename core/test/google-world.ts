@@ -15,7 +15,7 @@ import { until } from "./until.ts";
 const GOOGLE = new URL("../modules/google/", import.meta.url).pathname;
 export const CONN = "google_workspace";
 
-export async function googleWorld(o: { accounts?: string[] } = {}) {
+export async function googleWorld(o: { accounts?: string[]; scopes?: string[]; board?: string } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-google-"));
@@ -24,7 +24,8 @@ export async function googleWorld(o: { accounts?: string[] } = {}) {
   const manifest = readFileSync(join(dir, "manifest.yaml"), "utf8")
     .replace("base: https://www.googleapis.com", `base: "${vendor.url}"`)
     .replace(/entry: src\/main\.ts/, "entry: src/test-main.ts")
-    .replaceAll("www.googleapis.com", host)
+    // The API address moves to the fake; the scope URLs stay Google's (they name grants, not endpoints).
+    .replace(/www\.googleapis\.com(?!\/auth\/)/g, host)
     .replace(/\n {4}hosts:\n(?: {6}- [a-z.]+\n)+/, "\n");
   writeFileSync(join(dir, "manifest.yaml"), manifest);
   const url = JSON.stringify(vendor.url);
@@ -33,12 +34,14 @@ export async function googleWorld(o: { accounts?: string[] } = {}) {
   const h = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
+    ...(o.board ? { board: o.board } : {}),
     // The AI reviewer approves every destructive write here: what reaches Google is under test, not the review.
     review: async () => ({ decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: Object.fromEntries(accounts.map((a) => [`${CONN}/${a}`, { authorization: `Bearer token-${a}` }])),
   });
-  for (const a of accounts) await h.host.credentials.put(CONN, a, { access_token: `token-${a}` });
+  // The grant's scopes as the sign-in saved them: the executor's optional-scope check reads them without a refresh.
+  for (const a of accounts) await h.host.credentials.put(CONN, a, { access_token: `token-${a}`, ...(o.scopes ? { scope: o.scopes.join(" ") } : {}) });
   await h.host.refresh();
   const loaded = await h.q("select state, why from core.modules where name = 'google'");
   if (loaded[0]?.state !== "loaded") throw new Error(`google did not load: ${String(loaded[0]?.why)}`);

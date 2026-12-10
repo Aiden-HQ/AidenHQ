@@ -1448,6 +1448,24 @@
                 "recheck": {
                   "type": "boolean",
                   "const": true
+                },
+                "requires_scope": {
+                  "type": "object",
+                  "properties": {
+                    "group": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "detail": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "group",
+                    "detail"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
