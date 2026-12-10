@@ -19,7 +19,7 @@ beforeAll(async () => {
   await client.query(`create schema ${schema}`);
   await client.query(`set search_path to ${schema}`);
   await client.query(readFileSync(new URL("../migrations/0003_repairs.sql", import.meta.url), "utf8"));
-  // 0014's part of the row: a repair held for a person keeps its words, and its runs are not capped.
+  // 0016's part of the row: a repair held for a person keeps its words, and its runs are not capped.
   await client.query("alter table repairs add column held text; alter table repairs drop constraint repairs_attempt_check");
 });
 afterAll(async () => {

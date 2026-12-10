@@ -111,11 +111,11 @@ subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
   # A fix task that ended or was reopened rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
   # A fix task's run that starts on a PR no longer open ends it. A run's start and end say whether the task is at work: an idle open
-  # task no longer keeps its PR waiting.
+  # task no longer keeps its PR waiting. A change to Ship's settings makes every PR it holds due (a repo turned back on included).
   core:
     handler: on_task
     filter:
-      kind: [task.created, task.done, task.cancelled, task.reopened, check.finished, attempt.started, attempt.done, attempt.failed, attempt.refused, attempt.stopped, code.pushed]
+      kind: [task.created, task.done, task.cancelled, task.reopened, check.finished, attempt.started, attempt.done, attempt.failed, attempt.refused, attempt.stopped, code.pushed, settings.changed]
   github:
     handler: on_github
     filter:

@@ -48,7 +48,5 @@ alter table adoptions drop column held_kind, drop column held_for, drop column h
 alter table adoptions drop constraint adoptions_state_check, add constraint adoptions_state_check check (state in ('active', 'stopped', 'closed'));
 create index adoptions_due on adoptions (next_at) where state <> 'closed';
 
--- Ship's health survives a restart: the passes failing now, and what it last told the kernel. A new process reports ok only
--- once it observes the recovery (the failing pass succeeds, or its PR leaves Ship), never because it forgot.
-create table health_failing (key text primary key, since timestamptz not null, last timestamptz not null, count int not null, err text not null);
-create table health_told (one boolean primary key default true check (one), said text not null);
+-- The stuck PRs Ship raised as incidents (cause, episode): each is resolved only on observed progress.
+create table stuck (cause text primary key, episode text not null, repo text not null, number int not null);

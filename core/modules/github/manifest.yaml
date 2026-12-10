@@ -426,6 +426,7 @@ connections:
           only: { body: [body] }
       pr_request_review:
         none: asks people to review a pull request; it carries no text
+        recheck: true
         verify:
           format: json
           routes:

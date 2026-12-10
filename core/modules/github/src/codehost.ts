@@ -805,6 +805,15 @@ export const codehostWrites: Record<string, Write> = {
       if (!reviewers.length) throw new Refused(`nobody fits on ${owner}/${name}: no suggested or recent reviewer with write access other than its author`);
       return { requests: [request("POST", `/repos/${owner}/${name}/pulls/${a.number}/requested_reviewers`, { reviewers })] };
     },
+    // Right before sending: still open at the head it was decided on, and still nobody asked (the endpoint is not head-bound).
+    async (a, { gh }, recheck) => {
+      if (!recheck) return a;
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ state: z.string(), head: z.looseObject({ sha: z.string() }), requested_reviewers: z.array(z.unknown()).default([]), requested_teams: z.array(z.unknown()).default([]) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      if (pr.state !== "open" || pr.head.sha !== a.head) throw new Refused(`${owner}/${name}#${a.number} closed or moved since the review was decided: nothing was sent`);
+      if (pr.requested_reviewers.length + pr.requested_teams.length > 0) throw new Refused(`a review was asked on ${owner}/${name}#${a.number} since: nothing was sent`);
+      return a;
+    },
   ),
   pr_resolve_thread: write(
     "Resolve a pull request's review thread by its root comment (pr_state's `open_threads`): a repo may require resolved threads to merge. Reversible, no text; refused where the token can't resolve it.",

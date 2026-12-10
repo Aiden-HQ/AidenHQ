@@ -51,6 +51,13 @@ const waitRow = async (x: ShipWorld, n?: number) => (await rows(x, `select state
 // A PR's round made due now, as its own deadline passing would.
 const dueNow = (x: ShipWorld, n: number) => x.db.owner.pool.query("update mod_ship.adoptions set next_at = now() where number = $1", [n]);
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
+// Ship's health once GitHub's merge refusals ended: the kernel took its ok and dropped the row, or (a kernel that does not take an
+// ok's evidence yet) refused the ok, leaving the row while Ship's own record shows nothing is left to report.
+const recovered = async (x: ShipWorld) => {
+  if ((await rows(x, "select detail from core.module_health where module = 'ship'"))[0] === undefined) return true;
+  const left = (await rows(x, "select count(*)::int as n from mod_ship.adoptions where refused is not null and state = 'active'"))[0]?.n;
+  return left === 0;
+};
 const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" && e.tool === tool).map((e) => e.args as Out);
 const tasks = (out: Out[]) => out.filter((e) => e.kind === "create_task");
 const without = (out: Out[], ...tools: string[]) => out.filter((e) => !(e.kind === "call" && tools.includes(String(e.tool))));
@@ -1044,7 +1051,7 @@ test("a merge GitHub refused is asked again hourly, said on the PR once per reas
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", why)).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "active" });
   const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
-  expect(await health()).toEqual(expect.stringContaining(`1 PR stuck; ${REPO}#24: GitHub refuses its merge, asked again hourly: 403`));
+  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again hourly); ${REPO}#24: 403`));
   // Within the hour nothing is asked, however often it is rounded; after it, the merge is asked again through the full round.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [24] })), "pr_merge")).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
@@ -1057,10 +1064,10 @@ test("a merge GitHub refused is asked again hourly, said on the PR once per reas
     expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
   }
   expect(await health()).toEqual(expect.stringContaining("405 Required status check"));
-  // GitHub takes it: it merges, and Ship is healthy again.
+  // GitHub takes it: it merges, and Ship is healthy again, told with that evidence.
   await h.facts({ task: "t1", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 24, merged: true }));
-  expect(await health()).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("the fleet hears the latest refusal, whichever PR it is on", async () => {
@@ -1072,18 +1079,18 @@ test("the fleet hears the latest refusal, whichever PR it is on", async () => {
   const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
   const refuse = (n: number, why: string) => outcome(h, "pr_merge", { repo: REPO, number: n, head: "h1" }, "failed", `failed: the vendor refused the write: ${why}`);
   expect(await refuse(24, "403 older permission")).toEqual([]);
-  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: GitHub refuses its merge, asked again hourly: 403 older permission`));
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 older permission`));
   expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 1 }]);
   // The lower-numbered PR's refusal is older: the higher-numbered PR's is what the fleet hears, at any order of arrival.
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '2 hours' where number = 24");
   expect(await refuse(30, "405 newer rule")).toEqual([]);
-  expect(await health()).toEqual(expect.stringContaining(`${REPO}#30: GitHub refuses its merge, asked again hourly: 405 newer rule`));
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#30: 405 newer rule`));
   // And a new refusal on the first PR becomes the latest again, with its new words.
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '1 hour' where number = 30");
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '3 hours', next_at = now() where number = 24");
   expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(24, "h1")]);
   expect(await refuse(24, "403 changed permission")).toEqual([]);
-  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: GitHub refuses its merge, asked again hourly: 403 changed permission`));
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 changed permission`));
   expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 2 }]);
 });
 
@@ -1100,7 +1107,7 @@ test("a refusal ends when the repo's settings leave the merge to a person", asyn
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 24"))[0]).toEqual({ refused: null, refused_at: null });
-  expect(await health()).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("a refusal's note that failed to post is sent again by a later round", async () => {
@@ -1149,7 +1156,7 @@ test("a closed PR's refusal does not come back when it is reopened", async () =>
   expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "closed", refused: null, refused_at: null });
   await feed(h, event("pull_request.reopened", { number: 224, head: "h1" }));
   expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "active", refused: null, refused_at: null });
-  expect((await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail).toBeUndefined();
+  expect(await recovered(h)).toBe(true);
 });
 
 test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes are asked again with a wait that doubles, and none holds the PR", async () => {
@@ -2021,4 +2028,19 @@ test("review findings are never capped: a fix that keeps pushing nothing is aske
     expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r${n + 1}`] })]);
   }
   expect((await waitRow(h, 97))?.wait_code).not.toBe("capped");
+});
+
+// Live 12-10: ~20 adoptions stayed held long after their PRs merged. A PR's close ends its adoption whatever its state and whatever
+// the repo's settings now; the rows a migration made active are read from GitHub on the first pass (legacy-import.test.ts).
+test("a PR's close ends its adoption whatever its state: a stopped one, and one on a repo Ship is now off for", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 98, 'stopped', 'label', 'h1'), ($1, 99, 'active', 'label', 'h1')", [REPO]);
+  await feed(h, event("pull_request.closed", { number: 98, merged: true }));
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
+  await feed(h, event("pull_request.closed", { number: 99, merged: false }));
+  expect(await rows(h, "select number, state, next_at from mod_ship.adoptions where number in (98, 99) order by number")).toEqual([
+    { number: 98, state: "closed", next_at: null },
+    { number: 99, state: "closed", next_at: null },
+  ]);
 });

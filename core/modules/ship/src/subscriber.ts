@@ -15,7 +15,7 @@
 //              stores what the PR waits on and when it is next due (`next_at`), so every wait is re-read on time.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { deliverBatch, deliverOnce, retryAtOf, z } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverOnce, RetryAt, retryAtOf, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -255,17 +255,18 @@ async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string
   // Paused, nothing is adopted and no round runs, but stops, drafts, closes and reopens still land, so a resume starts from the PR as it is.
   const adopting = !cfg.paused;
   const s = effective(cfg.raw, e.repo, cfg.fleet);
-  // A repo Ship is off for records nothing and files nothing (the quiet-PR watch above still runs).
-  if (!s?.enabled) return said;
   const repo = e.repo.toLowerCase();
   const out: Effect[] = [...said];
   let row = await adoption(q, repo, n);
-  const stopLabel = s.stop_label;
+  // A PR that closed ends its adoption whatever its state, and whatever the repo's settings now (one Ship is off for included).
   const closed = e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && (e.data.change === "merged" || e.data.change === "closed"));
   if (closed) {
-    if (row) await q("update adoptions set state = 'closed', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
+    if (row && row.state !== "closed") await q("update adoptions set state = 'closed', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
     return [...out, ...(await closeFixes(q, e, repo, n, e.data.merged === true || e.data.change === "merged" ? "merged" : "closed"))];
   }
+  // A repo Ship is off for records nothing else and files nothing (the quiet-PR watch above still runs).
+  if (!s?.enabled) return said;
+  const stopLabel = s.stop_label;
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
@@ -501,7 +502,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "resolve") {
     // Each open thread resolved by its root comment (a thread already resolved is gone from the list), asked again while one stays open.
     await upsertAsk(q, repo, n, f.head, "resolve");
-    for (const comment of d.threads) out.push(call(e.position, RESOLVE_THREAD, { repo: e.repo, number: n, comment }));
+    // A page a round, so one PR's reply stays small: the rest are resolved by the next asking.
+    for (const comment of d.threads.slice(0, 30)) out.push(call(e.position, RESOLVE_THREAD, { repo: e.repo, number: n, comment }));
   }
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
@@ -660,6 +662,11 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     for (const x of rows) await due(q, String(x.repo), Number(x.number));
     return [];
   }
+  // Ship's settings changed: every PR it holds is rounded under them now (a repo turned back on has no other event to wait for).
+  if (e.data.kind === "settings.changed") {
+    await q("update adoptions set next_at = now() where state <> 'closed'");
+    return [];
+  }
   if (!e.data.taskId) return [];
   const id = e.data.taskId;
   if (e.data.kind === "task.created") {
@@ -699,7 +706,8 @@ async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     return dueAll(q, rows);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
-  const { rows } = await q("update fixes set ended = true, ended_at = now() where task = $1 and not ended returning repo, number", [id]);
+  // A closed task answered its threads only if its push landed (the kernel's receipt); otherwise they go back to the next fix.
+  const { rows } = await q("update fixes set ended = true, ended_at = now(), threads = case when pushed is not null then threads else '[]'::jsonb end where task = $1 and not ended returning repo, number", [id]);
   return dueAll(q, rows);
 }
 
@@ -864,7 +872,10 @@ export const pass = { more: false, failed: false };
 export async function workPr(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
   const out: Effect[] = [];
   const rd = readsOf(ctx, pr.repo, pr.number);
-  const { rows } = await q("select position, body, to_json(at) #>> '{}' as at from pending where repo = $1 and number = $2 order by position::bigint", [pr.repo, pr.number]);
+  // One pass at a time on a PR: a second one waits here, then finds the intents taken and the round not yet due again.
+  const held = await q("select next_at <= now() as due from adoptions where repo = $1 and number = $2 for update", [pr.repo, pr.number]);
+  const { rows } = await q("select position, body, to_json(at) #>> '{}' as at from pending where repo = $1 and number = $2 order by position::bigint for update", [pr.repo, pr.number]);
+  if (!rows.length && held.rows[0]?.due !== true) return [];
   for (const r of rows) {
     const e = parseEvent(r.body);
     if (e) out.push(...(await onPr(q, rd, e, pr.number, cfg, String(r.at))));
@@ -924,7 +935,8 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
   const out: Effect[] = [];
   let outcome = false;
   for (const e of events) {
-    if (!roomFor(ctx) && out.length) break;
+    // Out of time with work done: what is done is stored, so the retried batch returns it and goes on from here.
+    if (!roomFor(ctx) && out.length) throw new RetryAt(`ship: the batch's time is used up at ${e.position}: the rest runs in the next call`, Date.now());
     if (e.kind === "call.outcome") {
       outcome = true;
       out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));

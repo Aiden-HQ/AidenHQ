@@ -32,10 +32,9 @@ test("every wait in the table is one a round can make (no dead codes), and the r
   for (const code of made) expect({ code, known: codes.includes(code as WaitCode) }).toEqual({ code, known: true });
 });
 
-test("a machine's wait past its bound makes Ship's health name it stuck, owner and all; a person's wait never does", async () => {
+test("a machine's wait past its bound is raised as its own incident, owner and all; a person's wait never is; progress resolves it", async () => {
   const h: ShipWorld = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
-  const machine = codes.filter((c) => WAITS[c].bound !== null);
   const all = codes.map((code, i) => ({ code, number: 500 + i, age: WAITS[code].bound === null ? 30 * 24 * 60 : (WAITS[code].bound ?? 0) / 60_000 + 1 }));
   for (const r of all) {
     await h.db.owner.pool.query(
@@ -43,13 +42,17 @@ test("a machine's wait past its bound makes Ship's health name it stuck, owner a
       [REPO, r.number, r.code, `waiting (${r.code})`, r.age],
     );
   }
-  await handled(h, "subscriber:ship.on_ship", { events: [{ position: "9100", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] });
-  const detail = String((await h.db.owner.pool.query("select detail from core.module_health where module = 'ship'")).rows[0]?.detail);
-  expect(detail).toStartWith(`${machine.length} PRs stuck; `);
-  const oldest = all.filter((r) => WAITS[r.code].bound !== null).sort((a, b) => b.age - a.age)[0]!;
-  expect(detail).toContain(`${REPO}#${oldest.number}: waits on ${WAITS[oldest.code].owner} since `);
-  // Each moves on (a later round stores another wait, or none): Ship is healthy again, observed.
+  const tick = (position: string) => handled(h, "subscriber:ship.on_ship", { events: [{ position, source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] });
+  await tick("9100");
+  const machine = all.filter((r) => WAITS[r.code].bound !== null);
+  const stuck = await h.db.owner.pool.query("select cause, episode from mod_ship.stuck order by cause");
+  expect(stuck.rows.map((r) => r.cause).sort()).toEqual(machine.map((r) => `pr:${REPO}/${r.number}:${r.code}`).sort());
+  for (const r of stuck.rows) expect(String(r.episode)).toStartWith("h1:");
+  // A later tick with nothing changed raises nothing new.
+  await tick("9101");
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.stuck")).rows[0]?.n).toBe(machine.length);
+  // Each moves on (a later round stored another wait): its incident is resolved, observed.
   await h.db.owner.pool.query("update mod_ship.adoptions set wait_since = now()");
-  await handled(h, "subscriber:ship.on_ship", { events: [{ position: "9101", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] });
-  expect((await h.db.owner.pool.query("select detail from core.module_health where module = 'ship'")).rows[0]?.detail).toBeUndefined();
+  await tick("9102");
+  expect((await h.db.owner.pool.query("select cause from mod_ship.stuck")).rows).toEqual([]);
 });

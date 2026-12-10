@@ -108,7 +108,10 @@ test("a PR whose work the database refuses is rolled back alone and backs off, n
     }
     // The good opening went on in the first pass; the bad one is still there, counted, waiting out its backoff.
     expect((await h.db.owner.pool.query("select author from mod_ship.watched where number = 701")).rows).toEqual([{ author: "ann" }]);
-    expect((await h.db.owner.pool.query("select number, tries, ready_at > now() as later from mod_ship.pending order by number")).rows).toEqual([{ number: 700, tries: 3, later: true }]);
+    // At least once a pass (the settings change's own pass may run one more).
+    const left = (await h.db.owner.pool.query("select number, tries, ready_at > now() as later from mod_ship.pending order by number")).rows;
+    expect(left).toEqual([{ number: 700, tries: expect.any(Number), later: true }]);
+    expect(Number(left[0]?.tries)).toBeGreaterThanOrEqual(3);
   } finally {
     await h.db.owner.pool.query("alter table mod_ship.watched drop constraint no_boom");
   }

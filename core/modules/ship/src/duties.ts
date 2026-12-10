@@ -17,6 +17,8 @@ import { call, pass, QUIET_MARKER, roomFor, storedEffects, workPr, type Cfg, typ
 
 const DAILY = "20 hours";
 const DUE_PER_PASS = 20;
+/** A pass stops taking PRs past this many effects: with a round's few dozen at most and the daily duties' pages, a reply stays within the kernel's 500. */
+const EFFECTS_PER_PASS = 150;
 const QUIET_PER_TICK = 100;
 const SWEEP_PER_TICK = 100;
 /** A reminder counts once GitHub holds it within this long of Ship asking for it (the wait runs from the ask). */
@@ -28,12 +30,13 @@ const nudgeWords = (days: number, closeIn: number, author: string) => `This pull
 type Halt = { at?: number };
 
 /** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). A read refused until a reset ends the loop: `undo` gets the items it never reached. */
-async function each<T>(q: Query, what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
+async function each<T>(db: Pick<HostApi["db"], "query">, what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
   const out: Effect[] = [];
   for (const [i, item] of items.entries()) {
     try {
       out.push(...(await fn(item)));
-      await health.passed({ query: q }, `${what} ${passKey(item)}`);
+      // Outside the duty's transaction: Ship's own bookkeeping never aborts the work it follows.
+      await health.passed(db, `${what} ${passKey(item)}`).catch(() => undefined);
     } catch (err) {
       // A budget GitHub said is used up refuses every read until its reset: the rest of the tick would only meet it again.
       const at = retryAtOf(err);
@@ -42,7 +45,7 @@ async function each<T>(q: Query, what: string, items: T[], fn: (item: T) => Prom
         await undo?.(items.slice(i));
         break;
       }
-      await health.failed({ query: q }, `${what} ${passKey(item)}`, err);
+      await health.failed(db, `${what} ${passKey(item)}`, err).catch(() => undefined);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
   }
@@ -80,7 +83,7 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   );
   let full = false;
   let count = 0;
-  const out = await each(q, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
+  const out = await each(ctx.db, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
     const out: Effect[] = [];
     const days = effective(cfg.raw, w.repo, cfg.fleet);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
@@ -132,7 +135,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
   const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
   let left = SWEEP_PER_TICK;
-  const out = await each(q, "the branch sweep of", repos, async (repo) => {
+  const out = await each(ctx.db, "the branch sweep of", repos, async (repo) => {
     const out: Effect[] = [];
     let after: string | undefined;
     do {
@@ -159,7 +162,10 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
   for (const r of prior) out.push(...storedEffects(r.effects));
   const { rows } = await ctx.db.query(
     `select repo, number from (
-       select repo, number, ready_at as due from pending where ready_at <= now()
+       select repo, number, ready_at as due from pending p where ready_at <= now()
+         -- A PR backing off after a failure waits whole: an intent recorded since does not cut its backoff short.
+         and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.tries > 0 and o.ready_at > now())
+         and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.fails > 0 and a.next_at > now())
        union all
        select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
          and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
@@ -170,13 +176,13 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
     const pr = { repo: String(r.repo), number: Number(r.number) };
     const key = `${position}|${pr.repo}#${pr.number}`;
     if (done.has(key)) continue;
-    if (!roomFor(ctx)) {
+    if (!roomFor(ctx) || out.length >= EFFECTS_PER_PASS) {
       pass.more = true;
       break;
     }
     try {
       out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg)))));
-      await health.passed(ctx.db, `the round of ${passKey(pr)}`);
+      await health.passed(ctx.db, `the round of ${passKey(pr)}`).catch(() => undefined);
     } catch (err) {
       // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass.
       const at = retryAtOf(err);
@@ -187,7 +193,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         halt.at = at;
         break;
       }
-      await health.failed(ctx.db, `the round of ${passKey(pr)}`, err);
+      await health.failed(ctx.db, `the round of ${passKey(pr)}`, err).catch(() => undefined);
       pass.failed = true;
       console.error(`ship: the round of ${passKey(pr)} failed and backs off: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
@@ -206,7 +212,8 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
   if (asked) return out;
   for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
-    if (halt.at !== undefined) continue;
+    // So does one the PRs' rounds left too little of the reply for.
+    if (halt.at !== undefined || out.length >= EFFECTS_PER_PASS) continue;
     out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
       if (!(await due(q, name))) return [];
       const mine = await duty(q, ctx, position, cfg, halt);
