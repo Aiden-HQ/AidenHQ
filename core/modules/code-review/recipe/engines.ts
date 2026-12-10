@@ -60,6 +60,8 @@ export interface Combo {
 interface EngineInput {
   prompt: string; instructions: string; model: string; effort: string; root: string; base: string; minutes?: string | number | undefined; scratch: string;
   own?: boolean | undefined;
+  /** What is wrong with a final message, or undefined when it is the answer asked for (review.ts `check`): an engine that can continue its session asks once more with it. */
+  check?: ((message: string) => string | undefined) | undefined;
   /** The merge base (trusted): where an engine that reads repo config takes it from. */
   trusted?: string | undefined;
   files?: string[] | undefined;
@@ -203,6 +205,8 @@ const skillsSaid = (message: unknown, names: string[], cut?: number | undefined)
 };
 /** Asked once when the restate didn't give them (a long run's last message came back with words around the JSON, or without the "skills"): the same answer again, as the JSON alone. */
 const REASK = `Your last message wasn't the single JSON object asked for, or its "skills" list didn't have one valid entry per command run. Reply again with that one JSON object alone (the findings you restated, and the "skills" entries as asked, one per command run, each with its command as "skill"): no words before or after it, no code fence.`;
+/** Asked once when the final message isn't the answer's shape (`check`): the same answer again, as the JSON alone. */
+const repairAsk = (problem: string) => `Your last message couldn't be used: ${problem}. Reply again with the one JSON object asked for, alone, holding the same findings and answers you gave: no words before or after it, no code fence.`;
 /** The retry's statements on the first restate's own answer: its findings (the retry was asked only for the statement) are kept. */
 const withSaid = (first: unknown, retry: unknown) => {
   const a = answer(first), b = answer(retry);
@@ -270,7 +274,7 @@ export function shellGuard() {
 const codexCause = (r: { code: number | null; stderr: string; timedOut: boolean; aborted?: string | undefined }, said: string) =>
   `${stopped(r, said)}${said ? `: ${said}` : ""}`;
 
-async function codex({ prompt, instructions, model, effort, root, base, minutes, scratch, own }: EngineInput, sk?: Skill | undefined): Promise<EngineResult> {
+async function codex({ prompt, instructions, model, effort, root, base, minutes, scratch, own, check }: EngineInput, sk?: Skill | undefined): Promise<EngineResult> {
   const tmp = mkdtempSync(join(scratch, "codex-"));
   // cwd: empty, not a repository, so codex loads nothing of the repo; a skill's is its checkout (codex reads no project doc)
   const home = join(tmp, "home"), cwd = sk?.cwd ?? join(tmp, "cwd");
@@ -330,6 +334,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
   if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
+  else if (last.done && check && (last.thread ?? session)) { const problem = check(message); if (problem) { const again = await turn(repairAsk(problem), last.thread ?? session, RESTATE_MINUTES); const first = message; message = ""; read(); if (again.done && message) last = again; else message = first; } }
   return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : codexCause(last.r, last.said) };
 }
 
@@ -354,7 +359,7 @@ function codexErrors(events: CodexEvent[]): string {
     .join(" ");
 }
 
-async function claudeCode({ prompt, instructions, model, effort, root, base, minutes, scratch, own, tools }: EngineInput, sk?: Skill | undefined): Promise<EngineResult> {
+async function claudeCode({ prompt, instructions, model, effort, root, base, minutes, scratch, own, tools, check }: EngineInput, sk?: Skill | undefined): Promise<EngineResult> {
   const tmp = mkdtempSync(join(scratch, "claude-"));
   // cwd: empty, or a skill's checkout (only user settings load: nothing of the repo's .claude, .mcp.json or CLAUDE.md)
   const home = join(tmp, "home"), cwd = sk?.cwd ?? join(tmp, "cwd");
@@ -440,6 +445,7 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
   let last = await turn(prompt, session, sk && own ? RESTATE_MINUTES : minutes);
   let message = String(last.end?.result ?? "");
   if (sk && own && last.ok && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.id ?? session, RESTATE_MINUTES); message = withSaid(first, last.end?.result); }
+  else if (last.ok && check && (last.id ?? session)) { const problem = check(message); if (problem) { const again = await turn(repairAsk(problem), last.id ?? session, RESTATE_MINUTES); if (again.ok && again.end?.result) { last = again; message = String(again.end.result); } } }
   if (!last.ok) return { message: "", read: calls.some((c) => c.tool === "diff"), calls, cause: stopped(last.r, last.end?.result ?? "") };
   return { message, read: calls.some((c) => c.tool === "diff"), calls };
 }

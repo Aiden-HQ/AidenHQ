@@ -30,7 +30,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, r
 import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { atReviewer } from "./code-review.ts";
-import { answer, brief, cap, DESIGN_NOTE, clean, downgrade, fence, SCENARIO, SEVERITIES, scenarioOf, scrub } from "./brief.ts";
+import { answer, fault, brief, cap, DESIGN_NOTE, clean, downgrade, fence, SCENARIO, SEVERITIES, scenarioOf, scrub } from "./brief.ts";
 import type { Cleaned, Excluded, Placed, Severity } from "./brief.ts";
 import { checklistText, gitPath, globRe, matchChecklist } from "./review-checklist.ts";
 import type { ChecklistItem } from "./review-checklist.ts";
@@ -271,6 +271,12 @@ export function guidance(baseTree: string | undefined, paths: string[]) {
   return found;
 }
 
+/** The shape each answer must have; the engine asks once more with `fault` when its last message hasn't it. */
+const FINDERS = { what: "\"findings\" list", ok: (j: Record<string, unknown>) => Array.isArray(j.findings) };
+const RECHECK = { what: "\"fixed\" and \"still\" lists (still: finding ids)", ok: (j: Record<string, unknown>) => Array.isArray(j.fixed) && Array.isArray(j.still) && j.still.every((x: unknown) => typeof x === "string") };
+const VERIFY = { what: "\"confirmed\" list", ok: (j: Record<string, unknown>) => Array.isArray(j.confirmed) };
+const check = (a: { what: string; ok: (j: Record<string, unknown>) => boolean }) => (m: string) => fault(m, a.what, a.ok);
+
 const FINDING = `{"severity": "important" | "nit", "path": "src/a.ts", "line": 12, "end_line": 14, "title": "...", "failure_scenario": "<important only: the input or state, and the wrong result>", "why": "...", "evidence": "...", "fix_brief": "...", "same_as": "<an already reported id, only when it restates that one>"}`;
 function finderPrompt(lens: string) {
   return `Review the change: the diff from its base to its head (start with the diff tool, stat: true). Your lens: ${lens}.
@@ -423,11 +429,11 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     const by = asker(combo);
     const rel = (p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^\.\//, "");
     async function ask1(chunk: typeof ask) {
-      const v = await run(by.engine, { prompt: recheckPrompt(chunk.map(({ answered: _a, anchor: _n, ...f }) => f)), instructions, model: combo.model, effort: by.effort, root: ws, base: h.from, minutes, scratch })
+      const v = await run(by.engine, { prompt: recheckPrompt(chunk.map(({ answered: _a, anchor: _n, ...f }) => f)), instructions, model: combo.model, effort: by.effort, root: ws, base: h.from, minutes, scratch, check: check(RECHECK) })
         .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }));
-      const j = answer(v.message);
+      const j = answer(v.message, RECHECK.ok);
       // A malformed `still` is no usable answer (never read as "nothing is still there").
-      if (!(j && Array.isArray(j.fixed) && Array.isArray(j.still) && j.still.every((x: unknown) => typeof x === "string"))) {
+      if (!j) {
         failed.push(...chunk.map((f) => f.id));
         return void gaps.push(`the recheck of ${chunk.length} earlier finding${chunk.length > 1 ? "s" : ""} didn't finish (${v.cause ?? "no usable answer"}), so ${chunk.length > 1 ? "they stay" : "it stays"} as ${chunk.length > 1 ? "they were" : "it was"}`);
       }
@@ -435,9 +441,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
       const looked = new Set((v.calls ?? []).filter((c) => c.path && c.tool === "read_file").map((c) => rel(c.path!)));
       const searched = (v.calls ?? []).some((c) => c.tool === "search");
       const seen = (f: { path: string }) => looked.has(f.path) || (searched && !existsSync(join(ws, f.path)));
-      const gone = new Set<string>(j.still);
+      const gone = new Set<string>(j.still as string[]);
       for (const f of chunk) {
-        if (!gone.has(f.id) && !j.fixed.includes(f.id)) omitted.push(f.id);
+        if (!gone.has(f.id) && !(j.fixed as unknown[]).includes(f.id)) omitted.push(f.id);
         else if (!seen(f)) unread.push(f.id);
         else if (!gone.has(f.id)) fixed.push(f.id);
       }
@@ -483,12 +489,12 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   // deepsec batches itself over the whole repo: the check's time, not one engine allowance.
   const finderMinutes = combo.engine === "deepsec" ? Math.max(1, CHECK_MINUTES - RESERVE_MINUTES - (Date.now() - started) / 60_000) : minutes;
   const n = how.finders;
-  const answers = await Promise.all(Array.from({ length: n }, (_, i) => run(combo.engine, { prompt: finderPrompt(n === 1 ? LENSES.join("; ") : LENSES[i % LENSES.length]!), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, trusted: h.base, minutes: finderMinutes, scratch, own: true, files: priority(reviewed, tree ? spec.unseen : undefined), left: [...out_], ...engineSpec })
+  const answers = await Promise.all(Array.from({ length: n }, (_, i) => run(combo.engine, { prompt: finderPrompt(n === 1 ? LENSES.join("; ") : LENSES[i % LENSES.length]!), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, trusted: h.base, minutes: finderMinutes, scratch, own: true, check: check(FINDERS), files: priority(reviewed, tree ? spec.unseen : undefined), left: [...out_], ...engineSpec })
     .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }))));
   // A finder's answer counts only with its findings list (no list is no answer, never a clean one).
-  const good = answers.map((a) => { const j = a.read ? answer(a.message) : undefined; return j && Array.isArray(j.findings) ? j : undefined; });
+  const good = answers.map((a) => (a.read ? answer(a.message, FINDERS.ok) : undefined));
   const unfinished = answers.filter((a, i) => !good[i]);
-  if (unfinished.length === n) throw new Error(`no finder finished: ${unfinished[0]!.cause ?? (unfinished[0]!.read ? "an answer that isn't the JSON asked for" : "it never read the diff")}`);
+  if (unfinished.length === n) throw new Error(`no finder finished: ${unfinished[0]!.cause ?? (unfinished[0]!.read ? `an answer that isn't the JSON asked for (${fault(unfinished[0]!.message, FINDERS.what, FINDERS.ok) ?? "no usable answer"})` : "it never read the diff")}`);
   if (unfinished.length) {
     const why = `${unfinished.length} of ${n} finders didn't finish (${unfinished[0]!.cause ?? "no usable answer"})`;
     gaps.push(why);
@@ -542,9 +548,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
 
   // The verifier keeps a finding only where it confirmed it at file:line; it may lower a severity, never raise one.
   if (how.verify && candidates.length) {
-    const v = await run(combo.engine, { prompt: verifierPrompt(candidates), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, minutes, scratch })
+    const v = await run(combo.engine, { prompt: verifierPrompt(candidates), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, minutes, scratch, check: check(VERIFY) })
       .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }));
-    const j = answer(v.message);
+    const j = answer(v.message, VERIFY.ok);
     const rel = (p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^\.\//, "");
     const looked = new Set((v.calls ?? []).filter((c) => c.path).map((c) => rel(c.path!)));
     if ((v.calls ?? []).some((c) => c.tool === "diff" && !c.path)) for (const p of reviewed) looked.add(p);

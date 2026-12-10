@@ -105,9 +105,37 @@ export function downgrade<T extends { severity: Severity; why?: unknown | undefi
 
 export type Placed = Cleaned & { id: string; anchor: string; alt: string; option?: string | undefined; lens?: string | undefined; place?: "line" | "file" | undefined };
 
-/** An engine's answer as JSON: bare or fenced, after at most a line or two of prose (a restate opening "Here is the restated set." lost a whole run). */
-export function answer(message: unknown) {
-  const object = (t: string) => { try { const j = JSON.parse(t.trim().replace(/^```(?:json)?\s*\n([\s\S]*)\n```$/, "$1")); return j && typeof j === "object" && !Array.isArray(j) ? j : undefined; } catch { return undefined; } };
+/** The balanced `{...}` starting at `from` (strings and escapes aware), or undefined when it never closes. */
+function balanced(text: string, from: number) {
+  let depth = 0, str = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (str) { if (c === "\\") i++; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(from, i + 1);
+  }
+  return undefined;
+}
+
+/** An engine's answer as the JSON object asked for: the whole message, a fenced block anywhere in it, or a balanced object after any prose and before any trailing text. `ok` is the answer's shape: the first object that has it wins, so prose braces and an example object never stand in for the answer. */
+export function answer(message: unknown, ok: (j: Record<string, unknown>) => boolean = () => true) {
+  const object = (t: string) => { try { const j = JSON.parse(t.trim()); return j && typeof j === "object" && !Array.isArray(j) && ok(j) ? (j as Record<string, unknown>) : undefined; } catch { return undefined; } };
   const text = String(message ?? "").trim();
-  return object(text) ?? [...text.matchAll(/^(?:```(?:json)?\s*\n)?\{/gm)].reduce<Record<string, unknown> | undefined>((j, m) => j ?? object(text.slice(m.index)), undefined);
+  const fenced = [...text.matchAll(/```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/g)].map((m) => m[1]!);
+  for (const t of [text, ...fenced]) { const j = object(t); if (j) return j; }
+  // A model that wrote prose around the object: each `{` (at most 200) is tried as the start of one.
+  let tried = 0;
+  for (let at = text.indexOf("{"); at >= 0 && tried < 200; at = text.indexOf("{", at + 1), tried++) {
+    const t = balanced(text, at);
+    const j = t && object(t);
+    if (j) return j;
+  }
+  return undefined;
+}
+
+/** Why an engine's message isn't the answer asked for (the engine asks once more with it), or undefined when it is. */
+export function fault(message: unknown, what: string, ok: (j: Record<string, unknown>) => boolean) {
+  if (answer(message, ok)) return undefined;
+  return answer(message) ? `its JSON object has no valid ${what}` : "it holds no JSON object (the message was prose, cut off, or not valid JSON)";
 }
