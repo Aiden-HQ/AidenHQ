@@ -21,6 +21,7 @@ import { createLifecycle, mountLifecycle } from "./open.ts";
 import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
+import { upgradeVector } from "./vector.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -100,6 +101,8 @@ export async function runKernel(env: Env): Promise<void> {
   const lcStore = openStore(cfg);
   const owner = openStore(cfg, { role: "owner" });
   const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
+  const vector = await upgradeVector(owner.pool);
+  if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
   await owner.close();
   // Every secret decrypted now: a wrong or missing master key stops the start here, before anything could mint a replacement.
   const vault = await envVault(env, lcStore, ws, { listen: true });

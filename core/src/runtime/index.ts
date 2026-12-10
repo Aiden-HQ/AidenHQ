@@ -12,7 +12,7 @@ import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, refuse, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
 import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
-import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
+import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, spendMeter, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
@@ -24,7 +24,7 @@ import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCa
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
-import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindOwnerWords } from "./owner-words.ts";
@@ -217,7 +217,11 @@ export async function startCore(
     for (const r of rows) await store.tx((tx) => kit.installCodeTools(tx, WorkspaceId.parse(r.id)));
   }
   const view = await startSettingsView(store, settings.catalog);
-  const limits: LimitsOf = deps.limits ?? settings.limits;
+  // Every limit check reads the kernel's one running total (ADR 0032).
+  const meterNow = deps.now;
+  const meter = spendMeter(store, readTotals, meterNow ? { now: () => meterNow().getTime() } : {});
+  const limitsFrom = deps.limits ?? settings.limits;
+  const limits = async (tx: Tx, ws: WorkspaceId) => ({ ...(await limitsFrom(tx, ws)), meter });
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
   const billing: Billing = {
     billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
@@ -335,7 +339,7 @@ export async function startCore(
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -834,7 +838,7 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
-  const board = http && deps.board && boardPart ? await boardPart.startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi && appTickets ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
+  const board = http && deps.board && boardPart ? await boardPart.startBoard(http, { store, identity, settings: { ...settings, limits }, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi && appTickets ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   // An agent box's MCP calls (ADR 0024), acting as the attempt that holds its work item.
   const agentCalls = loop?.agentCalls?.((ref, item, sandbox) => {
     if (!forBox) throw new Error("the engine has not started");

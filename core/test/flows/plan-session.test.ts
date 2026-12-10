@@ -196,7 +196,8 @@ test("a plan session the launcher refuses for want of a sign-in says so, and the
   await provider("claude");
   refuse.set("claude_signed_out");
   const row = await launch("eng");
-  await until("the session to end", async () => (await x.q("select state, result from core.sandboxes where id = $1", [row.id]))[0]?.state === "exited" || undefined, 30_000);
+  // The box's task collects it right after it exits, so an ended row is `exited` or already `collected`: both carry the result.
+  await until("the session to end", async () => (await x.q("select 1 from core.sandboxes where id = $1 and state in ('exited', 'collected')", [row.id]))[0], 10_000);
   expect((await x.q("select result from core.sandboxes where id = $1", [row.id]))[0]?.result).toMatchObject({ exit: "lost", why: "claude_signed_out" });
   await until("the claude connection to need a reconnect", async () => (await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status === "needs_connect" || undefined, 10_000);
 });
@@ -207,7 +208,11 @@ test("a plan session whose task is marked untrusted before its box starts never 
   const row = await launch("eng");
   const [r] = await x.q("select task_id from core.sandboxes where id = $1", [row.id]);
   await x.tx((t) => markUntrusted(t.tx, x.ws, r.task_id, "a later session's fork head"));
-  await until("the session to end", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state === "exited" || undefined, 30_000);
+  // The launcher stub never starts a box, so the reconciler ends it: on the mark's stop or on the untrusted check before the login's
+  // handover. Its task collects it right after, so an ended row is `exited` or already `collected`. A pass can find the lock held by
+  // startup retention and do nothing, so this waits for the state, bounded below the test's own timeout.
+  await x.core.sandbox?.pass();
+  await until("the session to end", async () => (await x.q("select 1 from core.sandboxes where id = $1 and state in ('exited', 'collected')", [row.id]))[0], 10_000);
   // The reconciler runs beside the mark, so the box ends one of two ways, both without the login: the mark stops it at once, or
   // the reconciler reads the mark at the box's start and ends it as untrusted (as it does for a relaunch).
   const ended = (await x.q("select result, stop_reason from core.sandboxes where id = $1", [row.id]))[0];

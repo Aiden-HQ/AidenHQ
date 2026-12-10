@@ -1,0 +1,40 @@
+# Community PR triage: the `community` label and one checklist comment per open community PR (CONTRIBUTING.md, "How community
+# PRs are reviewed"; scripts/community.ts). Runs from the default branch's copy of this file with a write-capable token, and
+# checks out nothing from any PR. The script lists the open PRs through the API and reads their text as data (matched, never
+# echoed or executed); the trigger's payload is never read. It runs after each `community` run, so it reacts to events and polls
+# nothing. A fork PR with a merge conflict gets no pull_request run, so it waits for its next push, like its CLA check.
+# Triage never approves a merge. Always a GitHub-hosted runner.
+name: community-triage
+
+on:
+  workflow_run:
+    workflows: [community]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+# One reconcile at a time, so two runs never both miss the marker and post twice or overwrite a newer checklist.
+concurrency:
+  group: community-triage
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - run: node scripts/community.ts triage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

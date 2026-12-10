@@ -13,3 +13,4 @@ export { runProvision } from "./provision.ts";
 export { adapterAt } from "./adapters.ts";
 export { envVault, runReset, runSetupLink, withVault } from "./links.ts";
 export { kernelFacts } from "./facts.ts";
+export { upgradeVector, type VectorDb, type VectorRow } from "./vector.ts";

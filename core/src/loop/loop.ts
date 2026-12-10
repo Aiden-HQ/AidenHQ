@@ -17,11 +17,11 @@ import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import type { AttemptCtx, ModuleGate } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate; fleet?: ModuleGate };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;

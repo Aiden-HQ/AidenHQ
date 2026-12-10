@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHttp } from "../../src/http/index.ts";
-import { createLifecycle, migrationsDir, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen } from "../../src/lifecycle/index.ts";
+import { createLifecycle, migrationsDir, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen, upgradeVector, type VectorDb, type VectorRow } from "../../src/lifecycle/index.ts";
 import { withDb } from "../harness.ts";
 import { aidenhq } from "../restart/cli.ts";
 import { until } from "../until.ts";
@@ -121,4 +121,29 @@ test("a kernel without AIDENHQ_RELEASE refuses to start", async () => {
   const r = await aidenhq(["kernel"], { DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:54318/postgres", AIDENHQ_RELEASE: "" });
   expect(r.code).not.toBe(0);
   expect(r.out).toContain("AIDENHQ_RELEASE");
+});
+
+test("pgvector upgrades only from its installed version to a newer script over a forward path", async () => {
+  const run = async (answers: VectorRow[][]) => {
+    const calls: string[] = [];
+    const db: VectorDb = {
+      query: async (text) => {
+        calls.push(text);
+        const rows = answers.shift() ?? [];
+        return { rows, rowCount: rows.length };
+      },
+    };
+    return { to: await upgradeVector(db), calls };
+  };
+  const same = await run([[{ installed: "1.0.0", available: "1.0.0" }]]);
+  expect([same.to, same.calls.length]).toEqual([undefined, 1]);
+  const absent = await run([[]]);
+  expect([absent.to, absent.calls.length]).toEqual([undefined, 1]);
+  const forward = await run([[{ installed: "0.8.7", available: "1.0.0" }], [{ path: "0.8.7--1.0.0" }], []]);
+  expect(forward.to).toBe("1.0.0");
+  expect(forward.calls.at(-1)).toBe("alter extension vector update");
+  const backward = await run([[{ installed: "1.0.0", available: "0.8.7" }], [{ path: null }]]);
+  expect([backward.to, backward.calls.length]).toEqual([undefined, 2]);
+  const failing: VectorDb = { query: async () => Promise.reject(new Error("extension update failed")) };
+  await expect(upgradeVector(failing)).rejects.toThrow("extension update failed");
 });

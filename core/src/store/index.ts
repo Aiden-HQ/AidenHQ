@@ -17,6 +17,14 @@ export type Store = {
 };
 
 // "owner" keeps the login role (migrations, harness DDL); "app" is the kernel's non-bypass role for everything else.
+const committed = new WeakMap<Tx, (() => void)[]>();
+/** Runs `fn` once `tx` commits, never when it rolls back; at once for a client no `Store.tx` opened. */
+export function afterCommit(tx: Tx, fn: () => void): void {
+  const list = committed.get(tx);
+  if (list) list.push(fn);
+  else fn();
+}
+
 export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
   const conn = connection(cfg, o.role);
   const pool = new pg.Pool(conn);
@@ -26,15 +34,20 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
     pool,
     async tx(fn) {
       const client = await pool.connect();
+      const after: (() => void)[] = [];
+      committed.set(client, after);
       try {
         await client.query("begin");
         const out = await fn(client);
         await client.query("commit");
+        committed.delete(client);
+        for (const f of after) f();
         return out;
       } catch (err) {
         await client.query("rollback");
         throw err;
       } finally {
+        committed.delete(client);
         client.release();
       }
     },
@@ -56,12 +69,14 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
 
 // The role is a startup option, not a later SET ROLE, so a connection that cannot take it fails instead of running as
 // the login role. pg lets a URL's own `options` replace the config's, so the URL's are folded in with the role last.
+// JIT is off: the kernel's queries are short, and a correlated subquery's cost estimate made Postgres compile them for
+// hundreds of milliseconds each (415 of a 526 ms spend check).
 function connection(cfg: Config, role: "app" | "owner"): pg.ClientConfig {
   if (role === "owner") return { connectionString: cfg.databaseUrl };
   const url = new URL(cfg.databaseUrl);
   const own = url.searchParams.get("options");
   url.searchParams.delete("options");
-  return { connectionString: url.toString(), options: [own, "-c role=aidenhq_app"].filter(Boolean).join(" ") };
+  return { connectionString: url.toString(), options: [own, "-c jit=off -c role=aidenhq_app"].filter(Boolean).join(" ") };
 }
 
 async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
