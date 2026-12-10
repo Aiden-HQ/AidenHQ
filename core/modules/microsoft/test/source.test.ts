@@ -19,9 +19,9 @@ const hash = (...p: string[]) => new Bun.CryptoHasher("sha256").update(p.join("\
 // A Graph delta feed position, as the feed writes it: the drive's link plus its `token` page.
 const deltaLink = (page: string) => `https://graph.microsoft.com/v1.0/me/drive/root/delta?token=${page}`;
 
-async function graph(name: string, scopes: string[] | undefined, fn: (s: SourceWorld) => Promise<void>, bulk = true) {
+async function graph(name: string, scopes: string[] | undefined, fn: (s: SourceWorld) => Promise<void>, bulk = true, day0 = false) {
   const s = await sourceWorld({
-    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => noDay0(scopes ? only(microsoftSource({ now }), scopes) : microsoftSource({ now })), http: tapedHttp(tape(name)), at: AT, pin: true, bulk, features: ["intake"],
+    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => (day0 ? (x: SourceImpl) => x : noDay0)(scopes ? only(microsoftSource({ now }), scopes) : microsoftSource({ now })), http: tapedHttp(tape(name)), at: AT, pin: true, bulk, features: ["intake"],
   });
   try {
     await fn(s);
@@ -32,11 +32,17 @@ async function graph(name: string, scopes: string[] | undefined, fn: (s: SourceW
 const log = (s: SourceWorld) => s.w.q("select body->>'id' as id, kind, body, actor from events.log where source = 'microsoft_365' order by position");
 const scope = async (s: SourceWorld, name: string) => (await s.w.q("select * from core.source_scopes where scope = $1", [name]))[0];
 
-test("microsoft: Outlook mail owes the 7-day Day 0 window and OneDrive owes none", async () => {
-  const impl = microsoftSource({ now: () => AT });
-  const declared = await impl.scopes("acct", { tools: { call: async () => ({ kind: "ok", result: {} }) } } as never);
-  expect(impl.decl.historyDays).toBe(7);
-  expect(declared.map((d) => [d.scope, d.historyDays ?? impl.decl.historyDays])).toEqual([["mail:inbox", 7], ["mail:sentitems", 7], ["drive", 0]]);
+test("microsoft: a first connect announces the last 7 days of Outlook mail as Day 0 recovered, and reads no OneDrive history", () =>
+  graph("graph-day0", ["mail:inbox"], async (s) => {
+    await s.connect();
+    await s.settle();
+    // The window is the connect time less 7 days: D1 (5 days old) is announced; the listing itself excludes what is older.
+    expect((await log(s)).map((e) => [e.id, e.body.recovered, e.body.day0])).toEqual([[`msg:${hash(MAIL, "D1")}`, true, true]]);
+  }, true, true), 30_000);
+
+test("microsoft: OneDrive declares no history window", async () => {
+  const declared = await microsoftSource({ now: () => AT }).scopes("acct", { tools: { call: async () => ({ kind: "ok", result: {} }) } } as never);
+  expect(declared.find((d) => d.scope === "drive")?.historyDays).toBe(0);
 });
 
 test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts no history", () =>
