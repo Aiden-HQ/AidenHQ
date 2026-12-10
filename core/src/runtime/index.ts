@@ -367,7 +367,7 @@ export async function startCore(
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
   let sourcesDeps: SourcesDeps | undefined;
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}), owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined) });
+  const fleet = fleetOps({ store, work: () => fleetWork, now, replay: (ws, sub, position, ...rest) => replaySubscription(ws, sub, position, ...rest), ...(deps.fleetHost ? { host: deps.fleetHost } : {}), owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined) });
   const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
@@ -882,7 +882,7 @@ export async function startCore(
   }
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
-  const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
+  const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => (writers ? writers.consumer.replay(ws, sub, position, ...rest) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
   const board = http && deps.board && boardPart ? await boardPart.startBoard(http, { store, identity, settings: { ...settings, limits }, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi && appTickets ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   // An agent box's MCP calls (ADR 0024), acting as the attempt that holds its work item.
   const agentCalls = loop?.agentCalls?.((ref, item, sandbox) => {
@@ -1012,7 +1012,7 @@ export async function startCore(
   };
 }
 
-type SubscriptionsApi = { replay(ws: WorkspaceId, sub: string, position: bigint, by: Actor): Promise<void | Refusal>; health(): Promise<void> };
+type SubscriptionsApi = { replay(ws: WorkspaceId, sub: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]): Promise<void | Refusal>; health(): Promise<void> };
 
 // The source runner's entries for connection lifecycle and the owner's resync (phase 5's Board and 3a's sign-ins call
 // these).

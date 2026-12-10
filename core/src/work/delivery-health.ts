@@ -34,7 +34,7 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
         `Module ${module}'s event delivery is not keeping up:`,
         ...t.why.map((w) => `- ${w}`),
         slow ? `Its slowest recent handler: ${slow.handler} (${slow.kind}), ${slow.ms} ms for ${slow.events} event(s), ${slow.outcome}.` : "Its handlers' times are not measured since the kernel started.",
-        `Other modules are not held up. Fix it in the module (event handlers record and emit their own \`${module}.due\`; network, vendor and model calls run in that work pass), then replay or resync on the Board.`,
+        `Other modules are not held up. Fix it in the module (event handlers record and emit their own \`${module}.due\`; network, vendor and model calls run in that work pass), then replay the set-aside events (the settler's fleet_operate \`replay_events\`, or the Board) or resync on the Board.`,
       ].join("\n");
       await store
         .tx((tx) => raiseIncident({ ...deps, tx, ws: o.ws }, DELIVERY, { cause: `${MODULE}${module}`, episode: String(now.getTime()), title: `${module} is falling behind on its events`.slice(0, 200), body: body.slice(0, 4_000), facts: { module } }))

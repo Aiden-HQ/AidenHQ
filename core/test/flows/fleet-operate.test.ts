@@ -80,6 +80,7 @@ test("fleet_operate's installed schema accepts every op: each oneOf branch has a
     { op: "restart_service", target: "code-review", reason: "x" },
     { op: "pause_source", source: SOURCE, account: "acct", expiry, reason: "x" },
     { op: "resume_source", source: SOURCE, account: "acct", reason: "x" },
+    { op: "replay_events", subscription: "subscription:00000000-0000-4000-8000-000000000000", reason: "x" },
   ]) expect(v.safeParse(args).success).toBe(true);
 }, 60_000);
 
