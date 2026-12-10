@@ -15,9 +15,6 @@ export const CHUNK = 200;
 export const STATE_MAX = 8 * 1024 * 1024;
 // Change-log values are cut to about 4 KB, as the legacy store did.
 const TEXT_CAP = 4096;
-// `history_days` is a day count; -1 is the all-history mode.
-export const HISTORY_ALL_DAYS = -1;
-
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
   // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
@@ -89,7 +86,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   const r = ScopeRow.parse(rows[0]);
   const s: ScopeState = {
     state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to,
-    owedFrom: r.owed_from, historyDays: r.history_days === HISTORY_ALL_DAYS ? "all" : r.history_days, baselineFrom: r.baseline_from, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
+    owedFrom: r.owed_from, historyDays: r.history_days, baselineFrom: r.baseline_from, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
     fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at,
   };
   return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
@@ -98,7 +95,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays === "all" ? HISTORY_ALL_DAYS : s.historyDays, s.baselineFrom, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.baselineFrom, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
   const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, baseline_from, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.
   const names = cols.split(", ");

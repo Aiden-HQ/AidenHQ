@@ -1,5 +1,5 @@
 import type { Json } from "../../sdk/src/module.ts";
-import type { AuthNeed, Cursor, FetchFrom, HistoryDays, Item, Row, SourceEvent, Table } from "../../sdk/src/source.ts";
+import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -10,9 +10,9 @@ const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
 /** Whether a scope walks history: a positive window, or every record with no date window. */
-export const hasHistory = (historyDays: HistoryDays): boolean => historyDays === "all" || historyDays > 0;
+export const hasHistory = (historyDays: number): boolean => historyDays !== 0;
 /** Where a scope's history starts: the epoch for all history, else `since` less its days. */
-export const historyStart = (historyDays: HistoryDays, since: Date): Date => (historyDays === "all" ? new Date(0) : new Date(since.getTime() - historyDays * DAY));
+export const historyStart = (historyDays: number, since: Date): Date => (historyDays === HISTORY_ALL_DAYS ? new Date(0) : new Date(since.getTime() - historyDays * DAY));
 
 // A recovery walk's frozen range: every item in it is owed an announcement, before activation too (only an explicit replay
 // owes that far back).
@@ -122,7 +122,7 @@ export type ScopeState = {
   coveredTo: Date | null;
   // Owed (C1): the earliest unproven point not yet claimed by a walk; one merged range to now.
   owedFrom: Date | null;
-  historyDays: HistoryDays;
+  historyDays: number;
   // Where the baseline walk started (1970 for all history); kept after the walk ends.
   baselineFrom: Date | null;
   everyMs: number;
@@ -182,7 +182,7 @@ export type ScopeEffect =
 export type ScopeEvent =
   // S1 / S11: `scopes()` declares it (a retired scope restarts). `owe`: where a new scope's reading starts owed (a scope the
   // vendor created after the account's activation, or the account's day 0).
-  | { kind: "declared"; retire: "keep" | "purge"; historyDays: HistoryDays; everyMs: number; owe?: Date | undefined }
+  | { kind: "declared"; retire: "keep" | "purge"; historyDays: number; everyMs: number; owe?: Date | undefined }
   // S2: the pass's first step took the live cursor (and the history cursor when history is wanted).
   | { kind: "started"; run: string; live: Cursor; history: Cursor | null; liveSince: Date }
   // S3 (+ S6b): a page of `walk` committed. `fetchedAt` is when the page's fetch began; `seqFrom` when the live page sequence

@@ -2,7 +2,7 @@
 // connection's own read tools (the module's own connection), never HubSpot's API. One scope per object type (activities: per type), plus `reference`
 // (owners, pipelines and stages) and `owner_emails`. Records modified since the cursor are upserted by HubSpot id, a search page a fetch. HubSpot sends
 // no delete signal and returns no associations. No LLM: ingest is code.
-import { callNow, readOwn, readSetting, readTool, USERS, z, HOUR_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { callNow, HISTORY_ALL_DAYS, readOwn, readSetting, readTool, USERS, z, HOUR_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { ACTIVITY_TYPES, activityRow, companyRow, contactRow, dealRow, isoOf, OBJECTS, ownersArgs, parseOwners, parsePipelines, parseSearch, SEARCH_LIMIT, searchArgs, SETTING_OBJECTS, tieArgs, toolJson, type CrmRecord, type Search } from "./map.ts";
 
 const CONNECTION = "hubspot";
@@ -244,7 +244,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
         { scope: "reference", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },
         { scope: "owner_emails", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },
       ];
-      return [...base, ...kinds.map((k): ScopeDecl => ({ scope: scopeOf(k), retire: "keep", historyDays: isActivity(k) ? HISTORY_DAYS : "all", everyMs: EVERY_MS }))];
+      return [...base, ...kinds.map((k): ScopeDecl => ({ scope: scopeOf(k), retire: "keep", historyDays: isActivity(k) ? HISTORY_DAYS : HISTORY_ALL_DAYS, everyMs: EVERY_MS }))];
     },
     async start(at, since) {
       // The kernel's `now` (the scope's `live_since`), not this worker's later clock: an item landing between the two is

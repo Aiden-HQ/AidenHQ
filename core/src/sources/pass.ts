@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
+import { FetchResult, HISTORY_ALL_DAYS, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
@@ -877,7 +877,7 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       const created = d.created ? new Date(d.created) : null;
       // An all-history scope skips the Day-0 owed walk, but a scope the vendor created after activation still owes from
       // its creation: those rows are news, not the silent baseline before activation.
-      const owed = historyDays !== "all" && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
+      const owed = historyDays !== HISTORY_ALL_DAYS && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
     // A stale listing applies what it declares and retires nothing.
