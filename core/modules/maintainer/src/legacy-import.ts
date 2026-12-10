@@ -1,6 +1,7 @@
 // The Maintainer's cutover import: the legacy service's state.json holds, per repo, the issues whose fix and build tasks were
-// filed (`fired`, `built`: what keeps a relabel or a reopen from filing a second task), the triaged issues and the last day's
-// triage runs (the per-author cap), and the trusted needs-decision issues. The rest is bookkeeping of the legacy watcher (feed
+// filed (`fired`, `built`: the new Maintainer finds an open task itself, so these are counted, not kept), the triaged issues
+// (each kept as looked at on the import, so the daily sweep triages it again only once it changes) and the last day's triage
+// runs (the per-author cap), and the trusted needs-decision issues. The rest is bookkeeping of the legacy watcher (feed
 // cursors, held issues, a log-only `noted` set) or belongs to another module (the quiet-PR nudges are Ship's).
 import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
 
@@ -18,6 +19,9 @@ const Json = z.string().transform((t, ctx) => {
   }
 });
 const State = z.object({ maintainer_issues: Json.pipe(z.object({ repos: z.record(z.string(), z.unknown()).default({}) })).optional(), maintainer_prs: z.string().optional() });
+
+// GitHub's own timestamp form (no milliseconds), which `seen.updated_at` compares as text.
+const IMPORTED_AT = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export default legacyImport("maintainer", async (run) => {
   const text = run.file(MAINTAINER_STATE);
@@ -46,22 +50,15 @@ export default legacyImport("maintainer", async (run) => {
       t.skipped("held", "waiting on a freed triage slot: the new Maintainer holds none", r.held.length);
       t.read("unsure", r.unsure.length);
       t.skipped("unsure", "its needs-decision label is read again at its next event", r.unsure.length);
-      const file = async (kind: string, numbers: number[]) => {
-        t.read("filed", numbers.length);
-        for (const num of numbers) {
-          await q.query("insert into filed (marker) values ($1) on conflict do nothing", [`${kind}:${repo}#${num}`]);
-          t.carried("filed");
-        }
-      };
-      await file("maintainer-issue", r.fired);
-      await file("maintainer-build", r.built);
+      t.read("filed", r.fired.length + r.built.length);
+      t.skipped("filed", "the new Maintainer finds the open task on an issue itself; a labelled issue with none is filed again by the daily sweep", r.fired.length + r.built.length);
       t.read("decisions", r.decisions.length);
       for (const num of r.decisions) {
         await q.query("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [repo, num]);
         t.carried("decisions");
       }
       // The last day's runs carry their author and verdict (the cap counts them); a triaged issue with no run is settled long ago: it
-      // gets a run with no author, outside the day, so it is never triaged again and counts against nobody.
+      // is looked at as of the import, so the sweep triages it again only once it changes, and it counts against nobody.
       const runs = new Map<number, z.infer<typeof Recent>>();
       t.read("recent", r.recent.length);
       for (const x of r.recent) {
@@ -81,7 +78,7 @@ export default legacyImport("maintainer", async (run) => {
       t.read("triaged", r.triaged.length);
       t.carried("triaged", r.triaged.length - settled.length);
       for (const num of settled) {
-        await q.query("insert into triage_runs (repo, number, author, at, answered) values ($1, $2, '', to_timestamp(0), true) on conflict do nothing", [repo, num]);
+        await q.query("insert into seen (repo, number, updated_at) values ($1, $2, $3) on conflict do nothing", [repo, num, IMPORTED_AT]);
         t.carried("triaged");
       }
     }

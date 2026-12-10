@@ -6,7 +6,7 @@ import { AgentModels, type ProviderId } from "../models/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
-import type { AttemptBody, AttemptCtx } from "../work/index.ts";
+import { UNARMED, type AttemptBody, type AttemptCtx } from "../work/index.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
@@ -131,11 +131,7 @@ export async function settleAsked(a: AttemptCtx, store: Pick<Store, "pool">): Pr
 async function heldUnarmed(store: Pick<Store, "tx">, a: Pick<AttemptCtx, "ws" | "task" | "agent">, waits?: TaskWaits): Promise<boolean> {
   const { rowCount } = await store.tx((tx) =>
     tx.query(
-      `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.status not in ('done', 'cancelled')
-         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
-         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-         and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
-         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)`,
+      `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.status not in ('done', 'cancelled') and ${UNARMED}`,
       [a.ws, a.task, a.agent],
     ),
   );

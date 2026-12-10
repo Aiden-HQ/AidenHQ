@@ -35,6 +35,7 @@ import {
   tellRequester,
   waitOn,
   type NewTask,
+  UNARMED,
   type W,
   type WorkDeps,
 } from "./tasks.ts";
@@ -104,6 +105,9 @@ export type AttemptCtx = {
 // recorded `failed`, while finish still posts what the body returned (the body already said how it stopped and that the
 // owner's "continue" picks it up, or armed its own retry). Its work item is finished: a Retry of the same item would collect
 // the same box (its sandbox is keyed by the item), so new input runs it again instead.
+/** The task label a filer sets on work that is one run: the run's end closes it (see the finish step). */
+export const ONE_RUN = "one-run";
+
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: string }>;
 type AttemptDeps = WorkDeps & {
   store: Store;
@@ -341,7 +345,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
             // now would ack it unread.
-            const closing = out.close !== undefined && next.revision <= next.acked;
+            // A task its filer labelled one run (`ONE_RUN`) ends with a run that ended done and left it open, waiting on no one and
+            // with nothing armed to wake it: what follows that run is its filer's code, not another run of the agent.
+            const oneRun =
+              !out.close && ended.kind === "done" && next.revision <= next.acked &&
+              Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
+            const closeAs = out.close ?? (oneRun ? "done" : undefined);
+            const closing = closeAs !== undefined && next.revision <= next.acked;
             // The requesting agent is woken in this same transaction when the child closes, with its answer and what it said before, or,
             // from a child that did not finish, that it failed (as `end` tells it, under the same key) with what it said before too, so
             // it never waits on a child that stopped. A reply from a child that stays open wakes no one: it reaches the requester with
@@ -363,7 +373,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority, body } });
               }
             }
-            if (closing && out.close) await close(w, i.task, out.close, actor);
+            if (closing && closeAs) await close(w, i.task, closeAs, actor);
             if (ended.kind === "failed") await emit(w, "attempt.failed", { actor, task: i.task, body: { why: ended.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;

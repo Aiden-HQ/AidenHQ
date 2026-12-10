@@ -714,6 +714,12 @@ export async function createTask(
 }
 
 // The sender's authority, loaded fresh: an agent's is that of the attempt that acted.
+/** SQL over task `t`: nothing is armed to wake it (no reminder, blocker, open child task or subscription). A wait a module holds is not here. */
+export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
+  and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+  and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
+  and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)`;
+
 export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
   let role: "owner" | "member" | undefined;
   let attempt: Authority = "external";

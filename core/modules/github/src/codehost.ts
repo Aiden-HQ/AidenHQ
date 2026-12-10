@@ -1024,7 +1024,7 @@ const Created = z.looseObject({ number: z.number().int().positive() });
  *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
-  if (tool === "github_issue_label") return announceDecision(args, ctx);
+  if (tool === "github_issue_label" || tool === "github_issue_verdict") return announceDecision(args, ctx);
   if (tool === "pr_hold") return recordLift(args, ctx);
   if (tool === "pr_approve") return recordApproval(args, result, ctx);
   if (tool !== "pr_open") return;
@@ -1034,11 +1034,14 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
 }
 
-const Asked = z.object({ repo: z.string(), number: z.number().int(), action: z.literal("add"), label: z.string(), authority: z.enum(AUTHORITIES), evidence: z.string() });
-/** The App put needs-decision on an issue for a typed owner authority: said once (`github.decision_asked`), so the Maintainer's subscriber asks the owner. */
+const Asked = z.union([
+  z.object({ repo: z.string(), number: z.number().int(), action: z.literal("add"), label: z.string().refine((l) => l.toLowerCase() === DECISION_LABEL), authority: z.enum(AUTHORITIES), evidence: z.string() }),
+  z.object({ repo: z.string(), number: z.number().int(), verdict: z.literal("decision"), authority: z.enum(AUTHORITIES), evidence: z.string() }),
+]);
+/** The App put needs-decision on an issue for a typed owner authority (the label, or a decision verdict): said once (`github.decision_asked`), so the Maintainer's subscriber asks the owner. */
 async function announceDecision(args: unknown, ctx: HostApi): Promise<void> {
   const a = Asked.safeParse(args);
-  if (!a.success || a.data.label.toLowerCase() !== DECISION_LABEL) return;
+  if (!a.success) return;
   const repo = a.data.repo.toLowerCase();
   const id = `${repo}#${a.data.number}:decision_asked:${ctx.call.effectKey ?? ctx.call.id}`;
   await ctx.events.append({ kind: DECISION_ASKED, sourceId: id, body: { resource: repo, id, kind: DECISION_ASKED, url: `https://github.com/${repo}/issues/${a.data.number}`, data: { number: a.data.number, authority: a.data.authority, evidence: a.data.evidence } } });

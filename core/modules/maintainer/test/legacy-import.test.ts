@@ -44,42 +44,22 @@ function legacy(): string {
   return root;
 }
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
-const deliver = async (x: HostWorld, events: unknown[]) => {
-  const r = await x.host.workers.invoke("maintainer", "subscriber:maintainer.on_github", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return r.value as { markers: string[] }[];
-};
-let pos = 5000;
-const ev = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind, data, ...extra } });
-
-test("the filed fix and build tasks, triaged issues, the day's runs and the decisions import; the rest is reported dropped", async () => {
+test("the triaged issues, the day's runs and the decisions import; filed tasks are counted, and the rest is reported dropped", async () => {
   h = await fresh();
   const root = legacy();
   const first = await legacyInvoke(h, "maintainer", root, [MAINTAINER_STATE]);
-  expect(first).toMatchObject({ ok: true, value: { counts: { filed: { read: 3, carried: 3 }, decisions: { read: 1, carried: 1 } } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { filed: { read: 3, carried: 0 }, decisions: { read: 1, carried: 1 } } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
   expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["feed", "maintainer_prs", "repos.held", "repos.unsure", "repos.recent", "repos"]));
-  expect((await rows(h, "select marker from mod_maintainer.filed order by marker")).map((r) => r.marker)).toEqual(["maintainer-build:acme/api#9", "maintainer-issue:acme/api#7", "maintainer-issue:acme/api#8"]);
   expect((await rows(h, "select repo, number from mod_maintainer.decisions"))).toEqual([{ repo: "acme/api", number: 6 }]);
   expect((await rows(h, "select number, author, closed_reject, reject_labels, answered, at > now() - interval '1 day' as recent from mod_maintainer.triage_runs order by number"))).toEqual([
     { number: 1, author: "stranger", closed_reject: true, reject_labels: [], answered: false, recent: true },
     { number: 2, author: "ann", closed_reject: false, reject_labels: ["invalid"], answered: true, recent: true },
-    { number: 5, author: "", closed_reject: false, reject_labels: [], answered: true, recent: false },
   ]);
+  // A triaged issue with no run of the last day is looked at as of the import: the sweep files it again only once it changes.
+  expect((await rows(h, "select number, updated_at like '____-__-__T__:__:__Z' as github_form from mod_maintainer.seen"))).toEqual([{ number: 5, github_form: true }]);
   // A second import changes nothing.
   expect(await legacyInvoke(h, "maintainer", root, [MAINTAINER_STATE])).toMatchObject({ ok: true, value: { counts: {} } });
-  expect(await rows(h, "select 1 from mod_maintainer.filed")).toHaveLength(3);
-});
-
-test("after the import a relabel, a reopen or a re-opened issue files nothing the legacy service had filed", async () => {
-  h = await fresh();
-  await legacyInvoke(h, "maintainer", legacy(), [MAINTAINER_STATE]);
-  // Issues 7 and 9 (odd: the stand-in trusts their labels) were filed before the cut-over; 21 is new.
-  const out = await deliver(h, [ev("issues.labeled", { number: 7, label: "agent-fix" }), ev("issues.reopened", { number: 7 }), ev("issues.labeled", { number: 9, label: "agent-build" }), ev("issues.labeled", { number: 21, label: "agent-fix" }), ev("issues.opened", { number: 5, state: "open" }, { author: "ann" })]);
-  const markers = out.flatMap((x) => x.markers).filter((m) => m !== "maintainer-build:acme/api#7");
-  expect(markers).toEqual(["maintainer-issue:acme/api#21"]);
-  // Issue 5 was triaged before the cut-over: its opened event files no second triage task (checked above: no triage marker).
-  expect(await rows(h, "select 1 from mod_maintainer.triage_runs where repo = 'acme/api' and number = 5")).toHaveLength(1);
 });
 
 test("a state with no issues state imports nothing", async () => {

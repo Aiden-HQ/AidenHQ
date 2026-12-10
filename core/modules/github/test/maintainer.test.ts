@@ -153,3 +153,78 @@ test("agent-build and pull requests refuse a bot label without consulting the Ap
   serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: issue({ pr: true }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
 });
+
+// The verdict: one call, the repo's settings decide the writes, the code writes the citation line and the marker.
+const OLD = "2026-11-01T00:00:00Z";
+const serveVerdict = (w: GithubWorld, o: { labels?: string[]; timeline?: unknown[]; comments?: unknown[]; updated?: string; longTimeline?: boolean }) => {
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/issues/7/timeline") return { status: 200, body: o.longTimeline ? Array.from({ length: 100 }, () => ({ event: "commented" })) : (o.timeline ?? []) };
+    if (p === "/repos/acme/api/issues/7" && r.method === "GET") return { status: 200, body: { ...issue({ labels: o.labels ?? [] }), updated_at: o.updated ?? OLD, comments: (o.comments ?? []).length } };
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: o.comments ?? [] };
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (/\/collaborators\/[^/]+\/permission$/.test(p)) return { status: 200, body: { role_name: "admin" } };
+    return { status: 200, body: {} };
+  };
+};
+const posted = (w: GithubWorld) => writes(w).map((r) => `${r.method} ${path(r)}`);
+const firstBody = (w: GithubWorld) => String((JSON.parse(writes(w)[0]?.body.toString("utf8") ?? "{}") as { body?: string }).body ?? "");
+
+test("a duplicate verdict takes the repo's action: the citation line and marker, the verdict label, the fix label off; a protected label turns a close into the label", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: ["agent-fix"], timeline: [labeled("agent-fix", "owner")] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "duplicate", duplicate_of: "acme/api#3", text: "Same crash as the earlier report." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+  expect(firstBody(g)).toMatch(/^Duplicate of acme\/api#3\n\nSame crash as the earlier report\.\n\n<!-- aidenhq:maintainer:duplicate -->/);
+  // Asked without its citation, it is refused before anything is sent.
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "duplicate", text: "Same." })).toMatchObject({ kind: "refused", why: expect.stringContaining("duplicate_of") });
+
+  g = await pool("wea158f", { app: () => mint() });
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", actions: { duplicate: "close", invalid: "close", fixed: "close" } }] });
+  serveVerdict(g, { labels: ["wip"] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "invalid", reason: "the path it names does not exist", text: "Checked at the head." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels"]);
+  serveVerdict(g, { labels: [] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "fixed", pr: "acme/api#40", merge_sha: "a".repeat(40), text: "The merged change covers it." })).toMatchObject({ kind: "ok" });
+  expect(posted(g).slice(2)).toEqual(["POST /repos/acme/api/issues/7/comments", "PATCH /repos/acme/api/issues/7"]);
+});
+
+test("a decision verdict needs its authority; it puts needs-decision on and the fix label off", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { labels: ["agent-fix"], timeline: [labeled("agent-fix", "owner")] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Pick one." })).toMatchObject({ kind: "refused", why: expect.stringContaining("authority") });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "decision", text: "Two options.", authority: "money", evidence: "The fix needs a paid plan." })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "POST /repos/acme/api/issues/7/labels", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
+});
+
+test("a no-reply close goes only where the Maintainer's own request is the last word, old enough, and needs-decision never touched the issue", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", no_reply_days: 3 }] });
+  const ask = { user: { login: APP.login }, body: "Which version?\n\n<!-- aidenhq:maintainer:ask -->", created_at: OLD };
+  // A stranger can write the marker, but it is not the install's own account.
+  serveVerdict(g, { comments: [{ ...ask, user: { login: "stranger" } }] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("request for details") });
+  // An issue that ever carried needs-decision, whoever put it there and even after it came off, is never swept.
+  serveVerdict(g, { comments: [ask], timeline: [labeled("needs-decision", "stranger"), { ...labeled("needs-decision", "stranger"), event: "unlabeled" }] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("needs-decision") });
+  // A history too long to read to its end never closes.
+  serveVerdict(g, { comments: [ask], longTimeline: true });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("timeline is longer") });
+  // A request newer than the setting's days waits (said as not yet, so it is asked again later).
+  serveVerdict(g, { comments: [{ ...ask, created_at: new Date().toISOString() }], updated: new Date().toISOString() });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not yet:") });
+  expect(writes(g)).toEqual([]);
+  serveVerdict(g, { comments: [ask] });
+  expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "no_reply" })).toMatchObject({ kind: "ok" });
+  expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "PATCH /repos/acme/api/issues/7"]);
+  expect(firstBody(g)).toMatch(/^Not fixing: no reply to the request for details after 3 days; reopen with them\./);
+});
+
+test("a timeline too long to read answers unreadable instead of failing the read", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  serveVerdict(g, { longTimeline: true });
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [], unreadable: expect.stringContaining("longer than") } });
+});
