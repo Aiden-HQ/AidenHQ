@@ -47,37 +47,10 @@ async function claim(ctx: HostApi, account: string): Promise<{ team: string; bea
   return typeof beat === "string" ? { team, beat } : undefined;
 }
 
-// A DM the owner has with another person or bot, whom it is with, learned once while an agent has an app of its own: a DM with an
-// agent's bot is that agent's whichever stream sees it first, so the owner's own events must know whose DM it is. A refusal that
-// will repeat leaves the DM a plain one; anything else throws, so the event is sent again and never classified without it.
-const NO_PEER = /^(channel_not_found|access_denied)$/;
-// A refusal of the sign-in itself (no scope, a revoked token) says nothing of the DM: it is not remembered, and the event goes on
-// unclassified until the sign-in is repaired.
-const SIGNIN_REFUSED = /^(missing_scope|not_allowed_token_type|invalid_auth|token_revoked)$/;
-async function learnPeer(ctx: HostApi, account: string, payload: unknown): Promise<void> {
-  const body = isObj(payload) ? payload : {};
-  const ev = isObj(body.event) ? body.event : {};
-  const channel = str(ev.channel);
-  if (!channel || ev.type !== "message" || ev.channel_type !== "im" || objs(body.authorizations).some((a) => a.is_bot === true)) return;
-  if ((await ctx.db.query("select 1 from mod_slack.agent_apps where state = 'connected' limit 1")).rowCount === 0) return;
-  if ((await ownerOf(ctx)).channel === channel) return;
-  if ((await ctx.db.query("select 1 from mod_slack.dm_peers where channel = $1", [channel])).rowCount) return;
-  let peer = "";
-  try {
-    const info = (await envFor(ctx, account).api("conversations.info", { channel })).channel;
-    peer = str(isObj(info) ? info.user : undefined) ?? "";
-  } catch (err) {
-    if (err instanceof SlackError && SIGNIN_REFUSED.test(err.code)) return;
-    if (!(err instanceof SlackError && NO_PEER.test(err.code))) throw err;
-  }
-  await ctx.db.query("insert into mod_slack.dm_peers (channel, peer) values ($1, $2) on conflict do nothing", [channel, peer]);
-}
-
-const instanceLink = (ctx: HostApi, account: string): Link => ({
+const instanceLink = (ctx: HostApi): Link => ({
   name: "instance",
   address: () => openAddress(ctx, { secret: APP_VAULT_NAME }),
   async envelope(type, payload) {
-    if (type === "events_api") await learnPeer(ctx, account, payload);
     await noteEvent(ctx, payload).catch(() => undefined);
     return { type, payload };
   },
@@ -144,7 +117,7 @@ export async function listen(at: { account: string; position: string | null }, c
       // Whether the sockets are still wanted (the setting, the bot) is its own check; a lookup that failed says nothing.
       const recheck = setInterval(() => void wanted(ctx).then((team) => void (team === me.team || hold.abort()), () => undefined), RECHECK_MS);
       try {
-        await Promise.all([connectLoop(ctx, hold.signal, instanceLink(ctx, at.account)), runApps(ctx, hold.signal)]);
+        await Promise.all([connectLoop(ctx, hold.signal, instanceLink(ctx)), runApps(ctx, hold.signal)]);
       } finally {
         clearInterval(beat);
         clearInterval(expiry);

@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, str } from "./map.ts";
 
@@ -26,6 +26,14 @@ const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string
 // What the host hands over for the socket's end.
 const Closed = z.object({ closed: z.string() });
 const ENVELOPES = new Map([["events_api", "ordered"], ["interactive", "own"]]);
+
+// The conversation an envelope's event is in: where a delivery that was not stored is owed.
+const channelOf = (payload: unknown): string | undefined => {
+  const p = isObj(payload) ? payload : {};
+  const body = isObj(p.body) ? p.body : p;
+  const ev = isObj(body.event) ? body.event : {};
+  return str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined);
+};
 
 export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
@@ -91,6 +99,9 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
   let backoff = BACKOFF_MIN_MS;
   let flaps = 0;
   let told = false;
+  // Whether the last connection ended as Slack asked (a routine refresh, the next one already open): nothing was missed. Any other
+  // way a connection began (the listen starting, a takeover, a drop) is a gap the kernel recovers from its own coverage.
+  let smooth = false;
   const fail = async (err: unknown) => {
     console.error(`slack: socket mode (${link.name}) could not run (retrying)`, errText(err));
     await sleep(err instanceof Retry ? err.afterMs : backoff);
@@ -155,6 +166,9 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       const why = errText(isObj(answer) ? answer.why : "");
       console.error(`slack: a ${type} delivery (${link.name}) was not stored`, why);
       await deliveryFailed(ctx, link.name, why || "no reason given").catch(() => undefined);
+      // Slack retries it a few times and then drops it: the conversation is owed, so a poll reads it back whatever happens.
+      const channel = channelOf(payload);
+      await sourceGap(ctx, channel ? { scopes: [channel] } : {}).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
       return false;
     };
 
@@ -182,16 +196,16 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
         // Slack splits events among the connections of one app-level token: a second one (another instance, an old
         // process) halves what this one sees.
         if ((frame.num_connections ?? 1) > 1) console.error(`slack: ${frame.num_connections} Socket Mode connections (${link.name}) hold this app-level token: Slack splits its events between them, so some never reach this instance. Stop the other consumer.`);
-        if (link.hello) {
-          chain = chain.then(async () => {
-            const good = await link.hello?.(frame.connection_info?.app_id).catch((err: unknown) => (console.error(`slack: ${link.name} could not be proven`, errText(err)), false));
-            proven(good === true);
-            if (good !== true) {
-              rejected = "the app this connection is for was not proven";
-              ended(rejected);
-            }
-          });
-        }
+        chain = chain.then(async () => {
+          const good = link.hello ? await link.hello(frame.connection_info?.app_id).catch((err: unknown) => (console.error(`slack: ${link.name} could not be proven`, errText(err)), false)) : true;
+          proven(good === true);
+          if (good !== true) {
+            rejected = "the app this connection is for was not proven";
+            return ended(rejected);
+          }
+          // Nothing arrived while it was down: owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
+          if (!smooth) await sourceGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
+        });
         return;
       }
       if (type === "disconnect") {
@@ -255,6 +269,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     await Promise.all([chain, ...pending]).catch((err: unknown) => console.error(`slack: a socket mode frame (${link.name}) failed`, errText(err)));
     // Only after what was accepted is stored (it is routed by the app's row) is the app marked not receiving.
     await link.ended?.().catch(() => undefined);
+    smooth = refresh && rejected === undefined;
     if (signal.aborted || stop) return;
     // The listen ends, and the lease keeper starts it again; the call's end closes the socket it still holds.
     if (stuck) throw new Error("slack did not close the socket it asked to replace");

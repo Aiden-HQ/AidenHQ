@@ -213,13 +213,13 @@ describe("the instance's socket", () => {
     sendTo("instance", { type: "events_api", envelope_id: "env-1", accepts_response_payload: false, payload: message("1701000300.000100", "hello team") });
     await until("the first envelope is acked", async () => acks.some((a) => a.envelope_id === "env-1"));
     // The row was in the event log when the ack arrived.
-    expect(acks.find((a) => a.envelope_id === "env-1")?.stored).toContain(`${ACCOUNT}/T1:C1:1701000300.000100/`);
-    expect((await logged(x, "message")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000300.000100/`]);
+    expect(acks.find((a) => a.envelope_id === "env-1")?.stored).toContain("T1/C1:1701000300.000100/");
+    expect((await logged(x, "message")).map((e) => e.source_id)).toEqual(["T1/C1:1701000300.000100/"]);
     // Slack redelivers an envelope it saw no ack for (a new envelope id, a retry): acked again, stored once.
     sendTo("instance", { type: "events_api", envelope_id: "env-2", retry_attempt: 1, retry_reason: "timeout", payload: message("1701000300.000100", "hello team") });
     sendTo("instance", { type: "events_api", envelope_id: "env-1", payload: message("1701000300.000100", "hello team") });
     await until("both redeliveries are acked", async () => acks.filter((a) => ["env-1", "env-2"].includes(a.envelope_id)).length === 3);
-    expect(await logged(x, "message", "%T1:C1:1701000300.000100/")).toHaveLength(1);
+    expect(await logged(x, "message", "%C1:1701000300.000100/")).toHaveLength(1);
     expect(JSON.stringify(await x.q("select * from events.log where source = 'slack'"))).not.toContain("secret-ticket");
   });
 
@@ -235,17 +235,17 @@ describe("the instance's socket", () => {
     sendTo("instance", { type: "events_api", envelope_id: "cc", payload: message("1701000700.000100", "cc Ada can you check the invoice", "UOWNER") });
     await until("the reaction is sent", async () => api.reactions.length === 1, 20_000);
     expect(api.reactions[0]).toEqual({ auth: "Bearer user-token", body: { channel: "C1", timestamp: "1701000700.000100", name: "eyes" } });
-    await until("the summons is filed", async () => (await claim(x, "T1:C1:1701000700.000100"))?.state === "filed", 20_000);
-    expect(await claim(x, "T1:C1:1701000700.000100")).toMatchObject({ reacted: true });
+    await until("the summons is filed", async () => (await claim(x, "C1:1701000700.000100"))?.state === "filed", 20_000);
+    expect(await claim(x, "C1:1701000700.000100")).toMatchObject({ reacted: true });
     // A conversation the source cannot read is excluded: no reaction, no task.
     sendTo("instance", { type: "events_api", envelope_id: "cc-hidden", payload: message("1701000710.000100", "cc Ada can you check the invoice", "UOWNER", "C9") });
-    await until("the summons is released", async () => (await claim(x, "T1:C9:1701000710.000100"))?.state === "released", 20_000);
+    await until("the summons is released", async () => (await claim(x, "C9:1701000710.000100"))?.state === "released", 20_000);
     expect(api.reactions).toHaveLength(1);
     // Only the bot sees this DM: the owner's sign-in is refused it, as for a coworker's own chat with the bot.
     sendTo("instance", { type: "events_api", envelope_id: "dm", payload: { type: "event_callback", team_id: TEAM, event_id: "EvDm", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D6", channel_type: "im", user: "U7PERSON", ts: "1701000800.000100", text: "cc Ada can you look at this" } } });
     await until("the bot reacts", async () => api.reactions.length === 2, 20_000);
     expect(api.reactions[1]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "D6", timestamp: "1701000800.000100", name: "eyes" } });
-    await until("the summons is filed", async () => (await claim(x, "T1:D6:1701000800.000100"))?.state === "filed", 20_000);
+    await until("the summons is filed", async () => (await claim(x, "D6:1701000800.000100"))?.state === "filed", 20_000);
   });
 
   test("an agent listed in slack_agent_apps holds slack_app.post for its own app, from the save that lists it, and loses it when unlisted", async () => {
@@ -274,8 +274,8 @@ describe("the instance's socket", () => {
     await until("a third connection is opened", async () => sockets.filter((s) => s.name === "instance").length === first + 2 && api.opened.length === before + 2, 15_000);
     sendTo("instance", { type: "events_api", envelope_id: "after-drop", payload: message("1701000500.000100", "after the drop") });
     await until("the third connection delivers", async () => acks.some((a) => a.envelope_id === "after-drop"));
-    expect((await logged(x, "message", "%17010004%")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000400.000100/`]);
-    expect((await logged(x, "message", "%17010005%")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/T1:C1:1701000500.000100/`]);
+    expect((await logged(x, "message", "%17010004%")).map((e) => e.source_id)).toEqual(["T1/C1:1701000400.000100/"]);
+    expect((await logged(x, "message", "%17010005%")).map((e) => e.source_id)).toEqual(["T1/C1:1701000500.000100/"]);
   });
 
   // Last: it ages the holder's beat, so the account's own listen can no longer renew its claim.
@@ -347,8 +347,8 @@ describe("an agent's own Slack app", () => {
     sendTo("ada", { type: "events_api", envelope_id: "ada-1", payload: dm });
     await until("Ada's app reacts", async () => api.reactions.length === 1, 20_000);
     expect(api.reactions[0]).toEqual({ auth: `Bearer ${APPS.ada?.bot_token}`, body: { channel: "D5", timestamp: "1701000900.000100", name: "eyes" } });
-    await until("the summons is filed", async () => (await claim(x, "T1:D5:1701000900.000100"))?.state === "filed", 20_000);
-    expect((await claim(x, "T1:D5:1701000900.000100"))?.conversation).toBe("slack|default|D5||slack:app:A2APP");
+    await until("the summons is filed", async () => (await claim(x, "D5:1701000900.000100"))?.state === "filed", 20_000);
+    expect((await claim(x, "D5:1701000900.000100"))?.conversation).toBe("slack|default|D5||slack:app:A2APP");
     expect(acks.some((a) => a.envelope_id === "ada-1")).toBe(true);
     // The same message as the owner's own stream sees it (their user event) is the same event, whichever came first.
     sendTo("instance", { type: "events_api", envelope_id: "own-1", payload: { type: "event_callback", team_id: TEAM, event_id: "EvOwn", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: dm.event } });

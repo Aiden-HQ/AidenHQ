@@ -69,7 +69,7 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
       const last = i + CHUNK >= a.items.length;
       const items = a.items.slice(i, i + CHUNK);
       const out = await deps.store.tx(async (tx) =>
-        commitPage(tx, ws, full, { items, done: true, ...(last && a.position !== undefined ? { position: a.position } : {}) }, guard, {
+        commitPage(tx, ws, full, { items, done: true, ...(last && a.position !== undefined ? { position: a.position } : {}), ...(last && a.state ? { state: a.state } : {}) }, guard, {
           decl: src.decl,
           attests: deps.attests(src.connection),
           writes: await writesOf(deps, tx, ws, src),
