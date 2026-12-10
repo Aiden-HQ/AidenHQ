@@ -70,7 +70,7 @@ secrets:
 
 export const PROBE = "probe-key-0123456789-0123456789-0123456789";
 
-export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; refuseRegistration?: string; outageRegistration?: string } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({

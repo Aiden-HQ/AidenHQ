@@ -93,6 +93,36 @@ test("a declared callback path routes and is reported", async () => {
   expect(await s.status("sgn-glean")).toEqual({ status: "connected", problem: null });
 });
 
+test("a refused dynamic registration names the redirect a vendor administrator must allow", async () => {
+  const s = await setup({ board: "https://127.0.0.1", refuseRegistration: "redirect_uri ... is not permitted by administrator policy" });
+  const r: unknown = await (await s.post("/c/sgn-glean/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
+  expect(r).toMatchObject({ code: "vendor" });
+  expect(r.why).toContain("https://127.0.0.1/callback");
+  expect(r.why).toContain("a vendor administrator must allow it");
+});
+
+test("a registration outage that names the redirect is not reported as a refusal", async () => {
+  const s = await setup({ board: "https://127.0.0.1", outageRegistration: "redirect URI validation service unavailable" });
+  const r: unknown = await (await s.post("/c/sgn-glean/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
+  expect(r).toMatchObject({ code: "vendor" });
+  expect(r.why).toContain("https://127.0.0.1/callback");
+  expect(r.why).not.toContain("a vendor administrator must allow it");
+  expect(r.why).not.toContain("may be blocked by policy");
+});
+
+test("a refused dynamic registration on a *.ts.net board names the Tailscale policy hint", async () => {
+  const s = await setup({ board: "https://board.ts.net", refuseRegistration: "Not allowed by policy" });
+  const signin = s.w.core.modules?.signin;
+  if (!signin) throw new Error("no module host");
+  const r = await signin.start("sgn-glean", { host: "board.ts.net" });
+  if (!("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
+  expect(r).toMatchObject({ code: "vendor" });
+  expect(r.why).toContain("https://board.ts.net/callback");
+  expect(r.why).toContain("a *.ts.net board address may be blocked by policy");
+});
+
 // The sign-in spike's matrix (research/2026-12-06-core-rebuild/signin-spike.md): provider variants by exposure row.
 const providers: Record<string, Pick<RouteInput, "redirect" | "namedHost" | "alsoLoopback">> = {
   googleWeb: { redirect: "register", namedHost: true },
