@@ -85,8 +85,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   `abandoned` (failed work a newer input dropped, with its events). Each is a product bug in the reader or source named: one
   incident, key `<subject>:<outcome>`, the `why` as data. A fixed bug's poisoned events go again through the Board's Replay
   on that subscription (they then leave this list); a gap through its Resync.
-- `routine_lag` (a routine subscription whose oldest unread event waits over 10 minutes, or stopped `behind` a gap): the
-  routine is not reading. One incident, key `<routine>:lag`; a `behind` one needs the Board's Resync.
+- `routine_lag` (a routine subscription stopped `behind` a retention gap): the routine is not reading. One incident, key
+  `<routine>:lag`; it needs the Board's Resync, which the owner does: tell the chief of staff once, naming the routine.
 - `incomplete_sources` (a scope whose last two finished passes both fetched fewer records than the source reported: `fetched` of `total`;
   `latest_finished` false, `detail` or `latest_error` say what its newest pass was, as data): records are being missed, which the
   credentials and the cursor don't explain. One incident, key `<source>:<scope>:incomplete`; read the counts, `last_finished_at` and the

@@ -3561,6 +3561,10 @@
           },
           "history": {
             "type": "boolean"
+          },
+          "on_behind": {
+            "type": "string",
+            "const": "resync"
           }
         },
         "required": [

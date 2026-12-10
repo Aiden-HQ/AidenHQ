@@ -5,7 +5,7 @@
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 //   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
-import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { deliverEach, deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
 import { bindingOf, changedRepos, drain, evaluate, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
@@ -22,13 +22,15 @@ type Ev = z.infer<typeof Event>;
 
 const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
 
-async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>): Promise<Effect[]> {
-  const events = z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((e) => {
+const events = (input: unknown): Ev[] =>
+  z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((e) => {
     const p = Event.safeParse(e);
     return p.success ? [p.data] : [];
   });
+
+async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const e of events) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
+  for (const e of events(input)) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
   return out;
 }
 
@@ -117,4 +119,6 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
     return [];
   });
 
-export const onDue = (input: unknown, ctx: HostApi) => each(input, ctx, async (e) => (e.kind === "approval_carry.due" ? drain(ctx, e.position) : []));
+// One transaction per event (the verdict, the due row and the effects it owes commit together).
+export const onDue = (input: unknown, ctx: HostApi) =>
+  deliverEach(ctx, events(input), (effects) => Stored.parse(effects), (e, tx) => (e.kind === "approval_carry.due" ? drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position) : Promise.resolve([])));

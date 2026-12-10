@@ -4,6 +4,7 @@ import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
 import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
+import { append } from "../../src/events/index.ts";
 import { world, type World } from "../fixture.ts";
 
 // The legacy Fleet Steward's reads ported onto the core (the tool audit's Steward rows): the cards that reached the owner, the
@@ -223,7 +224,9 @@ test("fleet_status's dead_events (poison until replayed, refused effects and ite
   expect(later.routine_lag.items.map((r) => [r.routine, r.state])).toEqual([["a.stopped", "behind"]]);
   // Failed work a newer input abandoned, with the events it held.
   const t = await quiet(w, a, "replies");
-  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'w1', $2, $3, 1, 5, 'k', 'abandoned', now())", [w.ws, a, t]);
+  // Only work a newer input displaced (its `work.abandoned`), never one stopped for another reason.
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'w1', $2, $3, 1, 5, 'k', 'abandoned', now()), ($1, 'w2', $2, $3, 5, 9, 'k2', 'abandoned', now())", [w.ws, a, t]);
+  await w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "abandon-w1", kind: "work.abandoned", actor: { kind: "system" }, body: { item: "w1", from_rev: 1, to_rev: 5 } }));
   expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items.at(-1)).toMatchObject({ subject: `task:${await num(w, t)}`, reader: "a", outcome: "abandoned", count: 1 });
 }, 60_000);
 

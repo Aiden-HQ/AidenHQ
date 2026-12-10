@@ -1,4 +1,4 @@
-import { isoZ, SourceEvent, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
+import { isoZ, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
 import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { emailsFetch } from "./emails.ts";
@@ -110,12 +110,8 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     if (r.mode === "history") return { page: { items: [], done: true } };
     const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
     const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin);
-    // The host drops an item it refuses whole and still commits the state: an event it would refuse fails the pass instead.
+    // The host drops an item it refuses whole and still commits the state: an event it would refuse fails the pass instead (eventOf).
     const events = pass.events.map(eventOf);
-    for (const e of events) {
-      const bad = SourceEvent.safeParse(e);
-      if (!bad.success) throw new Error(`the feed built an event the host refuses (${e.kind} ${e.id}): ${bad.error.issues[0]?.message ?? "invalid"}`);
-    }
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();
     const lost = pass.loss ? { lost: { from: isoZ(pass.state.base), to: isoZ(t) } } : {};
@@ -222,6 +218,8 @@ export async function watchedRepos(gh: Gh, config: Config, warn: ((m: string) =>
     try {
       for (const repo of await coveredRepos(gh, org, [])) if (!out.has(repo.toLowerCase())) out.set(repo.toLowerCase(), repo);
     } catch (err) {
+      // One repo asked about gets the failure (a wait must not read "not watched" from an outage); the scopes pass carries on.
+      if (only !== undefined) throw err;
       warn?.(`github: no feeds for the org ${org} this time: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

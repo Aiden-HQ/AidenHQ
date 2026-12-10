@@ -32,8 +32,7 @@ const SPEND_BASELINE_DAYS = 3;
 const SPEND_FLOOR_USD = 10;
 /** Ended outcomes (a refused effect or source item, abandoned work) are listed this long; open ones (poison, a gap) until resolved. */
 const DROPPED_MS = 7 * DAY;
-/** An active routine subscription whose oldest unread event is this old is lagging (the rule module subscriptions have). */
-const ROUTINE_LAG_MS = 10 * MIN;
+
 
 type List<T> = { items: T[]; more: boolean };
 const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
@@ -309,29 +308,25 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
            and (d.outcome in ('poison', 'window_expired') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
          group by 1, 2, 3
          union all
-         select 'task:' || t.number, a.key, 'abandoned', count(*)::int, min(i.ended_at), 'a newer input abandoned this failed work and the events it held'
-         from core.work_items i join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task_id join core.agents a on a.workspace_id = i.workspace_id and a.id = i.agent_id
-         where i.workspace_id = $1 and i.state = 'abandoned' and i.ended_at > $2
+         select 'task:' || t.number, a.key, 'abandoned', count(*)::int, min(l.at), 'a newer input abandoned this failed work and the events it held'
+         from events.log l join core.work_items i on i.workspace_id = l.workspace_id and i.id = l.body->>'item'
+           join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task_id join core.agents a on a.workspace_id = i.workspace_id and a.id = i.agent_id
+         where l.workspace_id = $1 and l.kind = 'work.abandoned' and l.at > $2
          group by 1, 2
        ) x order by since limit ${LIMIT + 1}`,
       [ws, before(DROPPED_MS)],
     )
   ).rows.map((r) => z.object({ subject: z.string(), reader: z.string().nullable(), outcome: z.string(), count: z.number(), why: z.string(), since: z.date() }).parse(r));
-  // Routine subscriptions (the module ones are listed in feed_lag): an active one whose oldest unread event waits over 10 minutes (it
-  // advances over everything it reads, so any older unread event is lag), and a behind one since its gap.
+  // Routine subscriptions stopped behind a retention gap, since the gap (module subscriptions are listed with their lag). A
+  // live routine's lag is not read here: a held one keeps its place by design, so its age alone would be a false alarm.
   const routineLag = (
     await tx.query(
       `select s.routine, s.id::text as subscription, s.state,
-              (select l.at from events.log l where l.workspace_id = s.workspace_id and l.position > s.position order by l.position limit 1) as unread_at,
-              (select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired') as gap_at
-       from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine is not null`,
+              coalesce((select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired'), now()) as since
+       from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine is not null and s.state = 'behind' order by 4 limit ${LIMIT + 1}`,
       [ws],
     )
-  ).rows.flatMap((r) => {
-    const row = z.object({ routine: z.string(), subscription: z.string(), state: z.string(), unread_at: z.date().nullable(), gap_at: z.date().nullable() }).parse(r);
-    const since = row.state === "behind" ? (row.gap_at ?? row.unread_at) : row.unread_at && age(row.unread_at, now) > ROUTINE_LAG_MS ? row.unread_at : null;
-    return since ? [{ routine: row.routine, subscription: row.subscription, state: row.state, since }] : [];
-  });
+  ).rows.map((r) => z.object({ routine: z.string(), subscription: z.string(), state: z.string(), since: z.date() }).parse(r));
 
   return {
     shared_failures: cut(sharedFailures(await ended(SHARED_FAIL.windowMs, SHARED_FAIL.lookups))),
@@ -344,7 +339,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
     blocked_cycles: cut(blockedCycles(edges)),
     unanswered_chats: cut(unanswered),
     dead_events: cut(dead),
-    routine_lag: cut(routineLag.sort((a, b) => a.since.getTime() - b.since.getTime())),
+    routine_lag: cut(routineLag),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };
 }

@@ -271,8 +271,6 @@ export async function outcome(ctx: HostApi, repo: string, number: number, review
 export const DUE = "approval_carry.due";
 export type Emit = { position: string; kind: "emit"; event: typeof DUE; body: Record<string, never> };
 const Snapshot = z.object({ at: z.string(), prs: z.array(z.object({ number: z.number(), head: z.string(), base_ref: z.string(), reviews: z.string() })) });
-// How many due PRs one pass judges (each reads GitHub; a handler has 30 s): the rest go to the next pass, asked at once.
-const PER_PASS = 5;
 const BACKOFF_MS = 5 * 60_000;
 const BACKOFF_MAX_MS = 6 * 3_600_000;
 
@@ -299,6 +297,8 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
   await ctx.db.query("delete from due where repo = $1 and not (number = any($2))", [repo, open]);
   const seen = new Map((await ctx.db.query("select number, head, base_ref, reviews from seen where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
   const latest = new Map((await ctx.db.query("select distinct on (number) number, head, reason from verdicts where repo = $1 order by number, at desc", [repo])).rows.map((r) => [Number(r.number), r]));
+  // A result settled here is shown at once: its PR is due now, whatever backoff it had.
+  if (settled.size) await ctx.db.query("update due set next_at = least(next_at, $3) where repo = $1 and number = any($2)", [repo, [...settled], s.data.at]);
   for (const p of s.data.prs) {
     const was = seen.get(p.number);
     const v = latest.get(p.number);
@@ -318,13 +318,14 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
 }
 
 /**
- * `approval_carry.due`: the due PRs (oldest first, PER_PASS of them) judged by their full binding. One whose verdict is still
- * pending or in an outage, or whose judging failed, waits longer each time; any other is done, its facts kept in `seen`.
- * More due now: one more `approval_carry.due`.
+ * `approval_carry.due`: the oldest due PR judged by its full binding, in the caller's transaction with the effects it owes
+ * (`deliverEach`), so a stored verdict never outlives a lost check post. One whose verdict is still pending or in an outage,
+ * or whose judging failed, waits longer each time; any other is done, its facts kept in `seen`. More due now: one more
+ * `approval_carry.due`.
  */
 export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
   const out: (CallEffect | Emit)[] = [];
-  const rows = (await ctx.db.query("select repo, number, head, base_ref, reviews, tries from due where next_at <= now() order by next_at, repo, number limit $1", [PER_PASS])).rows;
+  const rows = (await ctx.db.query("select repo, number, head, base_ref, reviews, tries from due where next_at <= now() order by next_at, repo, number limit 1 for update skip locked")).rows;
   for (const r of rows) {
     const repo = text(r.repo), number = Number(r.number), head = text(r.head), tries = Number(r.tries);
     let settledNow = false;

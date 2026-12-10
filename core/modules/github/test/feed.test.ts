@@ -475,3 +475,50 @@ test("Ship's fleet entries are watched: an exact repo, and every live repo of an
   const refused = { ...ctx, host: async (fn: string, a: { keys: string[] }) => (a.keys?.includes("ship_fleet") ? Promise.reject(new Error("module github reads only its own settings, not ship_fleet")) : host(fn, a)) } as unknown as HostApi;
   expect(z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, refused)).map((s) => s.scope)).toEqual(["feed:o/r"]);
 });
+
+test("a 403 or 404 on a permission read is GitHub's answer (kept), not an outage asked again every 5 minutes", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  let reads = 0;
+  s.gh.failures.push((req) => (req.url.includes("/collaborators/drive-by/permission") ? (reads++, { status: 403, headers: {}, body: "{}" }) : undefined));
+  s.gh.quietRepo(s.repo, { pulls: [{ ...pr(1, { user: "drive-by" }), author_association: "NONE" }] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass()).map((e) => e.data?.author_kind)).toEqual(["outside"]);
+  for (let i = 0; i < 4; i++) {
+    s.clock.now += 6 * 60_000;
+    await s.scope.pass();
+  }
+  expect(reads).toBe(1);
+});
+
+test("text Postgres can't store (a NUL, half an emoji from a clip) is made storable, so the pass's other events commit with it", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  const emoji = "😀";
+  s.gh.set(`/repos/${s.repo}/issues/comments?sort=created&direction=desc`, [{ id: 7, user: { login: "dev" }, author_association: "MEMBER", body: `${"x".repeat(1999)}${emoji}\u0000tail`, created_at: new Date(s.clock.now).toISOString(), html_url: "https://github.com/o/r/issues/1#issuecomment-7", issue_url: "https://api.github.com/repos/o/r/issues/1" }]);
+  s.clock.now += 60_000;
+  const [said] = events(await s.scope.pass());
+  expect(said?.kind).toBe("issue_comment.created");
+  expect(said?.text?.endsWith("�")).toBe(true);
+  expect(said?.text?.includes("\u0000")).toBe(false);
+});
+
+test("whether the feed watches one repo fails loudly when its org can't be listed (a wait never reads an outage as 'not watched')", async () => {
+  const gh = fakeGithub();
+  gh.failures.push((req) => (req.url.includes("/users/fleet") ? { status: 502, headers: {}, body: "{}" } : undefined));
+  const cfg = { ...config({ repos: ["o/r"], fleet: "fleet" }) };
+  const source = githubSource({ http: gh.http, now: () => T0, config: cfg });
+  // The scopes pass carries on without the org's repos; the one-repo question throws.
+  expect((await source.scopes("a")).map((x) => x.scope)).toEqual(["feed:o/r"]);
+  const { watchedRepos } = await import("../src/source.ts");
+  const { client } = await import("../src/api.ts");
+  const { Rates } = await import("../src/rate.ts");
+  const c = client({ http: gh.http, now: () => T0 }, new Rates(), "call");
+  expect(await watchedRepos(c, cfg, undefined, "o/r")).toEqual(["o/r"]);
+  await expect(watchedRepos(c, cfg, undefined, "fleet/x")).rejects.toThrow();
+});

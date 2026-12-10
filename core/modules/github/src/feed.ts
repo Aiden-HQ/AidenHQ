@@ -1,4 +1,4 @@
-import { z, isoZ, type Json, type SourceEvent } from "@aidenhq/core-sdk";
+import { z, isoZ, SourceEvent, type Json } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import type { Gh } from "./api.ts";
 import { dig, list, str } from "./json.ts";
@@ -73,9 +73,16 @@ type FeedData = Record<string, Json | undefined>;
 // An event as legacy built it: JSON drops an undefined member, so `data` is cleaned of them.
 export type FeedEvent = { resource: string; id: string; kind: string; author?: string; text?: string; truncated?: boolean; labels?: string[]; bot?: boolean; url?: string; data?: FeedData };
 const defined = (d: FeedData): Record<string, Json> => Object.fromEntries(Object.entries(d).flatMap(([k, v]) => (v === undefined ? [] : [[k, v]])));
+// Text Postgres stores (jsonb holds no NUL and no lone surrogate, which a clip mid-emoji leaves): the pass commits as one item,
+// so one unstorable string would otherwise drop every event of it.
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const storable = (v: Json): Json => (typeof v === "string" ? v.replace(LONE, "\uFFFD").replaceAll("\u0000", "") : Array.isArray(v) ? v.map(storable) : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, storable(x)])) : v);
+/** The event as the host stores it; one the host would refuse throws, so the pass fails loudly instead of dropping its item. */
 export function eventOf(e: FeedEvent): SourceEvent {
   const { data, ...rest } = e;
-  return { ...rest, ...(data ? { data: defined(data) } : {}) };
+  const parsed = SourceEvent.safeParse(storable(JSON.parse(JSON.stringify({ ...rest, ...(data ? { data: defined(data) } : {}) }))));
+  if (!parsed.success) throw new Error(`the feed built an event the host refuses (${e.kind} ${e.id}): ${parsed.error.issues[0]?.message ?? "invalid"}`);
+  return parsed.data;
 }
 
 export const emptyState = (t: number): RepoState => ({ reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
@@ -196,6 +203,11 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const known = rs.writers[k];
     if (known && t - known.at <= (known.sure === false ? UNSURE_MS : WRITER_MS)) return { write: known.write, sure: known.sure !== false };
     const r = await gh.read(`/repos/${repo}/collaborators/${encodeURIComponent(who)}/permission`);
+    // GitHub's answer that there is no access to tell (403) or no such account (404) is an answer; an outage is not.
+    if (r.status === 403 || r.status === 404) {
+      rs.writers[k] = { write: false, at: t };
+      return { write: false, sure: true };
+    }
     if (r.status >= 300) {
       rs.writers[k] = { write: false, at: t, sure: false };
       return { write: false, sure: false };
