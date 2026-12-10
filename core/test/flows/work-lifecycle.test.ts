@@ -119,17 +119,21 @@ test("a child that closes silently still tells its requester, and a run closing 
   // The kids' runs hold until their ids are known, so which one closes silently never depends on timing.
   const known = latch();
   let silent: TaskId | undefined;
-  const f = await family({
-    kids: 2,
-    childBody: async (ctx) => {
-      await known.promise;
-      return ctx.task === silent ? { close: "done" } : {};
-    },
-  });
-  const [first, own] = f.kids;
-  if (!first || !own) throw new Error("no kids");
-  silent = first;
-  known.resolve();
+  let f: Awaited<ReturnType<typeof family>>;
+  try {
+    f = await family({
+      kids: 2,
+      childBody: async (ctx) => {
+        await known.promise;
+        return ctx.task === silent ? { close: "done" } : {};
+      },
+    });
+    silent = f.kids[0];
+  } finally {
+    known.resolve();
+  }
+  const [, own] = f.kids;
+  if (!silent || !own) throw new Error("no kids");
   await w.settled(silent);
   await w.settled(f.ptask, 2);
   expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.done").map((i) => i.body.child)).toEqual([silent]);
