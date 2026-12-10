@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
-import { applyPending, assign, block, close, comment, reopen, createTask, enqueue, enqueueRoutineWork, episodeKey, stop, syncRoutineSubscription, Selector, wake, type AttemptCtx } from "../../src/work/index.ts";
+import { applyPending, assign, block, close, comment, reopen, createTask, enqueue, enqueueRoutineWork, episodeKey, stop, syncRoutineSubscription, Selector, wake, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -20,9 +20,11 @@ const as = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: AttemptI
 const status = async (task: TaskId) => String((await w.q("select status from core.tasks where id = $1", [task]))[0]?.status);
 
 // A parent with a child task the parent's agent asked for (created_by the parent's agent, under the parent).
-async function family(o: { kids?: number } = {}) {
+// `childBody` is installed before the kids exist: a kid's first run starts the moment it is created, so a body set after would race it.
+async function family(o: { kids?: number; childBody?: AttemptBody } = {}) {
   const parent = await w.agent("parent");
   const child = await w.agent("child");
+  if (o.childBody) w.bodies.set(child, o.childBody);
   const seen: string[][] = [];
   w.bodies.set(parent, async (ctx) => {
     seen.push(kinds(ctx));
@@ -114,10 +116,20 @@ test("a child the Board closes wakes its requester once, with nothing it said; a
 
 test("a child that closes silently still tells its requester, and a run closing its own child is not woken by it", async () => {
   w = await world();
-  const f = await family({ kids: 2 });
-  const [silent, own] = f.kids;
-  if (!silent || !own) throw new Error("no kids");
-  w.bodies.set(f.child, async (ctx) => (ctx.task === silent ? { close: "done" } : {}));
+  // The kids' runs hold until their ids are known, so which one closes silently never depends on timing.
+  const known = latch();
+  let silent: TaskId | undefined;
+  const f = await family({
+    kids: 2,
+    childBody: async (ctx) => {
+      await known.promise;
+      return ctx.task === silent ? { close: "done" } : {};
+    },
+  });
+  const [first, own] = f.kids;
+  if (!first || !own) throw new Error("no kids");
+  silent = first;
+  known.resolve();
   await w.settled(silent);
   await w.settled(f.ptask, 2);
   expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.done").map((i) => i.body.child)).toEqual([silent]);
