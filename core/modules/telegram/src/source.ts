@@ -1,7 +1,7 @@
 // src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
 // committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
 // the history cursor's page). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
-import { callNow, feedPage, parseFeed, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { callNow, feedPage, splitFeed, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
@@ -55,24 +55,26 @@ const HistoryAnswer = z.object({ updates: z.array(z.unknown()), next_page: z.str
 const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]).catch("tagged").parse(await readSetting(ctx, "telegram_muted"));
 
 // One page's items: a chat's row only once per page, as the updates of one chat come in runs.
-async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<Item[]> {
+async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<{ items: Item[]; invalid: { ref: string; why: string }[] }> {
   const sent = new Map<string, string>();
   // Rows a page writes are not visible to a read of the warehouse until it commits: a delete sees what this page stored before it too.
   const pending = new Set<string>();
   const updates: Update[] = [];
-  for (const u of parseFeed(raw, Update, "telegram_updates")) {
+  const feed = splitFeed(raw, Update, "telegram_updates");
+  for (const u of feed.ok) {
     if (u.kind === "message" && stores(u.chat, o.muted)) pending.add(`${u.chat.id}:${u.message_id}`);
     if (u.kind === "delete" && !stores(u.chat, o.muted)) {
       const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
       updates.push({ ...u, message_ids: u.message_ids.filter((id) => held.has(id) || pending.has(`${u.chat.id}:${id}`)) });
     } else updates.push(u);
   }
-  return updates.flatMap((u) => items(u, o)).filter((i) => {
+  const out = updates.flatMap((u) => items(u, o)).filter((i) => {
     if (i.table !== "chat") return true;
     const was = sent.get(String(i.row?.chat_id));
     sent.set(String(i.row?.chat_id), JSON.stringify(i.row));
     return was !== JSON.stringify(i.row);
   });
+  return { items: out, invalid: feed.invalid };
 }
 
 export function telegram(now: () => Date = callNow): SourceImpl {
@@ -95,11 +97,11 @@ export function telegram(now: () => Date = callNow): SourceImpl {
         const h = HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...(from.page === undefined ? {} : { page: from.page }) })));
         if (h.rate_limited_ms !== undefined) throw new RateLimited("Telegram asked the account to wait", h.rate_limited_ms);
         const done = h.next_page === undefined;
-        return { items: await mapAll(ctx, h.updates, { muted, at }), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.pause_ms ? { retryAfterMs: h.pause_ms } : {}) };
+        return { ...(await mapAll(ctx, h.updates, { muted, at })), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.pause_ms ? { retryAfterMs: h.pause_ms } : {}) };
       }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
       const f = await feedPage(ctx, CONNECTION, "telegram_updates", from.token);
-      return { items: await mapAll(ctx, f.updates, { muted, at }), done: !f.full, next: { kind: "token", token: f.next } };
+      return { ...(await mapAll(ctx, f.updates, { muted, at })), done: !f.full, next: { kind: "token", token: f.next } };
     },
   };
 }

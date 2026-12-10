@@ -62,3 +62,19 @@ test("a revoke after a message under a LID in the same page blanks that address 
   const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
   expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([phone.jid, lid.jid]);
 });
+
+// A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
+test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>
+  withWorld(suite, async (w, v) => {
+    v.db.exec(`insert into updates (body) values ('{"kind":"message","secret":"SECRET-PAYLOAD"}')`);
+    v.db.exec(`insert into updates (body) values ('{corrupt SECRET-BODY')`);
+    await suite.play(w, v);
+    const bad = (await w.dispositions()).filter((d) => d.outcome === "invalid_item");
+    expect(bad).toHaveLength(2);
+    expect(bad.map((d) => Object.keys(d.detail as object))).toEqual([["ref"], ["ref"]]);
+    expect(JSON.stringify(bad)).not.toContain("SECRET");
+    expect((await w.rows("message")).map((r) => r.message_id)).toContain("D0");
+    // Read past, not re-read: another pass adds no disposition.
+    await w.advance(MIN);
+    expect((await w.dispositions()).filter((d) => d.outcome === "invalid_item")).toHaveLength(2);
+  }), 120_000);
