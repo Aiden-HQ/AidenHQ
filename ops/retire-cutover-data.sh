@@ -64,18 +64,28 @@ if [ "$with_legacy" -eq 1 ] && [ -e "$legacy" ]; then
   [ -d "$legacy" ] && [ ! -L "$legacy" ] || refuse "$legacy is not a plain directory"
   case "$(cd "$legacy" && pwd -P)" in /|/home|/home/*/|/var|/etc|/usr|/root) refuse "$legacy is not a legacy data directory" ;; esac
   [ "$(basename "$(cd "$legacy" && pwd -P)")" = data ] || refuse "$legacy is not named data"
-  while read -r id; do
-    [ -n "$id" ] || continue
-    docker inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id" | grep -qE "^$(cd "$legacy" && pwd -P)(/|$)" && refuse "container $id mounts $legacy"
-  done < <(docker ps -aq)
+  real="$(cd "$legacy" && pwd -P)"
+  ids="$(docker ps -aq)" || refuse "docker ps failed: mounts cannot be verified"
+  for id in $ids; do
+    mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id")" || refuse "docker inspect $id failed: mounts cannot be verified"
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      case "$m/" in "$real"/*|"$real/") refuse "container $id mounts $m, inside $legacy" ;; esac
+      case "$real/" in "$m"/*) refuse "container $id mounts $m, which holds $legacy" ;; esac
+    done <<<"$mounts"
+  done
+  # The cutover's rollback window (7 days from its settled gate) must be over, and apps' volumes are never removed here.
+  [ "$(sql "select count(*) from cutover.obligations where key = 'import:cutover-gate' and at < now() - interval '7 days'")" -gt 0 ] || refuse "the cutover's 7-day rollback window is not over: use --no-legacy-data for now"
+  [ -z "$(find "$legacy" -maxdepth 4 -name .volumes | head -1)" ] || refuse "$legacy holds apps' volumes (.volumes): the updater's reclaim owns those"
   if command -v lsof >/dev/null; then [ -z "$(lsof +D "$legacy" 2>/dev/null | head -1)" ] || refuse "a process holds a file under $legacy"; fi
   dir_bytes=$(($(du -sk "$legacy" | cut -f1) * 1024))
   say "$legacy: $((dir_bytes / 1048576)) MiB"
 fi
 
 # 4. Room for the archives.
-mkdir -p "$dumps" && chmod 0700 "$dumps"
-free=$(($(df -Pk "$dumps" | awk 'NR == 2 { print $4 }') * 1024))
+room="$dumps"
+while [ ! -d "$room" ]; do room="$(dirname "$room")"; done
+free=$(($(df -Pk "$room" | awk 'NR == 2 { print $4 }') * 1024))
 need=$((dir_bytes + 5 * 1024 * 1024 * 1024))
 [ "$free" -ge "$need" ] || refuse "not enough room in $dumps: $free bytes free, $need needed"
 
@@ -84,44 +94,47 @@ if [ "$run" -eq 0 ]; then
   exit 0
 fi
 
+mkdir -p "$dumps" && chmod 0700 "$dumps"
 # 5. The archive: written under a temporary name, decoded completely, then named.
 archive="$dumps/cutover-import-$stamp.dump"
-( umask 077; "${pg_exec[@]}" sh -c 'pg_dump -Fc -Z zstd:1 -U "${POSTGRES_USER:-postgres}" -n cutover_pc -t cutover.seqmap -t cutover.runs "$1"' sh "$db" >"$archive.partial" )
+( umask 077; "${pg_exec[@]}" sh -c 'pg_dump -Fc -Z zstd:1 -U "${POSTGRES_USER:-postgres}" -t 'cutover_pc.*' -t cutover.seqmap -t cutover.runs "$1"' sh "$db" >"$archive.partial" )
 [ -s "$archive.partial" ] || { rm -f "$archive.partial"; refuse "pg_dump wrote nothing"; }
 "${pg_exec[@]}" pg_restore --file=/dev/null <"$archive.partial" || { rm -f "$archive.partial"; refuse "the archive does not decode: nothing was dropped"; }
 "${pg_exec[@]}" pg_restore --list <"$archive.partial" | grep -q 'TABLE DATA cutover runs' || { rm -f "$archive.partial"; refuse "the archive holds no cutover.runs data: nothing was dropped"; }
 mv "$archive.partial" "$archive"
 say "archived to $archive"
 
-# 6. The drop: one transaction, every table by name, no CASCADE.
+# 6. The legacy data is archived and read back before anything is dropped.
+tarball="" keep_dir=""
+if [ "$with_legacy" -eq 1 ] && [ -d "$legacy" ]; then
+  keep_dir="$dumps/legacy-keep-$stamp"
+  if [ "${#keeps[@]}" -eq 0 ]; then
+    while IFS= read -r f; do keeps+=("${f#"$legacy"/}"); done < <(find "$legacy" -type f -iname '*paperclip*' \( -name '*.dump' -o -name '*.sql' -o -name '*.sql.gz' \) )
+  fi
+  for k in "${keeps[@]}"; do [ -f "$legacy/$k" ] || refuse "--keep $k is not a file under $legacy: nothing was changed beyond the database archive"; done
+  mkdir -p "$keep_dir"
+  for k in "${keeps[@]}"; do mkdir -p "$keep_dir/$(dirname "$k")"; cp -p "$legacy/$k" "$keep_dir/$k"; done
+  tarball="$dumps/legacy-data-$stamp.tar.gz"
+  ( umask 077; tar -C "$(dirname "$legacy")" -czf "$tarball.partial" "$(basename "$legacy")" )
+  [ "$(tar -tzf "$tarball.partial" | grep -vc '/$')" -eq "$(find "$legacy" -type f | wc -l)" ] || { rm -f "$tarball.partial"; refuse "the tarball does not list every file: nothing was dropped"; }
+  mv "$tarball.partial" "$tarball"
+  say "archived $legacy to $tarball (kept: ${keeps[*]:-nothing} in $keep_dir)"
+fi
+
+# 7. The drop: one transaction, one statement for the snapshot's tables (they may reference each other), no CASCADE.
 sql "
 begin;
-do \$\$ declare t record; begin
-  for t in select table_name from information_schema.tables where table_schema = 'cutover_pc' loop
-    execute format('drop table cutover_pc.%I', t.table_name);
-  end loop;
+do \$\$ declare t text; begin
+  select string_agg(format('cutover_pc.%I', table_name), ', ') into t from information_schema.tables where table_schema = 'cutover_pc';
+  if t is not null then execute 'drop table ' || t; end if;
 end \$\$;
 drop schema cutover_pc;
 drop table cutover.seqmap, cutover.runs;
 commit;" >/dev/null
 say "dropped cutover_pc, cutover.seqmap and cutover.runs"
 
-# 7. The legacy data: kept files copied out, the rest archived and read back, then removed.
-if [ "$with_legacy" -eq 1 ] && [ -d "$legacy" ]; then
-  keep_dir="$dumps/legacy-keep-$stamp"
-  mkdir -p "$keep_dir"
-  if [ "${#keeps[@]}" -eq 0 ]; then
-    while IFS= read -r f; do keeps+=("${f#"$legacy"/}"); done < <(find "$legacy" -type f -iname '*paperclip*' \( -name '*.dump' -o -name '*.sql' -o -name '*.sql.gz' \) )
-  fi
-  for k in "${keeps[@]}"; do
-    [ -f "$legacy/$k" ] || refuse "--keep $k is not a file under $legacy: nothing was removed"
-    mkdir -p "$keep_dir/$(dirname "$k")"
-    cp -p "$legacy/$k" "$keep_dir/$k"
-  done
-  tarball="$dumps/legacy-data-$stamp.tar.gz"
-  ( umask 077; tar -C "$(dirname "$legacy")" -czf "$tarball.partial" "$(basename "$legacy")" )
-  [ "$(tar -tzf "$tarball.partial" | grep -vc '/$')" -eq "$(find "$legacy" -type f | wc -l)" ] || { rm -f "$tarball.partial"; refuse "the tarball does not list every file: $legacy was not removed"; }
-  mv "$tarball.partial" "$tarball"
+# 8. Only now the legacy directory goes.
+if [ -n "$tarball" ]; then
   rm -rf "$legacy"
-  say "archived $legacy to $tarball (kept: ${keeps[*]:-nothing} in $keep_dir) and removed it"
+  say "removed $legacy"
 fi

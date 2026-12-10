@@ -159,9 +159,6 @@ test("an app reads only the sources it declares, and only while it declares them
     await expect(pool.query("select * from src_test.message")).rejects.toThrow(/permission denied/);
     await pool.query(`create table ${appSchema("beta")}.notes (id int)`);
     expect((await pool.query("select current_setting('search_path') as p")).rows[0]?.p).toBe(appSchema("beta"));
-    // Every app login runs without JIT and ends a long or idle transaction; a batch app declares its own allowance.
-    const settings = async () => (await pool.query("select current_setting('jit') as jit, current_setting('transaction_timeout') as tx, current_setting('idle_in_transaction_session_timeout') as idle")).rows[0];
-    expect(await settings()).toEqual({ jit: "off", tx: "15min", idle: "10min" });
     expect(await a.q("select pg_has_role($1, 'agents_open', 'member') as m", [role])).toEqual([{ m: false }]);
     // Required ingest follows enabled apps' sources.
     expect(await a.tx(async (w) => appSources(w.tx, a.ws))).toEqual(["test"]);
@@ -186,18 +183,6 @@ test("an app reads only the sources it declares, and only while it declares them
     expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
     await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { name: x.name, description: x.description, owner: x.owner } : x)));
     await expect(pool.query("select count(*) from src_test.messages")).rejects.toThrow(/permission denied/);
-  } finally {
-    await pool.end();
-  }
-}, 60_000);
-
-test("a batch app declares its own database timeouts, which reach its next sessions", async () => {
-  const a = await appsWorld();
-  h = a;
-  await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { ...x, database_timeouts: { transaction: "45min", idle_in_transaction: "0" } } : x)));
-  const pool = await loginPool(a.db.url, await a.host.apps.login("beta"), await a.host.apps.password("beta"), 1);
-  try {
-    expect((await pool.query("select current_setting('transaction_timeout') as tx, current_setting('idle_in_transaction_session_timeout') as idle")).rows).toEqual([{ tx: "45min", idle: "0" }]);
   } finally {
     await pool.end();
   }

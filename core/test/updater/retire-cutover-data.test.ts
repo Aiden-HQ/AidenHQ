@@ -1,7 +1,7 @@
 import { afterEach, expect } from "bun:test";
 import pg from "pg";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,22 +29,30 @@ async function world(o: { verified?: boolean } = {}) {
   await q("insert into core.workspaces (id) values ($1)", [ws]);
   await q("insert into cutover.runs (workspace_id, stage, ended_at) values ($1, 'tail', now())", [ws]);
   await q("insert into cutover.seqmap (workspace_id, legacy_seq, position) values ($1, 1, 1)", [ws]);
-  await q("create schema cutover_pc; create table cutover_pc.heartbeat_runs (id int); insert into cutover_pc.heartbeat_runs values (1)");
+  await q("create schema cutover_pc; create table cutover_pc.agents (id int primary key); create table cutover_pc.heartbeat_runs (id int references cutover_pc.agents (id)); insert into cutover_pc.agents values (1); insert into cutover_pc.heartbeat_runs values (1)");
+  await q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, at) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported', now() - interval '8 days')", [ws]);
   if (o.verified !== false) {
     await q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'verify', 'runs', 'ok: fine', 'tail'), ($1, 'repair', 'owner_profile', 'merged', 'tail')", [ws]);
   }
   const dumps = join(dir, "dumps");
+  // Resolves when the script has taken its baseline and starts watching.
+  let ready: () => void = () => {};
+  let started: Promise<void> = Promise.resolve();
   const run = (args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
+      started = new Promise<void>((r) => (ready = r));
       const p = spawn("bash", [script, "--window", "1", "--legacy-data", legacy, ...args], { env: { ...process.env, DUMPS: dumps, PG_DB: dbNameOf(d.url), PG_EXEC: [...compose, "exec", "-T", "postgres"].join(" ") } });
       let out = "";
       let err = "";
-      p.stdout.on("data", (b: Buffer) => (out += b));
+      p.stdout.on("data", (b: Buffer) => {
+        out += b;
+        if (out.includes("watching")) ready();
+      });
       p.stderr.on("data", (b: Buffer) => (err += b));
       p.on("close", (code) => resolve({ code: code ?? 1, out, err }));
     });
   const exists = async (rel: string) => Boolean((await q("select to_regclass($1) as r", [rel])).rows[0]?.r);
-  return { d, q, run, legacy, dumps, exists };
+  return { d, q, run, started: () => started, legacy, dumps, exists };
 }
 
 devPgTest("without a passing recorded verification it refuses and changes nothing", async () => {
@@ -70,7 +78,7 @@ devPgTest("a dry run checks and prints the plan, and drops nothing", async () =>
 devPgTest("a table read during the window refuses", async () => {
   const w = await world();
   const reading = w.run(["--window", "5"]);
-  await Bun.sleep(1500);
+  await w.started();
   // A session that ends flushes its counts at once; a pooled idle one does so seconds later.
   const reader = new pg.Client({ connectionString: w.d.url });
   await reader.connect();
@@ -99,4 +107,8 @@ devPgTest("--run archives, drops the import's tables and replaces the legacy dat
   expect(files.some((f) => /^legacy-data-.*\.tar\.gz$/.test(f))).toBe(true);
   const keep = files.find((f) => f.startsWith("legacy-keep-")) ?? "";
   expect(existsSync(join(w.dumps, keep, "dumps", "paperclip-2026-11-30.dump"))).toBe(true);
+  // The snapshot is in the archive, restorable: its rows come back.
+  const archive = files.find((f) => f.startsWith("cutover-import-")) ?? "";
+  const listing = spawnSync("docker", [...compose.slice(1), "exec", "-T", "postgres", "pg_restore", "--data-only", "--file=-"], { input: readFileSync(join(w.dumps, archive)), encoding: "utf8" });
+  expect(listing.stdout).toContain("COPY cutover_pc.heartbeat_runs");
 }, 120_000);

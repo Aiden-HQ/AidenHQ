@@ -30,9 +30,6 @@ export const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
 // How long a starting generation's credential answers before its generation is routed.
 const STAGED_MINUTES = 15;
 const callsOf = (decl: Record<string, unknown>) => z.record(z.string(), z.array(z.string())).catch({}).parse(decl.calls ?? {});
-const DbTimeouts = z.object({ transaction: z.string().default("15min"), idle_in_transaction: z.string().default("10min") });
-/** An app's database timeouts as declared (`database_timeouts`), by default 15min and 10min; "0" is none (Postgres's own). */
-const timeoutsOf = (decl: Record<string, unknown>) => DbTimeouts.catch({ transaction: "15min", idle_in_transaction: "10min" }).parse(decl.database_timeouts ?? {});
 const sourcesOf = (decl: Record<string, unknown>) => z.array(z.string()).catch([]).parse(decl.sources ?? []);
 
 // ---- Declarations (in the publish transaction) ----
@@ -98,7 +95,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     (await o.store.pool.query(`select name, module, owner, decl, enabled from core.apps where workspace_id = $1 ${where}`, [o.ws, ...params])).rows.map((r) => AppRow.parse(r));
 
   // The login owns only its schema and is a member of nothing (not agents_open): it reads a source only by `reconcile`.
-  async function provisionDb(app: string, decl: Record<string, unknown> = {}): Promise<void> {
+  async function provisionDb(app: string): Promise<void> {
     const role = await loginOf(app);
     const schema = appSchema(app);
     const admin = o.admin();
@@ -113,11 +110,6 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
         await tx.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
         await tx.query(`revoke all on schema ${ident(schema)} from public`);
         await tx.query(`alter role ${ident(role)} set search_path = ${ident(schema)}`);
-        // JIT only pays for long analytic queries; a transaction that outlives its limit pins the rows vacuum may remove.
-        const t = timeoutsOf(decl);
-        await tx.query(`alter role ${ident(role)} set jit = off`);
-        await tx.query(`alter role ${ident(role)} set transaction_timeout = ${pg.escapeLiteral(t.transaction)}`);
-        await tx.query(`alter role ${ident(role)} set idle_in_transaction_session_timeout = ${pg.escapeLiteral(t.idle_in_transaction)}`);
       });
     } finally {
       await admin.close();
@@ -233,7 +225,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     /** After a module's publish: each enabled app's login and schema, and a credential for each app that calls connections. */
     async provision(module: string): Promise<void> {
       for (const a of await rows("and module = $2 and enabled", [module])) {
-        if (a.decl.database === "warehouse") await provisionDb(a.name, a.decl);
+        if (a.decl.database === "warehouse") await provisionDb(a.name);
         if (!Object.keys(callsOf(a.decl)).length) {
           await o.vault.remove(appTokenSecret(a.name));
           continue;
