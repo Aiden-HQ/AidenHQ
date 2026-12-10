@@ -562,7 +562,9 @@ export const codehostReads: Record<string, Read> = {
       const gained = Cmp.parse(gainedRaw);
       if (gained.status !== "ahead" || gained.total_commits > gained.commits.length) return { merges_only: false };
       // The PR's own commits at `to` (from its merge base with the base tip): the base's commits a merge brought in are not among them.
-      const own = Cmp.parse(await compare(`${base}...${a.to}`, 100));
+      const ownRaw = await compare(`${base}...${a.to}`, 100);
+      if (ownRaw === undefined) return { merges_only: false };
+      const own = Cmp.parse(ownRaw);
       if (own.total_commits > own.commits.length) return { merges_only: false };
       const mine = new Set(own.commits.map((c) => c.sha));
       for (const c of gained.commits.filter((x) => mine.has(x.sha))) {

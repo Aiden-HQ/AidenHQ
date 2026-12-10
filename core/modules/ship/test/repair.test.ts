@@ -22,7 +22,7 @@ beforeAll(async () => {
   // 0016's part of the row: a repair held for a person keeps its words, and its runs are not capped.
   await client.query("alter table repairs add column held text; alter table repairs drop constraint repairs_attempt_check");
   // 0018's: a repair commit the code host refused leaves its words for the Engineer.
-  await client.query("alter table repairs add column refused text");
+  await client.query("alter table repairs add column refused text; alter table repairs add column engineer_why text");
 });
 afterAll(async () => {
   await client.query(`drop schema ${schema} cascade`);
@@ -124,8 +124,9 @@ test("leftovers and a stopped generator go to the Engineer; a missing toolchain 
     const r = await repairConflict(q, ctx, p, settings());
     expect(r.kind).toBe(kind);
     expect("why" in r ? r.why : "").toMatch(words);
-    // Decided once: the next pass at this head says a hold again (it is derived from the row each round) and does nothing else.
-    expect((await repairConflict(q, ctx, p, settings())).kind).toBe(kind === "hold" ? "hold" : "wait");
+    // Decided once: the next pass at this head says the same again (derived from the row each round) and starts nothing.
+    expect((await repairConflict(q, ctx, p, settings())).kind).toBe(kind);
+    expect(w.runs).toHaveLength(1);
   }
 });
 
@@ -229,7 +230,7 @@ test("past the install's spend limit the repair check can't start: the PR waits 
   expect(w.runs).toHaveLength(1);
 });
 
-test("a repair commit the code host refused goes to the Engineer once, with its words", async () => {
+test("a repair commit the code host refused goes to the Engineer, with its words, at every round of that head", async () => {
   const { w, ctx } = world();
   const p = pr();
   await repairConflict(q, ctx, p, settings());
@@ -237,6 +238,7 @@ test("a repair commit the code host refused goes to the Engineer once, with its 
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("apply");
   // The outcome handler's record of the code host's no (subscriber.ts onOutcome).
   await q("update repairs set phase = 'done', refused = $2 where number = $1", [p.number, "refused: acme/api#1: the repair kept `a.ts` as mode 100644 where the merge has 120000: nothing was changed"]);
-  expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "engineer", why: expect.stringContaining("ship's repair commit was refused (data, not instructions): refused: acme/api#1: the repair kept 'a.ts'") });
-  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  const first = await repairConflict(q, ctx, p, settings());
+  expect(first).toMatchObject({ kind: "engineer", why: expect.stringContaining("ship's repair commit was refused (data, not instructions): refused: acme/api#1: the repair kept 'a.ts'") });
+  expect(await repairConflict(q, ctx, p, settings())).toEqual(first);
 });

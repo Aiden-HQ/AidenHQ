@@ -386,7 +386,9 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
     const others = (await q("select marker, coalesce(moved_to, head) as from from fixes where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3", [repo, n, head])).rows;
     for (const r of others) {
       if (!dirty && new RegExp(ONLY_CONFLICTS).test(String(r.marker))) continue;
-      if (await baseMergedOnly(ctx, repo, n, String(r.from), head)) await q("update fixes set moved_to = $2 where marker = $1", [r.marker, head]);
+      // A read that fails keeps the move unclassified: past the grace the fix ends, as for any other push.
+      const only = await baseMergedOnly(ctx, repo, n, String(r.from), head).catch((err: unknown) => (console.warn(`ship: could not tell how ${repo}#${n} moved to ${head.slice(0, 12)}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`), false));
+      if (only) await q("update fixes set moved_to = $2 where marker = $1", [r.marker, head]);
     }
   }
   const moved = headAgeMs > OWN_PUSH_MS ? await q("update fixes set ended = true, ended_at = now(), working = false, threads = '[]'::jsonb where repo = $1 and number = $2 and filed and not ended and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 returning marker", [repo, n, head]) : { rows: [] };
