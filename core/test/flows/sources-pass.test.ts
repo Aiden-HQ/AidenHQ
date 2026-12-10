@@ -1,8 +1,10 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
+import type { AgentId } from "../../src/kinds/index.ts";
 import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
+import type { ToolResult } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
@@ -13,7 +15,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string };
+type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string; ops?: boolean };
 async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -29,6 +31,7 @@ async function setup(o: Opts = {}) {
       vault: memVault(),
     },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
+    ...(o.ops ? { review: async () => ({ decision: "approve" as const, reason: "checked" }) } : {}),
     ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   ref.w = w;
@@ -317,6 +320,19 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
 const three = ["c1", "c2", "c3"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] }));
 const account = async (s: S) => (await s.w.q("select paused_until, limits, max_passes from core.source_accounts where source = 'test' and account = 'acct'"))[0];
 const fetchesOf = (v: FakeVendor, scope: string) => v.log.filter((l) => l.startsWith(`fetch:${scope}:`)).length;
+const stewardOf = async (s: S) => {
+  const steward = await s.w.agent("steward", true);
+  await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'fleet_operate')", [s.w.ws, steward]);
+  return steward;
+};
+async function fleetOp(s: S, steward: AgentId, args: unknown): Promise<ToolResult> {
+  const results: ToolResult[] = [];
+  s.w.bodies.set(steward, async (ctx) => (results.push(await ctx.tool("op", { connection: "core", tool: "fleet_operate", args })), {}));
+  const t = await s.w.task(steward, { title: "Fleet Ops: source account" });
+  await until("the fleet operation's result", async () => results.length > 0);
+  await s.w.settled(t);
+  return results[0]!;
+}
 
 // The live storm (12-09): each limit moved every sibling scope's next_at in one statement, thousands of rows locked in heap
 // order, and two passes meeting the limit at once deadlocked on each other's rows; queued runs then woke into the pause and
@@ -352,6 +368,32 @@ test("a rate limit pauses the account, not its scopes: no sibling is read before
     await until("the bound widened", async () => {
       const now = await account(s);
       return now.limits === 0 && (now.max_passes === null || now.max_passes > 1);
+    });
+  }), 30_000);
+
+test("a fleet pause holds every scope of the account until its expiry; resume lets the next pass run", () =>
+  run({ scopes: three, ops: true }, async (s, v) => {
+    await s.connect();
+    for (const c of ["c1", "c2", "c3"]) await s.idle(c);
+    const steward = await stewardOf(s);
+    const before = { c1: fetchesOf(v, "c1"), c2: fetchesOf(v, "c2"), c3: fetchesOf(v, "c3") };
+    const expiry = new Date(s.now().getTime() + 6 * HOUR).toISOString();
+    expect(await fleetOp(s, steward, { op: "pause_source", source: "test", account: "acct", scope: "c1", expiry, reason: "runaway ingest" })).toMatchObject({ kind: "ok" });
+    const a = await until("the account was paused", async () => (await account(s))?.paused_until && account(s));
+    expect(new Date(a.paused_until).toISOString()).toBe(expiry);
+    // Every scope falls due inside the pause: none is started, and no empty pass is recorded.
+    await s.w.q("update core.source_scopes set next_at = now()");
+    s.w.clock.offsetMs += HOUR;
+    await s.api.due();
+    await s.api.due();
+    expect({ c1: fetchesOf(v, "c1"), c2: fetchesOf(v, "c2"), c3: fetchesOf(v, "c3") }).toEqual(before);
+    expect((await s.w.q("select count(*)::int as n from core.source_scopes where live_run is not null"))[0].n).toBe(0);
+    // Resume clears the pause and every scope is read again at its next_at, well before the expiry.
+    expect(await fleetOp(s, steward, { op: "resume_source", source: "test", account: "acct", scope: "c1", reason: "the vendor is healthy again" })).toMatchObject({ kind: "ok" });
+    expect((await account(s)).paused_until).toBeNull();
+    await until("every scope was read after the resume", async () => {
+      await s.api.due();
+      return (["c1", "c2", "c3"] as const).every((c) => fetchesOf(v, c) > before[c]);
     });
   }), 30_000);
 

@@ -9,11 +9,23 @@ import { until } from "../until.ts";
 // only by the settler and checked again right before it acts. A stop ends only the run on its card and leaves the task open; a restart
 // names only a module's own service; a rollback is no op of it (the updater's, forward-only).
 
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const SOURCE = "default/feed:0xpolygon";
+
 let w: SettingsWorld | undefined;
 afterEach(async () => {
   await w?.close();
   w = undefined;
 });
+
+async function sourceAccount(x: SettingsWorld, o: { account?: string; scopes?: string[] } = {}) {
+  const account = o.account ?? "acct";
+  await x.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, $2, 'test', '{}')", [x.ws, SOURCE]);
+  await x.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, $3, now())", [x.ws, SOURCE, account]);
+  for (const scope of o.scopes ?? []) await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms) values ($1, $2, $3, $4, 'starting', 'keep', 0, 60000)", [x.ws, SOURCE, account, scope]);
+}
 
 function host(services: string[] | null = ["monitoring-grafana", "code-review"]) {
   const restarted: string[] = [];
@@ -62,8 +74,37 @@ test("fleet_operate is the settler's alone: another agent is refused before the 
   const c = await x.agent("c");
   await x.grantTools(c, "core", ["fleet_operate"]);
   expect(await operate(x, c, { op: "restart_service", target: "code-review", reason: "hung" })).toMatchObject({ kind: "refused", code: "not_the_settler" });
+  expect(await operate(x, c, { op: "pause_source", source: SOURCE, account: "acct", expiry: new Date(Date.now() + HOUR).toISOString(), reason: "runaway ingest" })).toMatchObject({ kind: "refused", code: "not_the_settler" });
   expect([seen, restarted]).toEqual([[], []]);
   expect((await x.q("select access, review, needs_owner from core.tools where connection = 'core' and tool = 'fleet_operate'"))[0]).toEqual({ access: "destructive", review: "ai", needs_owner: false });
+}, 60_000);
+
+test("a source pause sets the account's paused_until; resume clears it; an at-or-beyond pause, an unpaused resume and a bad expiry write nothing", async () => {
+  const { x, steward, seen } = await open();
+  await sourceAccount(x, { scopes: ["c1"] });
+  const paused = async () => (await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until;
+  const expiry = new Date(Date.now() + 6 * HOUR).toISOString();
+  expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", scope: "c1", expiry, reason: "runaway ingest" })).toMatchObject({ kind: "ok" });
+  expect((await paused()).toISOString()).toBe(expiry);
+  expect(seen).toEqual([expect.objectContaining({ op: "pause_source", bound: expect.objectContaining({ sentence: `Pause ${SOURCE}/acct (scope c1) until ${expiry}: none of its scopes starts a pass before then.` }) })]);
+  expect((await x.events("fleet.operated")).at(-1)?.body).toMatchObject({ op: "pause_source", target: `${SOURCE}/acct (scope c1)`, expiry });
+  // The account already pauses at or beyond this expiry: the settler hears it and nothing is filed.
+  expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", scope: "c1", expiry, reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
+  expect(seen.length).toBe(1);
+  expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "fixed" })).toMatchObject({ kind: "ok" });
+  expect(await paused()).toBeNull();
+  expect((await x.events("fleet.operated")).at(-1)?.body).toMatchObject({ op: "resume_source", target: `${SOURCE}/acct (scope c1)`, expiry: null });
+  expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
+  // Missing, past and over-24h expiries are refused before the reviewer and leave the row alone.
+  const base = { op: "pause_source", source: SOURCE, account: "acct", reason: "x" } as const;
+  expect(await operate(x, steward, base)).toMatchObject({ kind: "refused", code: "bad_args" });
+  expect(await operate(x, steward, { ...base, expiry: new Date(Date.now() - MIN).toISOString() })).toMatchObject({ kind: "refused", code: "bad_args" });
+  expect(await operate(x, steward, { ...base, expiry: new Date(Date.now() + DAY + HOUR).toISOString() })).toMatchObject({ kind: "refused", code: "bad_args" });
+  expect(await paused()).toBeNull();
+  expect(seen.length).toBe(2);
+  expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "nope", expiry, reason: "x" })).toMatchObject({ kind: "refused", code: "unknown_account" });
+  expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", scope: "nope", expiry, reason: "x" })).toMatchObject({ kind: "refused", code: "unknown_scope" });
+  expect(await paused()).toBeNull();
 }, 60_000);
 
 test("a settler demoted while the reviewer reads the write: the executor checks again and does nothing", async () => {
@@ -71,6 +112,15 @@ test("a settler demoted while the reviewer reads the write: the executor checks 
   const r = await operate(x, steward, { op: "restart_service", target: "code-review", reason: "hung" });
   expect(JSON.stringify(r)).toContain("not_the_settler");
   expect(restarted).toEqual([]);
+}, 60_000);
+
+test("a settler demoted while the reviewer reads a source pause: the executor checks again and leaves the account alone", async () => {
+  const { x, steward, seen } = await open({ onReview: async () => void (await w?.q("update core.agents set settler = false where key = 'steward'")) });
+  await sourceAccount(x);
+  const r = await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", expiry: new Date(Date.now() + HOUR).toISOString(), reason: "runaway ingest" });
+  expect(JSON.stringify(r)).toContain("not_the_settler");
+  expect(seen.length).toBe(1);
+  expect((await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until).toBeNull();
 }, 60_000);
 
 test("a stop ends the reviewed run and leaves the task open with a note; one started since is not the write's; nothing running is refused", async () => {

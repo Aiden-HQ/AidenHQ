@@ -1,8 +1,10 @@
 // The Fleet Steward's operations (legacy kernel/src/fleet-ops.ts, `fleet_steward.fleet_operate`): one destructive `core` write the AI
 // reviewer reads first, filed only by the fleet's settler (the agent of the module providing `fleet_ops`), checked at prepare and
 // again right before it acts, since an approved write runs later. The ops core keeps:
-//   stop_run <task>          the task's live run stops; the task stays open, with a note that wakes nobody
-//   restart_service <name>   one of the modules' own services (a compose service), recreated by the updater under its lock
+//   stop_run <task>                       the task's live run stops; the task stays open, with a note that wakes nobody
+//   restart_service <name>                one of the modules' own services (a compose service), recreated by the updater under its lock
+//   pause_source <source> <account>       the account's `paused_until` (the runner's own pause), for a required expiry of at most a day
+//   resume_source <source> <account>      clears that pause
 // A routine's or an agent's pause and resume are settings (`change_settings` / `change_authority`). A rollback is the updater's: a
 // failed update goes back to the previous release by itself, and a healthy release is never downgraded (the core is forward-only).
 import { z } from "zod";
@@ -19,28 +21,45 @@ export type FleetHost = {
   services(): Promise<string[] | null>;
   restart(service: string): Promise<{ restarted: string } | { refused: string } | { unknown: string }>;
 };
-const OPS = ["stop_run", "restart_service"] as const;
+const OPS = ["stop_run", "restart_service", "pause_source", "resume_source"] as const;
+const DAY_MS = 24 * 60 * 60_000;
 // Legacy's argument limits, verbatim: a target is a name or an identifier, never a command; a reason is one line.
-const Args = z.strictObject({
-  op: z.enum(OPS),
-  target: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/),
-  reason: z.string().min(1).max(500).regex(/^[^\p{Cc}]+$/u),
-});
+const Target = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
+const Reason = z.string().min(1).max(500).regex(/^[^\p{Cc}]+$/u);
+// A source, account or scope name: real source names carry "/" and ":" (`default/feed:0xpolygon`), so only control characters are out.
+const Name = z.string().min(1).max(200).regex(/^[^\p{Cc}]+$/u);
+const Expiry = z.iso.datetime({ offset: true });
+const Stop = z.strictObject({ op: z.literal("stop_run"), target: Target, reason: Reason });
+const Restart = z.strictObject({ op: z.literal("restart_service"), target: Target, reason: Reason });
+const Pause = z.strictObject({ op: z.literal("pause_source"), source: Name, account: Name, scope: Name.optional(), expiry: Expiry, reason: Reason });
+const Resume = z.strictObject({ op: z.literal("resume_source"), source: Name, account: Name, scope: Name.optional(), reason: Reason });
+const Args = z.discriminatedUnion("op", [Stop, Restart, Pause, Resume]);
 type Args = z.infer<typeof Args>;
 // What the reviewer read: the op's sentence, and for a stop the runs live when it was filed (a run started since is not this write's).
-const Prepared = Args.extend({ bound: z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.array(z.string()).optional(), task: TaskId.optional() }) });
+const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.array(z.string()).optional(), task: TaskId.optional() });
+const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound })]);
 
 const DESCRIPTION =
-  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
+  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope`, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: none of the account's scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope`: clears the account's pause). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["op", "target", "reason"],
+  required: ["op", "reason"],
   properties: {
     op: { type: "string", enum: [...OPS] },
     target: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
+    source: { type: "string", minLength: 1, maxLength: 200 },
+    account: { type: "string", minLength: 1, maxLength: 200 },
+    scope: { type: "string", minLength: 1, maxLength: 200 },
+    expiry: { type: "string", format: "date-time" },
     reason: { type: "string", minLength: 1, maxLength: 500 },
   },
+  oneOf: [
+    { properties: { op: { enum: ["stop_run"] } }, required: ["op", "target", "reason"] },
+    { properties: { op: { enum: ["restart_service"] } }, required: ["op", "target", "reason"] },
+    { properties: { op: { enum: ["pause_source"] } }, required: ["op", "source", "account", "expiry", "reason"] },
+    { properties: { op: { enum: ["resume_source"] } }, required: ["op", "source", "account", "reason"] },
+  ],
 };
 
 /** Writes the tool's row for every workspace (idempotent, at each start), like the settings tools on connection `core`. */
@@ -85,22 +104,60 @@ async function restartCheck(host: FleetHost | undefined, target: string): Promis
   return { sentence: `Restart service ${target} (recreated under the updater's lock).` };
 }
 
-export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; host?: FleetHost }) {
+const AccountRow = z.object({ pause_end: z.date().nullable() });
+const accountRow = (tx: Tx, ws: WorkspaceId, key: { source: string; account: string }, o: { lock?: boolean } = {}) =>
+  tx.query(`select paused_until as pause_end from core.source_accounts where workspace_id = $1 and source = $2 and account = $3${o.lock ? " for no key update" : ""}`, [ws, key.source, key.account]).then((r) => AccountRow.safeParse(r.rows[0]));
+const place = (a: { source: string; account: string; scope?: string | undefined }) => `${a.source}/${a.account}${a.scope ? ` (scope ${a.scope})` : ""}`;
+
+// The account is the row `paused_until` lives on; `scope`, when named, must be one of its scopes`.
+async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; source: string; account: string; scope?: string | undefined; expiry: string } | { op: "resume_source"; source: string; account: string; scope?: string | undefined }, now: Date): Promise<{ sentence: string } | Refusal> {
+  const acct = await accountRow(tx, ws, a);
+  if (!acct.success) return refuse("unknown_account", `no source account ${a.source}/${a.account} on this install`);
+  if (a.scope !== undefined) {
+    const { rowCount } = await tx.query("select 1 from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, a.source, a.account, a.scope]);
+    if (!rowCount) return refuse("unknown_scope", `no scope ${a.scope} of source account ${a.source}/${a.account}`);
+  }
+  if (a.op === "resume_source") {
+    const endsAt = acct.data.pause_end;
+    if (!endsAt || endsAt.getTime() <= now.getTime()) return refuse("nothing_to_do", `${place(a)} is not paused`);
+    return { sentence: `Resume ${place(a)}: clear its pause (paused until ${endsAt.toISOString()}).` };
+  }
+  const endsAt = new Date(a.expiry);
+  if (acct.data.pause_end && acct.data.pause_end.getTime() >= endsAt.getTime()) {
+    return refuse("nothing_to_do", `${place(a)} is already paused until ${acct.data.pause_end.toISOString()}, at or beyond ${endsAt.toISOString()}`);
+  }
+  return { sentence: `Pause ${place(a)} until ${endsAt.toISOString()}: none of its scopes starts a pass before then.` };
+}
+
+export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost }) {
   const ports: Pick<ToolPorts, "prepare"> = {
     // The reviewer's card, from the live state: only the settler gets this far, and the runs a stop is bound to are the ones live now.
     async prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) {
       if (!ref) return refuse("not_allowed", "a fleet operation is the settler's call");
       const a = Args.safeParse(c.args);
-      if (!a.success) return refuse("bad_args", `pass { op: ${OPS.join(" | ")}, target, reason }: ${a.error.issues[0]?.path.join(".") ?? ""} ${a.error.issues[0]?.message ?? ""}`.trim());
+      if (!a.success) return refuse("bad_args", `pass { op: ${OPS.join(" | ")}, reason } with target (stop_run, restart_service) or source, account and expiry for a pause: ${a.error.issues[0]?.path.join(".") ?? ""} ${a.error.issues[0]?.message ?? ""}`.trim());
       if (!(await d.store.tx((tx) => settlerName(tx, ref.ws, ref.agent)))) return NOT_SETTLER;
+      const data = a.data;
       // The updater is asked outside the transaction: no lock waits on a socket.
-      if (a.data.op === "restart_service") {
-        const live = await restartCheck(d.host, a.data.target);
-        return "kind" in live ? live : { args: { ...a.data, bound: { agent: ref.agent, sentence: live.sentence } } };
+      if (data.op === "restart_service") {
+        const live = await restartCheck(d.host, data.target);
+        return "kind" in live ? live : { args: { ...data, bound: { agent: ref.agent, sentence: live.sentence } } };
       }
-      const target = a.data.target;
+      if (data.op === "pause_source") {
+        const now = d.now();
+        const endsAt = new Date(data.expiry);
+        if (endsAt.getTime() <= now.getTime()) return refuse("bad_args", "a pause's expiry must be after now");
+        if (endsAt.getTime() > now.getTime() + DAY_MS) return refuse("bad_args", "a pause lasts at most 24 hours: pass an expiry no more than 24 hours after now");
+        const live = await d.store.tx((tx) => sourceCheck(tx, ref.ws, data, now));
+        return "kind" in live ? live : { args: { ...data, bound: { agent: ref.agent, sentence: live.sentence } } };
+      }
+      if (data.op === "resume_source") {
+        const live = await d.store.tx((tx) => sourceCheck(tx, ref.ws, data, d.now()));
+        return "kind" in live ? live : { args: { ...data, bound: { agent: ref.agent, sentence: live.sentence } } };
+      }
+      const target = data.target;
       const live = await d.store.tx((tx) => stopCheck(tx, ref.ws, target));
-      return "kind" in live ? live : { args: { ...a.data, bound: { agent: ref.agent, sentence: live.sentence, runs: live.runs, task: live.task } } };
+      return "kind" in live ? live : { args: { ...data, bound: { agent: ref.agent, sentence: live.sentence, runs: live.runs, task: live.task } } };
     },
   };
 
@@ -152,6 +209,36 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; ho
           if (r) await notice(w, task, { body: `**Stopped by ${who.name}:** ${a.reason.slice(0, 300)}. The task stays open.`, by, effectKey: `fleet_operate:note:${x.effectKey}` });
           await done(w, x.effectKey, { op: a.op, target: a.target, stopped: r ? 1 : 0 });
           return { outcome: "delivered" as const, result: { text: r ? `Stopped the run on ${a.target}; the task stays open.` : "Nothing stopped: the run reviewed no longer runs; a run started since is not this write's." } };
+        });
+      }
+      if (a.op === "pause_source" || a.op === "resume_source") {
+        return d.store.tx(async (tx) => {
+          const who = await claimant(tx, x.writeId);
+          if ("failed" in who) return { outcome: "failed" as const, error: who.failed };
+          const w: W = { ...work, tx, ws: who.ws };
+          const target = place(a);
+          // Re-read inside the acting transaction: the runner's own row decides whether there is still a pause to take or clear.
+          // Locked: the comparison and the update must not race a pass's longer Retry-After into the same field.
+          const acct = await accountRow(tx, who.ws, a, { lock: true });
+          if (!acct.success) return { outcome: "failed" as const, error: `unknown_account: no source account ${a.source}/${a.account}` };
+          const pauseEnd = acct.data.pause_end;
+          if (a.op === "pause_source") {
+            const endsAt = new Date(a.expiry);
+            if (pauseEnd && pauseEnd.getTime() >= endsAt.getTime()) {
+              await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
+              return { outcome: "delivered" as const, result: { text: `Nothing paused: ${target} already pauses until ${pauseEnd.toISOString()}, at or beyond ${endsAt.toISOString()}.` } };
+            }
+            await tx.query("update core.source_accounts set paused_until = $4 where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account, endsAt]);
+            await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
+            return { outcome: "delivered" as const, result: { text: `Paused ${target} until ${endsAt.toISOString()}: none of its scopes starts a pass before then.` } };
+          }
+          if (!pauseEnd || pauseEnd.getTime() <= d.now().getTime()) {
+            await done(w, x.effectKey, { op: a.op, target, expiry: null });
+            return { outcome: "delivered" as const, result: { text: `Nothing resumed: ${target} is not paused.` } };
+          }
+          await tx.query("update core.source_accounts set paused_until = null where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account]);
+          await done(w, x.effectKey, { op: a.op, target, expiry: null });
+          return { outcome: "delivered" as const, result: { text: `Resumed ${target}: its scopes are eligible again at their next_at.` } };
         });
       }
       const who = await d.store.tx((tx) => claimant(tx, x.writeId));

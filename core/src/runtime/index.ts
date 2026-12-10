@@ -350,7 +350,7 @@ export async function startCore(
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   // The settler's fleet operations ride the `core` connection beside the settings tools; they act once the engine is up.
   let fleetWork: WorkDeps | undefined;
-  const fleet = fleetOps({ store, work: () => fleetWork, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
+  const fleet = fleetOps({ store, work: () => fleetWork, now, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
       c.connection === CORE_CONNECTION ? (c.tool === FLEET_OPERATE ? fleet.ports.prepare(ref, c) : settings.tools.prepare(ref, c))
