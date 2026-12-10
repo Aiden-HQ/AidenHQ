@@ -12,8 +12,9 @@ import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
-import { NoInput, route, type Ctx, type Route } from "./route.ts";
+import { NoInput, route, type Ctx, type RawRoute, type Route } from "./route.ts";
 
+const esc = (v: string) => v.replace(/[&"'<>]/g, (c) => `&#${c.charCodeAt(0)};`);
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
 
 type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
@@ -52,7 +53,12 @@ type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
   /** `press`: the owner's session and this press's own id, which keys an action's owner write so a retried press runs once. */
-  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown; unsaved?: { secret: string; why: string }[] } | Refusal>;
+  /** `origin`: the board address the owner pressed on, where a redirect step's vendor sends the browser back. */
+  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string; origin?: string }): Promise<{ ok: true; value: unknown; unsaved?: { secret: string; why: string }[] } | Refusal>;
+  /** A redirect step's destination, for the owner who pressed it (not spent). */
+  go?(ws: WorkspaceId, module: string, state: string, user: UserId): { url: string; form?: Record<string, string> | undefined } | Refusal;
+  /** The vendor's answer to a redirect step, for the owner who pressed it: spent, then read by the step's `finish`. */
+  back?(ws: WorkspaceId, module: string, state: string, user: UserId, query: Record<string, string>): Promise<{ flow: string; step: string } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
@@ -588,7 +594,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
-      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID() });
+      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID(), origin: ctx.req.headers.get("origin") ?? new URL(ctx.req.url).origin });
       return "ok" in r ? { result: r.value, ...(r.unsaved ? { unsaved: r.unsaved } : {}) } : r;
     },
   });
@@ -784,4 +790,58 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   });
 
   return [dismiss, skipSetup, list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
+}
+
+/**
+ * A redirect setup step's round trip (`SetupPort.go`/`back`): `go` sends the owner's browser to the vendor, `return` is where the vendor
+ * sends it back, and `finish` reads the answer. The vendor answers cross-site, where the board's SameSite=Strict cookie isn't sent:
+ * `return` only hops once on this site, to `finish`, which needs the owner's session and the state they pressed.
+ */
+export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRoute[] {
+  const owner = async (ws: WorkspaceId, user: UserId) => (await d.store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rows.length > 0;
+  const html = (body: string, extra: Record<string, string> = {}) => new Response(`<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">${body}`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...extra } });
+  const setupBack = (module: string, why: string) => new Response(null, { status: 303, headers: { location: `/#/connections/setup/${encodeURIComponent(module)}?error=${encodeURIComponent(why.slice(0, 400))}`, "cache-control": "no-store" } });
+  const setupGo: RawRoute = {
+    method: "GET",
+    path: "/api/connections/setup/:module/go/:state",
+    auth: "session",
+    async raw(_req, ctx) {
+      const module = ctx.params.module ?? "";
+      if (!ctx.user || !(await owner(ctx.ws, ctx.user)) || !d.setup?.go) return setupBack(module, "only the owner sets this up");
+      const to = d.setup.go(ctx.ws, module, ctx.params.state ?? "", ctx.user);
+      if ("kind" in to) return setupBack(module, to.why);
+      const target = new URL(to.url);
+      if (!to.form) return new Response(null, { status: 303, headers: { location: target.href, "cache-control": "no-store" } });
+      // A form the browser posts to the vendor (it takes the manifest only that way), sent by itself; the button is the fallback.
+      const nonce = randomUUID();
+      const fields = Object.entries(to.form).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("");
+      return html(
+        `<title>Continue</title><form id="go" method="post" action="${esc(target.href)}">${fields}<button>Continue to ${esc(target.host)}</button></form><script nonce="${nonce}">document.getElementById("go").submit()</script>`,
+        { "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; form-action ${target.origin}; base-uri 'none'; frame-ancestors 'none'` },
+      );
+    },
+  };
+  const setupReturn: RawRoute = {
+    method: "GET",
+    path: "/api/connections/setup/:module/return/:state",
+    auth: "none",
+    async raw(req, ctx) {
+      const to = `/api/connections/setup/${encodeURIComponent(ctx.params.module ?? "")}/finish/${encodeURIComponent(ctx.params.state ?? "")}${new URL(req.url).search}`;
+      return html(`<title>Back</title><meta http-equiv="refresh" content="0;url=${esc(to)}"><a href="${esc(to)}">Continue</a>`, { "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
+    },
+  };
+  const setupFinish: RawRoute = {
+    method: "GET",
+    path: "/api/connections/setup/:module/finish/:state",
+    auth: "session",
+    async raw(req, ctx) {
+      const module = ctx.params.module ?? "";
+      if (!ctx.user || !(await owner(ctx.ws, ctx.user)) || !d.setup?.back) return setupBack(module, "only the owner sets this up");
+      const r = await d.setup.back(ctx.ws, module, ctx.params.state ?? "", ctx.user, Object.fromEntries(new URL(req.url).searchParams));
+      if ("kind" in r) return setupBack(module, r.why);
+      return new Response(null, { status: 303, headers: { location: `/#/connections/setup/${encodeURIComponent(module)}?flow=${encodeURIComponent(r.flow)}&done=${encodeURIComponent(r.step)}`, "cache-control": "no-store" } });
+    },
+  };
+
+  return [setupGo, setupReturn, setupFinish];
 }

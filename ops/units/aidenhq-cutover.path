@@ -1,0 +1,12 @@
+[Unit]
+Description=AidenHQ: move this server onto the new core when the updater asks (the request the kernel writes)
+
+[Path]
+# The kernel's updater replaces this file (`<core release> <when>`) when the core release that imports this host's product
+# goes: at night with auto-updates on, or on Update now. The file is the instance user's; the service reads only a release
+# name from it and its own inputs from /etc/default (root's), as aidenhq-host-setup does.
+PathChanged=@REQUEST_FILE@
+Unit=aidenhq-cutover.service
+
+[Install]
+WantedBy=multi-user.target

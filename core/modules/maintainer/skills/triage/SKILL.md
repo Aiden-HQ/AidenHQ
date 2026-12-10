@@ -38,7 +38,7 @@ and one sentence of `evidence`:
 - `money`: it spends money or raises a spend limit;
 - `credential`: it needs a credential the owner must create;
 - `security_tradeoff`: it weakens or reshapes security posture (new OAuth scopes, open ports, consent);
-- `user_visible`: it changes what users see or do (a new banner, flow or removed feature).
+- `user_visible`: it reverses a decision the owner recorded about what users see or do, cited as `decision_ref`.
 
 **A bundle** (a bug plus a change that needs the owner): the owner part gets `decision` with `bundle: true` (the bug part keeps
 the fix label), and the bug part is `real`: its brief names the bug part only and passes `refs: true` to `maintainer_brief_fix`,

@@ -2,11 +2,12 @@
 // live reply text from the task's stream replaced by the journaled comment, @teammate hand-offs, someone else's words
 // fenced, and the chat list with New chat, Settle and Bring back.
 import { afterEach, describe, expect, it } from "bun:test";
-import { act } from "react";
-import { type Root } from "react-dom/client";
-import { resetAskForTest } from "../src/AskAiden";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
-import { resetEventsForTest } from "../src/events";
+import { AgentChat } from "../src/ChatPane";
+import { refetchMounted, resetEventsForTest } from "../src/events";
 import { answer, home, key, mountApp, settle, unmountApp } from "./app-fixture";
 import { stubGlobal } from "./stubs";
 
@@ -110,6 +111,38 @@ describe("Ask Aiden", () => {
     // The finished chat is under Settled, not in the active list.
     expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Archived (1)");
     expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
+  });
+
+  it("moves a first-message draft into the current chat when it is opened from history", async () => {
+    localStorage.setItem("draft:first:chief-of-staff", "unsent first");
+    const state = { current: null as string | null };
+    const { el } = await open({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer(chats(state.current)) : undefined));
+    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
+    await settle();
+    // Another view made the channel chat while the history is open.
+    state.current = "t-chat";
+    await act(async () => refetchMounted());
+    await settle();
+    const row = el.querySelector<HTMLAnchorElement>('#ask-aiden .ask-row[aria-current="page"]')!;
+    expect(row.getAttribute("href")).toBe("#/agents/t/chief-of-staff/c/t-chat");
+    await act(async () => row.click());
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("unsent first");
+    expect(localStorage.getItem("draft:t-chat")).toBe("unsent first");
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+  });
+
+  it("seeds the composer again when the same suggestion is asked for a second time", async () => {
+    const { el } = await open({ thread: thread() });
+    const box = () => el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await act(async () => openAsk({ text: "What can you do?" }));
+    await settle();
+    expect(box().value).toBe("What can you do?");
+    // The owner sends or clears it, then taps Try again: the same words are a new seeding request.
+    await type(box(), "");
+    await act(async () => openAsk({ text: "What can you do?" }));
+    await settle();
+    expect(box().value).toBe("What can you do?");
   });
 
   it("hands '@Max …' to Max's chat and shows it", async () => {
@@ -293,6 +326,132 @@ describe("a chat that doesn't exist yet", () => {
     expect(sent.some((s) => s.path === "/api/tasks/t-chat")).toBe(true);
   });
 
+  it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return answer({ id: "f1" });
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
+    const chat = posts.indexOf("/api/agents/chief-of-staff/chat");
+    const attachment = posts.indexOf("/api/tasks/t-chat/attachments");
+    expect(chat).toBeGreaterThanOrEqual(0);
+    expect(attachment).toBeGreaterThan(chat);
+    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toEqual({ body: "Attached a file", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Attached a file");
+    expect(el.querySelector("#ask-aiden")?.textContent).not.toContain("screenshot.png");
+  });
+
+  it("keeps the first-message composer, its file and the error when the chat appears mid-upload", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the log")] }) };
+    let release!: () => void;
+    const upload = new Promise<void>((r) => (release = r));
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 500));
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    FakeSource.all.find((s) => s.url === "/api/events")!.emit("chat", { task: "t-chat" });
+    await settle(14);
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
+    release();
+    await settle();
+    // The words are in the chat already, so they are not still an unsent first-message draft.
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
+    expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("Ask about anything");
+    // The words made the chat even though the file did not attach: the owner can step into it instead of being held here.
+    const into = [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "Open the chat")!;
+    expect(into).not.toBeNull();
+    await act(async () => into.click());
+    await settle();
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("see the log");
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
+    expect(el.querySelector("#ask-aiden .attach-chip")).toBeNull();
+  });
+
+  it("keeps the unsent first-message draft when the chat appears", async () => {
+    const state = { current: null as string | null };
+    stubGlobal("EventSource", FakeSource);
+    stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.current));
+      if (path === "/api/tasks/t-chat") return answer(thread());
+      return answer({ error: `no route ${init?.method ?? "GET"} ${path}` }, 404);
+    });
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, onSignIn: () => {}, toast: () => {} })));
+    await settle();
+    await type(el.querySelector<HTMLTextAreaElement>("textarea")!, "keep these words");
+    expect(localStorage.getItem("draft:first:chief-of-staff")).toBe("keep these words");
+    // A message from another view made the chat: the pane reloads and shows the conversation.
+    state.current = "t-chat";
+    await act(async () => refetchMounted());
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("keep these words");
+    expect(localStorage.getItem("draft:t-chat")).toBe("keep these words");
+  });
+
+});
+
+describe("a new chat from a teammate's page", () => {
+  it("starts it with a file alone: fixed words open it, then the file attaches and the chat opens", async () => {
+    const state = { thread: thread({ comments: [comment("n1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
+    const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
+      if (path === "/api/tasks/t-new/attachments" && method === "POST") return answer({ id: "f1" });
+      if (path === "/api/tasks/t-new") return answer(state.thread);
+      return undefined;
+    });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('.mate-chat input[type="file"]')!;
+    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await enter(el.querySelector(".mate-chat textarea")!);
+    await settle();
+    const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
+    const chat = posts.indexOf("/api/chats");
+    const attachment = posts.indexOf("/api/tasks/t-new/attachments");
+    expect(chat).toBeGreaterThanOrEqual(0);
+    expect(attachment).toBeGreaterThan(chat);
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Attached a file", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/tasks/t-new/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
+    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
+    expect(el.querySelector(".mate-chat")?.textContent).toContain("Attached a file");
+    expect(el.querySelector(".mate-chat")?.textContent).not.toContain("screenshot.png");
+  });
 });
 
 describe("several chats", () => {

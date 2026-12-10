@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, parseRepos, RepoInput, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
+import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
@@ -396,6 +397,7 @@ const LabelArgs = z.object({
   label: z.string().min(1).max(100).optional(),
   authority: z.enum(AUTHORITIES).optional().describe("Only for adding needs-decision: what the owner alone must decide (money, credential, security_tradeoff or user_visible)"),
   evidence: z.string().trim().min(10).max(400).optional().describe("Only for adding needs-decision: one sentence saying why that authority is at stake"),
+  decision_ref: z.string().trim().min(8).max(300).optional().describe(CITE_HELP),
 });
 const StateArgs = z.object({ repo, number: issueNo, state: z.enum(["open", "closed"]), reason: z.enum(["completed", "not_planned"]).optional(), note: z.string().min(1).max(60_000).optional() });
 
@@ -418,6 +420,12 @@ function decisionNeedsAuthority(r: MaintainedRepo, which: string, a: z.infer<typ
   throw new Refused(`${DECISION_LABEL} is only for what the owner alone decides: pass authority (${AUTHORITIES.join(", ")}) and one sentence of evidence. Any other choice is the fleet's: add ${r.fix_label} and brief the engineer with your recommended option.`);
 }
 
+
+/** Adding needs-decision passes the gate: the owner's repos only, never an answered question, and user_visible only for a recorded decision it reverses. */
+async function escalationGate(gh: GitHub, ctx: HostApi, r: MaintainedRepo, number: number, a: { authority?: string | undefined; decision_ref?: string | undefined }): Promise<void> {
+  const events = await labelEvents(gh, r, number, { only: DECISION_LABEL, isPr: async () => false });
+  await decisionGate(gh, ctx, r, number, a, events);
+}
 
 // The Maintainer's verdict on an issue, one write whatever the verdict: the code, not the caller, decides what the repo's
 // settings make of it (its `actions`, its protected labels, its fix label) and writes the citation line. Each comment carries
@@ -443,6 +451,7 @@ const VerdictArgs = z.object({
   merge_sha: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("fixed, merged: the PR's merge commit"),
   authority: z.enum(AUTHORITIES).optional().describe("decision: what the owner alone must decide"),
   evidence: z.string().trim().min(10).max(400).optional().describe("decision: one sentence saying why that authority is at stake"),
+  decision_ref: z.string().trim().min(8).max(300).optional().describe(`decision: ${CITE_HELP}`),
   bundle: z.boolean().optional().describe("decision: the issue is a bundle whose bug part is fixed on its own, so it keeps the fix label"),
   body: z.string().max(60_000).optional().describe("Set by the code"),
 });
@@ -563,7 +572,7 @@ async function verdictIssue(gh: GitHub, r: MaintainedRepo, a: VerdictIn): Promis
 }
 
 /** The requests a verdict makes on the issue as it is now. */
-async function verdictPlan(gh: GitHub, r: MaintainedRepo, a: VerdictIn, issue: IssueNow, body: string, sweep: { step: string } | undefined): Promise<ReturnType<typeof request>[]> {
+async function verdictPlan(gh: GitHub, ctx: HostApi, r: MaintainedRepo, a: VerdictIn, issue: IssueNow, body: string, sweep: { step: string } | undefined): Promise<ReturnType<typeof request>[]> {
   const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
   await assertTrusted(gh, r, a.number);
   const labels = labelNames(issue);
@@ -580,6 +589,7 @@ async function verdictPlan(gh: GitHub, r: MaintainedRepo, a: VerdictIn, issue: I
       if (!r.fixes && !r.features) refuse(`fixes and features are off on ${r.repo}: give the verdict note with your recommendation`);
       if (has(DECISION_LABEL)) refuse(`#${a.number} already waits on the owner (${DECISION_LABEL})`);
       if (!a.authority || !a.evidence) refuse(`${DECISION_LABEL} is only for what the owner alone decides: pass authority (${AUTHORITIES.join(", ")}) and one sentence of evidence. Any other choice is the fleet's: give the verdict real and brief the fix.`);
+      await escalationGate(gh, ctx, r, a.number, a);
       return [comment, ...add(DECISION_LABEL), ...(a.bundle ? [] : drop(r.fix_label))];
     case "duplicate":
     case "invalid":
@@ -603,7 +613,7 @@ async function verdictPlan(gh: GitHub, r: MaintainedRepo, a: VerdictIn, issue: I
 
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
-    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`; the owner is then asked once. Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
+    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
     LabelArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -621,6 +631,7 @@ export const maintainerWrites: Record<string, Write> = {
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       if (a.action === "add") {
         if (present) throw new Refused(`#${a.number} already carries ${which}`);
+        if (which === DECISION_LABEL) await escalationGate(gh, ctx, r, a.number, a);
         return { requests: [request("POST", `${base}/labels`, { labels: [which] }, permissions)] };
       }
       if (!present) throw new Refused(`#${a.number} doesn't carry ${which}`);
@@ -667,14 +678,14 @@ export const maintainerWrites: Record<string, Write> = {
     },
   ),
   github_issue_verdict: write(
-    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide (needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the owner is asked once). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
+    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide (needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the issue waits on the owner's answer on GitHub). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
     VerdictArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const { issue, sweep } = await verdictIssue(gh, r, a);
       const body = a.body ?? verdictBody(a, sweep);
       outside(body, "comment");
-      return { requests: await verdictPlan(gh, r, a, issue, body, sweep) };
+      return { requests: await verdictPlan(gh, ctx, r, a, issue, body, sweep) };
     },
     // The comment as it will be posted (owner data replaced), so the signature lands on it. Right before sending, the issue is
     // read again: a sweep verdict whose step changed (a reply came, the notice became due) is refused, never sent stale.

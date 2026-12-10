@@ -320,10 +320,10 @@ const STARTER = "What can you help me with before I connect anything?";
 const DRAFT = "draft:home-ask";
 const readDraft = () => {
   try {
-    return localStorage.getItem(DRAFT) ?? STARTER;
-    // ignore: no storage: the suggestion shows
+    return localStorage.getItem(DRAFT) ?? "";
+    // ignore: no storage: the box starts empty
   } catch {
-    return STARTER;
+    return "";
   }
 };
 const keepDraft = (text: string | null) => {
@@ -334,18 +334,18 @@ const keepDraft = (text: string | null) => {
   } catch {}
 };
 
-/** Home's ask box: a suggested question, prefilled only while the owner has no draft of their own (it survives a trip to another page). Never sent for the owner: it opens Ask Aiden with the words in the composer. Secondary while Get started is open (one primary per screen). */
+/** Home's ask box: empty, with the suggested question as its placeholder, while the owner has no draft of their own (a draft survives a trip to another page). The suggestion button sends it; typed words only open Ask Aiden with them in the composer. Secondary while Get started is open (one primary per screen). */
 export function HomeAsk({ secondary }: { secondary: boolean }) {
   const [text, setText] = useState(readDraft);
   const edit = (t: string) => (setText(t), keepDraft(t));
-  const ask = () => (keepDraft(null), openAsk({ text: text.trim() }), setText(STARTER));
+  const send = (words: string) => (keepDraft(null), openAsk({ text: words.trim() }), setText(""));
   return (
     <section className="gs-ask ui-card enter" aria-label="Ask Aiden">
       <label className="gs-ask-label" htmlFor="home-ask">Ask Aiden</label>
-      <textarea id="home-ask" rows={2} value={text} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) ask(); }} />
+      <textarea id="home-ask" rows={2} value={text} placeholder={STARTER} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) send(text); }} />
       <div className="gs-actions">
-        <Button variant={secondary ? "default" : "primary"} className="press" disabled={!text.trim()} onClick={ask}>Ask Aiden</Button>
-        {text === STARTER && <span className="gs-hint">A suggested first question. Replace it with your own.</span>}
+        <Button variant={secondary ? "default" : "primary"} className="press" disabled={!text.trim()} onClick={() => send(text)}>Ask Aiden</Button>
+        {!text.trim() && <Button variant="quiet" size="sm" onClick={() => send(STARTER)}>Try: {STARTER}</Button>}
       </div>
     </section>
   );
@@ -360,7 +360,7 @@ function tipsFor(gs: GetStarted): Tip[] {
   const chosen = gs.reach.set ? gs.reach.transports[0] : undefined;
   const where = chosen ? channelName(chosen) : "";
   return [
-    { id: "talk", title: "Talk to Aiden", text: <>Press <Kbd>{askKey}</Kbd> on any page{where ? `, or message them on ${where}` : ""}.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
+    { id: "talk", title: "Talk to Aiden", text: <>Ask Aiden from the button on every page{where ? `, or message them on ${where}` : ""}, or press <Kbd>{askKey}</Kbd>. A browser extension can take {askKey} before the page does.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
     { id: "cc", title: "cc an agent", text: <>Write “cc {gs.teammate?.name ?? "a teammate's name"}” in any Slack, Telegram or email thread of yours and they pick it up.</> },
     { id: "others", title: "Others can reach your agents too", text: "Teammates can DM or @mention your Slack bot, or email an agent's address." },
     { id: "hire", title: "Hire a teammate", text: "Describe the job in one sentence.", action: <LinkButton size="sm" href="#/agents/hire">Open Hire</LinkButton> },

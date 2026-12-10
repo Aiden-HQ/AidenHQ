@@ -411,7 +411,7 @@ test.concurrent("gh api works with a token the kernel narrowed to the repo the c
 test.concurrent("a repo the kernel refuses stops the call with the kernel's words; a write needs a token it does not hold", async () => {
   const { got, res } = await tools;
   expect(res("outside").code).not.toBe(0);
-  expect(res("outside").out).toContain("evil/x is not a repository this session may reach");
+  expect(res("outside").out).toContain("evil/x is not one of the repositories agents work on");
   expect(got.seen.some((s) => s.path.startsWith("/repos/evil"))).toBe(false);
   // The read token on a write: GitHub's refusal, nothing more.
   expect(res("write").code).not.toBe(0);

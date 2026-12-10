@@ -16,8 +16,8 @@ const FRONT = "chief-of-staff";
 // The empty chat's example asks: a schedule in plain words and the library, then the two everyday ones.
 const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
-/** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat). */
-const store = { open: false, agent: FRONT, chat: null as string | null, text: "", n: 0, listeners: new Set<() => void>() };
+/** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat); `textAt`: counts requests to put words in the composer, so the same words asked for twice seed twice. */
+const store = { open: false, agent: FRONT, chat: null as string | null, text: "", textAt: 0, n: 0, listeners: new Set<() => void>() };
 const emit = () => (store.n++, store.listeners.forEach((l) => l()));
 const subscribe = (l: () => void) => (store.listeners.add(l), () => void store.listeners.delete(l));
 
@@ -26,7 +26,7 @@ export function openAsk(opts: { text?: string; chat?: string; toggle?: boolean }
   if (opts.toggle && store.open) store.open = false;
   else {
     store.open = true;
-    if (opts.text) (store.text = opts.text), (store.agent = FRONT), (store.chat = null);
+    if (opts.text) (store.text = opts.text), (store.textAt++), (store.agent = FRONT), (store.chat = null);
     // One of Aiden's own chats (a task id), shown in the panel.
     if (opts.chat) (store.agent = FRONT), (store.chat = opts.chat);
   }
@@ -122,9 +122,9 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
   const show = (chat: string | null) => ((store.chat = chat), setHistory(false), emit());
   // A prefilled message (openAsk({ text })) seeds the composer once; it then lives in the saved draft, so edits survive a remount.
   // It is Aiden's composer that takes it, once: after that the draft is the truth (a remount, or Max's composer, gets none).
-  const seed = useRef({ text: "", n: 0, last: "", used: false });
-  if (store.text && store.text !== seed.current.last) seed.current = { text: store.text, n: seed.current.n + 1, last: store.text, used: false };
-  if (!store.text) seed.current.last = "";
+  // `textAt` is the request, not the words: asking for the same suggestion again (Try again after a send) seeds again.
+  const seed = useRef({ text: "", at: 0, n: 0, used: false });
+  if (store.text && store.textAt !== seed.current.at) seed.current = { text: store.text, at: store.textAt, n: seed.current.n + 1, used: false };
   // Used once a composer started from it: not while the chat is still loading, when no composer exists to take it.
   const onSeeded = useCallback((n: number) => void (seed.current.n === n && !seed.current.used && ((seed.current.used = true), emit())), []);
   const seeded = agent.key === FRONT && !seed.current.used ? seed.current : { text: "", n: seed.current.n };
@@ -155,7 +155,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
         ) : store.chat === "new" ? (
           <NewChat key={`new:${agent.key}`} agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => show(task)} />
         ) : store.chat ? (
-          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} />
+          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (
           <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}

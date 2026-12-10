@@ -12,9 +12,6 @@ import { onCallOutcome, pass, sweepAll } from "./work.ts";
 const Events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: z.unknown() })) });
 const Body = z.object({ resource: z.string().optional(), text: z.string().optional(), id: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), data: z.record(z.string(), z.unknown()).optional() });
 
-// What each typed authority means to the owner; the github module's label tool accepts only these.
-const AUTHORITY: Record<string, string> = { money: "it spends money", credential: "it needs a credential only you can create", security_tradeoff: "it is a security trade-off", user_visible: "it changes what users see" };
-
 type Ev = { position: string; kind: string; body: unknown };
 
 /** Work owed for the pass: once per (kind, issue, event). */
@@ -53,13 +50,6 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
     }
     const watched = (r.fixes && same(label, r.fix_label)) || (decides && (label === BUILD || label === DECISION));
     return watched && (await owe(q, position, "label", r.repo, number, { label })) ? [due(position)] : [];
-  }
-  if (kind === "github.decision_asked") {
-    // The App placed needs-decision for a typed authority, on a repo whose workflow answers it: each placement is one event, so one ask.
-    const reason = z.object({ authority: z.string(), evidence: z.string() }).safeParse(data);
-    if (!decides || !reason.success) return [];
-    const text = `${ref} waits on you because ${AUTHORITY[reason.data.authority] ?? reason.data.authority}: ${reason.data.evidence} Answer on the issue: a comment, or the agent-build label to build it as written.`;
-    return [{ position, kind: "notify", notice: { kind: "decision", text: text.slice(0, 4_000), dedupe_key: `maintainer-ask:${ref}:${position}` } }];
   }
   if (kind === "issues.unlabeled") {
     if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);

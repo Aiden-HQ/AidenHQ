@@ -189,8 +189,8 @@ export async function runKernel(env: Env): Promise<void> {
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
-  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const computers = computersOpts(env, { vault, models, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   // A repository the owner named (the instance repository above all) is read with the install's own credential for it, as the kernel's other git reads are.

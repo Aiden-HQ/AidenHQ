@@ -5,7 +5,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UID } from "./compose.ts";
 import { createApi, serveSocket } from "./api.ts";
-import { recoverExposure } from "./exposure.ts";
+import { recoverExposure, syncFirewall } from "./exposure.ts";
 import { startHealth } from "./health.ts";
 import { startGrafanaToken } from "./grafana-token.ts";
 import { startHostMetrics } from "./host-metrics.ts";
@@ -29,6 +29,11 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
     if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `An exposure switch to ${undone.undone} was cut short and has been undone: the board is back on its previous address.` : `An exposure switch to ${undone.undone} was cut short and could not be undone: run the installer again to repair access.`);
     await withLock(w.dir, () => resume(w.host, w.store));
     if (!done) {
+      // A boot rendered legacy's public firewall afresh (a host moved from legacy keeps it): the published ports go back into it.
+      await withLock(w.dir, () => syncFirewall(w.ops, w.expo.read())).catch((e: unknown) => {
+        if (e instanceof Busy) throw e;
+        console.error("updater: syncing the firewall at the start failed", e);
+      });
       // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now.
       await withSettled(w.dir, w.store, async () => {
         const s = await w.store.read();

@@ -472,7 +472,9 @@ const SetupFlow = z.strictObject({
   when: z.record(name, SettingScalar).optional(),
   steps: z.array(z.strictObject({
     id: name,
-    kind: z.enum(["paste", "choose", "action", "wait"]),
+    // `redirect`: the press sends the owner's browser to the vendor (`op` answers where, given `return_url` and the asked inputs) and
+    // the vendor sends it back to `return_url`, where `finish` reads the answer; the kernel binds the round trip to the owner, once.
+    kind: z.enum(["paste", "choose", "action", "wait", "redirect"]),
     // What the Board shows for the step: a heading and markdown instructions (where to click, what to copy). Text is data, never
     // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
     title: text.max(120).optional(),
@@ -491,7 +493,9 @@ const SetupFlow = z.strictObject({
     confirm: text.max(60).optional(),
     // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
     ask: z.array(name).max(4).optional(),
-    // An action's answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
+    // A redirect's op on the way back: given the vendor's `query`; the browser then returns to this flow's next step.
+    finish: text.optional(),
+    // An action's (or a redirect's `finish`) answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
     remember: z.record(name, name).optional(),
     // Secrets an action makes stale (a new app's bot token): cleared when it succeeds, so their paste steps ask again.
     forget: z.array(name).max(8).optional(),
@@ -997,7 +1001,8 @@ export const Manifest = z.strictObject({
       else if (d.values !== undefined && !d.values.some((v) => v === want)) fail(["setup_flows", fi, "when", k], `when ${k}: ${String(want)} is not one of its values (${d.values.map(String).join(", ")})`);
     }
     for (const [si, st] of f.steps.entries()) {
-      for (const k of Object.values(st.remember ?? {})) if (st.kind !== "action" || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's, into one of this module's settings: ${k}`);
+      for (const k of Object.values(st.remember ?? {})) if ((st.kind !== "action" && st.kind !== "redirect") || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's or a redirect's, into one of this module's settings: ${k}`);
+      if ((st.kind === "redirect") !== (st.finish !== undefined) || (st.kind === "redirect" && !st.op)) fail(["setup_flows", fi, "steps", si, "finish"], "a redirect step names its op and its finish op, and only a redirect has a finish");
       if (st.if_unsaved && (st.kind !== "paste" || !st.secret)) fail(["setup_flows", fi, "steps", si, "if_unsaved"], "if_unsaved is for a paste step");
       if (st.forget) {
         if (st.kind !== "action") fail(["setup_flows", fi, "steps", si, "forget"], "forget is an action's");

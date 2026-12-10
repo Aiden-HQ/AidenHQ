@@ -61,7 +61,7 @@ const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path
 const profile = { id: "id-iris", key: "iris", name: "Iris", model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null };
 const field = (name: string, value: unknown, rev: number) => ({ subject: { kind: "agent", agent: "id-iris", field: name }, key: `agent:id-iris:${name}`, value, rev, overridden: false, active: true });
 const agentPage = (over: Record<string, unknown> = {}) => ({
-  profile, handbook: "How Iris works", rules: "Be brief", grants: [], runs: [], tasks: [], behind: [], chatTask: "t-chat",
+  profile, handbook: "How Iris works", rules: "Be brief", grants: [], runs: [], tasks: [], needs: { total: 0, rows: [] }, behind: [], chatTask: "t-chat",
   settings: [field("name", "Iris", 1), field("models", { openrouter: { model: "deepseek-flash", effort: "high" } }, 3), field("enabled", true, 2), field("handbook", "How Iris works", 5), field("rules", "Be brief", 6), field("max_parallel", 2, 4)],
   ...over,
 });
@@ -71,6 +71,37 @@ const agentRoutes = (extra: (p: string, m: string, b: any) => unknown = () => un
   (p === "/api/models" ? catalog : p === "/api/agents/iris" ? agentPage() : p === "/api/agents" ? { roster: [profile], attention: { failed: [], idle: [], behind: [] } } : p === "/api/settings" && m === "POST" ? { revision: "rev-1", rev: {} } : p === "/api/settings/undo" ? { revision: "rev-2", rev: {} } : undefined);
 
 describe("agent page", () => {
+  it("lists a board need its task list does not carry, and links a card to its own page", async () => {
+    const now = new Date().toISOString();
+    const decision = { id: "w-1", decision: { id: "d-1", state: "pending", digest: "sha", expiresAt: now, stale: false }, task: null, agent: null, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: now };
+    const needs = { total: 1, rows: [{ kind: "approval", id: "d-1", since: now, task: { id: "t-chat", identifier: "WOR-7", title: "Chat with Iris" }, agent: { key: "iris", name: "Iris" }, decision }] };
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ needs }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    expect(el.textContent).toContain("Needs you");
+    expect(el.textContent).toContain("Approve post message on slack?");
+    // #/approvals/ reads the card's write, not its decision id.
+    expect(el.querySelector<HTMLAnchorElement>("a[href='#/approvals/w-1']")).not.toBeNull();
+    // The chat task is not also listed as a task of its own.
+    expect(el.querySelector("a[href='#/t/t-chat']")).toBeNull();
+  });
+
+  it("shows no Needs you section when the board attributes nothing to the agent", async () => {
+    kernel(agentRoutes());
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    expect(el.textContent).not.toContain("Needs you");
+    expect(el.querySelector("a[href^='#/approvals/']")).toBeNull();
+  });
+
+  it("keeps a task waiting on another agent in Waiting, not as a need", async () => {
+    const now = new Date().toISOString();
+    const tasks = [{ task: { id: "t-wait", identifier: "WOR-8", title: "Reply from Sam" }, status: "waiting_owner", updatedAt: now }];
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    expect(el.textContent).not.toContain("Needs you");
+    expect(el.textContent).toContain("Waiting");
+    expect(el.querySelector<HTMLAnchorElement>("a[href='#/t/t-wait']")?.textContent).toContain("Reply from Sam");
+  });
+
   it("saves a field at once on its revision, and Undo restores it", async () => {
     const sent = kernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));

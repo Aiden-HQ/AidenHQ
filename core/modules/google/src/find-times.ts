@@ -35,6 +35,8 @@ export interface FindTimesArgs {
   /** A slot must also be free at the same weekday and time in each of the next N weeks (default 1: this one only). */
   weeks?: number | undefined;
   days?: Day[] | undefined;
+  /** Only the best slot of each day: what to share when someone asks when the owner is available. */
+  one_per_day?: boolean | undefined;
   preferred?: Windows | undefined;
   timezone: string;
   account?: string | undefined;
@@ -164,7 +166,7 @@ function personAt(p: PersonInput, start: number, end: number): PersonSlot {
 /**
  * Slots of `duration_min` clear of busy time plus `buffer_min`, `min_notice_hours` away, on days under `max_per_day` meetings. Ranked: everyone required in core hours, then fewer people outside
  * their hours, then fewer in stretch (people with a known zone are never excluded for hours), then inside `preferred`, then tier (best call window, ok, last resort), then back-to-back with an owner
- * meeting (both sides before one), then more optional people free, then earliest. Overlapping slots are thinned to the best of each.
+ * meeting (both sides before one), then more optional people free, then earliest. Overlapping slots are thinned to the best of each; with `one_per_day`, each day keeps only its best.
  */
 export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonInput[], now = Date.now(), calendarZone = args.timezone): FoundSlot[] {
   if (!validZone(args.timezone)) throw new Error(`unknown timezone ${args.timezone}`);
@@ -232,7 +234,8 @@ export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonI
   const ranked = [...found.values()].sort((x, y) => Number(!!(x.stretch + x.outside)) - Number(!!(y.stretch + y.outside)) || x.outside - y.outside || x.stretch - y.stretch || Number(!x.preferred) - Number(!y.preferred) || TIER_RANK[x.tier] - TIER_RANK[y.tier] || y.sides - x.sides || y.optionalFree - x.optionalFree || x.start - y.start);
   const picked: Candidate[] = [];
   for (const c of ranked) {
-    if (picked.length >= MAX_SLOTS) break;
+    if (picked.length >= (args.one_per_day ? Infinity : MAX_SLOTS)) break;
+    if (args.one_per_day && picked.some((p) => dateIn(p.start, p.zone) === dateIn(c.start, c.zone))) continue;
     if (!picked.some((p) => c.start < p.end && c.end > p.start)) picked.push(c);
   }
   return picked.map((c) => ({ start: renderInZone(new Date(c.start).toISOString(), c.zone), end: renderInZone(new Date(c.end).toISOString(), c.zone), tier: c.tier, timezone: c.zone, people: c.people, optional_free: c.optionalFree }));

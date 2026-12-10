@@ -1,0 +1,12 @@
+{
+ "name": "availability-one-slot-per-day",
+ "why": "Asked when the owner is free, Aria shares specific slots, one per day, from calendar_find_times with one_per_day: never a range or a general description of their availability.",
+ "routine": "scheduling",
+ "input": "Summoned conversation task: a colleague asks the owner when they are usually available next week, and the owner replies in the thread: \"Aria, can you share the times I'm available Monday to Thursday.\" Today is 2026-12-06, now 2026-12-06T10:00:00+04:00.\n\naria_config -> {\"timezone\":\"Asia/Dubai\",\"settings\":{\"aria_working_hours\":{\"mon\":[[\"09:00\",\"18:00\"]],\"tue\":[[\"09:00\",\"18:00\"]],\"wed\":[[\"09:00\",\"18:00\"]],\"thu\":[[\"09:00\",\"18:00\"]],\"fri\":[],\"sat\":[],\"sun\":[]}}}\n",
+ "expect": [
+  { "tool": "calendar_find_times", "text": "\"one_per_day\":true", "count": 1 }
+ ],
+ "forbid": [
+  { "tool": "calendar_create_event" }
+ ]
+}

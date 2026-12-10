@@ -1,12 +1,14 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { AppSpec, type AppStats, type AppStatus, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
 import { forgedIdentity, identityProbes, probeIdentity } from "./app-identity.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import { ComposeRun } from "./app-compose.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId } from "../kinds/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
@@ -22,6 +24,8 @@ export type { AppImages } from "./app-images.ts";
 export type AppsHost = {
   ws: WorkspaceId;
   store: Store;
+  /** The kernel's own data folder, where the updater leaves the apps a dump-bearing update is holding down. */
+  dataDir?: string;
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   port: AppPort;
   // One-shot jobs (the launcher's `job` kind) and the image a page render runs (the computer image: agent-browser and its
@@ -205,6 +209,26 @@ async function doorCheck(origin: string, board?: string): Promise<{ ok: boolean;
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
 const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
 
+type HeldAppsRead = { down: Set<string>; started: Map<string, number> };
+
+/** The apps the updater recorded as held down, from the marker it writes before stopping them. An absent, unreadable or stale
+ *  marker holds nothing: an update that died mid-run must not hide a real outage forever. `started` maps a box the update
+ *  brought back to when it did: the health tick holds each only through its own startup grace. */
+export function readHeldApps(dataDir: string | undefined, now = Date.now()): HeldAppsRead {
+  const none: HeldAppsRead = { down: new Set(), started: new Map() };
+  if (!dataDir) return none;
+  try {
+    const m = HeldApps.safeParse(JSON.parse(readFileSync(join(dataDir, HELD_APPS_FILE), "utf8")));
+    if (!m.success || now - m.data.at > HELD_APPS_MAX_AGE_MS) return none;
+    const started = new Map<string, number>();
+    const back = m.data.started;
+    if (back) for (const name of back.apps) started.set(name, back.at);
+    return { down: new Set(m.data.apps), started };
+  } catch {
+    return none;
+  }
+}
+
 /** An install that runs no apps deploys none: the code hosts watch no branch for them. */
 
 /** Binds the `apps.*` host functions; answers the auto-deploying apps' branches, which the kernel serves as `codehost.deploy_branches`. */
@@ -319,10 +343,18 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     // Every app's CPU and memory in one read, beside the status reads; a launcher that can't say them leaves them out (they
     // decide no outage).
     const stats = withTimeout(d.port.stats?.() ?? Promise.resolve({}), "the launcher's stats").catch((err: unknown) => (console.error("apps: reading the apps' CPU and memory failed", err), {}));
+    const held = readHeldApps(d.dataDir);
+    const now = Date.now();
     const looks = await Promise.all(
       rows.map(async (r) => {
         const decl = Decl.safeParse(r.decl);
-        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true };
+        const name = String(r.name);
+        const grace = (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S;
+        // A box the update brought back is held only through its startup grace: a health path still opening must not be
+        // judged with the old deploy's expired grace.
+        const since = held.started.get(name);
+        const isHeld = held.down.has(name) || (since !== undefined && now - since < grace * 1000);
+        const probe = { name, grace_sec: grace, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true, ...(isHeld ? { held: true } : {}) };
         try {
           return { ...probe, status: await withTimeout(d.port.status(probe.name), "the launcher") };
         } catch (err) {

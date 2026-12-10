@@ -20,7 +20,7 @@ const kernel = Bun.serve({
     if (req.headers.get("authorization") !== `Bearer ${SBX}`) return new Response("unauthorized", { status: 401 });
     const body = (await req.json()) as { repo?: string };
     asked.push({ repo: String(body.repo), auth: req.headers.get("authorization") });
-    if (!/^acme\//.test(String(body.repo))) return new Response(`${body.repo} is not a repository this session may reach`, { status: 403 });
+    if (!/^acme\//.test(String(body.repo))) return new Response(`${body.repo} is not one of the repositories agents work on`, { status: 403 });
     return Response.json({ token: tokenFor(String(body.repo)), expiresAt: "2030-01-01T00:00:00Z" });
   },
 });

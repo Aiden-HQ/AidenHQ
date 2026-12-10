@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { AgentPage, connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
@@ -54,6 +54,16 @@ test("laneOf covers the five lanes, and a wait on another agent is blocked, not 
   expect(laneOf({ status: "done", needsOwner: false }, null, null, 0)).toBe("done_today");
 });
 
+test("a task's page says its work failed, a chat task's too, though the board's work list leaves chats out", async () => {
+  const x = await open();
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const task = await x.task(broken, { title: "Doomed" });
+  await until("failed work", async () => (await x.pending(broken, task))?.failed_rev !== null && (await x.pending(broken, task))?.live_run === null);
+  await x.q("update core.tasks set chat_agent = $2 where workspace_id = $1 and id = $3", [x.ws, broken, task]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ failed: true, chat: { agent: { key: "broken" } } });
+});
+
 test("needs you holds asks, cards, people waiting and failed work, newest first, snoozes excluded", async () => {
   const { x, task: cardTask } = await cardWorld();
   const scout = await x.agent("scout");
@@ -87,6 +97,15 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("an agent's page lists the needs the board attributes to it, including a card on a chat task its task list leaves out", async () => {
+  const { x, agent, task, decision } = await cardWorld();
+  await x.q("update core.tasks set chat_agent = $2 where workspace_id = $1 and id = $3", [x.ws, agent, task]);
+  const page = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body);
+  expect(page.tasks).toEqual([]);
+  expect(page.needs.total).toBe(1);
+  expect(page.needs.rows).toEqual([expect.objectContaining({ kind: "approval", id: z.string().parse(decision.id) })]);
 });
 
 test("needs you lists the owner's own task an agent left with nothing armed, with no page", async () => {

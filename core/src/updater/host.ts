@@ -1,7 +1,7 @@
 // The Host on a real machine (plan p7 Task 3): docker compose against /opt/aidenhq/compose.yaml. The updater holds no database
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,11 +9,11 @@ import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
 import { launcherPreparing, pruneUnusedImages, releaseDigests } from "./images.ts";
-import { BASELINE_MIGRATION, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { TRUSTED_WEB, appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
@@ -40,19 +40,20 @@ const withoutStack = (lines: string[]): string => {
   return lines.slice(0, end).join("\n");
 };
 
-/** The end of a failed command's output for a one-line message: docker pull progress at the start never hides the real cause. */
-export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string => {
-  const whole = (r.err.trim() ? r.err : r.out).trim();
-  const text = withoutStack(whole.split("\n")).replace(/\s+/g, " ").trim() || whole.replace(/\s+/g, " ").trim();
-  return text.length > limit ? `…${text.slice(-limit)}` : text;
-};
-
-/** A failed step's reason with Docker's own `level=warning` lines gone (compose prints those first; a project shared with legacy lists
- *  every legacy container as an orphan): whole up to 400 characters, else its start and its end, since pg_restore puts its cause
- *  before the SQL and compose its error after the progress. */
-export const reason = (r: Pick<Result, "out" | "err">): string => {
-  const text = (r.err || r.out).split("\n").filter((l) => !/\blevel=warning\b/.test(l)).join("\n").trim();
-  return text.length <= 400 ? text : `${text.slice(0, 200)} … ${text.slice(-200)}`;
+/** A failed command's cause in one line: the end of stderr, then the end of stdout (where a check prints its verdict, after the log
+ *  on stderr), within `limit` characters. Docker's `level=warning` lines (compose prints those first; a project shared with legacy
+ *  lists every legacy container as an orphan), pg_restore's echoed statements and stack frames go; the ends stay, since progress
+ *  and logs come first. */
+export const reason = (r: Pick<Result, "out" | "err">, limit = 400): string => {
+  // pg_restore prints its error, then the whole statement after `Command was:`: the statement goes so the error stays in the tail.
+  const flat = (s: string) => withoutStack(s.trim().replace(/\nCommand was: [\s\S]*?(?=\npg_restore: |$)/g, "").split("\n").filter((l) => !/\blevel=warning\b/.test(l))).replace(/\s+/g, " ").trim();
+  const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s);
+  const err = flat(r.err);
+  const out = flat(r.out);
+  if (!err || !out) return tail(err || out, limit);
+  // Each stream gets half, and what the shorter one leaves over goes to the other.
+  const half = Math.floor(limit / 2);
+  return `${tail(err, Math.max(half, limit - out.length))} | ${tail(out, Math.max(half, limit - err.length))}`;
 };
 
 /** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
@@ -62,7 +63,7 @@ export class CommandFailed extends Error {
   readonly out: string;
   readonly err: string;
   constructor(what: string, r: Result) {
-    super(`${what} failed (exit ${r.code}): ${outputTail(r)}`);
+    super(`${what} failed (exit ${r.code}): ${reason(r)}`);
     this.what = what;
     this.code = r.code;
     this.out = r.out.trim();
@@ -392,7 +393,8 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
-  let published: TrustedWeb[] = [];
+  // Until this process renders, what the compose file on disk publishes (an updater restart renders nothing).
+  let published: TrustedWeb[] | undefined;
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
@@ -430,6 +432,16 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
+  const CaddyPorts = z.object({ services: z.object({ caddy: z.object({ ports: z.array(z.string()).optional() }).loose().optional() }).loose() }).loose();
+  const publishedOnDisk = (): TrustedWeb[] => {
+    let ports: string[] = [];
+    try {
+      ports = CaddyPorts.safeParse(Bun.YAML.parse(readFileSync(composeFile, "utf8"))).data?.services.caddy?.ports ?? [];
+    } catch {
+      // No file or an unreadable one: nothing is known to be published, and the next render writes it again.
+    }
+    return TRUSTED_WEB.filter((t) => ports.some((p) => p.endsWith(`:${t.port}`)));
+  };
   const project = o.project ?? PROJECT;
   const compose = o.compose ?? ["docker", "compose", "-p", project, "-f", composeFile];
   const network = `${project}_internal`;
@@ -597,22 +609,25 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
     // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
     // `no` can depend on an earlier one and exit for good when it is started first.
-    const apps = await ok(["docker", "ps", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}} {{.Label "aidenhq.order"}}'], "listing the running app boxes");
-    const running = apps.out
+    const apps = await ok(["docker", "ps", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}}|{{.Label "aidenhq.order"}}|{{.Label "aidenhq.sandbox"}}'], "listing the running app boxes");
+    const boxes = apps.out
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean)
       .map((l) => {
-        const [id = "", order = ""] = l.split(/\s+/);
-        return { id, order: Number(order || Number.POSITIVE_INFINITY) };
+        const [id = "", order = "", sandbox = ""] = l.split("|");
+        return { id, order: Number(order || Number.POSITIVE_INFINITY), name: sandbox.startsWith("app-") ? sandbox.slice(4) : "" };
       })
+      .filter((a) => a.id);
+    const running = boxes
+      .slice()
       .sort((a, b) => a.order - b.order)
-      .map((a) => a.id)
-      .filter(Boolean);
+      .map((a) => a.id);
     const ids = o.apps ? running : (await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers")).out.split("\n").map((l) => l.trim()).filter(Boolean);
     // Saved before the stop: a `docker stop` that fails part way has already stopped some of them, and without a record the
     // retry would not know to start those.
     await rememberApps(running);
+    await rememberHeldApps(boxes.map((a) => a.name).filter(Boolean));
     if (ids.length) await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
     return running;
   }
@@ -620,18 +635,27 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // The app boxes `stopServices` stopped (already in their start order), started again after the restore as the same containers:
   // `docker stop` is an explicit stop that `restart: unless-stopped` never undoes, and a redeploy is not needed to get an app
   // back. Each one that does not start is returned with docker's reason, so the restore reports it instead of leaving it down.
-  async function startApps(ids: string[]): Promise<string[]> {
+  async function startAppBoxes(ids: string[]): Promise<{ failed: string[]; ids: string[] }> {
     const failed: string[] = [];
+    const failedIds: string[] = [];
     for (const id of ids) {
       const r = await run(["docker", "start", id]);
-      if (r.code !== 0) failed.push(`${id}${r.err.trim() ? ` (${r.err.trim().slice(0, 300)})` : ` (exit ${r.code})`}`);
+      if (r.code !== 0) {
+        failed.push(`${id}${r.err.trim() ? ` (${r.err.trim().slice(0, 300)})` : ` (exit ${r.code})`}`);
+        failedIds.push(id);
+      }
     }
-    return failed;
+    return { failed, ids: failedIds };
+  }
+  async function startApps(ids: string[]): Promise<string[]> {
+    return (await startAppBoxes(ids)).failed;
   }
 
   // The app boxes a restore has stopped and not started yet, one id a line. They are down, so `docker ps` no longer names
   // them: without this record a failed or crashed restore would never know which apps to bring back.
   const pendingFile = join(paths.data, "restore-apps.pending");
+  // The apps an update is holding down, for the kernel's health tick: `<data>/kernel` is the kernel's own data folder.
+  const heldFile = join(paths.data, "kernel", HELD_APPS_FILE);
   function pendingApps(): string[] {
     return existsSync(pendingFile) ? readFileSync(pendingFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
   }
@@ -648,6 +672,57 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   }
   async function forgetApps(): Promise<void> {
     rmSync(pendingFile, { force: true });
+    rmSync(heldFile, { force: true });
+  }
+
+  // The marker, when it is fresh: an update that died mid-run must not hide a real outage forever.
+  function heldMarker(): HeldApps | undefined {
+    if (!existsSync(heldFile)) return undefined;
+    try {
+      const m = HeldApps.safeParse(JSON.parse(readFileSync(heldFile, "utf8")));
+      return m.success && Date.now() - m.data.at <= HELD_APPS_MAX_AGE_MS ? m.data : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  // Added to any an earlier attempt still holds, before anything stops: dropping them here would let the new kernel judge apps
+  // that are still down. A box about to stop again is no longer one this update started: it is down, not starting up.
+  function rememberHeldApps(names: string[]): void {
+    const m = heldMarker();
+    const started = m?.started?.apps.filter((n) => !names.includes(n)) ?? [];
+    setHeldApps([...(m?.apps ?? []), ...names], started.length && m?.started ? { at: m.started.at, apps: started } : undefined);
+  }
+  function setHeldApps(names: string[], started?: { at: number; apps: string[] }): void {
+    const all = [...new Set(names)];
+    if (all.length || started?.apps.length) writeHeldApps(all, started);
+    else rmSync(heldFile, { force: true });
+  }
+  // The kernel's own user owns this folder, so a fixed temp name could be a symlink this root process then follows: create a
+  // fresh exclusive one instead.
+  function writeHeldApps(apps: string[], started?: { at: number; apps: string[] }): void {
+    mkdirSync(dirname(heldFile), { recursive: true });
+    const tmp = `${heldFile}.${randomBytes(6).toString("hex")}.tmp`;
+    const fd = openSync(tmp, "wx", 0o644);
+    try {
+      writeFileSync(fd, `${JSON.stringify({ at: Date.now(), apps, ...(started ? { started } : {}) })}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, heldFile);
+    fsyncPath(dirname(heldFile));
+  }
+  // Every app box's name by its id, read before any of them starts: a redeploy can remove a stopped box mid-start, and one
+  // that no longer exists cannot be inspected afterwards. Undefined when Docker could not say (the marker then stays as it was).
+  async function appNamesById(): Promise<Map<string, string> | undefined> {
+    const r = await run(["docker", "ps", "-a", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}}|{{.Label "aidenhq.order"}}|{{.Label "aidenhq.sandbox"}}']);
+    if (r.code !== 0) return undefined;
+    const names = new Map<string, string>();
+    for (const line of r.out.split("\n")) {
+      const [id = "", , sandbox = ""] = line.trim().split("|");
+      if (id && sandbox.startsWith("app-")) names.set(id, sandbox.slice(4));
+    }
+    return names;
   }
 
   // The app boxes to start once a restore ends. When the database was restored they start now, saved and new together, and
@@ -656,9 +731,27 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   async function restoreApps(ids: string[], dbRestored: boolean): Promise<string[]> {
     const all = await rememberApps(ids);
     if (!dbRestored) return [];
-    const failed = await startApps(all);
-    if (!failed.length) await forgetApps();
-    return failed;
+    // The names before the starts: a redeploy can remove a stopped box between the record and this pass, so its start and a
+    // later inspect both fail. Knowing them now still lets the marker name only the boxes that really failed.
+    const names = await appNamesById();
+    const started = await startAppBoxes(all);
+    if (!started.failed.length) {
+      rmSync(pendingFile, { force: true });
+      // The boxes come back, but stay held through their own startup grace: a health path slower to open than the old
+      // deploy's grace must not be judged as an outage on the next tick.
+      const back = all.map((id) => names?.get(id)).filter((n): n is string => n !== undefined);
+      if (back.length) setHeldApps([], { at: Date.now(), apps: back });
+      else rmSync(heldFile, { force: true });
+      return [];
+    }
+    if (names === undefined) return started.failed;
+    const failed = new Set(started.ids);
+    // Only the boxes that did not start stay held until the marker ages out: the others are running again and are held only
+    // through their startup grace.
+    const back = all.filter((id) => !failed.has(id)).map((id) => names.get(id)).filter((n): n is string => n !== undefined);
+    const down = started.ids.map((id) => names.get(id)).filter((n): n is string => n !== undefined);
+    setHeldApps(down, back.length ? { at: Date.now(), apps: back } : undefined);
+    return started.failed;
   }
 
   // Whether the database has the vault's table (made by the release that keeps secrets there).
@@ -766,7 +859,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   };
 
   return {
-    published: () => published,
+    published: () => published ?? publishedOnDisk(),
     installProfiles: loadProfiles,
     networkUp,
     // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts);
@@ -818,7 +911,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           if (r.code === 0) { failed = undefined; break; }
           failed = failure(`pulling ${image}`, r);
           if (attempt < PULL_ATTEMPTS) {
-            console.error(`updater: pulling ${image} failed (attempt ${attempt}/${PULL_ATTEMPTS}, exit ${r.code}): ${outputTail(r, 200)}; retrying`);
+            console.error(`updater: pulling ${image} failed (attempt ${attempt}/${PULL_ATTEMPTS}, exit ${r.code}): ${reason(r, 200)}; retrying`);
             await backoff(attempt);
           }
         }

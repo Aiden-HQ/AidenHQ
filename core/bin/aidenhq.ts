@@ -188,6 +188,8 @@ switch (cmd) {
       const report = await withVault(process.env, (vault) => verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault, carried }));
       await writeVerifyReport(owner, report);
       console.log(JSON.stringify(report));
+      // The last line names what failed: the updater's alert quotes the end of this output.
+      if (!report.ok) console.log(`failed: ${report.checks.filter((k) => !k.ok).map((k) => `${k.name}: ${k.detail.slice(0, 150)}`).join("; ")}`);
       process.exitCode = report.ok ? 0 : 1;
     } finally {
       await owner.close();

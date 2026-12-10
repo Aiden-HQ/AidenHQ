@@ -109,7 +109,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles };
+  apps?: Pick<AppsHost, "port" | "images" | "dataDir" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles };
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: Summon; chats?: boolean }[];
@@ -304,6 +304,7 @@ export async function startCore(
     registerCodeOps(host);
     bindReviewGate(host);
   }
+  if (host && kit && deps.modules) kit.bindAppSetup(host, store, deps.modules.vault, sb?.githubApi ? { api: sb.githubApi } : {});
   if (host && kit) kit.bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
@@ -894,6 +895,7 @@ export async function startCore(
       git,
       listed: sb.scope.listed,
       tokenRefusal: sb.kit.gitTokenGate(store, settings.autonomy),
+      ...(host ? { appNeed: sb.kit.appNeed(store, host.registry.ws) } : {}),
       ...(sb.scope.clone ? { clone: sb.scope.clone } : {}),
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: sb.kit.readTools(store, tools, limits),

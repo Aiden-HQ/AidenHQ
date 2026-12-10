@@ -246,6 +246,8 @@ export const IssueView = Card.extend({
   description: z.string(),
   bucket: Bucket.nullable(),
   lane: Lane.nullable(),
+  /** The task's latest work stopped on an error and waits for a retry (a chat task's too, which the board's work list leaves out). */
+  failed: z.boolean(),
   comments: z.array(CommentView),
   files: z.array(FileView),
   parentRef: TaskRef.nullable(),
@@ -377,6 +379,7 @@ export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
 export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
 export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
+export type Needs = z.infer<typeof Needs>;
 export const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 // The model step can't be skipped: nothing runs without one.
 // Hide or bring back all Tips, or dismiss one of them.
@@ -513,6 +516,8 @@ export const AgentPage = z.object({
   /** Newest first; a routine's run that found nothing to do is left out. */
   runs: z.array(AgentRun),
   tasks: z.array(TaskRow),
+  /** Every board need attributed to this agent, the same feed Home's Needs you reads; `total` counts all of them, not the page. */
+  needs: z.object({ total: z.number(), rows: z.array(NeedRow) }),
   behind: z.array(BehindRow),
   chatTask: Id.nullable(),
 });
@@ -1119,7 +1124,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

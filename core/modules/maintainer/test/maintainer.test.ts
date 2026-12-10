@@ -82,13 +82,16 @@ test("a decision comment is read in the pass, and only a trusted one files a dec
   expect(await rows(h, "select 1 from mod_maintainer.decisions")).toEqual([]);
 });
 
-test("a needs-decision the App placed for an owner authority asks the owner once per placement", async () => {
+test("a needs-decision placed before the gate is re-judged once by the sweep when the fleet placed it, and never when the owner did", async () => {
   h = await fresh();
-  const asked = (n: number, authority = "money") => ev("github.decision_asked", { number: n, authority, evidence: "The fix adds a paid plan." });
-  const first = asked(9);
-  const out = (await deliver(h, [first])) as unknown as { kind: string; notice: { text: string; dedupe_key: string } }[];
-  expect(out).toEqual([expect.objectContaining({ kind: "notify", notice: expect.objectContaining({ dedupe_key: `maintainer-ask:acme/api#9:${first.position}` }) })]);
-  expect(out[0]!.notice.text).toContain("it spends money");
+  await deliver(h, [ev("issues.labeled", { number: 25, label: "needs-decision" }), ev("issues.labeled", { number: 27, label: "needs-decision" })]);
+  await work(h);
+  await rows(h, "update mod_maintainer.decisions set checked = false");
+  const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
+  const first = await tick();
+  expect(first.filter((e) => e.key?.startsWith("maintainer-decision-recheck:")).map((e) => e.key)).toEqual(["maintainer-decision-recheck:acme/api#25"]);
+  expect(await rows(h, "select number from mod_maintainer.decisions where not checked")).toEqual([]);
+  expect((await tick()).filter((e) => e.key?.startsWith("maintainer-decision-recheck:"))).toEqual([]);
 });
 
 test("new issues are triaged by repo and number only, as one-run tasks, and an outside author past the rejected cap waits for the sweep", async () => {
@@ -189,7 +192,7 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   // the trusted 23; a review of the decision issue 25 (someone wrote since); the bundle 27 gets both its fix and its review; nothing
   // for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40 and none for 42 (protected).
   // On acme/web (new issues only) the reply to the Maintainer's request on 33 is triaged again; 34 still waits on its reporter.
-  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/web#33"]);
+  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-decision-recheck:acme/api#25", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/web#33"]);
   expect(first.filter((e) => e.kind === "call").map((e) => e.args)).toEqual([{ repo: "acme/api", number: 40, verdict: "no_reply" }]);
   expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 25 }, { number: 27 }]);
   // Nothing changed: the next day files nothing new on the issues (40 is proposed again until a refusal for good says otherwise).

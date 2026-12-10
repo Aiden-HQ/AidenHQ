@@ -48,7 +48,9 @@ function answers(w: GithubWorld, o: { installed: Record<string, Record<string, s
     if (p === "/app") return { status: 200, body: { id: 12345, slug: "aidenhq" } };
     if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
     if (r.method !== "GET") return o.write?.(r) ?? { status: 201, body: { id: 1 } };
-    if (p.endsWith("/comments")) return { status: 200, body: [] };
+    // The escalation gate reads the issue's label timeline and the signed-in account; neither is what this test varies.
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p.endsWith("/comments") || p.endsWith("/timeline")) return { status: 200, body: [] };
     return { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/issues/7", title: "t", state: "open", labels: [], created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z", comments: 0 } };
   };
 }
@@ -109,6 +111,7 @@ test("an issues-only App labels an ordinary issue; a pull request's label still 
   g = await world({ app: app({ installed }) });
   answers(g, { installed });
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  await g.setting("github_fleet_org", "acme");
   const before = mutations(g).length;
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "needs-decision", authority: "money", evidence: "The fix adds a paid vendor plan." })).toMatchObject({ kind: "ok" });
   const issueLabel = mutations(g).slice(before).at(-1);

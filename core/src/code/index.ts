@@ -29,6 +29,7 @@ import {
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindCheckFns, bindLocalRepoFns } from "./checks.ts";
 import { startCiRunners } from "./ci-runners.ts";
+import { appNeed, bindAppSetup } from "./github-app.ts";
 import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 
 // The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
@@ -36,6 +37,8 @@ import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicat
 export const codePart = {
   agentRuns,
   appCode,
+  appNeed,
+  bindAppSetup,
   bindCheckFns,
   bindCodeHostFns,
   bindCreateCheckFn,

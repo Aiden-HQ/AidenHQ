@@ -576,6 +576,8 @@ test("a box that commits while a folder purge runs is reached before the next pu
   });
   release.resolve();
   await pass;
+  // A pass that finds the lock held by retention does nothing and the release kicks the next one, which can start after `pass` resolved.
+  await until("the new box is reached and the second folder purged", async () => launcher.calls.some((c) => c.call.includes("sbx-new")) && launcher.calls.filter((c) => c.call.includes("purge=1")).length === 2);
   const calls = launcher.calls.map((c) => c.call);
   const first = calls.findIndex((c) => c.includes("sbx-new"));
   expect(first).toBeGreaterThan(-1);

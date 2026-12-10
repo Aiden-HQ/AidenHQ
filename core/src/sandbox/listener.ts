@@ -7,7 +7,7 @@ import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, KERNEL_ANSWER, LAUNCHER_HEADER, SANDBOX_ENDED, sessionRowError, SessionRow } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
-import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
+import { AppGap, repoParts, repoScope, scopeRefusal, type AppGapKind, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type BoxProvider, type GatewayDeps, type ModelRoute, type Pause } from "./gateway.ts";
 import { authorize } from "../policy/index.ts";
 import { CheckSpec } from "./check.ts";
@@ -41,6 +41,8 @@ type SandboxDeps = {
   clone?(repo: string): boolean;
   // The instance repository: the one repository an upload stages for `code.apply`, which no publish reaches.
   instanceRepo?(): string | undefined;
+  // A box's token ask the GitHub App could not serve (`null`: it served one): the owner is told on the GitHub connection.
+  appNeed?(repo: string, gap: AppGapKind | null): Promise<void>;
   // Why this run gets no GitHub read token (legacy's caller checks), or undefined.
   tokenRefusal(c: SandboxCaller): Promise<string | undefined>;
   tools: ReadTools;
@@ -71,6 +73,15 @@ const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"]
 const status = (n: number, text: string) => new Response(text, { status: n });
 const ENDED_WHY = { ended: "this box's generation is no longer the running one", record: "this box's session record no longer parses" } as const;
 const ended = (why: keyof typeof ENDED_WHY) => Response.json({ error: { code: 410, type: SANDBOX_ENDED, message: `${ENDED_WHY[why]}: its session is over` } }, { status: 410 });
+
+/** What the owner does about each App gap, in the words a box's refusal and the GitHub connection's line both use. */
+export const APP_SETUP = "#/connections/setup/github?flow=app";
+export const APP_GAP: Record<AppGapKind, (repo: string) => string> = {
+  not_set_up: () => `the owner creates it on the board at ${APP_SETUP}`,
+  not_installed: (repo) => `it is not installed on ${repo}; the owner installs it there (${APP_SETUP})`,
+  lacks: (repo) => `its installation on ${repo} has not accepted the permissions it asks; the owner accepts them in the App's installation settings on GitHub`,
+  broken: () => `GitHub refuses its id or key; the owner removes it and creates it again (${APP_SETUP})`,
+};
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
@@ -223,6 +234,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // pull requests (read), an hour at most, the exception [R:core.box-no-credentials] names. Refused for a caller that holds
   // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
   // The answer is never logged.
+  const appGap = async (repo: string, gap: AppGapKind) => {
+    await d.appNeed?.(repo, gap).catch((err: unknown) => console.error("sandbox: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    return status(gap === "broken" ? 502 : 403, `gh in agent computers needs the GitHub App: ${APP_GAP[gap](repo)}. Tell the owner; this is not a product bug.`);
+  };
   const gitToken = box(async (who, req) => {
     const s = session(who);
     if (!s || who.c.untrusted) return status(403, "forbidden");
@@ -233,16 +248,21 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     } catch {
       return status(400, "give the repository as org/name");
     }
-    if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this session may reach`);
+    const out = await scopeRefusal(repo, d);
+    if (out && !out.gap) return status(out.code === "unavailable" ? 503 : 403, out.why);
     const refused = await d.tokenRefusal(who.c);
     if (refused) return status(403, refused);
+    if (out?.gap) return appGap(repo, out.gap);
     let minted: { token: string; expiresAt: Date };
     try {
       minted = await d.codeHost.token(repo, "pulls");
     } catch (e) {
+      // Only the App gives a box a token: what it lacks is the owner's to fix, said in one line the agent passes on.
+      if (e instanceof AppGap) return appGap(repo, e.gap);
       console.error(`sandbox: no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
-      return status(502, `the GitHub App could not give a token for ${repo}`);
+      return status(502, `GitHub could not give a token for ${repo} just now: try again shortly`);
     }
+    await d.appNeed?.(repo, null).catch(() => undefined);
     const again = await caller(req);
     if (!again || again.c.untrusted) return status(403, "forbidden");
     // Autonomy turned off or the repo left the scope while the mint was in flight: the credential is not released. The
@@ -267,7 +287,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const configured = d.instanceRepo?.();
     const instance = configured !== undefined && configured.toLowerCase() === named.toLowerCase();
     const repo = instance ? configured : named;
-    if (!instance && !(await repoScope(repo, d))) return status(403, `${repo} is not a repository this run may publish to`);
+    const out = instance ? undefined : await scopeRefusal(repo, d, { write: true });
+    if (out) return status(out.code === "unavailable" ? 503 : 403, out.why);
     // Only a run whose agent may publish code (or apply it, for the instance repository) stages anything in the kernel's cache.
     const granted = await store.pool.query(
       "select 1 from core.sandboxes s join core.grants g on g.workspace_id = s.workspace_id and g.agent_id = s.agent_id where s.workspace_id = $1 and s.id = $2 and g.connection = 'code' and g.tool = any($3)",

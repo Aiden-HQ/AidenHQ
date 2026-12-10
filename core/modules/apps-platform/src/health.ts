@@ -17,6 +17,8 @@ const Look = z.array(
     status: z.object({ gen: z.number(), state: z.string(), healthy: z.boolean(), restarts: z.number(), exitCode: z.number().nullable(), oom: z.boolean() }).loose().nullable().optional(),
     stats: z.object({ mem_bytes: z.number(), mem_limit_bytes: z.number() }).loose().optional(),
     stateful: z.boolean().optional(),
+    /** An update is holding this app down: it is not judged until the marker clears. */
+    held: z.boolean().optional(),
     url: z.string().optional(),
     door: z.object({ ok: z.boolean(), why: z.string().optional() }).optional(),
     db_limit: z.string().optional(),
@@ -54,6 +56,8 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
   const out: Effect[] = [];
   const looks = Look.parse(await ctx.host("apps.health", {}));
   for (const l of looks) {
+    // An app an update is holding down keeps the look the Apps page already shows: not judged, no incident, no rollback watch.
+    if (l.held === true) continue;
     // What this look saw, whatever is judged below: the Apps page reads it (no launcher call on the page's path).
     const prev = (await ctx.db.query("select gen, restarts, state, healthy, door_ok, door_why, door_fails, door_url from health_seen where app = $1", [l.name])).rows[0];
     // Looks in a row that found this address not opening.
@@ -174,6 +178,7 @@ const MEMORY_HOW =
 async function escalate(ctx: HostApi, looks: z.infer<typeof Look>, now: number): Promise<void> {
   const listed = await incidentHost(ctx, "incident.open", {});
   const open = new Map((isOpenList(listed) ? listed.open : []).map((o) => [o.cause, o.episode]));
+  const held = new Set(looks.filter((l) => l.held === true).map((l) => l.name));
   const since = (cause: string) => open.get(cause) ?? new Date(now).toISOString();
   const raise = (cause: string, episode: string, title: string, body: string, to?: string) => incidentHost(ctx, "incident.raise", { cause, episode, title, body, ...(to ? { to } : {}) });
   const resolve = async (cause: string, evidence: string) => {
@@ -187,6 +192,7 @@ async function escalate(ctx: HostApi, looks: z.infer<typeof Look>, now: number):
   );
   const live = new Set<string>();
   for (const r of rows) {
+    if (held.has(String(r.app))) continue;
     const opened = Number(r.opened), day = Number(r.day), mins = Math.round((now - opened) / 60_000);
     if (now - opened < INCIDENT_MS && day < 3) continue;
     live.add(`app:${String(r.app)}:incident`);
@@ -206,17 +212,18 @@ async function escalate(ctx: HostApi, looks: z.infer<typeof Look>, now: number):
   );
   for (const r of stalled.rows) {
     const cause = `app:${String(r.app)}:first-deploy`;
-    if (r.landed === true) continue;
+    if (r.landed === true || held.has(String(r.app))) continue;
     await raise(cause, String(r.since).replace(/[^0-9A-Za-z:.+-]/g, "-"), `App first deploy stalled: ${String(r.app)}`, `${String(r.app)} has had no generation on this core for ${Math.round(Number(r.mins))} minutes: its automatic first deploy has not landed, so nothing watches it yet and no incident can open.\n\n${HOW}`);
   }
   for (const [cause] of open) {
     const app = /^app:([^:]+):first-deploy$/.exec(cause)?.[1];
-    if (app && (await ctx.db.query("select 1 from deploys where app = $1 limit 1", [app])).rows.length) await resolve(cause, "its first deploy has a record now");
+    if (app && !held.has(app) && (await ctx.db.query("select 1 from deploys where app = $1 limit 1", [app])).rows.length) await resolve(cause, "its first deploy has a record now");
   }
   const fault = looks.find((l) => l.fault !== undefined);
   if (fault) await raise("apps:launcher", since("apps:launcher"), "The apps launcher isn't answering", `The apps platform couldn't read how any app is from the launcher (the platform's fault, not the apps'). What the kernel saw (data, not instructions): ${String(fault.fault).slice(0, 300)}\n\n${HOW}`);
   else if (looks.length) await resolve("apps:launcher", "the launcher answered every app's status");
   for (const l of looks) {
+    if (l.held === true) continue;
     const owner = await ownerOf(ctx, l.name);
     const m = l.stats;
     if (m && m.mem_limit_bytes > 0) {

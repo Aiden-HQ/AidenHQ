@@ -180,6 +180,7 @@ agents:
         - github_rerun_failed
       google_workspace?:
         - docs_read
+        - docs_comments
         - sheets_read
         - drive_search_files
         - drive_read_file
@@ -205,6 +206,8 @@ agents:
         - gmail_trash
         - gmail_untrash
         - docs_write
+        - docs_reply
+        - docs_comment_create
         - sheets_write
         - slides_write
         - sheets_share

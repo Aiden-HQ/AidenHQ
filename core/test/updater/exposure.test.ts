@@ -74,13 +74,14 @@ test("only the routes changed: cloudflared's config is rewritten and cloudflared
   expect(w.calls).toHaveLength(1);
 });
 
-function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Record<string, string>; door?: boolean } = {}) {
+function world(o: { ufw?: string; nft?: () => string; failUp?: (e: Exposure) => boolean; vault?: Record<string, string>; door?: boolean } = {}) {
   const opt = mkdtempSync(join(tmpdir(), "ahq-exp-"));
   const calls: string[] = [];
   let current: Exposure = modes.local!;
   const run: Exec = async (argv) => {
     calls.push(argv.join(" "));
     if (argv[0] === "ufw") return { code: 0, out: o.ufw ?? "Status: inactive", err: "" };
+    if (argv[0] === "nft" && argv[1] === "-a") return o.nft ? { code: 0, out: o.nft(), err: "" } : { code: 1, out: "", err: "Error: No such file or directory" };
     if (argv.includes("up") && o.failUp?.(current)) return { code: 1, out: "", err: "port is already allocated" };
     return { code: 0, out: "", err: "" };
   };
@@ -92,7 +93,7 @@ test("applying public writes the Caddyfile, opens 443 in an active ufw only if i
   const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
   await applyExposure(w.ops, modes.public!);
   expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toContain("https://203.0.113.7");
-  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "ufw allow 8447/tcp", "rerender public", "docker compose up -d --remove-orphans", "docker compose up -d --force-recreate caddy"]);
+  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "ufw allow 8447/tcp", "nft -a list chain inet aidenhq_public forward", "rerender public", "docker compose up -d --remove-orphans", "docker compose up -d --force-recreate caddy"]);
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
   expect(existsSync(join(w.opt, "ufw-8447-added"))).toBe(true);
   // The operator's own 443 rule is left alone, and an inactive ufw needs nothing.
@@ -114,6 +115,26 @@ test("leaving public removes the rule the updater added, and only that one", asy
   await applyExposure(theirs.ops, modes.public!);
   await applyExposure(theirs.ops, modes.local!);
   expect(theirs.calls).not.toContain("ufw delete allow 443/tcp");
+});
+
+test("a host that kept legacy's public firewall lets the published ports through its forward chain, once, and closes them with public", async () => {
+  // As `nft -a list chain` prints the table ops/vm/public-fw.sh renders: its drop catches every DNATed (Docker-published) port.
+  const chain = (ours = "") => `table inet aidenhq_public {\n\tchain forward { # handle 2\n\t\ttype filter hook forward priority filter - 2; policy accept;\n${ours}\t\tiifname "eth0" ct state established,related accept # handle 15\n\t\tiifname "eth0" counter packets 28 bytes 1792 drop # handle 16\n\t}\n}\n`;
+  const rule = (ports: string) => `meta l4proto tcp ct status dnat ct original proto-dst { ${ports.replace(/,/g, ", ")} } accept comment "aidenhq-updater ${ports}"`;
+  let listing = chain();
+  const w = world({ nft: () => listing });
+  const writes = () => w.calls.filter((c) => c.startsWith("nft ") && !c.startsWith("nft -a"));
+  const kept: Exposure = { mode: "public", ip: "203.0.113.7", redirect: [8446] };
+  await applyExposure(w.ops, kept);
+  expect(writes()).toEqual([`nft insert rule inet aidenhq_public forward ${rule("443,8446,8447")}`]);
+  // In place: a start's sync changes nothing; a port set that changed is replaced in the same transaction.
+  listing = chain(`\t\t${rule("443,8446,8447")} # handle 18\n`);
+  await syncFirewall(w.ops, kept);
+  expect(writes()).toHaveLength(1);
+  await syncFirewall(w.ops, modes.public!);
+  expect(writes()[1]).toBe(`nft delete rule inet aidenhq_public forward handle 18; insert rule inet aidenhq_public forward ${rule("443,8447")}`);
+  await applyExposure(w.ops, modes.local!);
+  expect(writes()[2]).toBe("nft delete rule inet aidenhq_public forward handle 18");
 });
 
 test("applying cloudflare reads the credentials from the vault by name and starts cloudflared", async () => {
