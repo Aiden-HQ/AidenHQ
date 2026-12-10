@@ -236,6 +236,9 @@ describe("import verification", () => {
     open = await importedWorld();
     await open.w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "board.today:1:1", kind: "board.today", actor: { kind: "system" }, body: {} }));
     expect((await verify(open)).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, detail: "ok" });
+    // A module's own event of that kind is no Board refresh.
+    await open.w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "today", kind: "board.today", actor: { kind: "system" }, body: {} }));
+    await breaks(open, "history", "(board.today): not an imported event");
   });
 
   test("legacy's VAPID pair is carried, and another pair fails credentials", async () => {
