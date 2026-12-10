@@ -4,7 +4,7 @@
 // that fails waits and is tried again later (doubling, never dropped); nothing it reads is the issue's words.
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
-import { BUILD, DECISION, DUE, ENGINEER, issueTask, ONE_RUN, Repos, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { askKey, BUILD, DECISION, DUE, ENGINEER, issueTask, ONE_RUN, Repos, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
 
 // A pass starts new items for this long, then asks for the next pass (well inside the kernel's 30 s per call).
 const PASS_MS = 8_000;
@@ -15,7 +15,7 @@ const KEEP_DELIVERIES = "14 days";
 const KEEP_TRIAGE_RUNS = "2 days";
 const DAY_MS = 86_400_000;
 
-const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean() })), unreadable: z.string().optional() });
+const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean(), actor: z.string().nullable().optional(), app_id: z.number().nullable().optional() })), unreadable: z.string().optional() });
 const Decision = z.object({ trusted: z.boolean() });
 const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
 const IssueFixes = z.object({ state: z.string(), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), ours_last: z.object({ marker: z.string().nullable(), at: z.string() }).nullable().default(null), open_prs: z.array(z.number()).optional() });
@@ -154,6 +154,19 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       return sweepIssue(q, ctx, r, it, position);
     case "quiet":
       return quiet(ctx, r, it, position);
+    // The owner's task ends in a later delivery than the one that filed it, so a same-batch placement and answer still close it.
+    case "ask_close": {
+      // A removal can arrive after the App placed needs-decision again on the same issue: read the issue as it is now, so
+      // an old removal never closes the task the later placement filed.
+      if (it.data.how !== "closed") {
+        const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));
+        if (f.labels.some((l) => same(l, DECISION))) return [];
+        await q("delete from decisions where repo = $1 and number = $2", [r.repo.toLowerCase(), it.number]);
+      }
+      return [{ position, kind: "close_keyed", key: askKey(ref), as: "done", body: `${ref} is ${it.data.how === "closed" ? "closed" : "decided"}.` }];
+    }
+    case "decision_recheck":
+      return decisionRecheck(q, ctx, r, it, position);
     case "recheck_repo":
       return recheckRepo(q, ctx, r, it);
     case "recheck_issue":
@@ -174,12 +187,14 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
   const rk = r.repo.toLowerCase();
   const seen = new Map((await q("select number, updated_at, no_reply_at, quiet_at from seen where repo = $1", [rk])).rows.map((x) => [Number(x.number), { updated: String(x.updated_at), no_reply: x.no_reply_at === null ? null : String(x.no_reply_at), quiet: x.quiet_at === null ? null : String(x.quiet_at) }]));
   const decides = r.fixes || r.features;
+  const checked = new Set((await q("select number from decisions where repo = $1 and checked", [rk])).rows.map((x) => Number(x.number)));
   for (const i of inv.issues) {
     const has = (l: string) => i.labels.some((x) => x === l || same(x, l));
     const fix = r.fixes && has(r.fix_label);
     const build = decides && i.labels.includes(BUILD);
     const decision = decides && i.labels.includes(DECISION);
     if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, i.number]);
+    if (decision && !checked.has(i.number)) await q("insert into pending (position, kind, repo, number) values ($1, 'decision_recheck', $2, $3) on conflict do nothing", [position, r.repo, i.number]);
     const s = seen.get(i.number);
     const changed = !s || i.updated_at > s.updated;
     const unlabelled = r.triage !== "off" && !has(r.fix_label) && !i.labels.includes(BUILD) && !i.labels.includes(DECISION);
@@ -195,6 +210,25 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
     if (verdict) await q("insert into pending (position, kind, repo, number, data) values ($1, 'quiet', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ verdict, updated: i.updated_at })]);
   }
   return [];
+}
+
+/**
+ * An issue already waiting on the owner when the escalation gate began, once: if the fleet placed needs-decision (the owner's own
+ * label is theirs), its judgment task asks the Maintainer to settle it again under the gate, so the owner holds only what is theirs.
+ */
+async function decisionRecheck(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
+  const ref = `${r.repo}#${it.number}`;
+  const rk = r.repo.toLowerCase();
+  const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION }));
+  const placed = events.events.filter((e) => e.label === DECISION && e.action === "labeled").at(-1);
+  // `trusted` on a bot is the fleet's own App only: another App's label is nobody's to re-judge.
+  const byFleet = placed !== undefined && placed.trusted && (placed.app_id != null || (placed.actor ?? "").toLowerCase().endsWith("[bot]"));
+  const held = byFleet && (await openTask(ctx, [`maintainer-decision-recheck:${ref}`]));
+  // Marked only once the task lookup has succeeded: a failed lookup retries the item, still unchecked.
+  if (!(await q("update decisions set checked = true where repo = $1 and number = $2 and not checked returning 1", [rk, it.number])).rowCount) return [];
+  if (!byFleet || held) return [];
+  const body = `${ref} waits on the owner (needs-decision), placed before the escalation gate. Settle it again once: it stays with the owner only for money, a credential, a security trade-off, or a change in one of the install's own repos that reverses a recorded owner decision you can cite. Otherwise take needs-decision off and give the verdict real with the builder's call (the better option under the design floors, said on the issue), or, on a repo that is not the install's own, give the verdict ask to that repo's maintainers on the issue itself. Where it stays with the owner, finish with no change.`;
+  return [issueTask(position, "maintainer-decision-recheck", ref, `Maintainer: recheck the decision on ${ref}`, body, [it.position])];
 }
 
 /** A quiet issue proposed to the verdict tool, unless its fix is in flight (the verdict's own check also reads its open PRs). */

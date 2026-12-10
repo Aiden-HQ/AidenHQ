@@ -1088,8 +1088,8 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
 }
 
 const Asked = z.union([
-  z.object({ repo: z.string(), number: z.number().int(), action: z.literal("add"), label: z.string().refine((l) => l.toLowerCase() === DECISION_LABEL), authority: z.enum(AUTHORITIES), evidence: z.string() }),
-  z.object({ repo: z.string(), number: z.number().int(), verdict: z.literal("decision"), authority: z.enum(AUTHORITIES), evidence: z.string() }),
+  z.object({ repo: z.string(), number: z.number().int(), action: z.literal("add"), label: z.string().refine((l) => l.toLowerCase() === DECISION_LABEL), authority: z.enum(AUTHORITIES), evidence: z.string(), decision_ref: z.string().optional() }),
+  z.object({ repo: z.string(), number: z.number().int(), verdict: z.literal("decision"), authority: z.enum(AUTHORITIES), evidence: z.string(), decision_ref: z.string().optional() }),
 ]);
 /** The App put needs-decision on an issue for a typed owner authority (the label, or a decision verdict): said once (`github.decision_asked`), so the Maintainer's subscriber asks the owner. */
 async function announceDecision(args: unknown, ctx: HostApi): Promise<void> {
@@ -1097,7 +1097,7 @@ async function announceDecision(args: unknown, ctx: HostApi): Promise<void> {
   if (!a.success) return;
   const repo = a.data.repo.toLowerCase();
   const id = `${repo}#${a.data.number}:decision_asked:${ctx.call.effectKey ?? ctx.call.id}`;
-  await ctx.events.append({ kind: DECISION_ASKED, sourceId: id, body: { resource: repo, id, kind: DECISION_ASKED, url: `https://github.com/${repo}/issues/${a.data.number}`, data: { number: a.data.number, authority: a.data.authority, evidence: a.data.evidence } } });
+  await ctx.events.append({ kind: DECISION_ASKED, sourceId: id, body: { resource: repo, id, kind: DECISION_ASKED, url: `https://github.com/${repo}/issues/${a.data.number}`, data: { number: a.data.number, authority: a.data.authority, evidence: a.data.evidence, ...(a.data.decision_ref ? { decision_ref: a.data.decision_ref } : {}) } } });
 }
 
 const Approved = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), dismiss: z.array(z.number().int()).default([]), dismiss_only: z.boolean().optional() });

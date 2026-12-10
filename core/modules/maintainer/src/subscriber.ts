@@ -6,14 +6,14 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { closedIssues, deliverBatch, deliverEach, z } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
-import { BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { askKey, BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
 import { onCallOutcome, pass, sweepAll } from "./work.ts";
 
 const Events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: z.unknown() })) });
 const Body = z.object({ resource: z.string().optional(), text: z.string().optional(), id: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), data: z.record(z.string(), z.unknown()).optional() });
 
 // What each typed authority means to the owner; the github module's label tool accepts only these.
-const AUTHORITY: Record<string, string> = { money: "it spends money", credential: "it needs a credential only you can create", security_tradeoff: "it is a security trade-off", user_visible: "it changes what users see" };
+const AUTHORITY: Record<string, string> = { money: "it spends money", credential: "it needs a credential only you can create", security_tradeoff: "it is a security trade-off", user_visible: "it reverses a decision you recorded about what users see" };
 
 type Ev = { position: string; kind: string; body: unknown };
 
@@ -56,15 +56,19 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   }
   if (kind === "github.decision_asked") {
     // The App placed needs-decision for a typed authority, on a repo whose workflow answers it: each placement is one event, so one ask.
-    const reason = z.object({ authority: z.string(), evidence: z.string() }).safeParse(data);
+    const reason = z.object({ authority: z.string(), evidence: z.string(), decision_ref: z.string().optional() }).safeParse(data);
     if (!decides || !reason.success) return [];
-    const text = `${ref} waits on you because ${AUTHORITY[reason.data.authority] ?? reason.data.authority}: ${reason.data.evidence} Answer on the issue: a comment, or the agent-build label to build it as written.`;
-    return [{ position, kind: "notify", notice: { kind: "decision", text: text.slice(0, 4_000), dedupe_key: `maintainer-ask:${ref}:${position}` } }];
+    // The tool's gate passed it: it is not re-judged by the sweep.
+    await q("insert into decisions (repo, number, checked) values ($1, $2, true) on conflict (repo, number) do update set checked = true", [rk, number]);
+    // The owner's board task, not a channel notice: one per issue (its key), closed when the issue is decided or closed.
+    const why = `${AUTHORITY[reason.data.authority] ?? reason.data.authority}${reason.data.decision_ref ? ` (${reason.data.decision_ref})` : ""}`;
+    const body = `${ref} waits on you because ${why}: ${reason.data.evidence}\n\nhttps://github.com/${r.repo}/issues/${number}\n\nAnswer on the issue: a comment, or the agent-build label to build it as written.`;
+    return [{ position, kind: "create_task", owner: true, title: `Decide ${ref}: ${reason.data.evidence}`.slice(0, 200), body: body.slice(0, 4_000), key: askKey(ref) }];
   }
   if (kind === "issues.unlabeled") {
-    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    // A removal is bound to the issue's state in the work pass: a later placement may already be on it, and its row must stay.
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
-    return [];
+    return label === DECISION && (await owe(q, position, "ask_close", r.repo, number, { how: "decided" })) ? [due(position)] : [];
   }
   if (kind === "issues.reopened") {
     await q("update triage_runs set closed_reject = false where repo = $1 and number = $2", [rk, number]);
@@ -74,7 +78,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   if (kind === "issues.closed") {
     await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
     if (data.state_reason === "not_planned" || data.state_reason === "duplicate") await settle(q, rk, number, "closed_reject");
-    return [];
+    return (await owe(q, position, "ask_close", r.repo, number, { how: "closed" })) ? [due(position)] : [];
   }
   if (kind === "issues.opened") {
     const labels = [...(body.labels ?? []), ...(Array.isArray(data.labels) ? data.labels.map(String) : [])];

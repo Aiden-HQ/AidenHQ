@@ -27,7 +27,7 @@ them), `conventions-safety-delivery.md` follows.
   - An issue's suggested implementation is a hint; the outcome it names is the spec.
   - Delete before adding: a change that can remove code to meet the need does.
   - Make design choices yourself, simplest to maintain long term, with one line of why; ask the owner only what is theirs
-    (money, credentials they must create, security trade-offs, what users see).
+    (money, credentials they must create, security trade-offs, a change that reverses a decision they recorded).
 - **[R:design.reuse-libraries]** Prefer a well-known, maintained library over writing and maintaining our own code for the
   same job.
   - This includes new code under `core/`, even where a plan says "no new dependency".

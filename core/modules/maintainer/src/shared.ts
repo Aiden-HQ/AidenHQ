@@ -11,6 +11,8 @@ export const REJECT = ["invalid", "duplicate"];
 export const DUE = "maintainer.due";
 // The core's label for a task that is one run: the run's end closes it (the follow-up is this module's code).
 export const ONE_RUN = "one-run";
+/** The key of the owner's board task for an issue waiting on a decision. */
+export const askKey = (ref: string) => `maintainer-decision-ask:${ref}`;
 export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const Repo = z.object({
@@ -29,11 +31,12 @@ export type Repo = z.infer<typeof Repo>;
 export type Query = HostApi["db"]["query"];
 
 // Effects stored before the keyed filing carried `markers` and no key: they still parse, so an old delivery replays as it was.
-const CreateTask = z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), key: z.string().optional(), markers: z.array(z.string()).optional(), labels: z.array(z.string()).optional(), of: z.array(z.string()).optional() });
+const CreateTask = z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string().optional(), owner: z.literal(true).optional(), title: z.string(), body: z.string(), key: z.string().optional(), markers: z.array(z.string()).optional(), labels: z.array(z.string()).optional(), of: z.array(z.string()).optional() });
 const Effects = [
   CreateTask,
   z.object({ position: z.string(), kind: z.literal("comment_marked"), markers: z.array(z.string()), body: z.string() }),
   z.object({ position: z.string(), kind: z.literal("close_keyed"), key: z.string(), as: z.enum(["done", "cancelled"]), body: z.string() }),
+  // Only a delivery stored before decisions became owner board tasks holds one: it replays as it was.
   z.object({ position: z.string(), kind: z.literal("notify"), notice: z.object({ kind: z.literal("decision"), text: z.string(), dedupe_key: z.string() }) }),
   z.object({ position: z.string(), kind: z.literal("emit"), event: z.string(), body: z.record(z.string(), z.never()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
