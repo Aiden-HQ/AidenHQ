@@ -116,7 +116,7 @@ export function kernelSide(w, { lines = [], filed = [], closed = [], alerts = []
     const task = tasks.get(source)!;
     attempts.push(task);
     try {
-      if (failFile-- > 0) throw Object.assign(new Error("fetch failed"), failStatus === undefined ? {} : { status: failStatus });
+      if (typeof failFile === "function" ? failFile(r) : failFile-- > 0) throw Object.assign(new Error("fetch failed"), failStatus === undefined ? {} : { status: failStatus });
       const record = `rec-${++n}`;
       filed.push({ ...r, record });
       w.records[record] = { state: "review" };

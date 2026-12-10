@@ -852,12 +852,15 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       let ending = "The night won't file it again; Update now in Settings > Instance does.";
       const pullOnly = r?.state === "failed" && !isMain(waiting) && pullFailure(String(r.outcome?.text ?? ""));
       if (pullOnly) {
-        const before = s.pullRetry?.release === waiting ? s.pullRetry.attempts : 0;
-        const attempts = Math.min(before + (s.pullRetry?.release === waiting ? 1 : 0), NIGHT_RETRIES);
+        const seen = s.pullRetry?.release === waiting ? s.pullRetry : undefined;
+        const before = seen?.attempts ?? 0;
+        // Only the night's own retry spends one of the cap's nights; the owner's Install again moves the backoff on but never does.
+        const attempts = Math.min(before + (seen && f.by === "auto-update" ? 1 : 0), NIGHT_RETRIES);
         s.pullRetry = { release: waiting, attempts, after: new Date(Date.parse(at) + PULL_RETRY_WAIT).toISOString() };
-        if (attempts < NIGHT_RETRIES) ending = `The night tries it again after about 18 hours, up to ${NIGHT_RETRIES} nights; after that, Update now in Settings > Instance does.`;
-        else if (before < NIGHT_RETRIES) alert(`AidenHQ ${labelOf(waiting)} is waiting: the image pull failed on ${NIGHT_RETRIES} nights in a row (${why}). The night won't try it again; Update now in Settings > Instance does.`);
-      }
+        // The failed apply has already landed its pin, so Install again is what retries it; Update now only while the release is still on offer.
+        if (attempts < NIGHT_RETRIES) ending = `The night tries it again after about 18 hours, up to ${NIGHT_RETRIES} nights; after that, press Install again in Settings > Instance.`;
+        else if (before < NIGHT_RETRIES) alert(`AidenHQ ${labelOf(waiting)} is waiting: the image pull failed on ${NIGHT_RETRIES} nights in a row (${why}). The night won't try it again; press Install again in Settings > Instance.`);
+      } else if (s.pullRetry?.release === waiting) delete s.pullRetry;
       // What the host stays on is what runs (the ledger's newest good generation), not the followed pin: a pin that never landed
       // must not be named as the release the host is held on, and a rollback since the last pass must be read, not the stale
       // value. `f.from` is the fallback only when the ledger has no row.
@@ -924,7 +927,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
           const refused = filingRefused(e);
           if (!refused) fileRetry = now() + FILE_WAIT * 2 ** fileFails++;
           if (refused || fileFails === FILE_TELL) event(s, `notfiled:${r.release}`, `AidenHQ ${r.release} couldn't be filed${refused ? "" : " yet"}: ${plain((e as Error).message, 300)}. Nothing changed.`);
-          if (refused) { delete s.ready; s.failed = [...new Set([...(s.failed ?? []), r.release])]; if (s.pullRetry?.release === r.release) delete s.pullRetry; }
+          if (refused) { delete s.ready; s.failed = [...new Set([...(s.failed ?? []), r.release])]; if (s.pullRetry && (s.pullRetry.release === r.release || (r.reapply && s.pullRetry.release === r.from))) delete s.pullRetry; }
           log("release not filed", { release: r.release, err: (e as Error).message.slice(0, 300) });
         }
         writeState(d, s);

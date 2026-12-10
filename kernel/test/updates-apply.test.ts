@@ -314,7 +314,7 @@ test("a pull-only failure at night is retried on a later night, never later that
   assert.deepEqual(readState(w.d.dir).pullRetry, { release: "2026.11.3", attempts: 0, after: new Date(t + 18 * 3_600_000).toISOString() });
   const failedLine = lines.find((l) => /didn't install/.test(l.text));
   assert.ok(failedLine);
-  assert.match(failedLine.text, /The night tries it again after about 18 hours, up to 3 nights; after that, Update now in Settings > Instance does\./);
+  assert.match(failedLine.text, /The night tries it again after about 18 hours, up to 3 nights; after that, press Install again in Settings > Instance\./);
   // Later the same night its backoff has not passed.
   t += 10 * 60_000;
   await u.tick();
@@ -349,7 +349,7 @@ test("three nightly retries, then no fourth: one page names the release and pull
   assert.deepEqual([filed.length, alerts.length], [4, 1]);
   assert.match(alerts[0], /2026\.11\.3/);
   assert.match(alerts[0], /a release image failed to pull/);
-  assert.match(alerts[0], /The night won't try it again; Update now in Settings > Instance does\./);
+  assert.match(alerts[0], /The night won't try it again; press Install again in Settings > Instance\./);
   // No fourth night.
   t = NIGHT.getTime() + 4 * 24 * 3_600_000;
   await u.tick();
@@ -414,4 +414,85 @@ test("a pull failure recorded in the apply's own line, with its pin landed, is r
   await u.tick();
   assert.deepEqual(readState(w.d.dir).pullRetry, { release: "2026.11.3", attempts: 1, after: new Date(t + 18 * 3_600_000).toISOString() });
   assert.equal(alerts.length, 0);
+});
+
+test("a retry that fails after the pull clears the record, so a later night files nothing", async () => {
+  const w = world();
+  const filed = [], alerts = [];
+  let t = NIGHT.getTime();
+  const u = kernelSide(w, { filed, alerts, now: () => new Date(t) });
+  await u.tick();
+  w.records[filed[0].record] = { state: "failed", outcome: { text: "a release image failed to pull: the registry reset" } };
+  t += 30 * 60_000;
+  await u.tick();
+  assert.equal(readState(w.d.dir).pullRetry?.attempts, 0);
+  t = NIGHT.getTime() + 24 * 3_600_000;
+  await u.tick();
+  assert.deepEqual([filed.length, filed[1].by], [2, "auto-update"]);
+  // This retry got past the pull: a failed build is not safe to retry by itself, so the record goes and nothing files it again.
+  w.records[filed[1].record] = { state: "failed", outcome: { text: "generation 2: failed, the build did not finish" } };
+  t += 30 * 60_000;
+  await u.tick();
+  assert.equal(readState(w.d.dir).pullRetry, undefined);
+  for (const night of [2, 3, 4]) {
+    t = NIGHT.getTime() + night * 24 * 3_600_000;
+    await u.tick();
+  }
+  assert.equal(filed.length, 2);
+  assert.deepEqual(alerts, []);
+});
+
+test("the owner's Install again attempts move the backoff but never spend the night's retries", async () => {
+  const w = world();
+  const filed = [], alerts = [];
+  let t = NIGHT.getTime();
+  const u = kernelSide(w, { filed, alerts, now: () => new Date(t) });
+  await u.tick();
+  w.records[filed[0].record] = { state: "failed", outcome: { text: "a release image failed to pull" } };
+  t += 30 * 60_000;
+  await u.tick();
+  assert.equal(readState(w.d.dir).pullRetry?.attempts, 0);
+  for (let i = 0; i < 3; i++) {
+    assert.match(u.requestNow("2026.11.3", "account:a1"), /Filing 2026\.11\.3 now/);
+    await u.tick();
+    assert.deepEqual([filed.length, filed[filed.length - 1].by], [2 + i, "account:a1"]);
+    w.records[filed[filed.length - 1].record] = { state: "failed", outcome: { text: "a release image failed to pull" } };
+    t += 30 * 60_000;
+    await u.tick();
+    assert.equal(readState(w.d.dir).pullRetry?.attempts, 0, `manual try ${i + 1} spends no nightly retry`);
+    assert.deepEqual(alerts, []);
+  }
+  // The night still gets its retries.
+  t = NIGHT.getTime() + 24 * 3_600_000;
+  await u.tick();
+  assert.deepEqual([filed.length, filed[4].by], [5, "auto-update"]);
+});
+
+test("a refused nightly re-apply clears the release's retry record", async () => {
+  const w = world();
+  const filed = [], alerts = [], closed = [];
+  let t = NIGHT.getTime();
+  const u = kernelSide(w, { filed, alerts, closed, failFile: (r) => !!r.reapply, failStatus: 422, now: () => new Date(t) });
+  mkdirSync(join(w.d.generations!, ".."), { recursive: true });
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 1, at: "2026-11-18T00:00:00Z", product: w.K1, instance: "c".repeat(40), health: "good" })}\n`);
+  await u.tick();
+  w.records[filed[0].record] = {
+    state: "failed",
+    outcome: { text: `**Landed on the instance's main (${filed[0].sha.slice(0, 9)}), but the apply failed** (generation 2: refused, a release image failed to pull: the registry reset; log apply.log).` },
+  };
+  t += 30 * 60_000;
+  await u.tick();
+  assert.equal(readState(w.d.dir).pullRetry?.release, "2026.11.3");
+  git(w.d.inst, "fetch", "-q", "origin");
+  git(w.d.inst, "merge", "--ff-only", `origin/${filed[0].branch}`);
+  git(w.d.inst, "push", "-q", "origin", "HEAD:main");
+  t = NIGHT.getTime() + 24 * 3_600_000;
+  await u.tick();
+  // Its re-apply names the product commit, not the release, so the refusal must clear the record by the release it came from.
+  assert.equal(readState(w.d.dir).pullRetry, undefined);
+  assert.equal(filed.length, 1, "the refused re-apply never filed");
+  assert.equal(closed.at(-1)?.status, "cancelled");
+  t = NIGHT.getTime() + 48 * 3_600_000;
+  await u.tick();
+  assert.equal(filed.length, 1, "no later night prepares it again");
 });
