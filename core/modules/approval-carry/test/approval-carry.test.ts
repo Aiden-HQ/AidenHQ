@@ -252,14 +252,18 @@ test("enabling a repo, or switching it to enforce, judges its open PRs at once",
   const x = await open("observe", A);
   await x.openPrs([{ number: 7, head: A }]);
   const changed = () => x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
-  expect(await changed()).toEqual([check("neutral", A, { name: OBSERVE })]);
+  // The handler only records what is owed; the due pass judges.
+  expect(await changed()).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check("neutral", A, { name: OBSERVE })]);
   // Nothing changed: no second pass.
   expect(await changed()).toEqual([]);
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "enforce", model: MODEL } } });
-  expect(await changed()).toEqual([check("success", A, { name: CONTEXT })]);
+  expect(await changed()).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check("success", A, { name: CONTEXT })]);
   // A settings change whose delivery was skipped is caught up by the next feed event.
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
-  expect(await snapshot(x, A)).toEqual([check("neutral", A, { name: OBSERVE }), expect.objectContaining(due)]);
+  expect(await snapshot(x, A)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check("neutral", A, { name: OBSERVE })]);
 });
 
 test("the base moving under an unchanged head leaves the verdict, and no new run", async () => {
@@ -374,7 +378,8 @@ test("dismissals asked for while the checker App is gone are kept together, not 
   await x.pr({ head: H });
   await x.openPrs([{ number: 7, head: H }]);
   await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
-  const applied = await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
+  expect(await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] })).toEqual([expect.objectContaining(due)]);
+  const applied = [...(await drain(x)), ...(await drain(x))];
   expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 1, head: H }) }));
   expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 2, head: H }) }));
   expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya", "raj"] } }));
@@ -405,11 +410,12 @@ test("a repo the checker App is not installed on is recorded once, not retried o
   // Installed: the next check after the hour judges the open PRs and clears the record.
   await x.openPrs([{ number: 7, head: A }]);
   await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
-  const resumed = await snapshot(x, A);
+  expect(await snapshot(x, A)).toEqual([expect.objectContaining(due)]);
+  // The App works: the record clears at once and the due pass judges the PR, then the group noted meanwhile.
+  expect(await reads()).toEqual([{ n: 0 }]);
+  const resumed = [...(await drain(x)), ...(await drain(x))];
   expect(resumed).toContainEqual(check("neutral", A, { name: OBSERVE }));
   expect(resumed).toContainEqual(check("neutral", G, { name: OBSERVE }));
-  expect(resumed).toContainEqual(expect.objectContaining(due));
-  expect(await reads()).toEqual([{ n: 0 }]);
 });
 
 test("the checker App removed after a repo was judged is recorded on the next PR event, merge group or due pass, never retried", async () => {
@@ -490,4 +496,38 @@ test("a failure while checking a merge group stores no verdict, so the retry sti
   await x.pr({ head: A8 }, 8);
   expect(await event()).toEqual([check("failure", A), check("failure", G)]);
   expect((await rows(x, 'select 1 from "mod_approval_carry".verdicts where number = 7')).length).toBe(before + 1);
+});
+
+test("a repo with more open PRs than one pass judges is recorded fast, judged over several due passes, and a replay does nothing", async () => {
+  const x = await open("observe", A);
+  const nums = Array.from({ length: 30 }, (_, i) => 100 + i);
+  for (const n of nums) {
+    await x.pr({ head: A }, n);
+    await x.reviews([{ id: n, commit: A }], n);
+  }
+  // The App appears after the repo was enabled: the hourly look finds it, and the handler reads only the list of open PRs.
+  await x.openPrs("app_required");
+  expect(await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] })).toEqual([]);
+  expect(await rows(x, `select repo from "mod_approval_carry".needs_app`)).toEqual([{ repo: REPO }]);
+  await x.openPrs(nums.map((number) => ({ number, head: A })));
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  const handled = await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] }, "first");
+  // Only the record is made: no judging, no check posted, needs_app already clear, every PR due.
+  expect(handled).toEqual([expect.objectContaining(due)]);
+  expect(x.posts()).toEqual([]);
+  expect(await rows(x, `select count(*)::int as n from "mod_approval_carry".needs_app`)).toEqual([{ n: 0 }]);
+  expect(await rows(x, `select count(*)::int as n from "mod_approval_carry".due`)).toEqual([{ n: 30 }]);
+  // Replaying the event returns the same effects and records nothing more.
+  expect(await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] }, "first")).toEqual(handled);
+  // Each due pass judges one PR and asks for the next, until every PR holds a verdict.
+  let passes = 0;
+  for (let more = true; more; passes++) {
+    const out = await drain(x);
+    more = out.some((e) => e.kind === "emit");
+    expect(out.filter((e) => e.kind === "call")).toHaveLength(1);
+  }
+  expect(passes).toBe(30);
+  expect(await rows(x, `select count(distinct number)::int as n from "mod_approval_carry".verdicts`)).toEqual([{ n: 30 }]);
+  expect(await dueRows(x)).toEqual([]);
+  expect(await drain(x)).toEqual([]);
 });

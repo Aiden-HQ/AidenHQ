@@ -258,13 +258,6 @@ export async function groupRequested(ctx: HostApi, repo: string, d: { head: stri
   return out;
 }
 
-/** Every active merge group of the repo, checked again: the groups noted while the checker App was missing. */
-export async function groupsAgain(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
-  const out: CallEffect[] = [];
-  for (const g of (await ctx.db.query("select group_sha, repo, prs from groups where active and repo = $1", [repo])).rows) out.push(...(await groupCheck(ctx, { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs }, position)));
-  return out;
-}
-
 export async function groupClosed(ctx: HostApi, head: string): Promise<void> {
   await ctx.db.query("update groups set active = false where group_sha = $1", [head]);
 }
@@ -326,7 +319,7 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
   }
   // A result settled here is shown at once (its PR due now, whatever backoff it had), and without starting another run first.
   if (settled.size) await ctx.db.query("update due set next_at = least(next_at, $3), rerun = false where repo = $1 and number = any($2)", [repo, [...settled], s.data.at]);
-  const owed = (await ctx.db.query("select 1 from due where repo = $1 and next_at <= $2 limit 1", [repo, s.data.at])).rows.length > 0;
+  const owed = (await ctx.db.query("select 1 from due where repo = $1 and next_at <= $2 limit 1", [repo, s.data.at])).rows.length > 0 || (await otherDue(ctx.db.query));
   return owed ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
@@ -346,21 +339,94 @@ export async function backOff(q: HostApi["db"]["query"], r: DueRow): Promise<voi
   await q("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [r.repo, r.number, r.head, wait / 1000, recovered ? 0 : 1]);
 }
 
-/** Whether another due PR is due now: one more `approval_carry.due`. */
+/** Group rechecks and kept dismissals that are due, on repos where the checker App works. */
+const OTHER_DUE = `select 1 from groups g where g.active and g.recheck_at <= now() and not exists (select 1 from needs_app n where n.repo = g.repo)
+  union all select 1 from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo)`;
+export const otherDue = async (q: HostApi["db"]["query"]): Promise<boolean> => (await q(`${OTHER_DUE} limit 1`)).rows.length > 0;
+
+/** Whether more work is due now (a PR, a merge group or a kept dismissal): one more `approval_carry.due`. */
 export async function moreDue(q: HostApi["db"]["query"], position: string): Promise<Emit[]> {
-  return (await q("select 1 from due where next_at <= now() limit 1")).rows.length ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+  return (await q("select 1 from due where next_at <= now() limit 1")).rows.length || (await otherDue(q)) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+
+type GroupRow = { group_sha: string; repo: string; prs: unknown };
+const oldestGroup = async (q: HostApi["db"]["query"]): Promise<GroupRow | undefined> => {
+  const g = (await q("select group_sha, repo, prs from groups g where g.active and g.recheck_at <= now() and not exists (select 1 from needs_app n where n.repo = g.repo) order by recheck_at, group_sha limit 1")).rows[0];
+  return g ? { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs } : undefined;
+};
+const oldestDismissal = async (q: HostApi["db"]["query"]) =>
+  (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
+
+/** The group or dismissal the pass that just failed was on, waits 5 minutes (the oldest of each is deterministic, so it is the same row). */
+export async function backOffOther(q: HostApi["db"]["query"]): Promise<void> {
+  const g = await oldestGroup(q);
+  if (g) await q("update groups set recheck_at = now() + make_interval(secs => $2) where group_sha = $1", [g.group_sha, BACKOFF_MS / 1000]);
+  else {
+    const d = await oldestDismissal(q);
+    if (d) await q("update pending_dismissals set retry_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [d.repo, d.number, d.head, BACKOFF_MS / 1000]);
+  }
+}
+
+/**
+ * Records what a repo's open PRs owe, DB only: each is due now, keyed (repo, number) with its head (a head already due keeps its
+ * tries), and due rows of PRs no longer open go. Its active merge groups and kept dismissals are due too. Nothing is judged here.
+ */
+export async function markRepoDue(q: HostApi["db"]["query"], repo: string, prs: { number: number; head: string }[]): Promise<void> {
+  await q("delete from due where repo = $1 and not (number = any($2))", [repo, prs.map((p) => p.number)]);
+  if (prs.length)
+    await q(
+      `insert into due (repo, number, head, base_ref, reviews, next_at)
+       select $1, t.n, t.h, coalesce(s.base_ref, ''), coalesce(s.reviews, ''), now() from unnest($2::int[], $3::text[]) as t(n, h) left join seen s on s.repo = $1 and s.number = t.n
+       on conflict (repo, number) do update set tries = case when due.head = excluded.head then due.tries else 0 end, head = excluded.head, next_at = least(due.next_at, excluded.next_at)`,
+      [repo, prs.map((p) => p.number), prs.map((p) => p.head)],
+    );
+  await q("update groups set recheck_at = now() where active and repo = $1 and recheck_at is null", [repo]);
+  await q("update pending_dismissals set retry_at = least(retry_at, now()) where repo = $1", [repo]);
+}
+
+const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
+
+/** The dismissal made from live facts: only approvals the current failing verdict at that head still lists. */
+export async function dismissNow(ctx: HostApi, repo: string, number: number, head: string, requested: number[], position: string): Promise<CallEffect[]> {
+  const set = repoSetting((await readSetting(ctx)).value, repo);
+  if (set?.enabled !== true || set.mode !== "enforce") return [];
+  // The failure must still be the PR's current verdict: bound to its live head, reviews, target and settings.
+  const setting = await readSetting(ctx);
+  const pr = await gh.pr(ctx, repo, number);
+  if (pr.state !== "OPEN" || pr.head !== head) return [];
+  const { binding } = await bindingOf(ctx, pr, repo, number, await gh.reviews(ctx, repo, number), setting.rev);
+  const v = (await ctx.db.query("select conclusion, uncovered from verdicts where repo = $1 and number = $2 and binding = $3 and mode = 'enforce'", [repo, number, binding])).rows[0];
+  if (v?.conclusion !== "failure") return [];
+  const uncovered = new Set(z.array(z.coerce.number()).parse(v.uncovered));
+  const ids = requested.filter((id) => uncovered.has(id));
+  if (!ids.length) return [];
+  const reviewers = [...new Set((await ctx.db.query("select reviewer from baseline where review_id = any($1)", [ids])).rows.map((r) => text(r.reviewer)))];
+  return [...ids.map((id) => gh.call(position, "checker_dismiss_review", { repo, number, review_id: id, head, message: DISMISS_MESSAGE })), gh.call(position, "checker_request_reviewers", { repo, number, reviewers })];
 }
 
 /**
  * `approval_carry.due`: the oldest due PR judged by its full binding, in the caller's transaction with the effects it owes, so a
  * stored verdict never outlives a lost check post. A verdict still pending or in an outage waits longer; any other is done, its
- * facts kept in `seen`. A judging that throws (GitHub, or a database error that aborts the transaction) is the caller's to back
- * off after the rollback (`backOff`).
+ * facts kept in `seen`. With no PR due, one merge group is checked again, then one kept dismissal applied (its PR judged first).
+ * A judging that throws (GitHub, or a database error that aborts the transaction) is the caller's to back off after the rollback.
  */
 export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
   const q = ctx.db.query;
   const r = await oldestDue(q);
-  if (!r) return [];
+  if (!r) {
+    const g = await oldestGroup(q);
+    if (g) {
+      const out = await groupCheck(ctx, g, position);
+      await q("update groups set recheck_at = null where group_sha = $1", [g.group_sha]);
+      return [...out, ...(await moreDue(q, position))];
+    }
+    const d = await oldestDismissal(q);
+    if (!d) return [];
+    const [repo, number, head] = [text(d.repo), Number(d.number), text(d.head)];
+    const out = [...(await evaluate(ctx, repo, number, position, false)), ...(await dismissNow(ctx, repo, number, head, z.array(z.coerce.number()).parse(d.review_ids), position))];
+    await q("delete from pending_dismissals where repo = $1 and number = $2 and head = $3", [repo, number, head]);
+    return [...out, ...(await moreDue(q, position))];
+  }
   const out: (CallEffect | Emit)[] = await evaluate(ctx, r.repo, r.number, position, r.rerun);
   const v = (await q("select reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [r.repo, r.number])).rows[0];
   if (v !== undefined && v.reason !== "pending" && v.reason !== "outage") {
@@ -406,6 +472,7 @@ export async function waitingForApp(q: HostApi["db"]["query"], repo: string): Pr
 export async function needApp(q: HostApi["db"]["query"], repo: string): Promise<void> {
   await q("insert into needs_app (repo, retry_at) values ($1, now() + interval '1 hour') on conflict (repo) do update set retry_at = excluded.retry_at", [repo]);
   await q("delete from due where repo = $1", [repo]);
+  await q("update groups set recheck_at = null where repo = $1", [repo]);
 }
 
 /** The checker App works on `repo` again. */
