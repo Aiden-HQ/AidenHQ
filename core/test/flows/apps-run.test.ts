@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
@@ -110,6 +110,7 @@ async function makeWorld(o: { launcher?: boolean }) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const dataDir = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
   const fake = fakePort();
   // The world's one AppImages port, which answers as the images the running test chose.
   const images: AppImages = {
@@ -132,7 +133,7 @@ async function makeWorld(o: { launcher?: boolean }) {
     const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
     filings.add(ended);
   };
-  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
+  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -165,6 +166,7 @@ async function makeWorld(o: { launcher?: boolean }) {
     use.images = defaultImages();
     use.review = undefined;
     fake.reset();
+    rmSync(join(dataDir, "held-apps.json"), { force: true });
     w.bodies.clear();
     await w.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name in ('dash', 'pad')", [w.ws]);
     w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -176,7 +178,7 @@ async function makeWorld(o: { launcher?: boolean }) {
   const backgroundFilings = async () => {
     while (filings.size) await Promise.all([...filings]);
   };
-  const self = { ...w, fake, write, read, tick, events, reset, use, backgroundFilings };
+  const self = { ...w, fake, dataDir, write, read, tick, events, reset, use, backgroundFilings };
   return self;
 }
 // No run left waiting from an earlier test.
@@ -985,6 +987,56 @@ test("an app with no health path is judged by staying up: restarted between two 
   // No further restarts: the next look finds it steady, and the incident closes.
   await tick();
   expect((await a.db.owner.pool.query('select closed_at is not null as closed from "mod_apps_platform".incidents')).rows).toEqual([{ closed: true }]);
+}, 60_000);
+
+test("an app an update holds down is not judged while an exited app it does not hold is; once the marker clears the outage is raised", async () => {
+  const a = await runWorld();
+  await a.write("app_deploy", { name: "dash" });
+  await a.write("app_deploy", { name: "pad", grace_sec: 1 });
+  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
+  const tick = await healthTicks(a);
+  await tick();
+  const before = (await a.events("app.incident")).length;
+  // The updater stops both app boxes and records dash as held: only pad is judged.
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: ["dash"] }));
+  a.fake.now.delete("dash");
+  a.fake.now.delete("pad");
+  await tick();
+  expect(await mod(a, "select app, kind, closed_at is not null as closed from <m>.incidents order by id")).toEqual([{ app: "pad", kind: "exited", closed: false }]);
+  expect(await a.events("app.incident")).toHaveLength(before + 1);
+  // dash keeps the last real look the Apps page shows, and opens no rollback watch.
+  expect(await mod(a, "select app, state, healthy from <m>.health_seen order by app")).toEqual([
+    { app: "dash", state: "running", healthy: true },
+    { app: "pad", state: "missing", healthy: false },
+  ]);
+  expect(await mod(a, "select app from <m>.watch_streaks")).toEqual([]);
+  // The update ends and the marker goes: dash's own outage is judged again.
+  rmSync(join(a.dataDir, "held-apps.json"), { force: true });
+  await tick();
+  expect(await mod(a, "select app, kind, closed_at is not null as closed from <m>.incidents order by id")).toEqual([
+    { app: "pad", kind: "exited", closed: false },
+    { app: "dash", kind: "exited", closed: false },
+  ]);
+  expect(await a.events("app.incident")).toHaveLength(before + 2);
+}, 60_000);
+
+test("an app the update started back is held through its own startup grace, then judged once it passes", async () => {
+  const a = await runWorld();
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
+  const tick = await healthTicks(a);
+  await tick();
+  const before = (await a.events("app.incident")).length;
+  // The updater brought dash back and recorded when: its old deploy's grace has expired, but it is still starting up.
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: [], started: { at: Date.now(), apps: ["dash"] } }));
+  a.fake.now.delete("dash");
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(before);
+  // Past its startup grace the box is judged again: a real outage is not hidden.
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: [], started: { at: Date.now() - 61_000, apps: ["dash"] } }));
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(before + 1);
+  expect(await mod(a, "select app, kind from <m>.incidents order by id")).toEqual([{ app: "dash", kind: "exited" }]);
 }, 60_000);
 
 test("after a refused deploy the generation still in service is the one judged", async () => {
