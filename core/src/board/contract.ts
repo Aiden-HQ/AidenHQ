@@ -377,6 +377,7 @@ export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
 export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
 export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
+export type Needs = z.infer<typeof Needs>;
 export const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 // The model step can't be skipped: nothing runs without one.
 // Hide or bring back all Tips, or dismiss one of them.
@@ -513,6 +514,8 @@ export const AgentPage = z.object({
   /** Newest first; a routine's run that found nothing to do is left out. */
   runs: z.array(AgentRun),
   tasks: z.array(TaskRow),
+  /** Every board need attributed to this agent, the same feed Home's Needs you reads; `total` counts all of them, not the page. */
+  needs: z.object({ total: z.number(), rows: z.array(NeedRow) }),
   behind: z.array(BehindRow),
   chatTask: Id.nullable(),
 });

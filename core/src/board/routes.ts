@@ -17,7 +17,8 @@ import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger, costTop } from "./reads/ledger.ts";
 import { decisionRows, explain } from "./reads/decisions.ts";
 import { declaredJourneys, flow } from "./reads/flow.ts";
-import { homeRead, needs } from "./reads/home.ts";
+import { homeRead } from "./reads/home.ts";
+import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
 import { search, searchTasks } from "./search.ts";
@@ -562,7 +563,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: AgentPageOut,
       async handle(ctx) {
         if (!ctx.user) return noOwner;
-        const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? "", registry(ctx.ws)));
+        const user = ctx.user;
+        const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? "", user, d.work.now(), registry(ctx.ws)));
         if (!page) return notFound("agent");
         const id = page.profile.id;
         const subjects = (["name", "models", "enabled", "handbook", "rules", "max_parallel", "title", "description"] as const).map((field) => ({ kind: "agent" as const, agent: AgentId.parse(id), field }));

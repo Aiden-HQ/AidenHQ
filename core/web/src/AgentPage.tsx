@@ -9,7 +9,9 @@ import { useLive } from "./events";
 import { SignInRequired } from "./kernel";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
+import type { NeedRow } from "./kernel-home";
 import { SavedReceipt, useLiveSave } from "./live-save";
+import { needHref, needText } from "./needs";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { ago, stampOpts } from "./util";
@@ -44,12 +46,16 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
     );
   const p = page.profile;
   const paused = p.state === "paused";
-  const needs = page.tasks.filter((t) => t.status === "waiting_owner");
-  const open = page.tasks.filter((t) => t.status === "open");
-  const finished = page.tasks.filter((t) => t.status === "done" || t.status === "cancelled");
+  // The board's needs, so a card on a chat or someone else's task has a row here too. A task it names is not listed again below.
+  const needs = page.needs.rows;
+  const needTotal = page.needs.total;
+  const neededTasks = new Set(needs.flatMap((n) => (n.task ? [n.task.id] : [])));
+  const tasks = page.tasks.filter((t) => !neededTasks.has(t.task.id));
+  const open = tasks.filter((t) => t.status === "open");
+  const finished = tasks.filter((t) => t.status === "done" || t.status === "cancelled");
   const status =
     paused ? <StatusDot tone="idle">Paused</StatusDot>
-    : needs.length ? <><StatusDot tone="needs">Needs you</StatusDot><span className="agp-ctx">{needs.length === 1 ? "1 task is waiting on you" : `${needs.length} tasks are waiting on you`}</span></>
+    : needTotal ? <><StatusDot tone="needs">Needs you</StatusDot><span className="agp-ctx">{needTotal === 1 ? "1 thing is waiting on you" : `${needTotal} things are waiting on you`}</span></>
     : p.state === "working" ? <><StatusDot tone="hue">Working</StatusDot>{p.now[0] && <span className="agp-ctx">on <a href={`#/t/${p.now[0].id}`} title={p.now[0].title}>{p.now[0].identifier} {p.now[0].title}</a></span>}</>
     : p.state === "failing" ? <><StatusDot tone="failed">Failing</StatusDot>{p.stateNote && <span className="agp-ctx">{p.stateNote}</span>}</>
     : <><StatusDot tone="idle">Idle</StatusDot>{p.lastRunAt && <span className="agp-ctx">last ran {ago(p.lastRunAt)}</span>}</>;
@@ -86,10 +92,10 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
         <div className="agp-grid">
         <div className="agp-main">
           {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} onSignIn={onSignIn} />}
-          {needs.length > 0 && <Section title="Needs you" count={needs.length}><Rows rows={needs} /></Section>}
+          {needs.length > 0 && <Section title="Needs you" count={needTotal}><NeedRows rows={needs} /></Section>}
           {open.length > 0 && <Section title="Open tasks" count={open.length}><Rows rows={open} /></Section>}
           <Section title="Finished tasks" count={finished.length || undefined}>
-            {finished.length ? <Rows rows={finished} /> : <EmptyState>{needs.length + open.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
+            {finished.length ? <Rows rows={finished} /> : <EmptyState>{needTotal + open.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
           </Section>
         </div>
         <Week agentKey={agentKey} onSignIn={onSignIn} />
@@ -105,6 +111,17 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
 const Rows = ({ rows }: { rows: AgentView["tasks"] }) => (
   <ListRows>
     {rows.map((r) => <ListRow key={r.task.id} href={`#/t/${r.task.id}`} status={<StatusDot tone={TASK_TONE[r.status]}>{TASK_WORD[r.status]}</StatusDot>} title={r.task.title} tip={`${r.task.identifier} · ${r.task.title}`} time={ago(r.updatedAt)} timeTitle={new Date(r.updatedAt).toLocaleString(undefined, stampOpts())} />)}
+  </ListRows>
+);
+
+const NEED_WORD: Record<NeedRow["kind"], string> = { approval: "Approval", answer: "Answer", open: "Waiting", failed: "Failed", delivery: "Delivery" };
+const NEED_TONE: Record<NeedRow["kind"], "needs" | "failed"> = { approval: "needs", answer: "needs", open: "needs", failed: "failed", delivery: "needs" };
+
+const NeedRows = ({ rows }: { rows: NeedRow[] }) => (
+  <ListRows>
+    {rows.map((r) => (
+      <ListRow key={`${r.kind}:${r.id}`} href={needHref(r)} status={<StatusDot tone={NEED_TONE[r.kind]}>{NEED_WORD[r.kind]}</StatusDot>} title={needText(r)} tip={`${r.agent?.name ?? "An agent"}: ${needText(r)}`} id={r.task?.identifier} time={ago(r.since)} timeTitle={new Date(r.since).toLocaleString(undefined, stampOpts())} />
+    ))}
   </ListRows>
 );
 

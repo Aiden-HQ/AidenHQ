@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { AgentPage, connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
@@ -87,6 +87,15 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("an agent's page lists the needs the board attributes to it, including a card on a chat task its task list leaves out", async () => {
+  const { x, agent, task, decision } = await cardWorld();
+  await x.q("update core.tasks set chat_agent = $2 where workspace_id = $1 and id = $3", [x.ws, agent, task]);
+  const page = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body);
+  expect(page.tasks).toEqual([]);
+  expect(page.needs.total).toBe(1);
+  expect(page.needs.rows).toEqual([expect.objectContaining({ kind: "approval", id: z.string().parse(decision.id) })]);
 });
 
 test("needs you lists the owner's own task an agent left with nothing armed, with no page", async () => {
