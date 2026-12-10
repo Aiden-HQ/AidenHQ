@@ -1132,7 +1132,8 @@ const refusals = (s: S, sub: string) => s.w.q("select position, source_id, why, 
 test("a wildcard module subscriber gets every source it may read: one open, payload-free refusal per ungranted connection, a disabled agent's grant none", () =>
   run(async (s) => {
     const got: Record<string, string[]> = {};
-    s.ref.handle = async (events, handler) => ((got[handler ?? ""] ??= []).push(...ids(events)), []);
+    const keys: unknown[] = [];
+    s.ref.handle = async (events, handler) => (keys.push(...events.map((e) => e.sourceId)), (got[handler ?? ""] ??= []).push(...ids(events)), []);
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "all", filter: { connection: "*", resource: "*" } }]));
     const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
     // A batch of only the ungranted connection's events is filtered whole: the checkpoint moves and the refusal is recorded.
@@ -1146,6 +1147,8 @@ test("a wildcard module subscriber gets every source it may read: one open, payl
     await s.postAll([{ id: "a2" }, { id: "m1", connection: "mail" }, { id: "a3" }]);
     await drained(s, sub);
     expect(got.all).toEqual(["m1"]);
+    // Each delivered event carries its key, so a consumer can tell a re-delivery from news.
+    expect(keys).toEqual([expect.stringContaining("m1")]);
     expect(await refusals(s, sub)).toHaveLength(1);
     // Retention keeps the open refusal, so a long-ungranted connection never gets a second one.
     await s.w.q("update core.dispositions set at = now() - interval '90 days' where subject = $1", [`subscription:${sub}`]);
@@ -1175,6 +1178,11 @@ test("a wildcard event routine keeps reading a granted source while another is u
     await s.post({ id: "w3" });
     await drained(s, sub);
     expect(await refusals(s, sub)).toEqual([{ position: null, source_id: null, why: expect.any(String), detail: { subscription: sub, connection: CONN } }]);
+    // Granted since: the next event it reads from that connection resolves the refusal.
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history') on conflict do nothing", [s.w.ws, r.agent, CONN]);
+    await s.post({ id: "w4" });
+    await drained(s, sub);
+    expect(await refusals(s, sub)).toEqual([]);
   }));
 
 test("a routine held on a required connection keeps its checkpoint; the window floor passing it is recorded with the move", () =>
@@ -1215,4 +1223,6 @@ test("a routine held on a required connection keeps its checkpoint; the window f
     await s.w.q("update core.schedules set needs = '{}' where id = $1", [r.sched]);
     await s.w.core.pass();
     expect(await routineIds(s, await r.task())).toEqual(["n3"]);
+    // Running again closes the hold's record.
+    expect(await expired()).toEqual([]);
   }));
