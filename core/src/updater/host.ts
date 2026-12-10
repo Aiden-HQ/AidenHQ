@@ -931,6 +931,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           console.error("updater: recording the secrets cutover failed:", errText(e));
         }
       };
+      record("running", "checking for the old encrypted vault");
       const tidySecretsNow = async (): Promise<string | null> => {
       const etc = o.etc ?? "/etc";
       const home = o.home ?? "/root";
@@ -970,6 +971,21 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       // The core's own unit is ours: when neither its words nor the mount resolve it, reading it went wrong and it says so.
       const core = written.find((u) => u.name === VAULT_UNIT);
       let units = written.filter((u) => u.namesView || u.namesSource);
+      // A unit whose file is gone cannot serve the view: reset its failed state when systemd lists it `loaded` or `not-found`
+      // (a failed unit retained after its file went), never `not-loaded`. A unit file of its own may serve another view and keeps its state.
+      const resetMissing = async (): Promise<string[]> => {
+        const names: string[] = [];
+        for (const name of VAULT_UNITS) {
+          if (existsSync(join(etc, "systemd", "system", name))) continue;
+          const r = await run(["systemctl", "show", "-p", "LoadState", "--value", name]);
+          const state = r.out.trim();
+          if (r.code === 0 && (state === "loaded" || state === "not-found")) names.push(name);
+        }
+        return names;
+      };
+      const resetFailed = async (names: readonly string[]) => {
+        for (const name of names) await run(["systemctl", "reset-failed", name]);
+      };
       const holder = async (mount: { fstype: string; source: string } | null): Promise<string> => {
         const f = await run(["fuser", "-m", paths.secrets]);
         const pids = `${f.out} ${f.err}`.split(/\s+/).filter((word) => /^\d+$/.test(word));
@@ -1001,6 +1017,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           (d) => existsSync(join(d, "gocryptfs.conf")) && !written.some((u) => u.cipher === inodePath(d)),
         );
         if (orphan.length) throw new Error(`an old vault is still at ${orphan.join(", ")} and no unit serves ${paths.secrets}: ${await diagnose()}`);
+        const missing = await resetMissing();
+        await resetFailed(missing);
+        record(
+          "complete",
+          missing.length
+            ? `no old vault is left; reset the failed state of ${missing.join(", ")} (no unit file)`
+            : `no old vault is left: no unit file serves ${paths.secrets} and no ciphertext folder holds one`,
+        );
         return null;
       }
       // The release keeps its secrets in the database only once it made the table; before that the vault cannot be taken in.
@@ -1057,9 +1081,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         const active = await run(["systemctl", "is-active", ...names]);
         const states = active.out.trim().split("\n");
         return names.map((name, i) => `${name}=${states[i]?.trim() || "unknown"}`).join(", ");
-      };
-      const resetFailed = async (names: readonly string[]) => {
-        for (const name of names) await run(["systemctl", "reset-failed", name]);
       };
       // gocryptfs refuses a view that is still an old mount: wait for it to clear before starting, and retry the start once.
       const startAgain = async (names: readonly string[]) => {
@@ -1312,8 +1333,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       // A kept vault keeps the marker naming what the dump holds: a later start must not read it as the whole cutover.
       if (!kept.length) rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
-      // Every unit that serves the view is reset, kept ones too, so a failed state cannot keep UnitFailed firing for a vault left in place.
-      await resetFailed(candidates.map((u) => u.name));
+      // Every unit that serves the view is reset, kept ones too, as is any vault name systemd still holds loaded after its file went:
+      // a failed state cannot keep UnitFailed firing.
+      await resetFailed([...new Set([...candidates.map((u) => u.name), ...(await resetMissing())])]);
       const took = removed.map((u) => (u.cipher ? `${u.name} from ${u.cipher}` : u.name));
       const keptLine = kept.map((u) => `${u.name} (${u.cipher ?? "no cipher"})`).join(", ");
       return `the secrets now live in the database; removed ${took.length} ${took.length === 1 ? "vault unit" : "vault units"}${took.length ? ` (${took.join(", ")})` : ""}${kept.length ? `; left ${keptLine} in place` : ""}`;
