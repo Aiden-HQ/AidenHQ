@@ -81,8 +81,7 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   the connection, since reconnecting is the owner's); with `connected` true the scheduler is not starting it, a product bug.
 - `dead_events` (events no reader acts on, one row per `subject` and `outcome`, with the `reader` and a `count`): `poison`
   (a handler failed three times on an event and its subscription moved past it), `refused` (an effect the kernel refused),
-  `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope),
-  `abandoned` (failed work a newer input dropped, with its events). Each is a product bug in the reader or source named: one
+  `invalid_item`/`too_large` (a source item the kernel dropped), `window_expired` (retention overtook a reader or scope). Each is a product bug in the reader or source named: one
   incident, key `<subject>:<outcome>`, the `why` as data. A fixed bug's poisoned events go again through the Board's Replay
   on that subscription (they then leave this list); a gap through its Resync.
 - `routine_lag` (a routine subscription stopped `behind` a retention gap): the routine is not reading. One incident, key

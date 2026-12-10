@@ -125,7 +125,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
 }, 20_000);
 
-test("a reminder on a closed task is dropped", async () => {
+test("a reminder on a closed task is dropped with the close, and never fires", async () => {
   w = await fresh();
   const agent = await w.agent("aria");
   const at = new Date(Date.now() + 3_600_000);
@@ -547,26 +547,38 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
   }
 });
 
-test("the advisor retries an upstream's rate limit once, then gives up", async () => {
+test("a side call's rate limit and 503 are retried by its one owner until it answers, each try a recorded row; a bad request is not retried", async () => {
   w = await fresh();
   const agent = await w.agent("a");
   const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
   const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
-  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, { events: answer("advice") }, limited, limited, { events: answer("NO_REPLY") });
+  const down = { status: 503, headers: { "retry-after": "1" }, body: JSON.stringify({ error: { message: "Service unavailable" } }) };
+  const bad = { status: 400, body: JSON.stringify({ error: { message: "bad shape" } }) };
+  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, down, { events: answer("advice") }, bad, { events: answer("NO_REPLY") });
   const task = await w.task(agent);
+  const t0 = Date.now();
   await w.settled(task);
   const outs = outputs(w);
-  // The first ask is answered on its retry; the second meets the limit twice.
   expect(outs[0]).toStartWith("advice");
-  expect(outs[1]).toStartWith("error: advisor_failed: Rate limit exceeded upstream");
-  expect(w.bodies().filter((b) => String(b["instructions"]).startsWith("You advise an AI agent")).length).toBe(4);
+  // The 503 asked for a second: the owner waited at least that.
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(1_000);
+  expect(outs[1]).toStartWith("error: advisor_failed: bad shape");
+  const rows = await w.q("select try, status, outcome, http_status, latency_ms is not null as timed from core.spend where step like '%:advice' order by at, try");
+  expect(rows.map((r) => [r.status, r.outcome, r.http_status])).toEqual([
+    ["settled", "transient", 429],
+    ["settled", "transient", 503],
+    ["settled", "ok", 200],
+    ["settled", "request", 400],
+  ]);
+  expect(rows.every((r) => r.timed === true)).toBe(true);
 });
 
 test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
   const or = createOpenRouter({ secret: { secret: () => "k" } });
-  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down", limited: true });
-  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).limited).toBe(true);
-  expect(or.classify(503, JSON.stringify({ error: { message: "down" } })).limited).toBeUndefined();
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down" });
+  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).kind).toBe("transient");
+  expect(or.classify(402, JSON.stringify({ error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000" } })).kind).toBe("request");
+  expect(or.classify(404, JSON.stringify({ error: { message: "No endpoints found matching your data policy (Zero data retention)." } })).kind).toBe("model_unavailable");
   expect(retryAfterMs("2")).toBe(2_000);
   expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
   expect(retryAfterMs("soon")).toBeUndefined();
@@ -580,7 +592,8 @@ test("fan-out covers each item once and marks failures", async () => {
     agent,
     { events: calls(call("c1", "core__fanout_map", { instruction: "summarise", items: ["one", "two", "three"] })) },
     { events: answer("A") },
-    { status: 500, body: "down" },
+    // A request the provider refuses stays failed; a 5xx would be asked again by the call's one owner.
+    { status: 400, body: JSON.stringify({ error: { message: "bad item" } }) },
     { events: answer("C") },
     { events: answer("NO_REPLY") },
   );

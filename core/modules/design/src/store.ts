@@ -1,7 +1,7 @@
 // Runs, evidence and issue notes in mod_design (ported from modules/design/service/src/store.ts: SQLite and a volume became tables).
 import { randomBytes } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, repoArg } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export const PASS_MS = 2 * 3_600_000;
@@ -10,7 +10,6 @@ const MAX_PUT_BYTES = 8 * 1024 * 1024;
 const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", json: "application/json", md: "text/markdown", diff: "text/x-diff", webm: "video/webm" };
 const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
-const REPO = /^[\w.-]+\/[\w.-]+$/;
 const KINDS = ["review", "scan", "pass"];
 const HEAD = "id, target, kind, app, task, agent, model, status, started, ended, cost_usd, depth, mode, trigger, why, slot";
 
@@ -98,8 +97,7 @@ export async function image(q: Query, run: string, name: string, part?: { offset
 export async function noteIssue(q: Query, i: { app: string; marker: string; repo: string; number: number }) {
   const m = MARKER.exec(i.marker);
   if (!m || (m[2] ?? m[3]) !== i.app) throw new Error(`marker is aidenhq-ui:design:${i.app.slice(0, 40)} or aidenhq-ui:bug:${i.app.slice(0, 40)}:<12 hex>, as ui-review issue-body prints it`);
-  if (!REPO.test(i.repo)) throw new Error("repo is owner/name");
-  const repo = i.repo.toLowerCase();
+  const repo = repoArg(i.repo).toLowerCase();
   await q("insert into issues (app, repo, marker, number) values ($1,$2,$3,$4) on conflict (app, repo, marker) do update set number = excluded.number", [i.app, repo, i.marker, i.number]);
   return { app: i.app, repo, marker: i.marker, number: i.number };
 }

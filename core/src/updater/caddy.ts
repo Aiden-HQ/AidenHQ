@@ -181,6 +181,12 @@ http://:3130 {
 }
 `;
 
+// The apps' doors reached from a LAN or a tailnet (compose publishes it on the host's address there as 3130): the outside hygiene.
+const APPS_OUTSIDE = `http://:3132 {
+	import gate_outside
+}
+`;
+
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
@@ -215,7 +221,7 @@ ${tls}	reverse_proxy ${t.upstream} {
 `;
   switch (e.mode) {
     case "local":
-      return `${HEAD}${off(GLOBAL)}${LOOPBACK}`;
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}${e.lan ? APPS_OUTSIDE : ""}`;
     case "public": {
       const acme = `		issuer acme {
 			profile shortlived
@@ -255,7 +261,7 @@ ${tls()}	import gate_outside
     }
     case "tailscale":
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
-      return `${HEAD}${GLOBAL}${LOOPBACK}${originOf(e)} {
+      return `${HEAD}${GLOBAL}${LOOPBACK}${APPS_OUTSIDE}${originOf(e)} {
 	import outside
 	import response
 }

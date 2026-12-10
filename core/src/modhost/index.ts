@@ -481,11 +481,32 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           console.error(`modhost: module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
         }
       }
+      // A module refused over a name another module held is published once more after the rest of the pass: the holder
+      // may drop that name in a revision later in this same pass, and only then is the claim free.
+      const refusedInPass: { m: LoadedModule; why: string }[] = [];
       for (const m of publishOrder(starting)) {
         try {
           const res = await publish(m);
-          if ("refused" in res) await refused(m.name, m.tier, res.refused, m.digest);
-          else {
+          if ("refused" in res) {
+            await refused(m.name, m.tier, res.refused, m.digest);
+            refusedInPass.push({ m, why: res.refused });
+          } else {
+            registry.refused.delete(m.name);
+            changed.push(m.name);
+          }
+        } catch (err) {
+          retry.add(m.name);
+          console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
+        }
+      }
+      for (const { m, why } of refusedInPass) {
+        try {
+          const res = await publish(m);
+          if ("refused" in res) {
+            // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
+            if (retry.size) retry.add(m.name);
+            if (res.refused !== why) await refused(m.name, m.tier, res.refused, m.digest);
+          } else {
             registry.refused.delete(m.name);
             changed.push(m.name);
           }

@@ -27,13 +27,14 @@ connections:
     transport: { kind: worker }
     tools:
       read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, setup_pending, pr_review_runs]
-      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup]
+      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup, github_pr_thread_resolve]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
       github_pr_line_comment: { none: "a stand-in with no effect" }
       github_issue_comment: { none: "a stand-in with no effect" }
       github_commit_status: { none: "a stand-in with no effect" }
       pr_setup: { none: "a stand-in with no effect" }
+      github_pr_thread_resolve: { none: "a stand-in with no effect" }
 migrations: true
 worker: { entry: src/main.ts }`,
     main: `import { readFileSync } from "node:fs";
@@ -53,7 +54,7 @@ export default { tools: { github: {
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
   pr_facts: async (_a, ctx) => { const x = (await ans(ctx)).pr ?? {}; const pull = x.pull_request ?? {}; return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null }; },
-  github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
+  github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), github_pr_thread_resolve: () => ({}),
   // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
   pr_setup: async (_a, ctx) => { if ((await ans(ctx)).refuse_setup) throw new Error("nothing to add"); return {}; },
   // The review and line-comment markers on the PR, as the test names them ({ reviews: [{ run, commit }], comments: [...] }); \`fail\` makes the read fail.
@@ -202,6 +203,6 @@ export async function postOutcome(h: HostWorld, run: string, outcome: "delivered
 }
 
 /** Sets what the github stand-in's `pr_review_runs` answers: the markers on the PR (or a failing read). */
-export async function setMarkers(h: HostWorld, markers: { reviews?: { run: string; commit: string }[]; comments?: { run: string; finding: string }[]; fail?: boolean }): Promise<void> {
+export async function setMarkers(h: HostWorld, markers: { reviews?: { run: string; commit: string }[]; comments?: { run: string; finding: string; comment?: number }[]; fail?: boolean }): Promise<void> {
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{markers}', $1::jsonb)", [JSON.stringify({ reviews: [], comments: [], ...markers })]);
 }

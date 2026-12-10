@@ -109,3 +109,57 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
   return out;
 }
 
+
+/** A diff header's path: git ends an unquoted one holding a space with a tab, and C-quotes one with special characters. */
+function headerPath(h: string): string {
+  const p = h.replace(/\t$/, "");
+  if (!p.startsWith('"')) return p;
+  try { return JSON.parse(p) as string; } catch { return p; }
+}
+
+/** The new-side lines a unified diff shows for `path` (added and context lines): where GitHub takes a line comment on the pull request. Only that file's section counts (a pathspec may match more). */
+function newSideLines(diff: string, path: string): Set<number> {
+  const out = new Set<number>();
+  let at = 0, mine = false;
+  for (const l of diff.split("\n")) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) at = mine ? Number(h[1]) : 0;
+    else if (at && (l.startsWith("+") || l.startsWith(" "))) out.add(at++);
+    else if (at && (l.startsWith("-") || l.startsWith("\\"))) continue;
+    else {
+      at = 0;
+      if (l.startsWith("+++ ")) mine = headerPath(l.slice(4)) === `b/${path}`;
+      else if (l.startsWith("diff --git ")) mine = false;
+    }
+  }
+  return out;
+}
+
+/**
+ * Where each finding can sit on the pull request, read from the PR's own diff (merge base to the head, GitHub's three lines of
+ * context, renames followed as GitHub shows them): `line` on a line the diff shows, `file` on another line of a file the PR
+ * changes (a file-level comment), none for a file the PR doesn't change (the review's body carries it). One diff per file
+ * with a finding.
+ */
+export function placeAll<T extends { path: string; line: number }>(git: Git, base: string, findings: T[]): (T & { place?: "line" | "file" })[] {
+  const status = git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "-M", "--name-status", "-z", base, "HEAD"]).split("\0");
+  const from = new Map<string, string | undefined>();
+  for (let i = 0; i < status.length; ) {
+    const s = status[i] ?? "";
+    if (!s) { i++; continue; }
+    if (s.startsWith("R") || s.startsWith("C")) { from.set(status[i + 2] ?? "", status[i + 1]); i += 3; }
+    else { from.set(status[i + 1] ?? "", undefined); i += 2; }
+  }
+  const lines = new Map<string, Set<number>>();
+  const linesOf = (path: string) => {
+    let got = lines.get(path);
+    if (!got) {
+      const old = from.get(path);
+      const paths = [...(old ? [old] : []), path].map((p) => `:(literal)${p}`);
+      got = newSideLines(git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-U3", base, "HEAD", "--", ...paths]), path);
+      lines.set(path, got);
+    }
+    return got;
+  };
+  return findings.map((f) => (!from.has(f.path) ? f : { ...f, place: linesOf(f.path).has(f.line) ? ("line" as const) : ("file" as const) }));
+}

@@ -6,10 +6,11 @@ import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "
 import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
-import { end } from "./attempt.ts";
+import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
-import { TICK } from "./subscribe.ts";
+import { handOverRoutine, TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
+import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
@@ -278,6 +279,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));
     // A never-started task on a busy team member goes to a free one.
     await rebalance(store, deps);
+    // A routine that moved to another agent hands its former standing task over.
+    const moved = await store.pool.query("select workspace_id, id from core.subscriptions where handoff_from is not null limit 500");
+    for (const r of moved.rows.map((x) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => handOverRoutine(w, r.id));
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p
@@ -287,7 +291,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       await inWs(r.workspace_id, async (w) => {
         const run = await w.tx.query("select fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, r.live_run]);
         const a = RunRow.safeParse(run.rows[0]);
-        if (!a.success) return void (await applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "failed", run: r.live_run, now }));
+        if (!a.success) return void (await parkUnclaimed(w, { agent: r.agent_id, task: r.task_id, run: r.live_run, why: "engine retries exhausted" }));
         const ref = { ws: w.ws, agent: r.agent_id, task: r.task_id, attempt: r.live_run, fence: a.data.fence, authority: a.data.authority };
         await end(w, ref, { state: "failed", why: "engine retries exhausted", actor: { kind: "system" } });
       });
@@ -381,8 +385,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const stale = async () => {
     const now = deps.now();
     const idle = new Date(now.getTime() - STALE_DAYS * DAY);
-    const triage = "assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null";
-    await store.pool.query("update core.tasks set stale_at = null where stale_at is not null and updated_at > stale_at");
+    // A task agent work waits on is never stale: its age is the agent's wait, not the owner's neglect.
+    const triage = `assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null and not ${blocksAgentWork("core.tasks")}`;
+    await store.pool.query(`update core.tasks set stale_at = null where stale_at is not null and (updated_at > stale_at or ${blocksAgentWork("core.tasks")})`);
     const marks = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at is null and updated_at <= $1 limit 500`, [idle]);
     for (const r of marks.rows.map((x) => StaleKey.parse(x))) {
       await inWs(r.workspace_id, async (w) => {

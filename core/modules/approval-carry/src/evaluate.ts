@@ -83,6 +83,8 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
   } catch (e) {
     const why = `the judge could not start: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
     await ctx.db.query("update ratings set state = 'failed', result = $2 where id = $1", [id, JSON.stringify({ kind: "error", why })]);
+    // The checker App went away under the read: the caller records that set-up state, not a failed judge attempt.
+    if (e instanceof gh.AppRequired) throw e;
     return { kind: "error", why };
   }
 }
@@ -240,17 +242,26 @@ async function groupChecks(ctx: HostApi, repo: string, number: number, position:
 }
 
 /** The queue's commit as the feed reported it: recorded active, members judged if not yet, and checked. */
-export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string): Promise<CallEffect[]> {
+export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string, record = false): Promise<CallEffect[]> {
   const set = repoSetting((await readSetting(ctx)).value, repo);
   if (!set?.enabled) return [];
   await ctx.db.query(
     `insert into groups (group_sha, repo, base_ref, prs) values ($1, $2, $3, $4) on conflict (group_sha) do update set prs = excluded.prs, base_ref = excluded.base_ref, active = true`,
     [d.head, repo, d.base_ref, JSON.stringify(d.prs)],
   );
+  // `record`: the checker App is missing, so the group is only noted; `groupsAgain` checks it once the App works.
+  if (record) return [];
   const out: CallEffect[] = [];
   // Each member is judged from live facts first (a verdict stored earlier may no longer match the PR), then the group follows.
   for (const m of d.prs) out.push(...(await evaluate(ctx, repo, m.number, position, false)));
   out.push(...(await groupCheck(ctx, { group_sha: d.head, repo, prs: d.prs }, position)));
+  return out;
+}
+
+/** Every active merge group of the repo, checked again: the groups noted while the checker App was missing. */
+export async function groupsAgain(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
+  const out: CallEffect[] = [];
+  for (const g of (await ctx.db.query("select group_sha, repo, prs from groups where active and repo = $1", [repo])).rows) out.push(...(await groupCheck(ctx, { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs }, position)));
   return out;
 }
 
@@ -367,9 +378,11 @@ export async function drain(ctx: HostApi, position: string): Promise<(CallEffect
 export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(failed: string[]): Promise<void> }> {
   const all = allRepos((await readSetting(ctx)).value);
   const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
+  // A repo waiting for the checker App is looked at again once its `retry_at` passes (the slow re-check; no install event reaches the module).
+  const retry = new Set((await ctx.db.query("select repo from needs_app where retry_at <= now()")).rows.map((r) => text(r.repo)));
   const repos = Object.entries(all).filter(([repo, s]) => {
     const p = prior.get(repo);
-    return s.enabled && (!p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model);
+    return s.enabled && (retry.has(repo) || !p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model);
   }).map(([repo]) => repo);
   return {
     repos,
@@ -379,6 +392,23 @@ export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; see
         await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
       }
       await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(all)]);
+      await ctx.db.query("delete from needs_app where not (repo = any($1))", [Object.entries(all).filter(([, s]) => s.enabled).map(([repo]) => repo)]);
     },
   };
+}
+
+/** Whether the checker App is known to be missing on this repo (its settings pass found it so and has not yet seen it work). */
+export async function waitingForApp(q: HostApi["db"]["query"], repo: string): Promise<boolean> {
+  return (await q("select 1 from needs_app where repo = $1", [repo])).rows.length > 0;
+}
+
+/** Records the checker App missing on `repo`: its due work is dropped, events for it are skipped, and it is looked at again in an hour. */
+export async function needApp(q: HostApi["db"]["query"], repo: string): Promise<void> {
+  await q("insert into needs_app (repo, retry_at) values ($1, now() + interval '1 hour') on conflict (repo) do update set retry_at = excluded.retry_at", [repo]);
+  await q("delete from due where repo = $1", [repo]);
+}
+
+/** The checker App works on `repo` again. */
+export async function haveApp(q: HostApi["db"]["query"], repo: string): Promise<void> {
+  await q("delete from needs_app where repo = $1", [repo]);
 }

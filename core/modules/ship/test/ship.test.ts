@@ -1502,6 +1502,10 @@ test("ship_configure's owner-only forms: the owner's page proposes add, remove, 
   };
   const added = await page({ repo: "acme/new", add: true, change: "full" });
   expect(added).toMatchObject({ changes: ["acme/new: added to Ship"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/new": "full" } } }] } });
+  // The repository as people paste it: the setting keeps owner/name; another host is refused with an example.
+  expect(await page({ repo: " https://github.com/acme/new/ ", add: true, change: "full" })).toEqual(added);
+  expect(await page({ edits: { repos: { "https://github.com/acme/web.git": "full" } } })).toMatchObject({ changes: ["acme/web changed"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/web": "full" } } }] } });
+  expect(await page({ repo: "https://gitlab.com/acme/new", add: true })).toContain("for example acme/api or https://github.com/acme/api");
   const removed = await page({ repo: "acme/web", remove: true });
   expect(Object.keys((removed as { _aidenhq: { settings_change: { value: { repos: object } }[] } })._aidenhq.settings_change[0]?.value.repos ?? {})).toEqual([REPO]);
   const edited = await page({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] }, "acme/web": "full" }, paused: true } });
@@ -2222,6 +2226,35 @@ test("a push by someone else while a fix is queued ends that fix, and Ship takes
   await dueNow(h, 122);
   const after = await tick(h);
   expect(after).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") }), merge(122, "h2")]));
+});
+
+// 12-10: fix work thrown away when only the base was merged into the PR under it. A base merge (any fix kind) keeps the fix; a
+// person's own push ends it.
+test("a head moved only by a base merge keeps the fix at work; a push of someone's own commit ends it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#123:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 123, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t123", [marker]);
+  await taskEvent(h, "attempt.started", "t123");
+  // GitHub's "Update branch": h2 merges the base into h1.
+  await h.facts({ head: "h2", mergesOnly: true, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 123, head: "h2" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 123");
+  await dueNow(h, 123);
+  const kept = await tick(h);
+  expect(kept.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
+  expect((await h.asked()).filter((a) => "moved" in a)).toEqual([{ moved: { repo: REPO.toLowerCase(), number: 123, from: "h1", to: "h2" } }]);
+  expect(await rows(h, "select ended, moved_to from mod_ship.fixes where number = 123")).toEqual([{ ended: false, moved_to: "h2" }]);
+  // Next, someone pushes a commit of their own (h3): the fix's work is on a head that is gone, and it ends.
+  await h.facts({ head: "h3", mergesOnly: false, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 123, head: "h3" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 123");
+  await dueNow(h, 123);
+  const ended = await tick(h);
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") })]));
+  expect((await h.asked()).filter((a) => "moved" in a).at(-1)).toEqual({ moved: { repo: REPO.toLowerCase(), number: 123, from: "h2", to: "h3" } });
 });
 
 // Merge races (12-10): GitHub's merge state is advisory, and a refused or unsent merge is asked again within minutes on a doubling

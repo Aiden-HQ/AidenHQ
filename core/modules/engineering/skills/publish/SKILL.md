@@ -13,7 +13,7 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
 
    - Exit 0, clean: publish.
    - Exit 1, important findings: judge each against the code. Fix the real ones within the task's scope, rerun the
-     affected tests, commit and run it again. A branch gets two reviews; the run after that records the head without one
+     affected tests, commit and run it again. A branch gets two reviews (a Ship fix that merged the base in: one); the run after that records the head without one
      and says so: publish then, listing each open finding in the PR body with your judgment and `file:line`. When every
      finding is wrong, commit nothing and publish the reviewed head with those judgments.
    - Exit 2, incomplete: when it names a setup step (clone, switch, commit), do it and run again. When the review
@@ -78,7 +78,7 @@ A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet tas
 itself once the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge), and it
 files the "Ship: fix …" tasks for the findings, red checks and conflicts its settings cover. While it has an open such task
 for the PR, only that task pushes. Until then your pushes are allowed: repair what it reports, including a blocker its
-settings do not cover. Your task also watches: end the run with `remind_at` a later time, and act on its comment. When Ship
+settings do not cover. Your task also watches: `github_wait` on the PR, end the run, and act on the comment that wakes you. When Ship
 holds the PR, its comment says what resumes it: a stall hold's new commit is yours to push; a cap or fork hold needs a person.
 Close the task when its **Done** notice says the PR merged; a comment saying it closed without merging leaves
 the task open.

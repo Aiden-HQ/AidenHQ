@@ -18,7 +18,22 @@ export type PrFacts = z.infer<typeof Pr>;
 export type ReviewFacts = z.infer<typeof Reviews>["reviews"];
 
 // A failed read fails the delivery, so it is tried again.
-const read = (ctx: HostApi, tool: string, args: Record<string, unknown>) => readTool(ctx, CHECKER, tool, args);
+/** The checker App cannot send a read (not installed on the repo, removed, or not set up): the github module refuses it `app_required`. Every read raises it typed, so each caller records the set-up state instead of retrying. */
+export class AppRequired extends Error {
+  readonly repo: string;
+  constructor(repo: string, message: string) {
+    super(message);
+    this.repo = repo;
+  }
+}
+const read = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => {
+  try {
+    return await readTool(ctx, CHECKER, tool, args);
+  } catch (err) {
+    if (err instanceof Error && /\bapp_required\b/.test(err.message)) throw new AppRequired(typeof args.repo === "string" ? args.repo.toLowerCase() : "", err.message);
+    throw err;
+  }
+};
 
 export const pr = async (ctx: HostApi, repo: string, number: number) => Pr.parse(await read(ctx, "checker_pr", { repo, number }));
 export const reviews = async (ctx: HostApi, repo: string, number: number) => Reviews.parse(await read(ctx, "checker_reviews", { repo, number })).reviews;

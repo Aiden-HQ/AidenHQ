@@ -18,7 +18,7 @@ const model = z.string().regex(MODEL, "an OpenRouter model id");
 const AppSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, "lowercase letters, digits and -, 2-31 long, starting with a letter"),
   url: z.string().refine((u) => /^https?:\/\//.test(u) && URL.canParse(u), "an http(s) address"),
-  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name").optional(),
+  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "is owner/name, for example acme/api").optional(),
   aidenhq_app: z.boolean().optional(),
   live_mode: z.enum(MODES).default("read"),
   schedule: z.enum(SCHEDULES).default("on-request"),

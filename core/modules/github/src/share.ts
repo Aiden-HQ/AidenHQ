@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, splitRepo, type GitHub } from "./client.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
@@ -20,7 +20,7 @@ const FILES_MAX = 200;
 const BYTES_MAX = 800_000;
 
 const input = z.object({
-  repo: z.string().min(3).max(201).describe("owner/name: the public repository the module is shared to"),
+  repo: RepoInput.describe("owner/name, or its GitHub address: the public repository the module is shared to"),
   ref: branchArg.describe("the branch the share lands on"),
   base: z.string().regex(SHA).describe("the branch's tip the owner previewed (40 hex): the share lands only while it is still there"),
   source: z.string().regex(SHA).describe("the instance commit the files were exported from"),

@@ -50,8 +50,9 @@ test("crash after send never re-sends", async () => {
     await release();
     const second = await g.start();
     await writeIn(task, "unknown");
-    await until("the owner sees the delivery", async () => (await g?.q("select 1 from core.tasks where id = $1 and waiting_on->>'kind' = 'delivery'", [task]))?.length === 1, 30_000);
-    expect([trial, await g.vendorCalls(), (await g.counts())["after-send"]]).toEqual([trial, trial + 1, undefined]);
+    // The write stays unknown, the run goes on (nothing waits on the owner), and recovery never sends it again.
+    await until("the run ended past its unknown write", async () => (await g?.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [task]))?.length === 1, 30_000);
+    expect([trial, await g.vendorCalls(), (await writeOf(task)).state]).toEqual([trial, trial + 1, "unknown"]);
     await g.stop(second);
   }
 }, 60_000);

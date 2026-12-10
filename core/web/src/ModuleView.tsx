@@ -13,6 +13,8 @@ import { SecretMaps } from "./SecretMaps";
 import { Button, Page, PageHeader } from "./ui";
 import { onThemeChange, resolvedTheme } from "./ui/theme";
 import { openAsk } from "./AskAiden";
+import { providerApi } from "./kernel-provider";
+import { fits } from "./shared/model-catalog";
 import "./modules.css";
 
 const PROTOCOL = "2026-01-26";
@@ -241,6 +243,14 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         // Aiden's composer appends it to the unsent draft it already holds (AskAiden's seed).
         openAsk({ text: text.slice(0, 4000) });
         return answer(m, { result: {} });
+      }
+      // The model catalog a page's picker lists (the board's own /api/models read, as ModelPicker's): the models that call tools, which every
+      // module's agent and review runs need, and only while OpenRouter is the active provider (module model ids are OpenRouter's, as a routine's
+      // are). Read afresh, so a provider switch is never answered from a kept list; [] when it can't be read, and the picker then offers its own models.
+      if (m.method === "aidenhq/models") {
+        const models = await providerApi.models().then((r) => (r.provider === "openrouter" ? r.models.filter((x) => fits(x, { tools: true })) : []), () => []);
+        if (live && loads.current <= 1) answer(m, { result: { models } });
+        return;
       }
       if (m.method !== "tools/call") return; // ui/notifications/initialized needs nothing; anything else isn't offered
       // The calls run side by side, each numbered as it arrives: a proposal counts only if no later call's proposal has landed, so the

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { clip } from "@aidenhq/core-sdk";
-import { append, fileDeploySettled, recordNotice } from "../events/index.ts";
+import { append, fileDeploySettled, fileHostReboot, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -115,6 +115,7 @@ function loopDeps(d: Deps) {
     review,
     owner: ownerNotice(d.store, d.ws),
     incidents: hostIncidents(d.incidents, d.ws),
+    rebooted: (id: string, text: string, at: Date) => fileHostReboot(d.store, d.ws, { id, text, at }),
     deployed: (e: Deployed) => fileDeploySettled(d.store, d.ws, e),
     problems: upgradeProblems({
       store: d.store,

@@ -327,3 +327,9 @@ describe("the public module contract", () => {
     }
   });
 });
+
+test("the deprecated sends.readback goes with module API 2.0.0", () => {
+  const major = Number(MODULE_API.split(".")[0]);
+  const declared = readFileSync(new URL("../src/manifest.ts", import.meta.url), "utf8").includes("readback: z.literal(true)");
+  expect(major >= 2 ? declared : false, "sends.readback was deprecated for one window, which ends at module API 2.0.0: delete it (and its note in docs/conventions-design.md)").toBe(false);
+});
