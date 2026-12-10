@@ -13,7 +13,7 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/code/index.ts";
-import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { agentRuns, agentVolume, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
@@ -1410,6 +1410,8 @@ test("an agent box's gateway allows the code-review models the module names, bil
   if ("kind" in launched) throw new Error(launched.why);
   const spec = (await w.db.store.pool.query("select spec, envelope from core.sandboxes where workspace_id = $1 and id = $2", [w.ws, launched.id])).rows[0];
   expect(spec.spec.models).toEqual([MODEL, SOL]);
+  // The launch records its volume's owner, which outlives the box's rows: a reassigned task keeps it.
+  expect((await w.db.store.pool.query("select volume from core.volume_claims where workspace_id = $1 and task_id = $2", [w.ws, w.task])).rows).toEqual([{ volume: agentVolume(w.ws, w.agent, w.task) }]);
   // A run that names no repository has no self-review: its list is its own model alone.
   const bare = await runs.launch(at, { ...ask, repos: [] }, "codex:2");
   if ("kind" in bare) throw new Error(bare.why);

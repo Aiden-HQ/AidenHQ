@@ -250,6 +250,10 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
                    $13, $10, $11, $12)`,
           [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, volume, untrusted],
         );
+        await tx.query(
+          "insert into core.volume_claims (workspace_id, volume, task_id, agent_id) values ($1, $2, $3, $4) on conflict (workspace_id, volume, task_id) do nothing",
+          [a.ws, volume, a.task, a.agent],
+        );
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);
         return { id, deadline: deadline.toISOString() };

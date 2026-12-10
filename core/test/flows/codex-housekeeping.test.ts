@@ -177,6 +177,64 @@ test("a workspace volume Docker has with no row or open task is reclaimed once i
   for (const kept of ["ws-bbbbbbbbbbbb", openVolume, justClosedVolume, rowedVolume, "not-a-volume"]) expect(asked).not.toContain(kept);
 });
 
+test("the days' pass reaches volumes behind ones Docker keeps, bounded by removals", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const now = new Date();
+  const mounted = ["ws-111111111111", "ws-222222222222"], free = "ws-333333333333";
+  for (const name of [...mounted, free]) launcher.inventory.push({ name, createdAt: new Date(now.getTime() - 2 * DAY).toISOString() });
+  // The first two are still mounted: one removal is all this pass may make, and it is the third volume's.
+  for (const name of mounted) launcher.inUse.add(name);
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now, 1);
+  expect([...launcher.gone]).toEqual([free]);
+});
+
+test("a launch's claim keeps a task's volume after its box rows are purged", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const was: AgentId = await x.agent("eng");
+  const next: AgentId = await x.agent("staff");
+  const now = new Date();
+  const iso = (days: number) => new Date(now.getTime() - days * DAY).toISOString();
+  const open: TaskId = await x.task(next, { title: "reassigned" });
+  const done: TaskId = await x.task(next, { title: "closed" });
+  const openVolume = agentVolume(x.ws, was, open), doneVolume = agentVolume(x.ws, was, done);
+  // Only the claims remain: retention purged both earlier agents' rows, and the closed task's row too.
+  await x.db.owner.tx(async (t) => {
+    for (const [task, volume] of [[open, openVolume], [done, doneVolume]] as const)
+      await t.query("insert into core.volume_claims (workspace_id, volume, task_id, agent_id) values ($1, $2, $3, $4)", [x.ws, volume, task, was]);
+    await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, done, iso(2)]);
+  });
+  launcher.inventory.push({ name: openVolume, createdAt: iso(2) }, { name: doneVolume, createdAt: iso(2) });
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now);
+  expect([...launcher.gone]).toEqual([doneVolume]);
+  // A claim goes with its volume: the open task's stays, the removed one's does not.
+  expect((await x.q("select volume from core.volume_claims where workspace_id = $1", [x.ws])).map((r) => r.volume)).toEqual([openVolume]);
+});
+
+test("a reassignment made while the pass reads its inventory keeps the volume", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const was: AgentId = await x.agent("eng");
+  const next: AgentId = await x.agent("staff");
+  const task: TaskId = await x.task(was, { title: "moved" });
+  // The task does not claim this name yet: only the reassignment below does, after the inventory was read.
+  const volume = agentVolume(x.ws, next, task);
+  launcher.inventory.push({ name: volume, createdAt: new Date(Date.now() - 2 * DAY).toISOString() });
+  const hold = await x.core.store.pool.connect();
+  try {
+    await hold.query("select pg_advisory_lock(hashtextextended($1, 0))", [volume]);
+    const pass = reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), new Date());
+    await until("the pass waits on the volume's lock", async () => ((await x.q("select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted")).at(0)?.n ?? 0) > 0);
+    await x.db.owner.tx((t) => t.query("update core.tasks set assignee_agent_id = $3, updated_at = now() where workspace_id = $1 and id = $2", [x.ws, task, next]));
+    await hold.query("select pg_advisory_unlock(hashtextextended($1, 0))", [volume]);
+    await pass;
+  } finally {
+    hold.release();
+  }
+  expect([...launcher.gone]).toEqual([]);
+});
+
 test("under disk pressure a recent orphan goes without the age wait", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
