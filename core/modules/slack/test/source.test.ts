@@ -599,15 +599,18 @@ test("a served conversation no reader can see is one open accessibility gap, and
   expect(items).toBeGreaterThan(0);
 });
 
-test("a served scope's history walk still records its lost range once, and not again on a retry", async () => {
+test("a served scope's history walk records its lost range once and keeps it open while the gap lasts", async () => {
   const failing: Env = { ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")) };
   const served = { type: ["im"] };
   const range = { ...from("D1"), until: ISO(NOW) };
   const first = await fetchScope(failing, "D1", range, served);
   if (!("page" in first)) throw new Error("no page");
   expect(first.page).toMatchObject({ items: [], done: true, unread: true, lost: [{ from: from("D1").since, to: ISO(NOW), why: expect.stringContaining("can read the conversation") }], state: { set: { inaccessible: [ISO(NOW)] } } });
+  // A retried walk must not finish unread: the kernel would read that as a completed resync and resolve the open gap.
   const carried = { ...served, ...(first.page.state?.set ?? {}) };
-  expect(await fetchScope(failing, "D1", range, carried)).toEqual({ page: { items: [], done: true, unread: true } });
+  await expect(fetchScope(failing, "D1", range, carried)).rejects.toThrow("channel_not_found");
+  // A week scope's recovery walk is the same: it must not finish while no reader can serve it.
+  await expect(fetchScope(failing, "week:D1", { ...from("week:D1"), until: ISO(NOW) }, { type: ["channel"], inaccessible: [ISO(NOW)] })).rejects.toThrow("channel_not_found");
 });
 
 test("a push to an agent's app is durable evidence its event-only conversation was served", async () => {

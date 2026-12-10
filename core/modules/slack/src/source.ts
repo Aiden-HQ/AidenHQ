@@ -414,7 +414,12 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
       // A served conversation no reader can see now is one open accessibility gap, not a new loss on every pass: the first
       // reach records it and later reaches read nothing until a reader can, each keeping the cursor where it was.
-      if (state.inaccessible !== undefined) return { unreadable: true as const };
+      if (state.inaccessible !== undefined) {
+        // A history walk that finishes unread would complete a resync and resolve the open gap: keep it failing while no
+        // reader can serve the window, so the walk retries and the gap stays until the conversation is readable again.
+        if (from.until !== undefined) throw new SlackError("conversations.history", "channel_not_found");
+        return { unreadable: true as const };
+      }
       return {
         lost: { from: iso(since), to: iso(from.until === undefined ? now : Date.parse(from.until)), why: "no sign-in, bot or agent app of this instance can read the conversation" },
         state: { set: { inaccessible: [iso(now)] } },
@@ -640,8 +645,12 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const week = scope.startsWith("week:");
     const channel = week ? scope.slice("week:".length) : scope;
     if (!channel) throw new Error(`slack has no scope ${scope}`);
-    // The weekly sweep proves deletions against the last week's live read: a recovery walk of its range has nothing to add.
-    if (week && from.until !== undefined) return { page: { items: [], done: true } };
+    // The weekly sweep proves deletions against the last week's live read: a recovery walk of its range has nothing to add,
+    // unless it is reading an accessibility gap that is still open, which must not finish and resolve it.
+    if (week && from.until !== undefined) {
+      if (state.inaccessible !== undefined) throw new SlackError("conversations.history", "channel_not_found");
+      return { page: { items: [], done: true } };
+    }
     const p = await channelPage(env, channel, from, state, week);
     // Nothing was read: keep the live cursor and coverage where they were, so a conversation that becomes readable is backfilled from before the skip.
     if ("unreadable" in p) return { page: { items: [], done: true, unread: true as const } };
