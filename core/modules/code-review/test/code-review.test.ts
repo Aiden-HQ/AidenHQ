@@ -473,8 +473,8 @@ test("a review diffs against the PR's base branch as it stands when the check is
 test("a line comment GitHub can't place falls into a follow-up comment; the review and the run's post stand", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5, patch: "@@ -1,3 +1,4 @@\n a\n+b\n c\n d" }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  const filed = (await finishCheck(h, run, { findings: [imp("f1"), imp("f2", { line: 99 })] })) as { tool?: string; ref?: string; args: Record<string, unknown> }[];
-  // The review is the body alone; each finding on the diff is its own line comment call.
+  const filed = (await finishCheck(h, run, { findings: [imp("f1", { place: "line" }), imp("f2", { line: 99 })] })) as { tool?: string; ref?: string; args: Record<string, unknown> }[];
+  // The review is the body alone; each finding the run placed on the diff is its own line comment call.
   const review = filed.find((e) => e.tool === "github_pr_review")!;
   expect(review.args.comments).toBeUndefined();
   expect(review.args.body).toContain("bug f2");

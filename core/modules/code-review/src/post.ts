@@ -38,7 +38,7 @@ function comment(f: Stored, run: string): string {
   return [
     `<!-- aidenhq-review-run: ${run} -->`,
     `<!-- aidenhq-finding: ${f.id} -->`,
-    `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}`,
+    `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}${f.place === "file" ? ` ${code(`${f.path}:${f.line}`)}` : ""}`,
     "",
     `<details><summary>Why flagged</summary>\n\n${plain(whyOf(f.why), 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\n</details>`,
     "",

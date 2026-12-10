@@ -672,10 +672,16 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
       const outcome = b.outcome === "delivered" ? "delivered" : failed ? "refused" : "unknown";
       await ctx.db.tx((tx) => settlePost(tx, ref, outcome, text(b.why) || undefined));
     } else if (b.tool === "github_pr_thread_resolve") {
-      // A resolve GitHub didn't take (or whose word was lost) is queued again in five minutes; one already resolved is done.
+      // A resolve that failed, or whose word was lost, is queued again after a growing backoff; one GitHub refused (already
+      // resolved, or not this install's to resolve) is done.
       const m = /^thread:(.+)#(\d+):([^:]+):\d+$/.exec(ref);
-      if (m?.[1] && b.outcome !== "delivered" && !/already resolved/i.test(text(b.why)))
-        await ctx.db.query("insert into thread_due (repo, number, finding, ready_at) values ($1, $2, $3, now() + interval '5 minutes') on conflict (repo, number, finding) do update set ready_at = excluded.ready_at", [m[1], Number(m[2]), m[3]]);
+      if (m?.[1] && (b.outcome === "failed" || b.outcome === "unknown"))
+        await ctx.db.query(
+          // retryAfterMs's steps: 5 minutes, doubling to an hour.
+          `insert into thread_due (repo, number, finding, tries, ready_at) values ($1, $2, $3, 1, now() + interval '5 minutes')
+           on conflict (repo, number, finding) do update set tries = thread_due.tries + 1, ready_at = now() + make_interval(secs => least(3600, 300 * power(2, thread_due.tries)))`,
+          [m[1], Number(m[2]), m[3]],
+        );
     }
   }
   // The work pass runs once a batch, at the first tick or due event, so a retried batch keeps its position; an outcome above

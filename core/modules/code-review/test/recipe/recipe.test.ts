@@ -423,6 +423,14 @@ test("each finding is placed from the PR's own diff: on a line the diff shows, e
   assert.deepEqual(at, { "src/pay.js:2": "line", "src/pay.js:5": "line", "src/pay.js:25": "file", "src/same.js:1": null });
 });
 
+test("a renamed file is placed through its rename: its changed lines take line comments, the rest a file comment", async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `line${i + 1}`);
+  const base = { "src/pay.js": `${body.join("\n")}\n` };
+  const head = { "src/payments.js": `${body.map((l, i) => (i === 1 ? "changed" : l)).join("\n")}\n` };
+  const r = await review({ spec: spec({ combo: combo({ effort: "low", max_nits: 5 }) }), ...box({ head, base }), run: lowRun([F({ path: "src/payments.js", line: 2 }), F({ path: "src/payments.js", line: 25, title: "Far from the change" })]) });
+  assert.deepEqual(Object.fromEntries(r.findings.map((f) => [`${f.path}:${f.line}`, f.place ?? null])), { "src/payments.js:2": "line", "src/payments.js:25": "file" });
+});
+
 test("a review is incremental only when since is the covered ancestor and the merge base is unchanged", async () => {
   const base = { "a.js": "1\n" }, from = { "a.js": "1\n2\n" }, head = { "a.js": "1\n2\n3\n" };
   const go = async (p: object) => {

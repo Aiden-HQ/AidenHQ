@@ -49,7 +49,11 @@ test("on a PR of 45 large files every finding the run placed gets its comment, o
   await postOutcome(h, run);
   const comments = await until("the comments sent", async () => { const c = await storedCalls(h, `${run}:line:`); return c.length === 9 ? c : undefined; }, 20_000);
   expect(comments.filter((c) => c.args.line !== undefined).map((c) => c.args.path).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `src/f${i * 5}.ts`).sort());
-  expect(comments.find((c) => c.ref === `${run}:line:w1`)?.args).toMatchObject({ path: "src/f44.ts", body: expect.stringContaining("Reply here to answer") });
+  const file = comments.find((c) => c.ref === `${run}:line:w1`)?.args;
+  expect(file?.path).toBe("src/f44.ts");
+  // A file comment names the line it is about, and says how to answer.
+  expect(String(file?.body)).toContain("`src/f44.ts:2000`");
+  expect(String(file?.body)).toContain("Reply here to answer");
   expect(comments.find((c) => c.ref === `${run}:line:w1`)?.args.line).toBeUndefined();
   // Only the finding in no file the PR changes is explained in the body.
   const body = String((await storedCalls(h, `${run}@`))[0]?.args.body);
@@ -79,20 +83,25 @@ test("an answer resolves its finding's thread, whether given in the thread, in a
     return c.length === 3 ? c : undefined;
   }, 20_000);
   expect(resolves.map((c) => ({ tool: c.tool, comment: c.args.comment })).sort((p, q) => Number(p.comment) - Number(q.comment))).toEqual([501, 502, 503].map((comment) => ({ tool: "github_pr_thread_resolve", comment })));
-  // A resolve GitHub refused is queued again; one already resolved is done.
-  const outcome = (ref: string, why: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_thread_resolve", outcome: "refused", why } }] }, 20_000, {});
-  await outcome(`thread:${REPO}#9:f1:501`, "GitHub 502");
-  await outcome(`thread:${REPO}#9:f2:502`, "the thread of comment 502 is already resolved");
+  // A resolve that failed is queued again after its backoff; one GitHub refused (already resolved) is done.
+  const outcome = (ref: string, o: string, why: string) => h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_thread_resolve", outcome: o, why } }] }, 20_000, {});
+  await outcome(`thread:${REPO}#9:f1:501`, "failed", "GitHub 502");
+  await outcome(`thread:${REPO}#9:f2:502`, "refused", "the thread of comment 502 is already resolved");
   expect(await rows(h, `select finding, ready_at > now() as later from ${T}.thread_due`)).toEqual([{ finding: "f1", later: true }]);
 });
 
-test("an answer that comes before its comment landed waits for the thread a while, then leaves the queue", async () => {
+test("an answer that comes before its comment landed waits for the thread while its review is being posted and a while after, then leaves the queue", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await setMarkers(h, { comments: [] });
   await reviewed(h, [imp("f1", "src/a.ts", 3, "line")]);
   await deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "fixed: f1 guarded the null" })]);
   await until("it waits for its thread", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due where ready_at > now()`)).length === 1 || undefined; }, 20_000);
+  // While a review carrying the finding on the diff is still being posted, its comment may yet land: the answer waits on.
+  await h.db.owner.pool.query(`update ${T}.runs set posted = 'pending' where repo = $1`, [REPO]);
   await h.db.owner.pool.query(`update ${T}.thread_due set queued_at = now() - interval '11 minutes', ready_at = now()`);
+  await until("it still waits", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due where ready_at > now()`)).length === 1 || undefined; }, 20_000);
+  await h.db.owner.pool.query(`update ${T}.runs set posted = 'posted' where repo = $1`, [REPO]);
+  await h.db.owner.pool.query(`update ${T}.thread_due set ready_at = now()`);
   await until("it leaves the queue", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.thread_due`)).length === 0 || undefined; }, 20_000);
   expect(await storedCalls(h, `thread:${REPO}#9:`)).toEqual([]);
 });

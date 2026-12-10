@@ -110,15 +110,20 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
 }
 
 
-/** The new-side lines a unified diff shows (added and context lines): where GitHub takes a line comment on the pull request. */
-function newSideLines(diff: string): Set<number> {
+/** The new-side lines a unified diff shows for `path` (added and context lines): where GitHub takes a line comment on the pull request. Only that file's section counts (a pathspec may match more). */
+function newSideLines(diff: string, path: string): Set<number> {
   const out = new Set<number>();
-  let at = 0;
+  let at = 0, mine = false;
   for (const l of diff.split("\n")) {
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
-    if (h) at = Number(h[1]);
+    if (h) at = mine ? Number(h[1]) : 0;
     else if (at && (l.startsWith("+") || l.startsWith(" "))) out.add(at++);
-    else if (!l.startsWith("-") && !l.startsWith("\\")) at = 0;
+    else if (at && (l.startsWith("-") || l.startsWith("\\"))) continue;
+    else {
+      at = 0;
+      if (l.startsWith("+++ ")) mine = l.slice(4) === `b/${path}`;
+      else if (l.startsWith("diff --git ")) mine = false;
+    }
   }
   return out;
 }
@@ -144,7 +149,7 @@ export function placeAll<T extends { path: string; line: number }>(git: Git, bas
     if (!got) {
       const old = from.get(path);
       const paths = [...(old ? [old] : []), path].map((p) => `:(literal)${p}`);
-      got = newSideLines(git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-U3", base, "HEAD", "--", ...paths]));
+      got = newSideLines(git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-U3", base, "HEAD", "--", ...paths]), path);
       lines.set(path, got);
     }
     return got;
