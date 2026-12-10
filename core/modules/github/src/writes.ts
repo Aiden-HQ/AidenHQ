@@ -1,5 +1,5 @@
 import { z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
+import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
@@ -201,10 +201,9 @@ export const writes: Record<string, Write> = {
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
       const marker = a.body === undefined ? undefined : /^<!-- [^\n]+ -->$/.exec((a.body.split("\n")[0] ?? "").trim())?.[0];
-      // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker.
-      // The App reads where it writes: an issue it opened names it (`performed_via_github_app`) when the read went as it.
-      const byApp = read.app !== undefined && String(issue.performed_via_github_app?.id ?? "") === read.app;
-      const mine = a.body === undefined || byApp || (issue.user?.login !== undefined && issue.user.login.toLowerCase() === (await gh.get<{ login: string }>("/user")).login.toLowerCase());
+      // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker. Its App
+      // (`performed_via_github_app`) or its sign-in, whichever identity this read went as.
+      const mine = a.body === undefined || (await writtenBy(gh, issue));
       if (a.body !== undefined && !(mine && marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
