@@ -462,6 +462,10 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // Only a later occurrence whose own date agrees with the title's can veto a transcript: later instances of a
   // recurring series carry the inherited attachment but are not the occurrence the transcript names.
   const laterNames = (c: ScoredCandidate) => namedLater(c) && (!occurrence || ev.dateHint === undefined || !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
+  // A transcript is one occurrence's document, so an occurrence a later instance inherited the attachment to has no
+  // explicit link to it and never competes with the occurrence the transcript's title names.
+  const owned = (c: ScoredCandidate): ScoredCandidate =>
+    occurrence && ev.dateHint !== undefined && dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone) ? { ...c, explicit_link: false } : c;
   // The legacy in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
   // at least half its words, names the later occurrence a running document moved to.
   const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
@@ -495,8 +499,8 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       // An unrelated meeting that fits the edit time must not displace a first-ever late attachment: keep that
       // attachment with its own title/start score, so its explicit link still chooses it.
       const late = await firstEverLate();
-      if (late && !scored.some((c) => c.event_id === late.event_id)) return [...scored, late].sort((a, b) => b.score - a.score || a.start.localeCompare(b.start));
-      return scored;
+      if (late && !scored.some((c) => c.event_id === late.event_id)) return [...scored, late].sort((a, b) => b.score - a.score || a.start.localeCompare(b.start)).map(owned);
+      return scored.map(owned);
     }
     if (everMatched) return [];
     const out: ScoredCandidate[] = [];
@@ -510,10 +514,10 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       if (await otherSource(c.event_id)) continue;
       out.push(c);
     }
-    return out;
+    return out.map(owned);
   }
   const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id) && !attached.has(id));
-  return contradicts ? candidates.filter(keep) : candidates;
+  return contradicts ? candidates.filter(keep).map(owned) : candidates.map(owned);
 }
 
 const OFF_CALENDAR = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
