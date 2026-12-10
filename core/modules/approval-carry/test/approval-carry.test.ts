@@ -356,6 +356,10 @@ test("a repo the checker App is not installed on is recorded once, not retried o
   expect(await snapshot(x, A)).toEqual([]);
   expect(await push(x)).toEqual([]);
   expect(await dueRows(x)).toEqual([]);
+  // A merge group is only noted meanwhile (it is never re-sent); it is checked once the App works.
+  const G = sha("f");
+  expect(await x.github("merge_group.checks_requested", { head: G, base_ref: "main", prs: [{ number: 7, head: A }] })).toEqual([]);
+  expect(await rows(x, `select active from "mod_approval_carry".groups`)).toEqual([{ active: true }]);
   // The page says so, with no PRs read.
   expect(await x.tool("approval_carry_overview", {})).toMatchObject({ repos: [{ repo: REPO, prs: [], needs_app: true }] });
   // Still not installed an hour on: recorded again, quietly.
@@ -365,7 +369,10 @@ test("a repo the checker App is not installed on is recorded once, not retried o
   // Installed: the next check after the hour judges the open PRs and clears the record.
   await x.openPrs([{ number: 7, head: A }]);
   await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
-  expect(await snapshot(x, A)).toEqual([check("neutral", A, { name: OBSERVE }), expect.objectContaining(due)]);
+  const resumed = await snapshot(x, A);
+  expect(resumed).toContainEqual(check("neutral", A, { name: OBSERVE }));
+  expect(resumed).toContainEqual(check("neutral", G, { name: OBSERVE }));
+  expect(resumed).toContainEqual(expect.objectContaining(due));
   expect(await reads()).toEqual([{ n: 0 }]);
 });
 

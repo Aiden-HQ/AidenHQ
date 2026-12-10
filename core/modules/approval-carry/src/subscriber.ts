@@ -7,7 +7,7 @@
 //   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { appRequired, call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
-import { backOff, bindingOf, changedRepos, drain, evaluate, haveApp, needApp, waitingForApp, moreDue, oldestDue, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
+import { backOff, bindingOf, changedRepos, drain, evaluate, haveApp, needApp, waitingForApp, moreDue, oldestDue, groupClosed, groupRequested, groupsAgain, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
@@ -50,6 +50,7 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
     try {
       const prs = await openPrs(ctx, repo);
       for (const p of prs) out.push(...(await evaluate(ctx, repo, p.number, position)));
+      if (await waitingForApp(ctx.db.query, repo)) out.push(...(await groupsAgain(ctx, repo, position)));
       await haveApp(ctx.db.query, repo);
     } catch (err) {
       // The checker App missing is a set-up state: said once on the page, looked at again in an hour, never retried per event.
@@ -69,22 +70,23 @@ export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
-  // Merge-group events still run (they are never re-sent); a PR's own events and snapshots wait for the App.
-  const paused = (e.kind === "github.pr_state" || PR_KINDS.has(e.kind)) && (await waitingForApp(ctx.db.query, repo));
-  if (paused) return [];
-  if (e.kind === "github.pr_state") return snapshot(ctx, repo, e.body.data, e.position);
+  // While the checker App is missing nothing can be read: snapshots and PRs wait, a merge group is only noted (it is never re-sent)
+  // and a review's outcome (DB only) is still recorded; the settings pass checks the groups and PRs again once the App works.
+  const paused = await waitingForApp(ctx.db.query, repo);
+  if (e.kind === "github.pr_state") return paused ? [] : snapshot(ctx, repo, e.body.data, e.position);
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));
     return [];
   }
   if (e.kind === "merge_group.checks_requested") {
     const g = Group.safeParse(e.body.data);
-    return g.success ? groupRequested(ctx, repo, g.data, e.position) : [];
+    return g.success ? groupRequested(ctx, repo, g.data, e.position, paused) : [];
   }
   const n = num(e);
   // A title edit changes no binding; only a retarget does.
   if (!PR_KINDS.has(e.kind) || n === undefined || e.body.data?.changed === "title") return [];
   if (e.kind === "pull_request_review.submitted") await outcome(ctx, repo, n, text(e.body.author), text(e.body.data?.state), text(e.body.data?.head));
+  if (paused) return [];
   return evaluate(ctx, repo, n, e.position);
 }
 

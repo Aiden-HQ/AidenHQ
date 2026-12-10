@@ -240,17 +240,26 @@ async function groupChecks(ctx: HostApi, repo: string, number: number, position:
 }
 
 /** The queue's commit as the feed reported it: recorded active, members judged if not yet, and checked. */
-export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string): Promise<CallEffect[]> {
+export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string, record = false): Promise<CallEffect[]> {
   const set = repoSetting((await readSetting(ctx)).value, repo);
   if (!set?.enabled) return [];
   await ctx.db.query(
     `insert into groups (group_sha, repo, base_ref, prs) values ($1, $2, $3, $4) on conflict (group_sha) do update set prs = excluded.prs, base_ref = excluded.base_ref, active = true`,
     [d.head, repo, d.base_ref, JSON.stringify(d.prs)],
   );
+  // `record`: the checker App is missing, so the group is only noted; `groupsAgain` checks it once the App works.
+  if (record) return [];
   const out: CallEffect[] = [];
   // Each member is judged from live facts first (a verdict stored earlier may no longer match the PR), then the group follows.
   for (const m of d.prs) out.push(...(await evaluate(ctx, repo, m.number, position, false)));
   out.push(...(await groupCheck(ctx, { group_sha: d.head, repo, prs: d.prs }, position)));
+  return out;
+}
+
+/** Every active merge group of the repo, checked again: the groups noted while the checker App was missing. */
+export async function groupsAgain(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
+  const out: CallEffect[] = [];
+  for (const g of (await ctx.db.query("select group_sha, repo, prs from groups where active and repo = $1", [repo])).rows) out.push(...(await groupCheck(ctx, { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs }, position)));
   return out;
 }
 
