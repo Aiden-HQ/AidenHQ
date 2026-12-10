@@ -352,15 +352,16 @@ function failureText(result: string | undefined): string | undefined {
 
 /**
  * The kernel's events, recorded for the work pass and the pass asked for: `check.finished` (a trigger only) records the check
- * for `settleFinished`; `settings.changed` naming the code review setting or the fleet org marks every open PR due, so an
- * added reviewer is queued and a retired one stopped.
+ * for `settleFinished`; `settings.changed` of the code review setting marks every open PR due, so an added reviewer is
+ * queued and a retired one stopped (a repo the fleet org newly covers comes in through the feed's first look at it).
  */
 export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<Emit[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
   for (const e of events) {
     const b = isMap(e.body) ? e.body : {};
     if (e.kind === "settings.changed") {
-      if (Array.isArray(b.subjects) && b.subjects.some((x) => x === "setting:code_review" || x === "setting:github_fleet_org")) await ctx.db.query("insert into due (repo, number) select repo, number from prs where open and number > 0 on conflict (repo, number) do update set ready_at = least(due.ready_at, now())");
+      // The kernel hands a module only its own settings' changes, as `keys` (here `code_review`).
+      if (Array.isArray(b.keys) && b.keys.includes("code_review")) await ctx.db.query("insert into due (repo, number) select repo, number from prs where open and number > 0 on conflict (repo, number) do update set ready_at = least(due.ready_at, now())");
     } else if (text(b.sandbox)) await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [text(b.sandbox)]);
   }
   return wake(ctx, text(events.at(-1)?.position) || undefined);
