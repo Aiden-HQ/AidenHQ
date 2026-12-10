@@ -88,7 +88,12 @@ if [ "$with_legacy" -eq 1 ] && [ -e "$legacy" ]; then
   real="$(cd "$legacy" && pwd -P)"
   ids="$(docker ps -aq)" || refuse "docker ps failed: mounts cannot be verified"
   for id in $ids; do
-    mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id")" || refuse "docker inspect $id failed: mounts cannot be verified"
+    # A container that exits between the listing and the inspect (sandboxes come and go) mounts nothing: skip it, refuse any other failure.
+    if ! mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id" 2>/dev/null)"; then
+      now="$(docker ps -aq)" || refuse "docker ps failed: mounts cannot be verified"
+      grep -qx "$id" <<<"$now" || continue
+      refuse "docker inspect $id failed: mounts cannot be verified"
+    fi
     while IFS= read -r m; do
       [ -n "$m" ] || continue
       case "$m/" in "$real"/*|"$real/") refuse "container $id mounts $m, inside $legacy" ;; esac
