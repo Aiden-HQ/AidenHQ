@@ -37,7 +37,7 @@ export type TaskWaits = {
     o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; body?: string; wait: DetachedWait; effectKey: string; item: string },
   ): Promise<{ task: TaskId; number: number }>;
   // A task waits on a fact its source will report (the typed wait): `end` wakes each waiting task's agent once.
-  arm(tx: Tx, ws: WorkspaceId, task: TaskId, o: { source: string; key: string; label: string }): Promise<boolean>;
+  arm(tx: Tx, ws: WorkspaceId, task: TaskId, o: { source: string; key: string; label: string; item?: string }): Promise<boolean>;
   end(tx: Tx, ws: WorkspaceId, o: { source: string; key: string; outcome: string }): Promise<number>;
   // Closes a self-task that only held a write's delivery for the owner to confirm; the kernel proves or leaves the write unknown itself.
   retire(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<void>;

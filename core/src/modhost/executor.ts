@@ -615,8 +615,8 @@ export function createExecutor(d: Deps): Executor {
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
       if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m);
-      // A vendor MCP server cannot prove what it received.
-      return "unknown";
+      // A vendor MCP server cannot prove what it received, and no other transport can say more than the code above did.
+      return "unsupported";
     },
   };
 }

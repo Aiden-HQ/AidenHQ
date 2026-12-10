@@ -88,8 +88,8 @@ Merge one yourself with `pr_merge` (`repo`, `number`, `head`: the full 40-hex he
 head) for a Dependabot PR, a notice asking you to merge by hand, a task whose PR Ship did not adopt, or a repository that
 files each change on its own (`codehost_local`'s `change_merge`). Its answer decides what comes next:
 
-- `ok`: merged, nothing to wait for; or entered the repository's merge queue: `github_wait` on the PR, end the run, and confirm
-  with `pr_state` when it wakes you.
+- `ok`: merged, nothing to wait for; or entered the repository's merge queue, which can still drop it: end with `remind_at` a
+  later time and confirm with `pr_state` that it merged.
 - `refused` with `wait: …`: the PR is not ready yet (checks running, code review pending, the queue). End with `remind_at`
   a later time and ask again then; `fail: …` names what to fix, at the head the answer names.
 - A write held for the AI reviewer or the owner returns at once and its outcome reaches the task (`task_approvals` lists

@@ -17,7 +17,8 @@ export function bindFactWaits(host: ModuleHost, d: { store: Store; ws: Workspace
       const a = Arm.parse(args);
       if (!call.ref) throw new HostRefused("only an agent's own call arms a wait: it waits that call's task");
       const task = TaskId.parse(call.ref.task);
-      return d.store.tx(async (tx) => ({ armed: await armFactWait({ ...d.work, tx, ws: d.ws }, task, { source: call.module.name, key: a.key, label: a.label }) }));
+      const attempt = call.ref.attempt;
+      return d.store.tx(async (tx) => ({ armed: await armFactWait({ ...d.work, tx, ws: d.ws }, task, { source: call.module.name, key: a.key, label: a.label, item: (await tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [d.ws, attempt])).rows[0]?.work_item }) }));
     },
     () => true,
   );

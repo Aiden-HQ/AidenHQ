@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentId, TaskId } from "../kinds/index.ts";
+import { scopeOf } from "../policy/scope.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { close, enqueue, taskWaits as base, type W, type WorkDeps } from "./tasks.ts";
 
@@ -8,12 +9,18 @@ import { close, enqueue, taskWaits as base, type W, type WorkDeps } from "./task
 // with `endFactWaits`; each open row ends once and wakes its task's agent once, in the caller's transaction. A task that closed or
 // moved to another assignee meanwhile just has its row ended.
 
-/** Arms the wait (again after it ended: a PR reopened, a deploy asked again); false when this task already holds it open. */
-export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string }): Promise<boolean> {
+/**
+ * Arms the wait (again after it ended: a PR reopened, a deploy asked again); false when this task already holds it open. The
+ * task's assignee and the recipe scope of the arming run (`item`) are kept, so the end wakes the same agent inside the same scope.
+ */
+export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string; item?: string }): Promise<boolean> {
+  const held = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
+  const tools = o.item ? await scopeOf(w.tx, w.ws, o.item) : null;
   const r = await w.tx.query(
-    `insert into core.fact_waits (workspace_id, task_id, source, key, label) values ($1, $2, $3, $4, $5)
-     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label where core.fact_waits.ended_at is not null`,
-    [w.ws, task, o.source, o.key, o.label.slice(0, 200)],
+    `insert into core.fact_waits (workspace_id, task_id, source, key, label, agent_id, tools) values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label, agent_id = excluded.agent_id, tools = excluded.tools
+       where core.fact_waits.ended_at is not null`,
+    [w.ws, task, o.source, o.key, o.label.slice(0, 200), held.rows[0]?.assignee_agent_id ?? null, tools],
   );
   return (r.rowCount ?? 0) > 0;
 }
@@ -32,18 +39,20 @@ export async function endFactWaits(w: W, o: { source: string; key: string; outco
   for (const task of tasks) {
     // Ended under the lock, so a second end finds nothing open; one occurrence, one wake.
     const done = await w.tx.query(
-      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null returning label, armed_at",
+      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null returning label, armed_at, agent_id, tools",
       [w.ws, task, o.source, o.key, o.outcome],
     );
     if (!done.rowCount) continue;
     ended++;
     const t = state.get(task);
-    if (!t?.agent || t.status === "done" || t.status === "cancelled") continue;
+    // A task closed, or handed to another agent since, has nobody this fact is news to.
+    if (!t?.agent || t.status === "done" || t.status === "cancelled" || t.agent !== done.rows[0]?.agent_id) continue;
     const armed = z.date().parse(done.rows[0]?.armed_at);
     await enqueue(w, {
       agent: AgentId.parse(t.agent),
       task,
       key: `wait:${o.source}:${o.key}:${armed.toISOString()}`,
+      ...(done.rows[0]?.tools ? { tools: z.array(z.string()).parse(done.rows[0].tools) } : {}),
       input: { sender: { kind: "system" }, authority: "external", body: { kind: "wait.ended", source: o.source, key: o.key, label: z.string().parse(done.rows[0]?.label), outcome: o.outcome } },
     });
   }

@@ -6,6 +6,9 @@ create table core.fact_waits (
   source text not null,
   key text not null,
   label text not null,
+  -- The agent that held the task and the recipe scope of the run that armed it: the end wakes that agent with that scope, or nobody.
+  agent_id uuid,
+  tools text[],
   armed_at timestamptz not null default now(),
   ended_at timestamptz,
   outcome text,

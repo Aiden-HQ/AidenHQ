@@ -598,7 +598,7 @@ export function createWrites(d: WriteDeps) {
               by: agent,
               key: `delivery:${id}:unknown`,
             });
-            if (arm) await d.taskWaits.arm(tx, a.ws, a.task, { source: WRITES_SOURCE, key: deliveryKey(id), label: `delivery of ${w.connection}.${w.tool}` });
+            if (arm) await d.taskWaits.arm(tx, a.ws, a.task, { source: WRITES_SOURCE, key: deliveryKey(id), label: `delivery of ${w.connection}.${w.tool}`, item: a.item });
             return "held";
           }),
         ),
@@ -979,6 +979,13 @@ export function createWrites(d: WriteDeps) {
     await d.taskWaits.end(tx, ws, { source: WRITES_SOURCE, key: deliveryKey(id), outcome: outcome === "delivered" ? "delivered: the write reached its target" : "failed: the write did not reach its target, and nothing was sent again" });
     // A detached delivery (an imported write's self-task) reopens with the outcome.
     if (r.waitTask) await d.taskWaits.resumed(tx, ws, r.waitTask, `write:${id}:delivery`, { outcome }, actor);
+    // A run an earlier kernel parked on this write's delivery (it waits on the owner's word, with no deadline once escalated) is released
+    // by whoever settles the write. No new run waits here; this line goes once every such run has ended.
+    else if (r.task && r.origKey) {
+      await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
+      await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
+      await d.engine.signal(tx, waitName(r.origKey, "delivery", `${id}:escalated`), { outcome });
+    }
     // An imported write has no run to resume: report the owner's outcome on its original task, as its retired self-task did.
     else if (r.task && r.imported) {
       await d.taskWaits.report(tx, ws, r.task, {
@@ -1008,9 +1015,11 @@ export function createWrites(d: WriteDeps) {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
     const s = await statusOf(ws, w).catch((err: unknown) => (console.error(`writes: proving ${id} failed`, err), { status: "unknown" as const }));
-    // Tried, whatever it said: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
-    await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);
-    if (s.status === "unknown" || s.status === "unsupported") return s.status;
+    if (s.status === "unknown" || s.status === "unsupported") {
+      // Tried and nothing proven: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
+      await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);
+      return s.status;
+    }
     const proved = s.status;
     return store.tx(async (tx) => {
       const r = await resolve(tx, ws, id, proved, { kind: "system" }, proved === "delivered" ? (s.result ?? { resolvedBy: "proof" }) : typeof s.result === "string" ? s.result : "the module proved it was not delivered");
@@ -1044,20 +1053,21 @@ export function createWrites(d: WriteDeps) {
     // proof above settled what it could; the task only asked the owner to confirm, so it goes, with no notice.
     const legacy = await store.pool.query(
       `select w.workspace_id, w.id, w.wait_task from core.writes w join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.wait_task
-       where w.state in ('unknown', 'delivered', 'failed') and coalesce(w.origin->>'kind', '') <> 'import' and w.wait_task is not null
+       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import' and w.wait_task is not null
          and t.status in ('open', 'waiting_owner') and t.parent_id = w.task_id and t.title like 'Confirm whether %' and t.created_by->>'kind' = 'agent' limit 100`,
     );
     for (const r of legacy.rows) {
       const ws = WorkspaceId.parse(r.workspace_id);
       try {
         const id = WriteId.parse(r.id);
-        await proveUnknown(ws, id);
+        // The task goes first, so a proof that settles the write finds no self-task to reopen; its question is the proof's now.
         await store.tx(async (tx) => {
           const task = TaskId.parse(r.wait_task);
           await lockTask(tx, ws, task);
           await d.taskWaits.retire(tx, ws, task);
           await tx.query("update core.writes set wait_task = null where workspace_id = $1 and id = $2 and wait_task = $3", [ws, id, task]);
         });
+        await proveUnknown(ws, id);
       } catch (err) {
         console.error(`writes: retiring the confirm task of ${String(r.id)} failed`, err);
       }

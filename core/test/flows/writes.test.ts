@@ -196,7 +196,7 @@ test("an inconclusive proof leaves the write unknown, sends nothing and keeps th
   expect(settled.outcome).toEqual({ id: "m9" });
   expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [task])).toHaveLength(1);
   expect(await w.q("select 1 from core.fact_waits where workspace_id = $1 and ended_at is null", [w.ws])).toHaveLength(0);
-  await Bun.sleep(300);
+  await w.settled(task, 2);
   expect(v.calls).toHaveLength(1);
 });
 
