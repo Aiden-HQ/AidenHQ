@@ -453,10 +453,10 @@ export const docsDecl: SourceDecl = {
   // A file's id is global: two accounts that see one revision announce it once, so events carry their own namespace.
   namespace: "event",
   tables: [{ name: "doc", key: ["source", "account", "doc_id"], cols: DOC_COLS, tracked: ["title", "revision", "trashed", "owner_email"], scope: "container", url: "url", search: ["title", "summary"], deleted: "trashed", edited: "source_updated_at", seen: "listed_at" }],
-  // The files an account's complete listing did not return: rows modified inside the window that no listing since the walk began has shown.
+  // The rows no listing since the walk began has shown, after `$4` in id order: the walk asks Drive about each (access can end with no edit).
   reads: {
-    unlisted: `SELECT doc_id FROM src_docs.doc WHERE workspace_id = $1 AND account = $2 AND trashed IS NOT TRUE AND source_updated_at >= $3::timestamptz
-      AND (listed_at IS NULL OR listed_at < $4::timestamptz) ORDER BY doc_id LIMIT ${SWEEP_PAGE}`,
+    unlisted: `SELECT doc_id FROM src_docs.doc WHERE workspace_id = $1 AND account = $2 AND trashed IS NOT TRUE AND doc_id > $4
+      AND (listed_at IS NULL OR listed_at < $3::timestamptz) ORDER BY doc_id LIMIT ${SWEEP_PAGE}`,
   },
   views: [
     {
@@ -588,16 +588,17 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
 
   const tombstone = (account: string, fileId: string, at: string): Item => ({ at, table: "doc", row: { source: "drive", account, doc_id: fileId, trashed: true }, tombstone: true });
 
-  // The removal sweep that ends a complete walk: a file modified inside the window that no listing since the walk began showed
-  // is asked of Drive itself, in pages (an answered file is stamped or tombstoned, so it leaves the next page's question).
-  async function sweep(account: string, email: string, since: string, until: string, seen: string): Promise<{ items: Item[]; more: boolean }> {
-    const rows = z.array(z.object({ doc_id: z.string() })).parse(await readOwn(ctx, "unlisted", [account, since, until]));
+  // The removal sweep that ends a complete walk: every row no listing since the walk began showed, whatever its edit time (access
+  // can end with no edit), is asked of Drive itself, in pages by file id (the cursor is the last id asked, so the sweep ends
+  // whether or not an answer was written).
+  async function sweep(account: string, email: string, until: string, after: string, seen: string): Promise<{ items: Item[]; last: string; more: boolean }> {
+    const rows = z.array(z.object({ doc_id: z.string() })).parse(await readOwn(ctx, "unlisted", [account, until, after]));
     const items: Item[] = [];
     for (const { doc_id } of rows) {
       const f = await removed(doc_id);
       items.push(f ? listed(account, email, f, seen) : tombstone(account, doc_id, seen));
     }
-    return { items, more: rows.length >= SWEEP_PAGE };
+    return { items, last: rows.at(-1)?.doc_id ?? after, more: rows.length >= SWEEP_PAGE };
   }
 
   return {
@@ -624,8 +625,8 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
           const until = "until" in from ? from.until : undefined;
           if (from.page?.startsWith(SWEEP)) {
             if (until === undefined) return { items: [], done: true, ...learnedState };
-            const r = await sweep(account, email, from.since, until, seen);
-            return { items: r.items, done: !r.more, ...(r.more ? { next: { kind: "token", token: "history", page: SWEEP } } : {}), ...learnedState };
+            const r = await sweep(account, email, until, from.page.slice(SWEEP.length), seen);
+            return { items: r.items, done: !r.more, ...(r.more ? { next: { kind: "token", token: "history", page: `${SWEEP}${r.last}` } } : {}), ...learnedState };
           }
           const r = await listFiles(account, email, from.since, from.page, seen);
           // A page Drive says may lack files commits what it has and is read again: nothing is inferred from an incomplete listing.

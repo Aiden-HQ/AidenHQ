@@ -235,6 +235,21 @@ test("an owed walk tombstones what its complete listing did not return, and noth
   });
 }, 90_000);
 
+test("a document last edited long before the gap is checked too: access ends with no edit", async () => {
+  const sc = script({ list: { user: { files: [file("ancient", { modifiedTime: "2029-01-01T00:00:00.000Z" })] } }, changes: [{ fileId: "ancient", file: file("ancient", { modifiedTime: "2029-01-01T00:00:00.000Z" }) }], get: { ancient: 404 } });
+  await world(sc, async (s) => {
+    await s.connect();
+    await s.settle();
+    expect(await ids(s)).toEqual(["ancient"]);
+    sc.list.user!.files = [];
+    await s.advance(60_000);
+    await owe(s, 5);
+    await s.settle();
+    await walked(s);
+    expect(await ids(s)).toEqual(["ancient!"]);
+  });
+}, 90_000);
+
 test("a row seen again unchanged is stamped and is not news: its seq stays", async () => {
   const sc = script({ list: { user: { files: [file("s1")] } } });
   await world(sc, async (s) => {
