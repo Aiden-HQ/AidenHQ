@@ -86,12 +86,17 @@ code="${PIPESTATUS[0]}"
 set -e
 last="$(grep '^cutover: ' "$out" | tail -n 1 | cut -c10- || true)"
 phase="${last%% *}"
-# The updater's own record decides `good`: the same line is also a progress line before the move finishes, and a run killed after the
-# record settled (its after-move checks) has still moved.
+# The updater's own record decides a finished move: the same line is also a progress line before the move finishes, and a run killed
+# after the record settled (its after-move checks) has still moved.
 recorded="$(node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (s.phase === "good" && s.settled) console.log("good"); } catch {}' /var/lib/aidenhq/updater/cutover.json)"
 if [ "$recorded" = good ]; then phase=good; elif [ "$phase" = good ]; then phase=unfinished; fi
 case "$phase" in
-  good | rolled_back | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
+  rolled_back)
+    # Its rollback steps run after this line, and the record settles only once they finished: one killed during them is a stop
+    # part-way (the boot unit resumes it), never a completed rollback that left legacy stopped.
+    if [ -n "$(unsettled)" ]; then phase=interrupted; why="the rollback stopped before it finished"
+    else why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')"; fi ;;
+  good | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
   *)
     why="${last:-the cutover exited $code without a word}"
     if [ -n "$(unsettled)" ]; then phase=interrupted; else phase=not_started; fi ;;
