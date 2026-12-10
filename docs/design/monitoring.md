@@ -92,9 +92,8 @@ limit), `KernelEventLogOff` (the event log off for 10 minutes: every source's ev
 nothing), `KernelEventLoopSaturated` and `AppsCpuStarved` (an `app-*` container's own CPU pressure over 20% while the host's
 is over 15%; the alert names the app's project, and host pressure alone never fires it). Only `CoreServiceDown` and `ApplyFailed` are critical.
 
-The CI runners' health is not a Prometheus rule: their containers write no series, so the kernel's runner reconciler files the
-`host.alert` event (one per org outage, cleared when the org is healthy or leaves the plan) that the monitoring module turns into
-a task for the fleet's operator. The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires
+The CI runners' health is not a Prometheus rule: their containers write no series, so the kernel's runner reconciler raises the
+fleet's incident itself (`core:runners`, one per org outage, closed once every slot of the org has stayed up; `core/src/work/incidents.ts`). The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires
 nothing, an `app-*` match carries its project, an app at its own limit with an idle host does not fire). The
 `promtool` job of `.github/workflows/ci.yml` runs `promtool check rules rules.yml` and `promtool test rules
 rules.test.yml` on every pull request head and push to main, with the image

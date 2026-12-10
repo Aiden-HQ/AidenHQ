@@ -30,8 +30,8 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   if (kind === "settings.changed") names.push("settings");
   // Home's Since digest lists the owner's notices; its Today card is the board's own calendar slot (`board.today`).
   if (kind === "notice.owner" || kind === "board.today") names.push("home");
-  // Settings' Updates row (the running release, the updater's last error) changes with a release that settled, a host alert or a problem an update found.
-  if (kind === "host.alert" || kind === "upgrade.problem" || kind === "deploy.settled") names.push("updates");
+  // Settings' Updates row (the running release, the updater's last error) changes with a release that settled or a problem an update found.
+  if (kind === "upgrade.problem" || kind === "deploy.settled") names.push("updates");
   return [...new Set(names)];
 }
 
