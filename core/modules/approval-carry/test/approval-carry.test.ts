@@ -232,6 +232,16 @@ test("observe mode posts a neutral check under its own context and changes nothi
   expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
 });
 
+test("a review's outcome is recorded while the checker App is missing", async () => {
+  const x = await open("observe");
+  await push(x);
+  await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", model: "judge-m" });
+  // The App is missing, so judging is paused: a review is not read again or checked, but its outcome needs no App read.
+  await x.db.owner.pool.query(`insert into "mod_approval_carry".needs_app (repo, retry_at) values ($1, now() + interval '1 hour')`, [REPO]);
+  expect(await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" })).toEqual([]);
+  expect(await rows(x, `select o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ next_state: "re-approved", by: "maya" }]);
+});
+
 test("a replayed event returns the same effects", async () => {
   const x = await open();
   const first = await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" }, { position: "5000" });
