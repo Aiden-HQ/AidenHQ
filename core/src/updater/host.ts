@@ -46,7 +46,7 @@ const withoutStack = (lines: string[]): string => {
  *  and logs come first. */
 export const reason = (r: Pick<Result, "out" | "err">, limit = 400): string => {
   // pg_restore prints its error, then the whole statement after `Command was:`: the statement goes so the error stays in the tail.
-  const flat = (s: string) => withoutStack(s.replace(/\nCommand was: [\s\S]*?(?=\npg_restore: |$)/g, "").split("\n").filter((l) => !/\blevel=warning\b/.test(l))).replace(/\s+/g, " ").trim();
+  const flat = (s: string) => withoutStack(s.trim().replace(/\nCommand was: [\s\S]*?(?=\npg_restore: |$)/g, "").split("\n").filter((l) => !/\blevel=warning\b/.test(l))).replace(/\s+/g, " ").trim();
   const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s);
   const err = flat(r.err);
   const out = flat(r.out);

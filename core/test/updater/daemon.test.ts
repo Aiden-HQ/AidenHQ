@@ -142,6 +142,8 @@ test("a failed check's reason names the failing check from stdout's end, after t
   expect(why.length).toBeLessThanOrEqual(410);
   // pg_restore's echoed statement never pushes its error out of the tail.
   expect(reason({ err: `pg_restore: error: could not execute query: ERROR: relation "t" already exists\nCommand was: CREATE TABLE t (\n${"  c text,\n".repeat(80)});\n`, out: "" })).toBe('pg_restore: error: could not execute query: ERROR: relation "t" already exists');
+  // A trace ending in a newline still loses its frames, so its message stays.
+  expect(reason({ err: `Error: vault is sealed\n${"    at open (/app/vault.ts:1:2)\n".repeat(30)}`, out: "" })).toBe("Error: vault is sealed");
   // One stream alone keeps its end; Docker's warnings never take the room.
   expect(reason({ err: 'time="x" level=warning msg="orphan"\n'.repeat(20) + "Error: port is already allocated", out: "" })).toBe("Error: port is already allocated");
 });
