@@ -55,7 +55,19 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
   const claim = claimOf(ctx);
   return ctx.db.tx(async ({ query: q }) => {
     const { rows } = await q(
-      `select i.id, i.seq, i.conv, i.ev, i.hint, (select m.task from markers m where m.conv = i.conv and m.open) as task from items i
+      // A top-level Slack DM message is its own conversation, so a later one in the same DM looks for the DM's open task
+      // (same channel, same author where the marker names one): advisory only, the agent still judges whether it is the same ask.
+      `select i.id, i.seq, i.conv, i.ev, i.hint,
+         coalesce(
+           (select m.task from markers m where m.conv = i.conv and m.open),
+           (select m.task from markers m
+             where m.open and i.ev->>'connection' = 'slack' and coalesce(i.ev->>'thread', '') = ''
+               and starts_with(m.conv, 'slack:' || (i.ev->>'resource') || ':')
+               and (m.author is null or m.author = i.ev->>'author')
+             order by (m.author is not null and m.author = i.ev->>'author') desc, m.at desc
+             limit 1)
+         ) as task
+       from items i
        where i.state = 'queued' and i.seq > $1 and not (${HELD}) and (i.owner or not $3) order by i.seq limit 100 for update of i skip locked`,
       // A run with the owner's authority acts only on items that carried it; an external sender's wait for a run with theirs.
       [after, claim, ctx.call.ref?.authority === "owner"],

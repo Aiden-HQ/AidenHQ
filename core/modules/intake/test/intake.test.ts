@@ -148,6 +148,29 @@ test("two tasks' runs never read the same item; a retry on the same task takes i
   expect((await tool(h, "intake_items", {}, { ...a, attempt: "run-a-retry", fence: 2 })).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
 }, 60_000);
 
+test("a later top-level ask in the same Slack DM is offered its open task, and noting on it attaches the new message", async () => {
+  h = await fresh();
+  const dm = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "D12", id: `D12:${ts}`, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
+  await batch(h, [dm("1796229458.000100")]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:D12:1796229458.000100", outcome: "owner", task: 31 }] })).ok).toMatchObject({ decided: 1 });
+  // The same person's later top-level DM message is offered the open task; a different person's ask in the group DM is not.
+  const later = dm("1796305163.000200");
+  const other = dm("1796305164.000300", { author: "U_LEE", author_name: "Lee" });
+  expect((await batch(h, [later, other])).filter((e) => e.kind === "create_task")).toEqual([]);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const open = new Map(read.items.map((i) => [String(i.item), i.open_task]));
+  expect(open).toEqual(new Map([
+    ["slack:D12:1796305163.000200", "31"],
+    ["slack:D12:1796305164.000300", undefined],
+  ]));
+  // The agent's same-ask call notes the new message on that task: a marker for its own conversation, still one task.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:D12:1796305163.000200", outcome: "note", task: 31 }, { item: "slack:D12:1796305164.000300", outcome: "nothing" }] })).ok).toMatchObject({ decided: 2 });
+  expect(await sql(h, "select conv, task, author, open from intake.markers where task = '31' order by conv")).toEqual([
+    { conv: "slack:D12:1796229458.000100", task: "31", author: "U_DANA", open: true },
+    { conv: "slack:D12:1796305163.000200", task: "31", author: "U_DANA", open: true },
+  ]);
+}, 60_000);
+
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {
   h = await fresh();
   await sql(h, "insert into intake.day0 (connection, first) values ('google_workspace', now())");
