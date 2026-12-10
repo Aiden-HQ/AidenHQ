@@ -81,7 +81,7 @@ const isoSecond = (ms: number) => iso(ms).replace(/\.\d{3}Z$/, "Z");
 const gmailLink = (thread: string, account: string) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(thread)}`;
 const gmailScope: ScopeDecl = { scope: "mail", retire: "keep", requiredBy: ["intake", "aria"] };
 
-const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 0, everyMs: 20_000 };
+const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 7, everyMs: 20_000 };
 
 type Label = { name: string; user: boolean };
 

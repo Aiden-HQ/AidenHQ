@@ -13,13 +13,15 @@ const AT = new Date("2030-06-01T00:00:00Z");
 const MAIL = "owner@example.com";
 const tape = (name: string) => join(import.meta.dir, "tapes", `${name}.ndjson`);
 const only = (s: SourceImpl, scopes: string[]): SourceImpl => ({ ...s, scopes: async (a, ctx) => (await s.scopes(a, ctx)).filter((x) => scopes.includes(x.scope)) });
+// The recorded tapes pin the legacy traffic, which read no Day 0 window; the Day 0 declaration is checked on its own below.
+const noDay0 = (s: SourceImpl): SourceImpl => ({ ...s, scopes: async (a, ctx) => (await s.scopes(a, ctx)).map((x) => ({ ...x, historyDays: 0 })) });
 const hash = (...p: string[]) => new Bun.CryptoHasher("sha256").update(p.join("\0")).digest("hex").slice(0, 40);
 // A Graph delta feed position, as the feed writes it: the drive's link plus its `token` page.
 const deltaLink = (page: string) => `https://graph.microsoft.com/v1.0/me/drive/root/delta?token=${page}`;
 
 async function graph(name: string, scopes: string[] | undefined, fn: (s: SourceWorld) => Promise<void>, bulk = true) {
   const s = await sourceWorld({
-    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => (scopes ? only(microsoftSource({ now }), scopes) : microsoftSource({ now })), http: tapedHttp(tape(name)), at: AT, pin: true, bulk, features: ["intake"],
+    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => noDay0(scopes ? only(microsoftSource({ now }), scopes) : microsoftSource({ now })), http: tapedHttp(tape(name)), at: AT, pin: true, bulk, features: ["intake"],
   });
   try {
     await fn(s);
@@ -29,6 +31,13 @@ async function graph(name: string, scopes: string[] | undefined, fn: (s: SourceW
 }
 const log = (s: SourceWorld) => s.w.q("select body->>'id' as id, kind, body, actor from events.log where source = 'microsoft_365' order by position");
 const scope = async (s: SourceWorld, name: string) => (await s.w.q("select * from core.source_scopes where scope = $1", [name]))[0];
+
+test("microsoft: Outlook mail owes the 7-day Day 0 window and OneDrive owes none", async () => {
+  const impl = microsoftSource({ now: () => AT });
+  const declared = await impl.scopes("acct", { tools: { call: async () => ({ kind: "ok", result: {} }) } } as never);
+  expect(impl.decl.historyDays).toBe(7);
+  expect(declared.map((d) => [d.scope, d.historyDays ?? impl.decl.historyDays])).toEqual([["mail:inbox", 7], ["mail:sentitems", 7], ["drive", 0]]);
+});
 
 test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts no history", () =>
   graph("graph-live", undefined, async (s) => {

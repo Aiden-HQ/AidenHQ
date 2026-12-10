@@ -238,6 +238,19 @@ test("debt that comes while a walk waits out its retry waits with it, and the wa
     expect((await s.scope()).resync).toBeNull();
     expect(await s.events()).toEqual(["acct/message:c1/r1"]);
   }), 30_000);
+test("a live scope gets no Day 0 from a later history-days change: the owe is first-connect only", () =>
+  run({}, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("c1", "old", t0 - 3 * DAY);
+    await s.connect();
+    await s.settled();
+    v.scopes = [{ scope: "c1", retire: "keep", historyDays: 7, requiredBy: ["intake"] }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    await s.nextPass();
+    const row = await s.scope();
+    expect([Number(row.history_days), row.owed_from, row.resync]).toEqual([7, null, null]);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
 test("a scope the vendor created after activation owes from its creation, announced as news, never Day 0", () =>
   run({}, async (s, v) => {
     await s.connect();
