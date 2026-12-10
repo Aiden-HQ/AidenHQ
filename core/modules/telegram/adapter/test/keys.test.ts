@@ -3,12 +3,10 @@
 import { updateFeed } from "@aidenhq/core-sdk/adapter";
 import { expect, test } from "bun:test";
 import { createIngest, revisionOf } from "../src/ingest.js";
-import { backoffMs, chatStates } from "../src/readback.js";
 import { sender, confirmations } from "../src/send.js";
 import { openStore } from "../src/store.js";
 import { TdError } from "../src/td.js";
 import type { Update } from "../src/updates.js";
-import { DatabaseSync } from "node:sqlite";
 import { FakeTd } from "./fake-td.js";
 import { ME, log, tmp } from "./helpers.js";
 
@@ -102,52 +100,6 @@ test("a reaction already announced is not announced again after a restart", asyn
   const second = boot(path);
   await second.emit({ _: "updateMessageInteractionInfo", chat_id: 7, message_id: 5, interaction_info: info });
   expect(second.updates().filter((u) => u.kind === "reaction")).toHaveLength(1);
-});
-
-test("a chat's checkpoint moves only when its read-back completes; a failing chat waits alone, and an older file gains the new columns", () => {
-  const path = tmp("g.sqlite");
-  // An adapter file from before: msg without the new columns.
-  const old = new DatabaseSync(path);
-  old.exec("create table msg (chat_id integer not null, message_id integer not null, root_id integer not null, outgoing integer not null, primary key (chat_id, message_id)); insert into msg values (7, 1, 1, 0)");
-  old.close();
-  const store = openStore(path);
-  expect(store.db.prepare("select date, edit_date, react_hash, agent from msg").get()).toEqual({ date: 0, edit_date: 0, react_hash: "", agent: 0 });
-  const s = chatStates(store.db);
-  s.seed(7, 50, T0);
-  s.seed(7, 90, T0 + 40); // a chat seen again keeps what was proven
-  expect(s.get(7)).toMatchObject({ checkpoint_id: 50 });
-  s.walk(7, 20);
-  expect(s.get(7)).toMatchObject({ checkpoint_id: 50, walk_from: 20 });
-  s.advance(7, 90, T0 + 40);
-  expect(s.get(7)).toMatchObject({ checkpoint_id: 90, walk_from: 0 });
-  s.seed(8, 5, T0);
-  expect(s.fail(8, 1_000)).toBe(1);
-  expect(s.fail(8, 1_000, 120)).toBe(2);
-  expect(s.get(8)?.next_at).toBe(1_000 + 120_000);
-  expect(s.due(1_000).map((c) => c.chat_id)).toEqual([7]);
-  expect(backoffMs(30)).toBe(3_600_000);
-  s.advance(8, 9, T0 + 1);
-  expect(s.get(8)).toMatchObject({ fails: 0, next_at: 0 });
-});
-
-test("a failed read-back leaves the checkpoint where it was, so a later live message cannot raise the floor past what was missed", async () => {
-  const w = boot(tmp("h.sqlite"));
-  const msg = (id: number) => ({ id, chat_id: 7, date: T0 + id, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 9 }, content: text(`m${id}`) });
-  const last = (id: number) => ({ ...chat(7), last_message: { id, date: T0 + id } });
-  await w.emit({ _: "updateNewMessage", message: msg(5) });
-  w.td.on("getChat", last(5));
-  await w.ingest.reconcile(); // complete: everything up to 5 is queued
-  expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 5 });
-  // Messages 6-8 arrive while the read-back cannot reach TDLib; then a live 9 raises the newest seen.
-  w.td.on("getChat", () => { throw new TdError(500, "Timeout"); });
-  await w.ingest.reconcile();
-  await w.emit({ _: "updateNewMessage", message: msg(9) });
-  expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 5, fails: 1 });
-  w.td.on("getChat", last(9));
-  w.td.on("getChatHistory", { messages: [msg(9), msg(8), msg(7), msg(6), msg(5)] });
-  await w.ingest.reconcile();
-  expect(w.updates().flatMap((u) => (u.kind === "message" ? [u.message_id] : []))).toEqual(["5", "9", "6", "7", "8"]);
-  expect(chatStates(w.store.db).get(7)).toMatchObject({ checkpoint_id: 9, fails: 0 });
 });
 
 test("an open intent whose text the next outgoing message repeats is closed with it: that message is never attested, and the owner's later ones are again theirs", async () => {

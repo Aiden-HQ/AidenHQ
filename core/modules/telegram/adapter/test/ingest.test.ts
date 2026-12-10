@@ -2,7 +2,6 @@
 import { updateFeed } from "@aidenhq/core-sdk/adapter";
 import { expect, test } from "bun:test";
 import { excludedChats } from "../src/filter.js";
-import { historyPage } from "../src/history.js";
 import { createIngest } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
 import { TdError } from "../src/td.js";
@@ -49,16 +48,6 @@ test("a read with after acknowledges what came before, a repeat answers the same
   expect(w.feed.page(2, 100).updates).toMatchObject([{ seq: 3 }]);
   expect(w.feed.page(0, 100).updates).toMatchObject([{ seq: 3 }]);
   expect(w.feed.page(99, 100)).toEqual({ updates: [], next: "3", reset: true });
-});
-
-test("what arrived while the adapter was down is read back from history", async () => {
-  const w = world();
-  await w.emit({ _: "updateNewMessage", message: msg(5) });
-  w.feed.page(1, 100);
-  w.td.on("getChat", chat(7, undefined, { last_message: { id: 8, date: T0 + 8 } }));
-  w.td.on("getChatHistory", { messages: [msg(8), msg(7), msg(6), msg(5)] });
-  await w.ingest.reconcile();
-  expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["6", "7", "8"]);
 });
 
 test("the chats the release passes in TELEGRAM_EXCLUDE_CHATS are never stored: their messages reach neither the feed nor the message table", async () => {

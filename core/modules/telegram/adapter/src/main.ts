@@ -75,7 +75,7 @@ const auth = createAuth({
   log,
 });
 const feed = updateFeed(store.db);
-// One ingest per client: its caches hold that client's chats. TDLib has no message database here, so what arrived while the adapter was down is read back (reconcile).
+// One ingest per client: its caches hold that client's chats. TDLib has no message database here, so a gap marker owes what arrived while the adapter was down.
 let ingest: ReturnType<typeof createIngest> | undefined;
 auth.onReady((td) => {
   log.info({}, "signed in");
@@ -83,7 +83,7 @@ auth.onReady((td) => {
   const mine = createIngest({ td, store, feed, me: auth.me, excluded, log });
   ingest = mine;
   td.onUpdate((u) => void mine.handle(u));
-  void mine.reconcile();
+  mine.gap(); // TDLib keeps no message database here: what came in while this adapter was away is owed, and the source reads it back
 });
 if (!credentials()) log.info({}, "not configured: waiting for api_id and api_hash");
 // Telegram limited the owner's account on 2026-12-06: the pace of an account's actions is kept (30 an hour, one per chat per 10 s).

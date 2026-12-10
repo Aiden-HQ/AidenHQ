@@ -45,12 +45,11 @@ export function openStore(path: string): Store {
     create table if not exists msg (chat_id integer not null, message_id integer not null, root_id integer not null, outgoing integer not null, primary key (chat_id, message_id));
     -- the agent's own sends: intent before dispatch, the temporary id once sent, the final id once TDLib confirms
     create table if not exists agent_send (id integer primary key autoincrement, chat_id integer not null, effect_key text not null, text_hash text not null default '', temp_id integer, final_id integer);
-    -- per-chat progress of a read-back: every message up to checkpoint_id was read from TDLib and queued; walk_from is a walk's position
-    create table if not exists chat_state (chat_id integer primary key, checkpoint_id integer not null, checkpoint_date integer not null, walk_from integer not null default 0, fails integer not null default 0, next_at integer not null default 0);
+    drop table if exists chat_state;
   `);
   // Columns a message gains over time (additive: an older file is upgraded in place).
   const have = new Set((db.prepare("pragma table_info(msg)").all() as { name: string }[]).map((c) => c.name)); // as: the pragma's columns
-  for (const [col, ddl] of [["date", "integer not null default 0"], ["edit_date", "integer not null default 0"], ["react_hash", "text not null default ''"], ["agent", "integer not null default 0"]] as const)
+  for (const [col, ddl] of [["date", "integer not null default 0"], ["edit_date", "integer not null default 0"], ["react_hash", "text not null default ''"], ["agent", "integer not null default 0"], ["gone", "integer not null default 0"]] as const)
     if (!have.has(col)) db.exec(`alter table msg add column ${col} ${ddl}`);
   // Updates queued by an earlier adapter that the source would now reject (an edit had no edit time or revision): completed, so nothing unread is lost in the upgrade.
   for (const r of db.prepare("select seq, body from updates").all() as { seq: number; body: string }[]) { // as: the queue's own columns

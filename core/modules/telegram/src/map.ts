@@ -6,12 +6,13 @@ const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"])
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
-  z.object({ seq: z.number().int().optional(), kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender_id: z.string(), outgoing: z.boolean(), from_owner: z.boolean(), bot: z.boolean(), text: z.string().nullable(), media: Media, reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), topic_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), agent_sent: z.boolean(), attribution: z.literal("unresolved").optional() }),
+  z.object({ seq: z.number().int().optional(), kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender_id: z.string(), outgoing: z.boolean(), from_owner: z.boolean(), bot: z.boolean(), text: z.string().nullable(), media: Media, reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), topic_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), agent_sent: z.boolean(), mentioned: z.array(z.string()).default([]), reply_to_sender: z.string().nullable().default(null), attribution: z.literal("unresolved").optional() }),
   z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), media: Media, edit_date: z.iso.datetime({ offset: true }), revision: z.string() }),
   z.object({ ...seq, kind: z.literal("edited"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }) }),
   z.object({ ...seq, kind: z.literal("delete"), chat: Chat, message_ids: z.array(z.string()) }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactions: z.array(z.object({ reaction: z.string(), count: z.number(), mine: z.boolean() })) }),
   z.object({ ...seq, kind: z.literal("chat"), chat: Chat }),
+  z.object({ ...seq, kind: z.literal("gap"), from: z.iso.datetime({ offset: true }).nullable() }),
   z.object({ ...seq, kind: z.literal("user"), user_id: z.string(), handle: z.string().nullable(), display_name: z.string().nullable(), is_bot: z.boolean() }),
 ]);
 export type Update = z.infer<typeof Update>;
@@ -28,8 +29,13 @@ const content = (text: string | null, media: z.infer<typeof Media>): Row => {
 };
 const chatRow = (c: ChatFacts): Row => ({ chat_id: c.id, type: c.type, title: c.title, muted: c.muted, folders: c.folders, archived: c.archived, member_count: null });
 
+/** Whom a message concerns, as Telegram names them: the other person of a private chat; in a group, who it replies to and who it tags by name. */
+const parties = (u: Extract<Update, { kind: "message" }>): string[] => [...new Set(u.chat.type === "dm" ? [u.chat.id] : [...(u.reply_to_sender ? [u.reply_to_sender] : []), ...u.mentioned])].slice(0, 200);
+
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
+  // A gap marker is the source's to act on (it tells core); it is no row and no event.
+  if (u.kind === "gap") return [];
   if (u.kind === "user") return [{ at: o.at, table: "users", row: { user_id: u.user_id, handle: u.handle, display_name: u.display_name, email: null, is_bot: u.is_bot } }];
   // A delete applies to a message stored while its chat was unmuted, whatever the policy says now.
   if (u.kind !== "delete" && !stores(u.chat, o.muted)) return [];
@@ -52,21 +58,21 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
       return [chat, {
         at: u.at, table: "message", row,
         ...(event ? { events: [{
-          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels,
+          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", parties: parties(u), author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels,
           data: { chat_type: c.type, ...(u.attribution ? { attribution: u.attribution } : {}), ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
         }] } : {}),
       }];
     }
     case "edit": {
-      // The edit's own time and a hash of its text name it (the adapter's queue number does not survive a replaced file): A -> B -> A is three events, a redelivery is the same one.
+      // The object is the message; the edit's own time and a hash of its text are the transition (the adapter's queue number does not survive a replaced file): A -> B -> A is three events, a redelivery is the same one.
       const text = u.text ?? "";
-      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}:edit:${u.revision}`, kind: "message", object: `${u.chat.id}:${u.message_id}`, revision: u.revision, ...clipTruncated(text, 2000) };
+      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}`, kind: "message", revision: u.revision, ...(u.chat.type === "dm" ? { parties: [u.chat.id] } : {}), ...clipTruncated(text, 2000) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), ...content(u.text, u.media) }, events: [event] }];
     }
     case "edited":
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), edited_at: u.at } }];
     case "delete":
-      return u.message_ids.map((id) => ({ at: o.at, table: "message", row: { ...key(id), text_truncated: false, media: null, deleted: true }, tombstone: true as const, events: [{ resource: u.chat.id, id: `${u.chat.id}:${id}:deleted`, kind: "message", object: `${u.chat.id}:${id}`, deleted: true }] }));
+      return u.message_ids.map((id) => ({ at: o.at, table: "message", row: { ...key(id), text_truncated: false, media: null, deleted: true }, tombstone: true as const, events: [{ resource: u.chat.id, id: `${u.chat.id}:${id}`, kind: "message", revision: "deleted", deleted: true }] }));
     case "reaction":
       return [{ at: o.at, table: "reaction", row: { ...key(u.message_id), reactions: u.reactions } }];
   }

@@ -1,22 +1,40 @@
-// The first backfill, gently: the last 30 days of the chats a person would call conversations (private chats and small groups with
-// activity in the window; broadcast channels and big supergroups are left to live ingest), one chat at a time, a page of 100 messages and a
-// pause between pages. The walk's position is the `page` the source keeps in its cursor, so a restart resumes and no table is kept here.
+// The one history reader (`telegram_history {since, until, page}`): the first connect's silent backfill and the kernel's recovery walk of an owed range read
+// every member chat of the account the same way, from its newest message back to `since`, a bounded number of pages per call. TDLib keeps no message
+// database here, so this is the only way to what the feed missed. The kernel owns coverage and the range (it freezes `until`, keeps `page` between
+// calls and clears the debt only on the call that answers no `next_page`); this file owns only where each chat's read has got to, in `page`.
+//
+// A chat is proven when the read reaches `since` (a message at or before it), its first message (the service message that created it), or the
+// server answers that nothing is older, asked twice. A chat that cannot be reached comes back as `lost` for the whole range, with the reason, and
+// is retired from the walk. A flood wait or a failed read parks that one chat; the others go on, and a call with only parked chats left answers
+// `yield_ms` and the same walk, never `done`.
 import { z } from "zod";
 import type { Ingest } from "./ingest.js";
-import { readPage } from "./readback.js";
 import { loadChatList, TdError, type TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import type { Update } from "./updates.js";
 
-const PAUSE_MS = 5_000;
-/** A supergroup this big is a community, not a conversation. */
-const SMALL_GROUP = 200;
+export const PAGE = 100;
+/** Pages read in one call: the kernel takes turns between a walk's calls and live reads. */
+const PAGES_PER_CALL = 8;
+const SERVICE_CREATED = new Set(["messageBasicGroupChatCreate", "messageSupergroupChatCreate", "messageChatUpgradeTo", "messageChatUpgradeFrom"]);
 
-const Walk = z.strictObject({ ids: z.array(z.number()), i: z.number().int(), from: z.number().int(), stalls: z.number().int() });
+/** One page of a chat's history older than `from` (0 = the newest), as TDLib answers it. The anchor itself is dropped: a page holding only the anchor is an empty one. */
+export async function readPage(td: TdClient, chat_id: number, from: number, limit = PAGE): Promise<Td.message[]> {
+  const page = await td.invoke<Td.messages>({ _: "getChatHistory", chat_id, from_message_id: from, offset: 0, limit, only_local: false });
+  return page.messages.filter((m): m is Td.message => !!m && (from === 0 || m.id < from));
+}
+
+/** A wait after `fails` failures in a row: 5 s doubling to an hour, or longer when TDLib named one. */
+export const backoffMs = (fails: number, retryAfterS?: number): number => Math.max(Math.min(2 ** fails * 5_000, 3_600_000), (retryAfterS ?? 0) * 1000);
+
+// One chat's place: the anchor (the oldest message read, 0 before the first page), whether the last answer was empty, and failures in a row.
+const Cur = z.strictObject({ id: z.number().int(), from: z.number().int(), empty: z.number().int(), fails: z.number().int() });
+const Walk = z.strictObject({ todo: z.array(z.number().int()), cur: Cur.optional(), parked: z.array(Cur.extend({ at: z.number() })) });
+type Walk = z.infer<typeof Walk>;
 export type HistoryArgs = { since: string; until: string; page?: string };
-export type HistoryPage = { updates: Update[]; next_page?: string; pause_ms?: number; rate_limited_ms?: number };
+export type HistoryPage = { updates: Update[]; next_page?: string; yield_ms?: number; lost?: { from: string; to: string; why: string }[] };
 
-/** Chats with a message in the window that are small enough to be conversations, newest activity first. */
+/** The chats to read: every member chat of the account (main list and archive) that is not secret or excluded and has a message at or after `since`, newest activity first. */
 async function plan(td: TdClient, since: number, excluded: { has(id: number): boolean }): Promise<number[]> {
   const found = new Map<number, number>();
   for (const list of [{ _: "chatListMain" }, { _: "chatListArchive" }]) {
@@ -25,41 +43,76 @@ async function plan(td: TdClient, since: number, excluded: { has(id: number): bo
       const c = await td.invoke<Td.chat>({ _: "getChat", chat_id: id });
       const at = c.last_message?.date ?? 0;
       if (excluded.has(id) || c.type._ === "chatTypeSecret" || at < since) continue;
-      if (c.type._ === "chatTypeSupergroup") {
-        const g = await td.invoke<Td.supergroup>({ _: "getSupergroup", supergroup_id: c.type.supergroup_id });
-        if (g.is_channel || g.member_count > SMALL_GROUP) continue;
-      }
       found.set(id, at);
     }
   }
   return [...found].sort((a, b) => b[1] - a[1]).map(([id]) => id);
 }
 
-export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: { has(id: number): boolean }; args: HistoryArgs }): Promise<HistoryPage> {
+/** A chat that no longer answers: its range is lost, with TDLib's reason. */
+const unreachable = (err: unknown): string | undefined => (err instanceof TdError && (err.code === 400 || err.code === 403 || err.code === 404) ? err.message.slice(0, 200) : undefined);
+
+export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: { has(id: number): boolean }; args: HistoryArgs; now?: () => number }): Promise<HistoryPage> {
   const { td, ingest, args } = o;
+  const now = o.now ?? Date.now;
   const since = Date.parse(args.since) / 1000;
   const until = Date.parse(args.until) / 1000;
-  try {
-    const w = args.page === undefined ? { ids: await plan(td, since, o.excluded), i: 0, from: 0, stalls: 0 } : Walk.parse(JSON.parse(args.page));
-    const id = w.ids[w.i];
-    if (id === undefined) return { updates: [] };
-    const at = (next: Partial<z.infer<typeof Walk>>, updates: Update[]): HistoryPage => ({ updates, next_page: JSON.stringify({ ...w, ...next }), pause_ms: PAUSE_MS });
-    if (args.page === undefined) return at({}, []);
-    // TDLib answers a page from its local copy first, often with only the chat's last message: a page with nothing older is asked once more before the chat is done.
-    const got = await readPage(td, id, w.from);
-    const next = (i: number) => ({ i, from: 0, stalls: 0 });
-    if (!got.length) return w.stalls > 0 ? at(next(w.i + 1), []) : at({ stalls: 1 }, []);
-    const updates: Update[] = [];
-    for (const m of got.sort((a, b) => a.id - b.id)) {
-      if (m.date >= since && m.date < until) {
-        const up = await ingest.message(m);
-        if (up) updates.push(up);
+  const w: Walk = args.page === undefined ? { todo: await plan(td, since, o.excluded), parked: [] } : Walk.parse(JSON.parse(args.page));
+  const updates: Update[] = [];
+  const lost: NonNullable<HistoryPage["lost"]> = [];
+  const park = (c: z.infer<typeof Cur>, err: unknown) => {
+    const fails = c.fails + 1;
+    w.parked.push({ ...c, fails, at: now() + backoffMs(fails, err instanceof TdError ? err.retryAfterS : undefined) });
+  };
+
+  for (let pages = 0; pages < PAGES_PER_CALL; ) {
+    if (!w.cur) {
+      const due = w.parked.findIndex((p) => p.at <= now());
+      const id = due >= 0 ? undefined : w.todo.shift();
+      if (due >= 0) {
+        const { at: _at, ...c } = w.parked.splice(due, 1)[0]!;
+        w.cur = c;
+      } else if (id !== undefined) w.cur = { id, from: 0, empty: 0, fails: 0 };
+      else break;
+    }
+    const c = w.cur;
+    try {
+      const chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: c.id });
+      const head = chat.last_message;
+      // Nothing at or after `since` in a chat whose newest message is older: it has nothing to read.
+      if (!head || head.date < since) {
+        w.cur = undefined;
+        continue;
+      }
+      pages++;
+      const page = await readPage(td, c.id, c.from);
+      if (!page.length) {
+        // Asked twice, because TDLib answers a first request from what it holds in memory: the server's empty answer is the start of the history.
+        if (c.empty >= 1) w.cur = undefined;
+        else w.cur = { ...c, empty: 1, fails: 0 };
+        continue;
+      }
+      const ids = new Set(page.map((m) => m.id));
+      const lo = Math.min(...ids);
+      for (const m of page.sort((a, b) => a.id - b.id)) if (m.date >= since && m.date <= until) updates.push(...(await ingest.read(m)));
+      // Deletes are read only inside the contiguous span the server just answered: above this page's oldest message and below the anchor.
+      updates.push(...(await ingest.gone(c.id, lo, c.from === 0 ? Infinity : c.from, ids)));
+      const reached = page.some((m) => m.date <= since || SERVICE_CREATED.has(m.content._));
+      w.cur = reached ? undefined : { id: c.id, from: lo, empty: 0, fails: 0 };
+    } catch (err) {
+      const why = unreachable(err);
+      if (why !== undefined) {
+        lost.push({ from: args.since, to: args.until, why: `chat ${c.id}: ${why}` });
+        w.cur = undefined;
+      } else {
+        park(c, err);
+        w.cur = undefined;
       }
     }
-    // A chat ends where its history leaves the window.
-    return at(got.some((m) => m.date < since) ? next(w.i + 1) : { from: Math.min(...got.map((m) => m.id)), stalls: 0 }, updates);
-  } catch (err) {
-    if (err instanceof TdError && err.retryAfterS !== undefined) return { updates: [], rate_limited_ms: err.retryAfterS * 1000 };
-    throw err;
   }
+  const more = w.cur !== undefined || w.todo.length > 0 || w.parked.length > 0;
+  const base: HistoryPage = { updates, ...(lost.length ? { lost } : {}) };
+  if (!more) return base;
+  const wait = w.cur === undefined && w.todo.length === 0 ? Math.max(0, Math.min(...w.parked.map((p) => p.at)) - now()) : undefined;
+  return { ...base, next_page: JSON.stringify(w), ...(wait ? { yield_ms: wait } : {}) };
 }
