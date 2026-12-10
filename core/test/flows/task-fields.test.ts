@@ -163,6 +163,34 @@ test("the stale pass marks once and moves after the next brief", async () => {
   }
 });
 
+test("the stale pass leaves a task that agent work waits on, whether it was marked before or not", async () => {
+  w = await world();
+  const plain = await mine("plain old thing");
+  const awaited = await mine("agent waits on this");
+  const marked = await mine("marked, then awaited");
+  const child = await mine("owner child of an agent's task");
+  const agent = await w.agent("waiter");
+  const waiting = await w.task(agent, { title: "blocked on the owner" });
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + w.clock.offsetMs), attests: () => false }, { backstopMs: 3_600_000 });
+  await s.pass();
+  try {
+    await w.q("update core.tasks set updated_at = now() - interval '15 days' where id = any($1::uuid[])", [[plain, awaited, marked, child]]);
+    await w.q("update core.tasks set parent_id = $2 where id = $1", [child, waiting]);
+    await s.stale();
+    expect((await row(marked)).stale_at).not.toBeNull();
+    for (const b of [awaited, marked]) await w.q("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, 'external') on conflict do nothing", [w.ws, waiting, b]);
+    await s.stale();
+    expect((await row(plain)).stale_at).not.toBeNull();
+    for (const t of [awaited, marked, child]) expect((await row(t)).stale_at).toBeNull();
+    w.clock.offsetMs = 2 * DAY;
+    await s.stale();
+    expect((await row(plain)).bucket).toBe("backlog");
+    for (const t of [awaited, marked, child]) expect((await row(t)).bucket).toBeNull();
+  } finally {
+    await s.close();
+  }
+});
+
 test("activity after the mention drops it", async () => {
   w = await world();
   const t = await mine("old thing");

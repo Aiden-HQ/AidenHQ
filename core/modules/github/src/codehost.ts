@@ -947,13 +947,14 @@ export const codehostWrites: Record<string, Write> = {
 
 const PullState = z.looseObject({ state: z.string(), merged: z.boolean(), merge_commit_sha: z.string().nullish(), head: z.looseObject({ sha: z.string() }) });
 const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message: z.string() }) });
-export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" };
+// `unsupported`: no proof of this write exists, so none is coming; `unknown`: not proven yet.
+export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" | "unsupported" };
 
 /**
  * What a write whose answer was lost did (`hook:status`).
  * - An open: the PR open from its branch into its repository whose body carries this write's own mark.
  * - A merge: the PR merged at its head with this write's own mark in its merge commit.
- * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown.
+ * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown; any other write has no proof.
  */
 export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
   if (tool === "pr_open") {
@@ -966,7 +967,7 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
     const ours = pr && pr.baseRepository.nameWithOwner.toLowerCase() === `${owner}/${name}`.toLowerCase() && pr.body.includes(mark);
     return ours ? { state: "delivered", result: { number: pr.number, html_url: pr.url } } : { state: "unknown" };
   }
-  if (tool !== "pr_merge") return { state: "unknown" };
+  if (tool !== "pr_merge") return { state: "unsupported" };
   const a = mergeInput.safeParse(args);
   if (!a.success || !a.data.mark) return { state: "unknown" };
   const { owner, name } = splitRepo(a.data.repo);

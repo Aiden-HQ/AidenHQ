@@ -10,6 +10,7 @@ import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { handOverRoutine, TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
+import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
@@ -384,8 +385,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const stale = async () => {
     const now = deps.now();
     const idle = new Date(now.getTime() - STALE_DAYS * DAY);
-    const triage = "assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null";
-    await store.pool.query("update core.tasks set stale_at = null where stale_at is not null and updated_at > stale_at");
+    // A task agent work waits on is never stale: its age is the agent's wait, not the owner's neglect.
+    const triage = `assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null and not ${blocksAgentWork("core.tasks")}`;
+    await store.pool.query(`update core.tasks set stale_at = null where stale_at is not null and (updated_at > stale_at or ${blocksAgentWork("core.tasks")})`);
     const marks = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at is null and updated_at <= $1 limit 500`, [idle]);
     for (const r of marks.rows.map((x) => StaleKey.parse(x))) {
       await inWs(r.workspace_id, async (w) => {
