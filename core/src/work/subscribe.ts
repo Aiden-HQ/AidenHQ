@@ -926,44 +926,49 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
   // checkpoint commits, so a re-run batch files each once.
   const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, kind: DeliveryKind, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> => {
-    let raw: unknown;
     const started = performance.now();
     let outcome = "ok";
-    const ms = () => Math.round(performance.now() - started);
     try {
-      const dbOnly = strict(s.module, kind);
-      raw = await calls.handle(s.module, s.handler, events, { deadlineMs: dbOnly ? EVENT_MS : WORK_MS, dbOnly });
-    } catch (err) {
-      outcome = err instanceof HandlerBreach ? err.reason : "failed";
-      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerBreach ? { breach: { reason: err.reason, ms: ms() } } : {}) };
+      return await answer();
     } finally {
-      // The event path's cost per handler, to find the ones doing slow work inline.
-      const took = ms();
+      // The delivery's cost per handler, its calls filed included, to find the ones doing slow work on the event path.
+      const took = Math.round(performance.now() - started);
       timed(s.module, { handler: s.handler, kind, ms: took, events: events.length, outcome, at: deps.now() });
       if (took >= SLOW_HANDLER_MS) console.warn(`consumer: handler ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
     }
-    const parsed = z.array(Effect).max(500).safeParse(raw);
-    if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };
-    const inBatch = new Set(events.map((e) => e.position));
-    const allowed = ports.callsOf?.(s.module);
-    for (const e of parsed.data) {
-      if (!inBatch.has(e.position)) return { error: `an effect names position ${e.position}, which is not in its batch` };
-      if (e.kind === "call" && !allowed?.tools[e.connection]?.includes(e.tool)) return { error: `${e.connection} ${e.tool} is not in module ${s.module}'s calls` };
+    // A call's own failure to be filed is not the handler's: it is thrown, and the batch runs again with no try counted.
+    async function answer(): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> {
+      const dbOnly = strict(s.module, kind);
+      let raw: unknown;
+      try {
+        raw = await calls.handle(s.module, s.handler, events, { deadlineMs: dbOnly ? EVENT_MS : WORK_MS, dbOnly });
+      } catch (err) {
+        outcome = err instanceof HandlerBreach ? err.reason : "failed";
+        return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerBreach ? { breach: { reason: err.reason, ms: Math.round(performance.now() - started) } } : {}) };
+      }
+      const parsed = z.array(Effect).max(500).safeParse(raw);
+      if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };
+      const inBatch = new Set(events.map((e) => e.position));
+      const allowed = ports.callsOf?.(s.module);
+      for (const e of parsed.data) {
+        if (!inBatch.has(e.position)) return { error: `an effect names position ${e.position}, which is not in its batch` };
+        if (e.kind === "call" && !allowed?.tools[e.connection]?.includes(e.tool)) return { error: `${e.connection} ${e.tool} is not in module ${s.module}'s calls` };
+      }
+      // Each effect's ordinal counts within its own event, so a differently composed batch keys it the same.
+      const seen = new Map<string, number>();
+      const keyed: Keyed[] = parsed.data.map((e) => {
+        const n = seen.get(e.position) ?? 0;
+        seen.set(e.position, n + 1);
+        return { effect: e, n };
+      });
+      for (const k of keyed) {
+        if (k.effect.kind !== "call") continue;
+        const ev = events.find((x) => x.position === k.effect.position);
+        if (!ev) continue;
+        k.result = await fileCall(s, k.effect, ev, keyOf(k.effect.position, k.n));
+      }
+      return { effects: keyed };
     }
-    // Each effect's ordinal counts within its own event, so a differently composed batch keys it the same.
-    const seen = new Map<string, number>();
-    const keyed: Keyed[] = parsed.data.map((e) => {
-      const n = seen.get(e.position) ?? 0;
-      seen.set(e.position, n + 1);
-      return { effect: e, n };
-    });
-    for (const k of keyed) {
-      if (k.effect.kind !== "call") continue;
-      const ev = events.find((x) => x.position === k.effect.position);
-      if (!ev) continue;
-      k.result = await fileCall(s, k.effect, ev, keyOf(k.effect.position, k.n));
-    }
-    return { effects: keyed };
   };
 
   const fileCall = async (s: Pick<z.infer<typeof ModuleSub>, "workspace_id" | "module">, e: Extract<Effect, { kind: "call" }>, ev: Delivered, key: string): Promise<ToolResult> => {

@@ -20,9 +20,10 @@ const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unkn
   // (reconcile.ts) and its PR events keep the previews, and `apps-platform.due` asks `on_previews` to file and run them.
   on_github: async (input, ctx) => {
     const events = Events.parse(input).events;
-    const pushed = await onPush(events, ctx);
-    const prs = await onGithub({ events: events.filter((e) => !isPush(e)) }, ctx);
-    return [...pushed, ...prs].slice(-1);
+    const owed = [...(await onPush(events, ctx)), ...(await onGithub({ events: events.filter((e) => !isPush(e)) }, ctx))];
+    // One ask for the pass is enough; every other effect (a note a delivery before the upgrade stored) is kept.
+    const ask = owed.filter((e) => e.kind === "emit").at(-1);
+    return [...owed.filter((e) => e.kind !== "emit"), ...(ask ? [ask] : [])];
   },
   // The local code host's merges.
   on_push: async (input, ctx) => onPush(Events.parse(input).events, ctx),
