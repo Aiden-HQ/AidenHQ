@@ -1,0 +1,40 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { consumerGate } from "../../src/runtime/routing.ts";
+import { detectorLists } from "../../src/work/fleet-detector.ts";
+import { hostWorld } from "../modhost-world.ts";
+
+// A module's `worklist:` makes a dead or wedged dispatcher visible: rows due past their grace list the module in fleet status.
+
+let x: Awaited<ReturnType<typeof hostWorld>>;
+beforeAll(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-worklist-"));
+  const write = (name: string, due: string, sql: string) => {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    mkdirSync(join(dir, name, "migrations"), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\nworklist:\n  - { table: items, due: ${due} }\n`);
+    writeFileSync(join(dir, name, "migrations", "0001_items.sql"), sql);
+    writeFileSync(join(dir, name, "src", "main.ts"), "export default { ops: {} };");
+  };
+  write("chaser", "next_at", "create table items (next_at timestamptz);\n");
+  write("broken", "next_at", "create table items (next_at text);\n");
+  x = await hostWorld({ dirs: { official: dir } });
+}, 120_000);
+afterAll(async () => {
+  await x?.close();
+});
+
+test("rows due past the grace list the module; a recent or null due does not; a module whose column is not timestamptz is refused", async () => {
+  const now = new Date();
+  const ago = (m: number) => new Date(now.getTime() - m * 60_000);
+  await x.db.owner.pool.query('insert into "mod_chaser".items (next_at) values ($1), ($2), (null)', [ago(2), ago(15)]);
+  const lists = await x.core.store.tx((tx) => detectorLists(tx, x.ws, now, { gate: consumerGate(x.host) }));
+  expect(lists.stale_worklist.items).toEqual([{ module: "chaser", table: "items", oldest: ago(15), owed: 1 }]);
+  await x.db.owner.pool.query('delete from "mod_chaser".items where next_at < $1', [ago(10)]);
+  expect((await x.core.store.tx((tx) => detectorLists(tx, x.ws, now, { gate: consumerGate(x.host) }))).stale_worklist.items).toEqual([]);
+  const refused = await x.q("select state, why from core.modules where name = 'broken'");
+  expect(refused[0]?.state).not.toBe("loaded");
+  expect(String(refused[0]?.why)).toContain("worklist items.next_at is not a timestamptz column");
+});

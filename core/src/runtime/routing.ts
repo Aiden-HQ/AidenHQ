@@ -3,6 +3,7 @@ import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate } from "../work/index.ts";
+import type { WorklistPorts } from "../work/fleet-detector.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -79,12 +80,18 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
 }
 
 /** The read gate delivery applies, without the consumer: module reads the detector must judge as delivery would. */
-export function consumerGate(host: ModuleHost | undefined): ModuleGate {
+export function consumerGate(host: ModuleHost | undefined): ModuleGate & WorklistPorts {
   const ports = consumerPorts({ ...(host ? { host } : {}), writes: () => undefined, sources: () => [] });
   return {
     ...(ports.readsOf ? { readsOf: ports.readsOf } : {}),
     ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
     ...(ports.callsOf ? { callsOf: ports.callsOf } : {}),
+    ...(host
+      ? {
+          worklists: () => [...host.registry.modules.values()].flatMap((m) => (m.manifest.worklist ?? []).map((w) => ({ module: m.name, ...w }))),
+          readOwn: (module, sql, params) => host.ownRows(module, sql, params),
+        }
+      : {}),
   };
 }
 

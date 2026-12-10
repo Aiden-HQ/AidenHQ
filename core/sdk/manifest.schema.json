@@ -2430,6 +2430,34 @@
         "additionalProperties": false
       }
     },
+    "worklist": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "due": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "grace_min": {
+            "default": 10,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          }
+        },
+        "required": [
+          "table",
+          "due"
+        ],
+        "additionalProperties": false
+      }
+    },
     "prompts": {
       "type": "array",
       "items": {
