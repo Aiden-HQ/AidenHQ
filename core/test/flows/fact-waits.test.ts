@@ -64,3 +64,21 @@ test("a task handed to another agent since is not woken by the old agent's wait"
   expect(await woke()).toHaveLength(0);
   expect(runs).toHaveLength(before);
 });
+
+test("the new holder arming the same wait replaces the old holder's, and is the one woken", async () => {
+  const { w, task, arm, end, woke } = await rig("holder-first");
+  const other = await w.agent("holder-second");
+  const seen: string[][] = [];
+  w.bodies.set(other, async (a: AttemptCtx) => {
+    seen.push(a.inputs.map((i) => (typeof i.body === "object" && i.body !== null && "kind" in i.body ? String(i.body.kind) : "")));
+    return {};
+  });
+  await arm();
+  await w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" }));
+  await w.settled(task, 2);
+  expect(await arm()).toBe(true);
+  expect(await end()).toBe(1);
+  await w.settled(task, 3);
+  expect(await woke()).toHaveLength(1);
+  expect(seen.at(-1)).toContain("wait.ended");
+});

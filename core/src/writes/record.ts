@@ -1061,7 +1061,9 @@ export function createWrites(d: WriteDeps) {
          and (w.proved_at is null
            or (w.proved_at < now() - make_interval(secs => $1) and exists (
                 select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
-                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))))
+                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))
+             -- a run an earlier kernel suspended on this write's delivery waits for the same proof
+             or exists (select 1 from core.tasks t where t.workspace_id = w.workspace_id and t.id = w.task_id and t.waiting_on->>'kind' = 'delivery' and t.waiting_on->>'write' = w.id::text)))
        order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
       [PROOF_RETRY_S],
     );

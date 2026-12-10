@@ -10,7 +10,7 @@ import { close, enqueue, taskWaits as base, type W, type WorkDeps } from "./task
 // moved to another assignee meanwhile just has its row ended.
 
 /**
- * Arms the wait (again after it ended: a PR reopened, a deploy asked again); false when this task already holds it open. The
+ * Arms the wait (again after it ended: a PR reopened, a deploy asked again; or when the task changed hands since it was armed, the new holder's wait replaces the old one); false when this task's current agent already holds it open. The
  * task's assignee and the recipe scope of the arming run (`item`) are kept, so the end wakes the same agent inside the same scope.
  */
 export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string; item?: string }): Promise<boolean> {
@@ -19,7 +19,7 @@ export async function armFactWait(w: W, task: TaskId, o: { source: string; key: 
   const r = await w.tx.query(
     `insert into core.fact_waits (workspace_id, task_id, source, key, label, agent_id, tools) values ($1, $2, $3, $4, $5, $6, $7)
      on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label, agent_id = excluded.agent_id, tools = excluded.tools
-       where core.fact_waits.ended_at is not null`,
+       where core.fact_waits.ended_at is not null or core.fact_waits.agent_id is distinct from excluded.agent_id`,
     [w.ws, task, o.source, o.key, o.label.slice(0, 200), held.rows[0]?.assignee_agent_id ?? null, tools],
   );
   return (r.rowCount ?? 0) > 0;
