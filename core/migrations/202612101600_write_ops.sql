@@ -8,6 +8,7 @@ create table core.write_ops (
   digest text not null,   -- of the call as the caller made it (connection, tool, arguments), not of the prepared request
   ordinal int not null,
   step_key text not null,
+  prepared text not null,   -- the digest of the request this step prepared (a replay's may differ from its write's)
   write_id uuid not null,
   foreign key (workspace_id, write_id) references core.writes (workspace_id, id) on delete cascade,
   primary key (workspace_id, step_key),

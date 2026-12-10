@@ -381,20 +381,22 @@ export function createWrites(d: WriteDeps) {
     // The item's execution generation (a recovered execution keeps the item and advances it) joins the box's own generation: either moving is a new epoch.
     const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
     op = { ...op, epoch: `${gen}:${op.epoch}` };
-    const seen = await tx.query("select o.write_id, w.digest from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
+    const seen = await tx.query("select o.write_id, o.prepared as digest from core.write_ops o where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
     // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
     if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
     const prior = await tx.query(
-      `select o.write_id, w.digest from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+      `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
        where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
          and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
       [ws, op.item, op.call, n, op.epoch],
     );
     // The same call now preparing differently (another default account) is not the write made earlier: nothing is reused, nothing sent.
     if (prior.rows[0] && prior.rows[0].digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
+    // A send an earlier generation began may still be running: neither sent again nor settled from here; the caller asks again later.
+    if (prior.rows[0]?.state === "sending") return refuse("in_flight", "this write is being sent right now");
     const out: { kind: "write"; id: WriteId } | Refusal = prior.rows[0] ? { kind: "write", id: WriteId.parse(prior.rows[0].write_id) } : await record(tx, ws, owner, key, r, rules);
-    if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, write_id) values ($1, $2, $3, $4, $5, $6, $7)", [ws, op.item, op.epoch, op.call, n, key, out.id]);
+    if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id) values ($1, $2, $3, $4, $5, $6, $7, $8)", [ws, op.item, op.epoch, op.call, n, key, r.digest, out.id]);
     return out;
   }
 
