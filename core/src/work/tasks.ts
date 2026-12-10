@@ -1124,7 +1124,7 @@ async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
 }
 
 // The write record's view of the task lifecycle: a decision or delivery wait is A2 on the run and a task wait; its end is A3.
-export function taskWaits(deps: WorkDeps): TaskWaits {
+export function taskWaits(deps: WorkDeps): Omit<TaskWaits, "arm" | "end" | "retire"> {
   const at = (tx: Tx, ws: WorkspaceId): W => ({ ...deps, tx, ws });
   return {
     async wait(tx, ws, task, on) {
@@ -1338,6 +1338,27 @@ export async function attachFiling(w: W, onto: string, file: Filing & { role: "o
   await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, $4, $5, $6)", [w.ws, file.key, target.id, file.filer, file.role, file.evidence ? JSON.stringify(file.evidence) : null]);
   await emit(w, "task.filed", { actor: by, task: target.id, body: { number: target.number, ...(await filingFacts(w, target.id)) } });
   return target.id;
+}
+
+/**
+ * An owner filing on an open task that carries none of the module's own (an adoption: a task a plain agent made, which a module
+ * that closes its label now follows). The caller holds the task's row lock (taken before the event head); here: the task is open,
+ * carries a label the module closes (`closes`) and has no filing of the module yet. Once per key: a task already carrying `file.key` comes back.
+ */
+export async function attachFilingToTask(w: W, task: TaskId, file: Filing, by: Actor, closes: readonly string[]): Promise<TaskId | Refusal> {
+  await lockNumbering(w.tx, w.ws);
+  const prior = await filed(w, { key: file.key, closed: true, filer: file.filer });
+  if (prior) return prior.id;
+  const { rows } = await w.tx.query("select number, status, labels && $3::text[] as closable from core.tasks where workspace_id = $1 and id = $2", [w.ws, task, [...closes]]);
+  const t = rows[0];
+  if (!t) return refuse("not_found", `no task ${task}`);
+  if (t.status !== "open" && t.status !== "waiting_owner") return refuse("conflict", `task #${String(t.number)} is ${String(t.status)}: only an open task is adopted`);
+  if (t.closable !== true) return refuse("conflict", `task #${String(t.number)} carries no label this module closes`);
+  if ((await w.tx.query("select 1 from core.task_markers where workspace_id = $1 and task_id = $2 and filer = $3", [w.ws, task, file.filer])).rowCount) return refuse("conflict", `task #${String(t.number)} already carries a filing of ${file.filer}`);
+  if ((await w.tx.query("select 1 from core.task_markers where workspace_id = $1 and marker = $2 and task_id = $3", [w.ws, file.key, task])).rowCount) return refuse("conflict", `task #${String(t.number)} already carries ${file.key}`);
+  await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, $4, 'owner', $5)", [w.ws, file.key, task, file.filer, file.evidence ? JSON.stringify(file.evidence) : null]);
+  await emit(w, "task.filed", { actor: by, task, body: { number: Number(t.number), ...(await filingFacts(w, task)) } });
+  return task;
 }
 
 /** A filing key as legacy stored it (`<!-- source:<key> -->`): one `source:` prefix, however many the caller wrote. */

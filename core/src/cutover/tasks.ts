@@ -287,9 +287,9 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     } satisfies Omit<HistoricalTask, "status">;
     const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
     const { task, refs } = await importHistory(tx, ws, h);
-    // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now marks it `meeting:<event>:<key>`.
+    // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now files it under `meeting:<event>:<key>`: imported as that module's own filing, so a republished meeting never files it again.
     for (const m of (issue.description ?? "").matchAll(MEETING_ACTION))
-      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role) values ($1, $2, $3, 'meetings', 'owner') on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
     for (const m of (issue.description ?? "").matchAll(APP_TASK))
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `app-task:${m[1]}`, task]);
     for (const m of (issue.description ?? "").matchAll(SOURCE))

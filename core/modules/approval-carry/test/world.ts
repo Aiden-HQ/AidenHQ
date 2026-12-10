@@ -45,7 +45,7 @@ export default { tools: { github: { github_issue_read: () => ({}) }, github_chec
   checker_commits: async (a, ctx) => ({ commits: await answer(ctx, "commits:" + a.number).catch(() => []) }),
   checker_threads: async (a, ctx) => ({ comments: await answer(ctx, "threads:" + a.number).catch(() => []) }),
   checker_base_at: async (a, ctx) => ({ base_ref: await answer(ctx, "base_at") }),
-  checker_open_prs: async (a, ctx) => ({ prs: await answer(ctx, "open_prs").catch(() => []) }),
+  checker_open_prs: async (a, ctx) => { const v = await answer(ctx, "open_prs").catch(() => []); if (v === "app_required") throw new Error("app_required: the checker App is not installed on " + a.repo + ", or is not set up"); return { prs: v }; },
   checker_compare: (a, ctx) => answer(ctx, "compare:" + a.base + ">" + a.head),
   checker_check_run: () => ({ id: 1 }), checker_request_reviewers: () => ({}), checker_dismiss_review: () => ({}),
 } } };`,
@@ -63,7 +63,7 @@ export type ApprovalCarryWorld = HostWorld & {
   /** `base>head` -> how head stands to base. Anything unnamed refuses loudly. */
   compare(map: Record<string, Compare>): Promise<void>;
   baseAt(ref: string): Promise<void>;
-  openPrs(list: { number: number; head: string }[]): Promise<void>;
+  openPrs(list: { number: number; head: string }[] | "app_required"): Promise<void>;
   setting(key: string, value: unknown): Promise<void>;
   /** Delivers a feed event to the subscriber and returns the effects it owes. */
   github(kind: string, data: Record<string, unknown>, extra?: { author?: string; position?: string }): Promise<Effect[]>;
@@ -140,7 +140,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
     reviews: (list: Review[], n = 7) => answer(`reviews:${n}`, list.map((r) => ({ reviewer: "maya", state: "APPROVED", at: `2026-12-07T10:00:${String(r.id).padStart(2, "0")}Z`, writer: true, ...r }))).then(() => undefined),
     compare: async (map: Record<string, Compare>) => void (await Promise.all(Object.entries(map).map(([k, v]) => answer(`compare:${k}`, v)))),
     baseAt: (ref: string) => answer("base_at", ref).then(() => undefined),
-    openPrs: (list: { number: number; head: string }[]) => answer("open_prs", list).then(() => undefined),
+    openPrs: (list: { number: number; head: string }[] | "app_required") => answer("open_prs", list).then(() => undefined),
     async setting(key: string, value: unknown) {
       const subject = { kind: "setting" as const, key };
       const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;

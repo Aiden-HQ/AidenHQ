@@ -232,6 +232,16 @@ test("observe mode posts a neutral check under its own context and changes nothi
   expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
 });
 
+test("a review's outcome is recorded while the checker App is missing", async () => {
+  const x = await open("observe");
+  await push(x);
+  await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", model: "judge-m" });
+  // The App is missing, so judging is paused: a review is not read again or checked, but its outcome needs no App read.
+  await x.db.owner.pool.query(`insert into "mod_approval_carry".needs_app (repo, retry_at) values ($1, now() + interval '1 hour')`, [REPO]);
+  expect(await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" })).toEqual([]);
+  expect(await rows(x, `select o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ next_state: "re-approved", by: "maya" }]);
+});
+
 test("a replayed event returns the same effects", async () => {
   const x = await open();
   const first = await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" }, { position: "5000" });
@@ -346,13 +356,43 @@ test("approval_carry_dismiss refuses in observe and while the check passes, and 
   await expect(x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H })).rejects.toThrow(/observe/);
 });
 
+test("a repo the checker App is not installed on is recorded once, not retried on every event, and resumes when the App is installed", async () => {
+  const x = await open("observe", A);
+  await x.openPrs("app_required");
+  const reads = () => rows(x, `select count(*)::int as n from "mod_approval_carry".needs_app`);
+  expect(await x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] })).toEqual([]);
+  expect(await reads()).toEqual([{ n: 1 }]);
+  // Later events skip the repo: no read, no failure, nothing due.
+  expect(await snapshot(x, A)).toEqual([]);
+  expect(await push(x)).toEqual([]);
+  expect(await dueRows(x)).toEqual([]);
+  // A merge group is only noted meanwhile (it is never re-sent); it is checked once the App works.
+  const G = sha("f");
+  expect(await x.github("merge_group.checks_requested", { head: G, base_ref: "main", prs: [{ number: 7, head: A }] })).toEqual([]);
+  expect(await rows(x, `select active from "mod_approval_carry".groups`)).toEqual([{ active: true }]);
+  // The page says so, with no PRs read.
+  expect(await x.tool("approval_carry_overview", {})).toMatchObject({ repos: [{ repo: REPO, prs: [], needs_app: true }] });
+  // Still not installed an hour on: recorded again, quietly.
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  expect(await snapshot(x, A)).toEqual([]);
+  expect(await rows(x, `select retry_at > now() as later from "mod_approval_carry".needs_app`)).toEqual([{ later: true }]);
+  // Installed: the next check after the hour judges the open PRs and clears the record.
+  await x.openPrs([{ number: 7, head: A }]);
+  await x.db.owner.pool.query(`update "mod_approval_carry".needs_app set retry_at = now() - interval '1 minute'`);
+  const resumed = await snapshot(x, A);
+  expect(resumed).toContainEqual(check("neutral", A, { name: OBSERVE }));
+  expect(resumed).toContainEqual(check("neutral", G, { name: OBSERVE }));
+  expect(resumed).toContainEqual(expect.objectContaining(due));
+  expect(await reads()).toEqual([{ n: 0 }]);
+});
+
 test("the page shows each enabled repo's PRs with their verdicts, and the configure tool only proposes a setting change", async () => {
   const x = await open("enforce", A);
   await push(x, A);
   await x.openPrs([{ number: 7, head: A }]);
   const served = await x.host.workers.invoke("approval-carry", "page:approval-carry", {}, 20_000, {});
   expect("ok" in served ? JSON.stringify(served.value) : "").toContain("/*kit:css*/");
-  expect(await x.tool("approval_carry_overview", {})).toEqual({ problems: [], repos: [{ repo: REPO, mode: "enforce", model: MODEL, prs: [{ number: 7, head: A, verdict: { conclusion: "success", reason: "ok", title: expect.any(String), uncovered: [] } }] }] });
+  expect(await x.tool("approval_carry_overview", {})).toEqual({ problems: [], repos: [{ repo: REPO, mode: "enforce", model: MODEL, needs_app: false, prs: [{ number: 7, head: A, verdict: { conclusion: "success", reason: "ok", title: expect.any(String), uncovered: [] } }] }] });
   expect(await x.tool("approval_carry_configure", { repo: REPO, mode: "observe" })).toEqual({ changes: [`set ${REPO}`], _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } }, base: expect.any(Number) }] } });
 });
 

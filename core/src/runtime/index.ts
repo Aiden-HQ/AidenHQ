@@ -28,6 +28,7 @@ import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, 
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindFactWaits } from "./fact-waits.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
@@ -394,8 +395,8 @@ export async function startCore(
       : vendor.execute(w),
     status: (w) =>
       w.connection === CORE_CONNECTION ? coreStatus(w)
-      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
-      : (vendor.status?.(w) ?? Promise.resolve("unknown")),
+      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unsupported" as const))
+      : (vendor.status?.(w) ?? Promise.resolve("unsupported" as const)),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const origin = deps.board?.origin;
@@ -602,9 +603,11 @@ export async function startCore(
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };
+  if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
   const sd = sourcesDeps;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
+  let proving = false;
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
@@ -737,6 +740,13 @@ export async function startCore(
         }
         await modulesLive?.kick();
         await w.reconcileSends();
+        // On its own pass, so a slow module's proof holds up no other reconciling and never overlaps itself.
+        if (!proving) {
+          proving = true;
+          void w.proveUnknowns()
+            .catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err))
+            .finally(() => void (proving = false));
+        }
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
         if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();

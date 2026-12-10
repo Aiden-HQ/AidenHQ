@@ -28,14 +28,14 @@ test("a review or line comment carrying a run marker counts when the App's bot o
   const lists = {
     [R]: () => [review("aiden[bot]", marker("r-1"), "c1"), review("Octo-Owner", marker("r2"), "c2"), review("someone", marker("r3")), review("aiden[bot]", "no marker")],
     [C]: () => [
-      { user: { login: "AIDEN[bot]" }, body: `${marker("r-1")}\n<!-- aidenhq-finding: f_1 -->\ntext` },
+      { id: 11, user: { login: "AIDEN[bot]" }, body: `${marker("r-1")}\n<!-- aidenhq-finding: f_1 -->\ntext` },
       { user: { login: "someone" }, body: `${marker("r-1")}\n<!-- aidenhq-finding: f_2 -->` },
       { user: { login: "aiden[bot]" }, body: marker("r-1") },
     ],
   };
   expect(await run({ repo: "acme/api", number: 7 }, { gh: gh(lists, "octo-owner"), ctx: host("aiden[bot]") })).toEqual({
     reviews: [{ run: "r-1", commit: "c1" }, { run: "r2", commit: "c2" }],
-    comments: [{ run: "r-1", finding: "f_1" }],
+    comments: [{ run: "r-1", finding: "f_1", comment: 11 }],
   });
 });
 
