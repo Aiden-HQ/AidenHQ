@@ -44,11 +44,19 @@ const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs
  * the open PRs (which also shows the checker App works), marks each due and keeps the repo's merge groups and kept dismissals due.
  */
 async function settingsPass(ctx: HostApi, position: string): Promise<Effect[]> {
+  return (await listChanged(ctx)) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+
+/** Records a listing owed for each repo newly enabled or switched, or whose checker App retry is due; true when any was. */
+async function listChanged(ctx: HostApi): Promise<boolean> {
   const changed = await changedRepos(ctx);
   await recordListings(ctx.db.query, changed.repos);
   await changed.seen();
-  return changed.repos.length ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+  return changed.repos.length > 0;
 }
+
+// The module clock (`ticks: minute`): the due pass runs on it, so backed-off work is picked up once its time comes.
+const TICK = "approval-carry.tick";
 
 /** One `approval_carry.due` is enough for a call: the settings pass and each event's own work may each owe it. */
 const onceDue = (effects: Effect[]): Effect[] => effects.filter((e, i) => e.kind !== "emit" || effects.findIndex((x) => x.kind === "emit") === i);
@@ -123,6 +131,8 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
       continue;
     }
     let mine: Effect[];
+    // The clock also looks again at repos waiting for the checker App, so one comes back with no GitHub or settings event.
+    if (e.kind === TICK) await listChanged(ctx);
     // The item is chosen before the transaction: a failure backs off this very item, whatever else became due meanwhile.
     const work = await nextWork(ctx.db.query);
     try {

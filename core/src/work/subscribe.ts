@@ -38,6 +38,8 @@ export type ConsumerPorts = {
   tap?(tx: Tx, ws: WorkspaceId, connection: string, t: ChannelTap): Promise<string>;
   // The workspace whose module host runs subscriber code: other workspaces' module subscriptions are not dispatched here.
   workspace?: WorkspaceId;
+  // Whether the module's event deliveries are held to database work in 5 s (module API 2.1); absent, they are.
+  dbOnly?(module: string): boolean;
   // The module that declares a source connection: its own subscribers read it without a grant.
   ownerOf?(connection: string): string | undefined;
   // The task labels a module's manifest lets it close by key (`closes_labelled`), honoured only for a trusted module.
@@ -791,6 +793,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     effectsTail = run.catch(() => undefined);
     return run;
   };
+  // An event delivery of a module on module API 2.1 or later: database work only, in EVENT_MS.
+  const strict = (module: string, kind: DeliveryKind) => kind === "event" && (ports.dbOnly?.(module) ?? true);
   // Each module's slowest handler of the last ten minutes, by handler, and when a delivery of it last broke the contract. In
   // memory: the incident a breach raises holds what was seen, and after a restart the slowest is measured afresh.
   const timings = new Map<string, Map<string, Timing>>();
@@ -808,7 +812,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // A broken delivery opens the module's incident at once (one while it is open), even when the batch then succeeds event by event.
   const breached = async (s: z.infer<typeof ModuleSub>, kind: DeliveryKind, b: { reason: HandlerBreach["reason"]; ms: number }, events: Delivered[]) => {
     lastBreach.set(s.module, deps.now());
-    const what = b.reason === "timeout" ? `ran past its ${(kind === "event" ? EVENT_MS : WORK_MS) / 1000} s budget` : "made a host call an event handler may not make (event handlers do database work only)";
+    const what = b.reason === "timeout" ? `ran past its ${(strict(s.module, kind) ? EVENT_MS : WORK_MS) / 1000} s budget` : "made a host call an event handler may not make (event handlers do database work only)";
     const slow = slowestOf(s.module);
     const body = [
       `Module ${s.module}'s handler ${s.handler} ${what}, on ${events.length} event(s) from position ${events[0]?.position ?? "?"} (${b.ms} ms).`,
@@ -887,7 +891,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     if ("error" in done) {
       // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the
       // event. Only a work pass defers so: an event delivery that cannot finish now records what it owes for its work pass instead.
-      if (done.retryAt !== undefined && batch.kind === "work") {
+      if (done.retryAt !== undefined && !strict(s.module, batch.kind)) {
         parked.set(s.id, done.retryAt);
         return false;
       }
@@ -924,7 +928,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     let outcome = "ok";
     const ms = () => Math.round(performance.now() - started);
     try {
-      raw = await calls.handle(s.module, s.handler, events, { deadlineMs: kind === "event" ? EVENT_MS : WORK_MS, dbOnly: kind === "event" });
+      const dbOnly = strict(s.module, kind);
+      raw = await calls.handle(s.module, s.handler, events, { deadlineMs: dbOnly ? EVENT_MS : WORK_MS, dbOnly });
     } catch (err) {
       outcome = err instanceof HandlerBreach ? err.reason : "failed";
       return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerBreach ? { breach: { reason: err.reason, ms: ms() } } : {}) };

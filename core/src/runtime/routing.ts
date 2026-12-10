@@ -1,3 +1,4 @@
+import { dbOnlyEvents } from "@aidenhq/core-sdk";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
@@ -67,6 +68,10 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
         if (r.retryAt !== undefined) throw new HandlerRetry(`${r.error}: ${r.why}`, r.retryAt);
         throw new Error(`${r.error}: ${r.why}`);
       },
+    },
+    dbOnly: (module) => {
+      const m = host.registry.modules.get(module);
+      return m ? dbOnlyEvents(m.manifest.core) : true;
     },
     trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
     closesLabelled: (module) => host.registry.modules.get(module)?.manifest.closes_labelled ?? [],

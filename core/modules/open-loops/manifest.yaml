@@ -4,7 +4,7 @@
 # connection contributes an `open-loops.chase?` entry.
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^2.1.0
 name: open-loops
 title: Open loops
 description: Tracks what others owe you and drafts the follow-ups.

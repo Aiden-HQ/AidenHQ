@@ -667,6 +667,10 @@ test("a module with events set aside gets one incident, closed once they are rep
     expect(open?.body).toContain("on_chat set aside 1 event(s)");
     broken = false;
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("p1"), s.w.owner)).toBeUndefined();
+    // Recovered, but not yet quiet for ten minutes since the incident opened.
+    await s.w.core.subscriptions.health();
+    expect(await incidentOf(s, "watcher")).toHaveLength(1);
+    s.w.clock.offsetMs += 11 * 60_000;
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
   }));

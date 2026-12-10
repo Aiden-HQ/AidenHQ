@@ -178,13 +178,14 @@ export function startWorkers(d: WorkersDeps): Workers {
     const call = live.get(msg.call);
     if (!call || call.worker !== w.key || call.gen !== w.gen || call.ended || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
     if (!w.modules.some((m) => m.name === call.module.name)) return { refused: "the call's module is not in this worker" };
-    const fn = d.hostFns.get(msg.fn);
-    if (!fn || !fn.declared(call.module)) return { refused: `${msg.fn} is not declared by module ${call.module.name}` };
+    // Before the declaration check: a caught call the module does not even declare still fails the delivery.
     if (call.dbOnly && !HANDLER_FNS.get(msg.fn)?.(msg.args)) {
       const why = `an event handler works on the database only: ${msg.fn} belongs in the module's work pass, a subscription on its own \`${call.module.name}.due\``;
       call.violation ??= why;
       return { refused: why, code: ERR.db_only };
     }
+    const fn = d.hostFns.get(msg.fn);
+    if (!fn || !fn.declared(call.module)) return { refused: `${msg.fn} is not declared by module ${call.module.name}` };
     return { call, fn };
   };
 
