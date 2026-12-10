@@ -66,10 +66,42 @@ const Inspect = z.array(
     Id: z.string(),
     Name: z.string(),
     RestartCount: z.number(),
-    State: z.object({ Running: z.boolean(), Health: z.object({ Status: z.string() }).nullish() }).loose(),
+    State: z.object({
+      Running: z.boolean(),
+      Health: z.object({ Status: z.string() }).nullish(),
+      ExitCode: z.number(),
+      OOMKilled: z.boolean(),
+      FinishedAt: z.string(),
+    }).loose(),
     Config: z.object({ Image: z.string(), Labels: z.record(z.string(), z.string()).nullish() }).loose(),
   }).loose(),
 );
+
+/** Docker's zero FinishedAt: the container has never exited. */
+const NEVER_FINISHED = "0001-01-01T00:00:00";
+const hasExit = (finished: string) => finished !== "" && !finished.startsWith(NEVER_FINISHED);
+/** A shell exit code above 128 is the signal that ended the process (137 is 9, SIGKILL). */
+const signalOf = (code: number) => (code > 128 ? code - 128 : 0);
+const TAIL_CHARS = 600;
+
+/** The log tail read for one exit, kept across rounds by container id so the label is identical each time. */
+export type ContainerTail = { finished: string; tail: string | null };
+export type ContainerTails = Map<string, ContainerTail>;
+
+/** The last logs of the run that exited, not the current run; a failed read leaves no tail and never fails the round. */
+async function tailOf(id: string, finished: string, run: Run, tails: ContainerTails): Promise<string | null> {
+  const cached = tails.get(id);
+  if (cached?.finished === finished) return cached.tail;
+  let tail: string | null = null;
+  try {
+    const read = await run(["docker", "logs", "--tail", "20", "--until", finished, id], { timeoutMs: 10_000 });
+    if (read.code === 0) tail = read.out.trim().slice(-TAIL_CHARS) || null;
+  } catch {
+    tail = null;
+  }
+  tails.set(id, { finished, tail });
+  return tail;
+}
 
 /**
  * `containers.prom`: every container on the host, whatever started it. A compose service carries its project and service; an app is the
@@ -78,7 +110,7 @@ const Inspect = z.array(
  * when it is a compose service or an app (a down service reads as down, not as missing); the finished one-offs the updater and the launcher
  * run (`docker run --rm`) have no identity worth a series, and the security scan's syft runs for a whole batch and is no part of the fleet.
  */
-export function renderContainers(inspected: unknown): string {
+export async function renderContainers(inspected: unknown, run: Run, tails: ContainerTails): Promise<string> {
   const rows = Inspect.parse(inspected);
   const lines = [
     "# HELP aidenhq_container_running 1 when the compose container is running.",
@@ -87,7 +119,10 @@ export function renderContainers(inspected: unknown): string {
     "# TYPE aidenhq_container_restarts gauge",
     "# HELP aidenhq_container_unhealthy 1 when the container's healthcheck reports unhealthy.",
     "# TYPE aidenhq_container_unhealthy gauge",
+    "# HELP aidenhq_container_last_exit 1 for each container with its last exit's code and signal, the OOMKilled flag, FinishedAt and a bounded log tail; the exit facts are empty when it has not exited and the tail is absent when the log cannot be read.",
+    "# TYPE aidenhq_container_last_exit gauge",
   ];
+  const shown: { r: (typeof rows)[number]; l: string }[] = [];
   for (const r of rows) {
     const labels = r.Config.Labels ?? {};
     const sandbox = labels["aidenhq.sandbox"] ?? "";
@@ -97,9 +132,25 @@ export function renderContainers(inspected: unknown): string {
     if (r.Config.Image.includes("anchore/syft")) continue;
     if (!r.State.Running && project === "-") continue;
     const l = `id="/system.slice/docker-${clean(r.Id)}.scope",project="${clean(project)}",service="${clean(labels["com.docker.compose.service"] ?? "-")}",name="${clean(r.Name.replace(/^\//, ""))}"`;
+    shown.push({ r, l });
+  }
+  // A retired container's cache entry goes with it: no round can read its logs again.
+  const ids = new Set(shown.map((s) => s.r.Id));
+  for (const id of tails.keys()) if (!ids.has(id)) tails.delete(id);
+  const read = new Map<string, string | null>();
+  await Promise.all(shown.filter((s) => hasExit(s.r.State.FinishedAt)).map(async (s) => {
+    read.set(s.r.Id, await tailOf(s.r.Id, s.r.State.FinishedAt, run, tails));
+  }));
+  for (const { r, l } of shown) {
+    const finished = hasExit(r.State.FinishedAt) ? r.State.FinishedAt : "";
+    const tail = finished === "" ? "" : read.get(r.Id) ?? null;
+    const tailLabel = finished === "" ? ',tail=""' : tail === null ? "" : `,tail="${labelValue(tail)}"`;
+    const exitCode = finished === "" ? "" : String(r.State.ExitCode);
+    const signal = finished === "" ? "" : String(signalOf(r.State.ExitCode));
     lines.push(`aidenhq_container_running{${l}} ${r.State.Running ? 1 : 0}`);
     lines.push(`aidenhq_container_restarts{${l}} ${r.RestartCount}`);
     lines.push(`aidenhq_container_unhealthy{${l}} ${r.State.Health?.Status === "unhealthy" ? 1 : 0}`);
+    lines.push(`aidenhq_container_last_exit{${l},exit_code="${exitCode}",signal="${signal}",oom_killed="${r.State.OOMKilled ? 1 : 0}",finished="${labelValue(finished)}"${tailLabel}} 1`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -243,6 +294,8 @@ export type HostMetricsDeps = {
   write(dir: string, name: string, text: string): void;
   /** The last `docker system df` rows and attempt, filled by the background reader and read here (wire keeps one across loops). */
   cache: DockerDfState;
+  /** The last log tail read for each container's exit, kept across rounds so its label never changes (wire keeps one across loops). */
+  containerTails: ContainerTails;
   /** The clock the freshness window and the reader's cadence read (tests inject one). */
   now?(): number;
   /** The build-cache prune's recorded outcome, if `capBuildCache` has run. */
@@ -278,7 +331,7 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
     const gone = inspected.err.split("\n").map((l) => l.trim()).filter(Boolean).every((l) => /^Error: No such (object|container)/i.test(l));
     if (inspected.code !== 0 && !(gone && inspected.out.trimStart().startsWith("["))) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
     else {
-      d.write(dir, "containers.prom", renderContainers(JSON.parse(inspected.out)));
+      d.write(dir, "containers.prom", await renderContainers(JSON.parse(inspected.out), d.run, d.containerTails));
       wrote.push("containers.prom");
     }
   }
