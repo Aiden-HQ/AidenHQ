@@ -2,9 +2,9 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
@@ -105,22 +105,80 @@ export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.r
 /** The old encrypted vault's units: the core's own name, and the name earlier cores and legacy gave the same view. */
 const VAULT_UNITS = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
 const VAULT_UNIT = VAULT_UNITS[0];
-/** The ciphertext directory a vault unit's `ExecStart` mounts at `view`: the argument before the view, never an option. */
-const unitCipher = (file: string, view: string): string | null => {
+/** A path as the kernel sees it: the symlink target when it exists, else the absolute path it names. */
+const inodePath = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+/** One systemd command line, split by its quoting and backslash rules (not a shell: no expansion). Throws on an unclosed quote. */
+const splitExec = (text: string): string[] => {
+  const argv: string[] = [];
+  let token = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (const ch of text) {
+    if (escaped) {
+      token += ch;
+      escaped = false;
+    } else if (ch === "\\" && quote !== "'") {
+      escaped = true;
+    } else if (quote) {
+      if (ch === quote) quote = null;
+      else token += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (token) {
+        argv.push(token);
+        token = "";
+      }
+    } else {
+      token += ch;
+    }
+  }
+  if (quote) throw new Error(`its ExecStart= has an unclosed ${quote} quote`);
+  if (escaped) token += "\\";
+  if (token) argv.push(token);
+  return argv;
+};
+/** The last `ExecStart=` in a unit, its continuations joined, and the same text kept for a diagnostic. */
+const unitExec = (file: string): { argv: string[]; raw: string } => {
   const lines = readFileSync(file, "utf8").split("\n");
   const at = lines.map((line) => line.trimStart().startsWith("ExecStart=")).lastIndexOf(true);
-  if (at < 0) return null;
-  const argv: string[] = [];
+  if (at < 0) throw new Error("it has no ExecStart=");
+  const parts: string[] = [];
   for (let i = at; i < lines.length; i++) {
     const line = lines[i]!.trimEnd();
     const text = i === at ? line.trimStart().slice("ExecStart=".length) : line;
-    argv.push(...text.replace(/\\$/, "").split(/\s+/).filter(Boolean));
+    parts.push(text);
     if (!line.endsWith("\\")) break;
+    if (i + 1 === lines.length) throw new Error(`its ExecStart= is not complete: ${parts.join(" ").trim()}`);
   }
-  const viewAt = argv.lastIndexOf(view);
-  const cipher = viewAt > 0 ? argv[viewAt - 1] : undefined;
-  return cipher && cipher !== view && !cipher.startsWith("-") ? cipher : null;
+  const raw = parts.map((text, i) => (i < parts.length - 1 ? text.replace(/\\\s*$/, "") : text)).join(" ").trim();
+  return { argv: splitExec(raw), raw };
 };
+/** What a vault unit's `ExecStart` says about the view it serves: its words, whether one is the view, and the ciphertext
+ *  directory before it. Paths are compared as the kernel sees them, so a trailing slash, quotes or either side of a symlink
+ *  still name the same path. A unit whose view words do not resolve is still the holder when `source` (the cipher findmnt says
+ *  is mounted at the view) is one of them, whatever spelling the unit wrote for the view. */
+type UnitWords = { argv: string[]; raw: string; namesView: boolean; namesSource: boolean; cipher: string | null };
+const unitWords = (file: string, view: string, source: string | null): UnitWords => {
+  const { argv, raw } = unitExec(file);
+  const words = argv.map(inodePath);
+  const viewAt = words.lastIndexOf(inodePath(view));
+  const namesSource = source !== null && words.includes(source);
+  // gocryptfs takes `[options] <cipher> <view>`: the word before the view is the cipher, or (when its view cannot be
+  // resolved) the one before its own last operand; a unit mounted from `source` serves that cipher whichever view it wrote.
+  const operands = argv.filter((token) => !token.startsWith("-"));
+  const before = viewAt >= 0 ? argv[viewAt - 1] : operands.length > 1 ? operands[operands.length - 2] : undefined;
+  const cipher = namesSource ? source : before && !before.startsWith("-") ? inodePath(before) : null;
+  return { argv, raw, namesView: viewAt >= 0, namesSource, cipher };
+};
+/** `findmnt`'s JSON: the fields used to identify the filesystem holding the view. */
+const Findmnt = z.object({ filesystems: z.array(z.object({ target: z.string(), fstype: z.string(), source: z.string() })) });
 /** How long the old vault's unmount may take before the cutover rolls back, and how often it is checked. */
 const UNMOUNT_WAIT_MS = 30_000;
 const UNMOUNT_POLL_MS = 200;
@@ -708,25 +766,99 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     async tidySecrets(backup) {
       const etc = o.etc ?? "/etc";
-      // A legacy installer's unit of the same name mounts its own folder: only a unit whose ExecStart mounts this view holds it,
-      // and its ciphertext is wherever that ExecStart mounts from (an earlier core could use another folder).
-      const units = VAULT_UNITS.flatMap((name) => {
+      const home = o.home ?? "/root";
+      const view = inodePath(paths.secrets);
+      const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
+      // `-T` also finds the filesystem containing a path: only an exact mountpoint is the view's holder, never a parent mount.
+      const mountedAt = async (): Promise<{ fstype: string; source: string } | null> => {
+        const r = await run(["findmnt", "-J", "-o", "TARGET,FSTYPE,SOURCE", "-T", paths.secrets]);
+        if (r.code !== 0 || !r.out.trim()) return null;
+        let json: unknown;
+        try {
+          json = JSON.parse(r.out);
+        } catch {
+          return null;
+        }
+        const parsed = Findmnt.safeParse(json);
+        const fs = parsed.success ? parsed.data.filesystems[0] : undefined;
+        return fs && inodePath(fs.target) === view ? { fstype: fs.fstype, source: fs.source } : null;
+      };
+      // The cipher mounted at the view, when findmnt can tell: that is the live vault, whatever the unit wrote for the view.
+      const anyUnit = VAULT_UNITS.some((name) => existsSync(join(etc, "systemd", "system", name)));
+      const mountedBefore = anyUnit ? await mounted() : false;
+      const exact = mountedBefore ? await mountedAt() : null;
+      const source = exact ? inodePath(exact.source) : null;
+      // A legacy installer's unit of the same name mounts its own folder: only a unit that serves this view (or the cipher mounted
+      // at it) holds it, and its ciphertext is wherever that ExecStart mounts from (an earlier core could use another folder).
+      const written = VAULT_UNITS.flatMap((name) => {
         const file = join(etc, "systemd", "system", name);
-        const cipher = existsSync(file) ? unitCipher(file, paths.secrets) : null;
-        return cipher ? [{ name, file, cipher }] : [];
+        if (!existsSync(file)) return [];
+        try {
+          return [{ name, file, ...unitWords(file, paths.secrets, source) }];
+        } catch (e) {
+          throw new Error(`${name} (${file}) cannot be read: ${errText(e)}`);
+        }
       });
-      // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
-      if (!units.length || !(await vaultTable())) return null;
-      // One view can only be one vault: taking in the mounted one and deleting the other's folder would lose what only it
-      // holds, so a host with two is left alone for a person to reconcile.
-      const ciphers = [...new Set(units.map((u) => u.cipher).filter((c) => existsSync(join(c, "gocryptfs.conf"))))];
-      if (ciphers.length > 1) throw new Error(`more than one vault serves ${paths.secrets}: ${ciphers.join(", ")}; reconcile them before the cutover`);
+      // The core's own unit is ours: when neither its words nor the mount resolve it, reading it went wrong and it says so.
+      const core = written.find((u) => u.name === VAULT_UNIT);
+      let units = written.filter((u) => u.namesView || u.namesSource);
+      const holder = async (mount: { fstype: string; source: string } | null): Promise<string> => {
+        const f = await run(["fuser", "-m", paths.secrets]);
+        const pids = `${f.out} ${f.err}`.split(/\s+/).filter((word) => /^\d+$/.test(word));
+        const handles = f.code === 127 ? "fuser is not installed" : pids.length ? `open handles: ${pids.join(", ")}` : "no process holds it";
+        if (!mount) return `findmnt could not tell what holds it; ${handles}`;
+        const names = units.filter((u) => u.cipher === inodePath(mount.source)).map((u) => u.name);
+        return `mounted from ${mount.source} (${mount.fstype})${names.length ? ` by ${names.join(", ")}` : ""}; ${handles}`;
+      };
+      // Every path out of here reports what it found: null means there is no old vault left, never that one was left unseen.
+      const diagnose = async (): Promise<string> => {
+        const files = VAULT_UNITS.map((name) => {
+          const u = written.find((w) => w.name === name);
+          return u ? `${u.file} (present: ExecStart=${u.raw})` : `${join(etc, "systemd", "system", name)} (absent)`;
+        });
+        const dirs = [join(paths.data, "vault.enc"), join(home, ".local/share/aidenhq/vault.enc")].map((d) =>
+          `${d} (${existsSync(join(d, "gocryptfs.conf")) ? "holds gocryptfs.conf" : "no vault"})`,
+        );
+        const live = await mounted();
+        const at = live ? await mountedAt() : null;
+        const state = live ? `mounted${at ? ` from ${at.source} (${at.fstype})` : " from an unknown source"}` : "not mounted";
+        return [...files, ...dirs, `the view ${paths.secrets} is ${state}`, `core.secrets ${(await vaultTable()) ? "exists" : "does not exist"}`].join("; ");
+      };
+      if (core && !units.includes(core)) {
+        throw new Error(`${VAULT_UNIT} (${core.file}) names neither the view ${paths.secrets} nor the cipher mounted there, so its ExecStart cannot be trusted: ${await diagnose()}`);
+      }
+      if (!units.length) {
+        // A unit for another view keeps its own vault: only a folder no unit names is an old vault left behind without a unit.
+        const orphan = [join(paths.data, "vault.enc"), join(home, ".local/share/aidenhq/vault.enc")].filter(
+          (d) => existsSync(join(d, "gocryptfs.conf")) && !written.some((u) => u.cipher === inodePath(d)),
+        );
+        if (orphan.length) throw new Error(`an old vault is still at ${orphan.join(", ")} and no unit serves ${paths.secrets}: ${await diagnose()}`);
+        return null;
+      }
+      // The release keeps its secrets in the database only once it made the table; before that the vault cannot be taken in.
+      if (!(await vaultTable())) throw new Error(`the release has no core.secrets table, so the old vault at ${paths.secrets} cannot be taken in: ${await diagnose()}`);
+      const headless = units.find((u) => !u.cipher);
+      if (headless) throw new Error(`${headless.name} (${headless.file}) serves ${paths.secrets} but names no cipher before it: ExecStart=${headless.raw}`);
+      const candidates = units;
+      let ciphers = [...new Set(units.map((u) => u.cipher).filter((c): c is string => c !== null).filter((c) => existsSync(join(c, "gocryptfs.conf"))))];
+      // One view can only be one vault. With two ciphertext folders, the one findmnt says is mounted at the view is the one to
+      // take in and remove; the other unit and folder stay for their own view. Without that evidence, leave both alone.
+      const servingMounted = source ? units.filter((u) => u.cipher === source) : [];
+      if (ciphers.length > 1) {
+        if (!source || !servingMounted.length) {
+          const why = exact ? `${exact.source} (${exact.fstype}) names none of their ciphertext folders` : "the mounted cipher could not be determined";
+          throw new Error(`more than one vault serves ${paths.secrets}: ${ciphers.join(", ")}; ${why}; reconcile them before the cutover`);
+        }
+        units = servingMounted;
+        ciphers = ciphers.filter((c) => c === source);
+      } else if (source && !servingMounted.length) {
+        throw new Error(`the old vault at ${paths.secrets} is ${await holder(exact)}; no unit here serves that cipher (${units.map((u) => `${u.name} names ${u.cipher}`).join(", ")}); reconcile it before the cutover`);
+      }
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
       const s = await o.state();
       const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
-      const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
       // Which unit was holding the view before the stop: the rollback starts that one again, not the one whose start lost.
-      let restore: readonly string[] = units.some((u) => u.name === VAULT_UNIT) ? [VAULT_UNIT] : [units[0]!.name];
+      let restore: readonly string[] = servingMounted.length ? servingMounted.map((u) => u.name) : units.some((u) => u.name === VAULT_UNIT) ? [VAULT_UNIT] : [units[0]!.name];
       const unitState = async (names: readonly string[]) => {
         const active = await run(["systemctl", "is-active", ...names]);
         const states = active.out.trim().split("\n");
@@ -750,12 +882,27 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         }
       };
       const backedUp = join(paths.opt, "secrets-moved.dumped");
+      // A marker names the ciphertext folders whose secrets the fresh dump holds: a run resumed after the unmount skips the dump
+      // only for those, so it can never delete a vault its dump does not cover. An older, empty marker trusted what the host had.
+      const marker = existsSync(backedUp) ? readFileSync(backedUp, "utf8").trim() : undefined;
+      const covered = (() => {
+        if (marker === undefined) return new Set<string>();
+        if (marker) {
+          try {
+            const listed = z.object({ ciphers: z.array(z.string()) }).safeParse(JSON.parse(marker));
+            if (listed.success) return new Set(listed.data.ciphers.map(inodePath));
+          } catch {
+            // an older marker, trusted below as the host it was written on
+          }
+        }
+        return new Set(units.map((u) => u.cipher).filter((c): c is string => c !== null));
+      })();
       // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
       // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.
-      let wasMounted = await mounted();
-      const serving = units.find((u) => u.name === VAULT_UNIT && existsSync(join(u.cipher, "gocryptfs.conf")))
-        ?? units.find((u) => existsSync(join(u.cipher, "gocryptfs.conf")));
-      if (!wasMounted && !existsSync(backedUp) && serving) {
+      let wasMounted = mountedBefore;
+      const serving = units.find((u) => u.name === VAULT_UNIT && u.cipher && existsSync(join(u.cipher, "gocryptfs.conf")))
+        ?? units.find((u) => u.cipher && existsSync(join(u.cipher, "gocryptfs.conf")));
+      if (!wasMounted && marker === undefined && serving) {
         restore = [serving.name];
         await startAgain(restore);
         if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
@@ -763,16 +910,18 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
       if (wasMounted) await again();
+      if (wasMounted) for (const u of units) if (u.cipher) covered.add(u.cipher);
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
       // restore never brings back a database whose secrets lived only in that vault. Made again while the old vault is still
       // there (it may have taken in more); marked done, so a run resumed after the unmount skips it.
-      if (wasMounted || !existsSync(backedUp)) {
+      if (wasMounted || marker === undefined) {
         await backup();
-        writeFileSync(backedUp, "");
+        writeFileSync(backedUp, `${JSON.stringify({ ciphers: [...covered] })}\n`);
       }
       // Docker's requirement that the old vault be up: put back when a move rolls back, so a reboot never starts Docker without it.
-      // Removed before the stop: stopping a required unit stops Docker even when another unit holds the view.
-      const dropins = units.map(({ name }) => join(etc, "systemd", "system", "docker.service.d", name.replace(/\.service$/, ".conf")));
+      // Removed before the stop: stopping a required unit stops Docker even when another unit holds the view. Every unit that serves
+      // the view loses that requirement, one left for its own cipher too: after the cutover it cannot mount the plain folder anyway.
+      const dropins = candidates.map(({ name }) => join(etc, "systemd", "system", "docker.service.d", name.replace(/\.service$/, ".conf")));
       const savedDropins = dropins.filter((f) => existsSync(f)).map((f) => [f, readFileSync(f, "utf8")] as const);
       const restoreDropins = async () => {
         if (!savedDropins.length) return;
@@ -796,13 +945,17 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           // Docker no longer requires either vault (or stopping it would stop Docker), then the view goes.
           await removeDropins();
           const active: string[] = [];
-          for (const { name } of units) if ((await run(["systemctl", "is-active", "--quiet", name])).code === 0) active.push(name);
+          for (const { name } of candidates) if ((await run(["systemctl", "is-active", "--quiet", name])).code === 0) active.push(name);
           if (active.length) restore = active;
-          for (const { name } of units) await ok(["systemctl", "disable", "--now", name], `stopping ${name}`);
+          // Every unit that serves the view, not only the active ones: a failed one can be what a previous rollback left holding a
+          // stale mount, and one left for its own cipher could remount it under Restart= the moment the selected one goes. Its
+          // files stay; only the run and the boot requirement go.
+          for (const { name } of candidates) await ok(["systemctl", "disable", "--now", name], `stopping ${name}`);
           try {
             await poll("the old vault to unmount", UNMOUNT_WAIT_MS, async () => !(await mounted()), UNMOUNT_POLL_MS);
           } catch {
-            throw new Error(`the old vault is still mounted at ${paths.secrets} after ${UNMOUNT_WAIT_MS / 1000} s (${await unitState(units.map((u) => u.name))})`);
+            const at = await mountedAt();
+            throw new Error(`the old vault is still mounted at ${paths.secrets} after ${UNMOUNT_WAIT_MS / 1000} s: ${await holder(at)} (${await unitState(candidates.map((u) => u.name))})`);
           }
         } catch (e) {
           // Still mounted: the vault and everything starts again as it was, Docker's requirement included.
@@ -842,17 +995,26 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
       // Docker must not require a unit that is about to be deleted, even when the view was already unmounted at the start.
       await removeDropins();
-      // Last, so a run cut short is done again: each unit that held the view, its sealed password, the encrypted folder and its recovery key.
-      for (const { name } of units) {
+      // Last, so a run cut short is done again: each unit whose secrets the dump holds (or that has no ciphertext left to take in),
+      // its sealed password, its folder and its recovery key. A vault it does not cover (the other cipher of two, or one left
+      // behind by a cut-short run) stays whole.
+      const vaulted = (u: (typeof units)[number]) => u.cipher !== null && existsSync(join(u.cipher, "gocryptfs.conf"));
+      const removed = units.filter((u) => !vaulted(u) || (u.cipher !== null && covered.has(u.cipher)));
+      const kept = [...candidates.filter((u) => !units.includes(u)), ...units.filter((u) => !removed.includes(u))];
+      for (const { name } of removed) {
         const vault = name.replace(/\.service$/, "");
-        for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(o.home ?? "/root", `${vault}-recovery.txt`)]) rmSync(f, { force: true });
+        for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(home, `${vault}-recovery.txt`)]) rmSync(f, { force: true });
       }
       // Only a folder that holds a vault's config is a ciphertext dir: an `ExecStart` option's own path is not one, and is left alone.
-      for (const dir of ciphers) rmSync(dir, { recursive: true, force: true });
-      rmSync(backedUp, { force: true });
+      for (const dir of ciphers.filter((c) => covered.has(c))) rmSync(dir, { recursive: true, force: true });
+      // A kept vault keeps the marker naming what the dump holds: a later start must not read it as the whole cutover.
+      if (!kept.length) rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
-      await resetFailed(units.map((u) => u.name));
-      return "the secrets now live in the database; the old encrypted vault folder and its unit are removed";
+      // Every unit that serves the view is reset, kept ones too, so a failed state cannot keep UnitFailed firing for a vault left in place.
+      await resetFailed(candidates.map((u) => u.name));
+      const took = removed.map((u) => (u.cipher ? `${u.name} from ${u.cipher}` : u.name));
+      const keptLine = kept.map((u) => `${u.name} (${u.cipher ?? "no cipher"})`).join(", ");
+      return `the secrets now live in the database; removed ${took.length} ${took.length === 1 ? "vault unit" : "vault units"}${took.length ? ` (${took.join(", ")})` : ""}${kept.length ? `; left ${keptLine} in place` : ""}`;
     },
 
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `dump` and `rolesFile`
