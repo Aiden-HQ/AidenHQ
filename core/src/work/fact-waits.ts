@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentId, TaskId } from "../kinds/index.ts";
-import { scopeOf } from "../policy/scope.ts";
+import { scopeOf } from "../policy/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { close, enqueue, taskWaits as base, type W, type WorkDeps } from "./tasks.ts";
 
