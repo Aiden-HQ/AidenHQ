@@ -65,13 +65,13 @@ async function opened(x: HostWorld): Promise<string> {
   return String(open?.id);
 }
 
-test("a finished review whose post was never sent is sent by the pass, so a head never waits on a post nobody owns (#3937)", async () => {
+test("a finished review whose post was never sent is sent by the pass, so a head never waits on a post nobody owns", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
   await deliverPr(h, [event("pull_request.opened", A)]);
   await awaitRuns(h, A, 1);
   const [run] = await runsAt(h, A);
   await finishCheck(h, String(run?.id), { findings: [] });
-  // The state the live #3937 run was in: done, its post never claimed.
+  // A finished run whose post was never claimed.
   await h.db.owner.pool.query(`update ${T}.runs set post_position = null, post_tries = 0 where id = $1`, [run?.id]);
   await tick(h);
   await sent(h, String(run?.id), 1);

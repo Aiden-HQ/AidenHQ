@@ -571,8 +571,8 @@ test("a quiet tick that fails a queued review stores its cause for the replay", 
   // The tick has no PR due, so it inserts no row of its own; the queued retry it starts cannot be placed and fails, the
   // head's reviewer's second failure in a row since its review landed (so it waits, its cause said).
   await rows(h, `update ${T}.prs set base_ref = repeat('x', 201), base_sha = null`);
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, ended_at) values ('cr-before', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished', now())`);
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-quiet', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'queued')`);
+  // One statement: a live pass between two inserts would see cr-before alone as the newest failure and file its cause.
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, ended_at) values ('cr-before', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished', now()), ('cr-quiet', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'queued', null, null)`);
   const first = await passAt(h, "tick:quiet", "code-review.tick");
   expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
   // The claimed cause and its row commit together: the same tick replays the comment instead of losing it to a spent claim.
