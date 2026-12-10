@@ -686,15 +686,15 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
   }
   // The work pass runs once a batch, at the first tick or due event, so a retried batch keeps its position; an outcome above
   // marked its PR due, so the pass sees it.
+  // Once a tick, before the work pass so a busy queue never starves it: the reviews waiting past their bound are raised as
+  // incidents, and those that moved on resolved. A failure is said and tried again at the next tick; it never fails the pass.
+  if (events.some((e) => isMap(e) && e.kind === TICK)) await stuckReviews(ctx).catch((err: unknown) => console.error(`code-review: its stuck reviews could not be reconciled: ${err instanceof Error ? err.message : String(err)}`));
   const asks = events.filter((e) => isMap(e) && (e.kind === TICK || e.kind === DUE) && text(e.position));
   const first = asks[0];
   if (isMap(first)) out.push(...(await work(ctx, text(first.position))));
   else out.push(...(await wake(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean).at(-1))));
   // A one-off ask whose last run the pass settled tells its asker.
   out.push(...(await toldAsks(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean))));
-  // Once a tick, the reviews waiting past their bound are raised as incidents, and those that moved on resolved. A failure is
-  // said and tried again at the next tick; it never fails the pass.
-  if (events.some((e) => isMap(e) && e.kind === TICK)) await stuckReviews(ctx).catch((err: unknown) => console.error(`code-review: its stuck reviews could not be reconciled: ${err instanceof Error ? err.message : String(err)}`));
   return out;
 }
 
