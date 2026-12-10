@@ -36,6 +36,12 @@ class FakeSource {
   emit(name: string, data: unknown) { for (const f of this.listeners.get(name) ?? []) f({ data: JSON.stringify(data) } as MessageEvent); }
 }
 const streamOf = (task: string) => FakeSource.all.find((s) => s.url === `/api/tasks/${task}/stream` && !s.closed)!;
+/** A response the test resolves when it wants the request to finish. */
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+};
 
 let root: Root | undefined;
 afterEach(() => {
@@ -326,6 +332,138 @@ describe("a chat that doesn't exist yet", () => {
     expect(sent.some((s) => s.path === "/api/tasks/t-chat")).toBe(true);
   });
 
+  it("shows the first message as a pending bubble until the kernel answers, then the thread replaces it", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "hello")] }) };
+    const reply = deferred<ReturnType<typeof answer>>();
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return reply.promise;
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await type(box, "hello");
+    await enter(box);
+    // The kernel hasn't answered: the typed message is already a row, and the composer is read-only behind it.
+    const pending = el.querySelector("#ask-aiden .msg.owner.pending.sending")!;
+    expect(pending.textContent).toContain("hello");
+    expect(pending.textContent).toContain("Sending…");
+    expect(box.readOnly || box.disabled).toBe(true);
+    state.made = true;
+    await act(async () => reply.resolve(answer({ task: "t-chat", comment: "c1" })));
+    await settle();
+    expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
+    const owners = [...el.querySelectorAll("#ask-aiden .msg.owner")];
+    expect(owners).toHaveLength(1);
+    expect(owners[0]!.textContent).toContain("hello");
+  });
+
+  it("keeps a refused first message as Not sent, and Retry posts it again under the same request id", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "hello")] }) };
+    let calls = 0;
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") {
+        if (++calls === 1) return answer({ code: "room_closed", why: "the room is closed" }, 500);
+        state.made = true;
+        return answer({ task: "t-chat", comment: "c1" });
+      }
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await type(box, "hello");
+    await enter(box);
+    await settle();
+    const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
+    expect(failed.textContent).toContain("Not sent");
+    const retry = [...failed.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry")!;
+    expect(retry).not.toBeUndefined();
+    await act(async () => retry.click());
+    await settle();
+    const posts = sent.filter((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST").map((s) => s.body as { body: string; request: string });
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual({ body: "hello", request: posts[0]!.request });
+    expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
+    expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("hello");
+  });
+
+  it("keeps the files that already landed when a later one fails, and Retry uploads only the rest", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the logs")] }) };
+    const uploads: string[] = [];
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", (path, method, body) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") {
+        const name = (body as { name: string }).name;
+        uploads.push(name);
+        if (name === "screenshot.png" && uploads.filter((n) => n === name).length === 1) return answer({ code: "upload_failed", why: "upload refused" }, 422);
+        return answer({ id: `f-${name}` });
+      }
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" }), new File(["shot"], "screenshot.png", { type: "image/png" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the logs");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
+    // The words are in the chat; only the file that failed is reported.
+    expect(failed.textContent).toContain("Attachment not sent");
+    await act(async () => [...failed.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry")!.click());
+    await settle();
+    expect(uploads.filter((n) => n === "build.log")).toHaveLength(1);
+    expect(uploads.filter((n) => n === "screenshot.png")).toHaveLength(2);
+    const posts = sent.filter((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST").map((s) => s.body as { request: string });
+    // The words are in the chat already: Retry only sends the file the kernel hasn't taken.
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.request).toMatch(UUID);
+    expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
+    expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("see the logs");
+  });
+
+  it("says a retried upload could not be confirmed instead of offering another Retry", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the log")] }) };
+    let uploads = 0;
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return ++uploads === 1 ? answer({ code: "upload_failed", why: "upload refused" }, 422) : Promise.reject(new TypeError("Failed to fetch"));
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
+    await act(async () => [...failed.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry")!.click());
+    await settle();
+    expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't confirm a file reached Aiden");
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+  });
+
   it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     stubGlobal("EventSource", FakeSource);
@@ -365,7 +503,7 @@ describe("a chat that doesn't exist yet", () => {
       if (path === "/api/agents") return answer(freshAgents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
       if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
-      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 500));
+      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 422));
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
     });
@@ -424,6 +562,34 @@ describe("a chat that doesn't exist yet", () => {
 });
 
 describe("a new chat from a teammate's page", () => {
+  it("shows its first message as a pending bubble until the kernel answers, then the thread replaces it", async () => {
+    const state = { thread: thread({ comments: [comment("n1", "me", "Where is the offsite?")] }) };
+    const reply = deferred<ReturnType<typeof answer>>();
+    const { el } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/chats" && method === "POST") return reply.promise;
+      if (path === "/api/tasks/t-new") return answer(state.thread);
+      return undefined;
+    });
+    await settle();
+    const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
+    await type(box, "Where is the offsite?");
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBe("Where is the offsite?");
+    await enter(box);
+    const pending = el.querySelector(".mate-chat .msg.owner.pending.sending")!;
+    expect(pending.textContent).toContain("Where is the offsite?");
+    expect(pending.textContent).toContain("Sending…");
+    await act(async () => reply.resolve(answer({ identifier: "WOR-9", task: "t-new", comment: "n1" })));
+    await settle();
+    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
+    expect(el.querySelector(".mate-chat .msg.owner.pending")).toBeNull();
+    const owners = [...el.querySelectorAll(".mate-chat .msg.owner")];
+    expect(owners).toHaveLength(1);
+    expect(owners[0]!.textContent).toContain("Where is the offsite?");
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
+  });
+
   it("starts it with a file alone: fixed words open it, then the file attaches and the chat opens", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
@@ -451,6 +617,33 @@ describe("a new chat from a teammate's page", () => {
     expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
     expect(el.querySelector(".mate-chat")?.textContent).toContain("Attached a file");
     expect(el.querySelector(".mate-chat")?.textContent).not.toContain("screenshot.png");
+  });
+
+  it("refuses a composer send while Retry is still in flight, so one Retry makes one chat", async () => {
+    const reply = deferred<ReturnType<typeof answer>>();
+    let calls = 0;
+    const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/chats" && method === "POST") return ++calls === 1 ? answer({ code: "refused", why: "not right now" }, 409) : reply.promise;
+      if (path === "/api/tasks/t-new") return answer(thread({ comments: [comment("n1", "me", "hello")] }));
+      return undefined;
+    });
+    await settle();
+    const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
+    await type(box, "hello");
+    await enter(box);
+    await settle();
+    const retry = [...el.querySelectorAll<HTMLButtonElement>(".mate-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry")!;
+    await act(async () => retry.click());
+    // Retry locks the composer: typing and Enter can't start a second chat while it is in flight.
+    expect(box.readOnly).toBe(true);
+    await enter(box);
+    await settle(2);
+    expect(sent.filter((s) => s.path === "/api/chats" && s.method === "POST")).toHaveLength(2);
+    await act(async () => reply.resolve(answer({ identifier: "WOR-9", task: "t-new", comment: "n1" })));
+    await settle();
+    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
   });
 });
 
