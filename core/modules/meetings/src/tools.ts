@@ -128,7 +128,8 @@ async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: strin
     drive_file_id: s.file_id,
     ...(s.account ? { drive_account: s.account } : {}),
     ...(ownerName ? { user_name: ownerName } : {}),
-    ...(m && m.pub_rev !== undefined ? { known_rev: m.pub_rev, ...(await knownActions(q, m.id)) } : {}),
+    // The revision the extractor starts from, 0 for a meeting nothing was published for: a publish from an older reading is refused.
+    ...(m ? { known_rev: m.pub_rev ?? 0, ...(m.pub_rev !== undefined ? await knownActions(q, m.id) : {}) } : {}),
     next_step: nextStep(s),
   };
 }

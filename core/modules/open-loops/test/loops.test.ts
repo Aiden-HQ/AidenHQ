@@ -135,6 +135,28 @@ test("a conversation that cannot be read keeps the loop owed and forbids a chase
   expect(String(loop.read_failed)).toContain("channel_not_found");
   const [refused] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome: "chased", draft: "x" } }]);
   expect(String(refused?.refused)).toContain("could not be read");
+  // No outcome is accepted on a read that failed: not delivered, and not a wait that would postpone the retry.
+  for (const outcome of ["delivered", "waiting"]) {
+    const [r] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome } }]);
+    expect(String(r?.refused)).toContain("could not be read");
+  }
+}, 180_000);
+
+test("an ordinary message in the chat, with no thread root, is evidence for the open ask in that chat", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "h");
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:h")));
+  const item = (id: string, author: string, at: string) => ({ position: "9", source: "slack", connection: "slack", kind: "message", at, body: { resource: "C1", id, object: id, author, text: "sent" } });
+  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
+  // Someone else in the chat, or before the ask, changes nothing; the counterparty answering with a plain message does.
+  await invoke(item("C1:1700000900.000100", "u-other", "2026-12-02T09:00:00Z"));
+  await invoke(item("C1:1700000900.000200", "u-sam", "2026-11-01T09:00:00Z"));
+  expect((await obligation(x, "test:h")).rev).toBe(0);
+  await invoke(item("C1:1700000900.000300", "u-sam", "2026-12-02T09:00:00Z"));
+  const row = await obligation(x, "test:h");
+  expect(row.rev).toBe(1);
+  expect(row.evidence).toMatchObject([{ by: "u-sam", kind: "reply" }]);
 }, 180_000);
 
 test("a waiting-on task filed while Open Loops missed the event is adopted by the tick, and a closed one is dropped", async () => {

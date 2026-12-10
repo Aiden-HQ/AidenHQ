@@ -32,7 +32,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v 
 const backoffMin = (fails: number): number => Math.min(2 ** fails, 60);
 
 type Filing = { key: string; evidence: Record<string, unknown> };
-type Found = { task: string; number: number; status: string; labels: string[]; filings: Filing[] };
+type Found = { task: string; number: number; status: string; labels: string[]; filings: Filing[]; created_at?: string };
 
 async function findTasks(host: HostApi["host"], by: { task: string } | { label: string }): Promise<Found[]> {
   const out: Found[] = [];
@@ -42,7 +42,7 @@ async function findTasks(host: HostApi["host"], by: { task: string } | { label: 
     for (const t of isMap(r) && Array.isArray(r.tasks) ? r.tasks : []) {
       if (!isMap(t) || typeof t.task !== "string" || typeof t.status !== "string") continue;
       const filings = (Array.isArray(t.filings) ? t.filings : []).flatMap((f) => (isMap(f) && typeof f.key === "string" ? [{ key: f.key, evidence: isMap(f.evidence) ? f.evidence : {} }] : []));
-      out.push({ task: t.task, number: Number(t.number), status: t.status, labels: Array.isArray(t.labels) ? t.labels.map(String) : [], filings });
+      out.push({ task: t.task, number: Number(t.number), status: t.status, labels: Array.isArray(t.labels) ? t.labels.map(String) : [], filings, ...(typeof t.created_at === "string" ? { created_at: t.created_at } : {}) });
     }
     after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
   } while (after);
@@ -75,7 +75,9 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
   const due = str(ev.due) ? Date.parse(String(ev.due)) : NaN;
   const asked = str(origin.at) ? Date.parse(String(origin.at)) : NaN;
   const { days, timezone } = await quiet(host);
-  const askedAt = Number.isFinite(asked) ? new Date(asked) : new Date();
+  // The ask's own time; a filing without one (Intake's) is as old as its task, so adopting later loses no age and no earlier reply.
+  const created = t.created_at ? Date.parse(t.created_at) : NaN;
+  const askedAt = Number.isFinite(asked) ? new Date(asked) : Number.isFinite(created) ? new Date(created) : new Date();
   const first = addWorkdays(askedAt, days, timezone);
   const next = Number.isFinite(due) && due < first.getTime() ? new Date(due) : first;
   await q(
@@ -121,7 +123,9 @@ async function onItem(q: Query, host: HostApi["host"], chase: Chase[], e: Delive
   const resource = str(b.resource);
   const convs = entry.flatMap((c) => convOf(c, { ...(resource ? { resource } : {}), ...(thread ? { thread } : {}) }) ?? []);
   if (!convs.length) return [];
-  const { rows } = await q("select task_id, party_addr, asked_at, evidence from obligations where conv = any($1) and closed_at is null", [convs]);
+  // A message with no thread (an ordinary reply in a chat) is its own conversation to Intake: it answers any open ask in the same chat.
+  const chat = !str(b.thread) && !str(data.thread) && entry.some((c) => c.conv.includes("{resource}")) && resource !== undefined;
+  const { rows } = await q("select task_id, party_addr, asked_at, evidence from obligations where closed_at is null and (conv = any($1) or ($2 and conn = $3 and resource = $4))", [convs, chat, connection, resource ? resource.replace(/@/g, "_") : null]);
   const author = str(b.author)?.toLowerCase();
   const at = e.at ?? str(b.at) ?? new Date().toISOString();
   let hit = false;

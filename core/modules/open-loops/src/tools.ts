@@ -108,6 +108,8 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
     const r = rows[0];
     if (!r) throw new Refused(`no open loop ${a.key}: its task may have closed meanwhile`);
     if (r.claim !== a.claim || Number(r.rev) !== a.rev) throw new Refused("stale: new evidence arrived or the claim lapsed; it is handed to you again");
+    // Whatever the outcome, a loop whose conversation could not be read is decided on nothing: it comes back.
+    if (r.read_failed) throw new Refused("the conversation could not be read, so nothing is decided for this loop: leave it, it is handed to you again");
     if (a.outcome === "delivered") {
       // The dispatcher closes the task by key with this note, and the task's own event settles the row.
       await q("update obligations set decision = $2, judged_at = now(), next_at = '-infinity', claim = null, claim_until = null where task_id = $1", [r.task_id, JSON.stringify({ outcome: "delivered", ...(a.note ? { note: a.note.slice(0, 500) } : {}) })]);
