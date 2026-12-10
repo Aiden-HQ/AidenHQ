@@ -688,8 +688,6 @@ export async function createTask(
   if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
   const t = taskTitle(b.title, b.body);
   b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
-  // A subscriber filing's effect keeps the module too: a blocked route never enqueues its input, and the task is still the module's.
-  const subscribed = z.object({ kind: z.literal("subscriber"), module: z.string() }).safeParse(b.input?.body);
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await lockNumbering(w.tx, w.ws);
@@ -761,7 +759,7 @@ export async function createTask(
     const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
     if (!greeted) await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
-  if (b.effect) await recordEffect(w, b.effect.key, id, subscribed.success ? { module: subscribed.data.module } : null);
+  if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
 
@@ -987,21 +985,28 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
   await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
 }
-/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, and the input that filing put
- *  on it (the effect's own key) names the module. Input a module later enqueues on a task never makes the task its own; an
- *  agent's task_create may set any marker, so its tasks never count. */
+/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, either through the input that
+ *  filing put on it (the effect's own key) or through the subscription id in that key. Input a module later enqueues on a
+ *  task never makes the task its own; an agent's task_create may set any marker, so its tasks never count. */
 export const filedByModule = (param: string) =>
   `exists (select 1 from core.effects fx
      where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text
-       and (fx.result->>'module' = ${param}
-         or exists (select 1 from core.inputs fi where fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
-           and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})))`;
+       and (exists (select 1 from core.inputs fi where fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
+              and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})
+         -- A parked filing enqueues no input; its key still names the subscription that filed it (sub:<subscription>:<position>:<n>).
+         or exists (select 1 from core.subscriptions s where s.workspace_id = fx.workspace_id and s.owner_kind = 'module' and s.module = ${param}
+              and fx.effect_key like 'sub:' || s.id::text || ':%')))`;
 
-/** The module whose own subscriber filed `task` (a create_task effect whose input names it), or undefined. */
+/** The module whose own subscriber filed `task` (a create_task effect whose input or key names it), or undefined. */
 export async function filerModule(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<string | undefined> {
   const { rows } = await w.tx.query(
-    `select fi.body->>'module' as module from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = $2 and fi.key = fx.effect_key
-     where fx.workspace_id = $1 and fx.kind = 'create_task' and fx.ref_id = $2::text and fi.body->>'kind' = 'subscriber' limit 1`,
+    `select coalesce(fi.body->>'module', s.module) as module
+     from core.effects fx
+     left join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = $2 and fi.key = fx.effect_key and fi.body->>'kind' = 'subscriber'
+     left join core.subscriptions s on s.workspace_id = fx.workspace_id and s.owner_kind = 'module' and fx.effect_key like 'sub:' || s.id::text || ':%'
+     where fx.workspace_id = $1 and fx.kind = 'create_task' and fx.ref_id = $2::text
+       and coalesce(fi.body->>'module', s.module) is not null
+     order by fx.at, fx.effect_key limit 1`,
     [w.ws, task],
   );
   return z.string().optional().parse(rows[0]?.module ?? undefined);

@@ -6,7 +6,7 @@ import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, dropParked, episodeKey, enqueue, conversationChat, matches, moduleOwnsEvent, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -299,6 +299,7 @@ test("a push receipt reaches a module whose filing was parked on an empty team r
     await s.w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" }, taskId: fix, body: { repo: "acme/private", branch: "agent/1/x", head: "h1" } }));
     await drained(s, pushSub);
     expect(seen.map((e) => e.taskId)).toEqual([fix]);
+    expect(await s.w.tx((x) => filerModule(x, fix))).toBe("ship");
   }));
 
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>
