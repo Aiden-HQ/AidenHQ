@@ -13,8 +13,8 @@ const REPO = "acme/api";
 const PRS = 10;
 const EVENTS_PER_PR = 5;
 
-// The world's kernel hands Ship the setting's own `settings.changed` in the background, and runs the pass that asks for: wait until
-// Ship's subscriptions are past every such event, so the reads counted after are the burst's alone.
+// The world's kernel hands Ship each setting's own `settings.changed` in the background, and that makes every adoption due and runs a
+// pass: wait until Ship's subscriptions are past every such event, so each test's own passes are the only ones that read or round.
 async function settled(x: ShipWorld): Promise<void> {
   const behind = async () => (await x.db.owner.pool.query(
     "select 1 from core.subscriptions s where s.module = 'ship' and s.position < (select coalesce(max(l.position), 0) from events.log l where l.kind in ('settings.changed', 'ship.due')) limit 1",
@@ -62,6 +62,7 @@ const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e
 test("a pass that rounds a full page asks for the next at once, and the last page asks for none", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const numbers = Array.from({ length: 25 }, (_, k) => 500 + k);
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, next_at) select $1, n, 'active', 'label', 'h1', 'maya', now() from unnest($2::int[]) as n", [REPO, numbers]);
@@ -77,14 +78,17 @@ test("a pass that rounds a full page asks for the next at once, and the last pag
 test("an opening that waits while Ship is paused is adopted once Ship resumes", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
   const opened = { position: "71000", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 600, head: "h1" } } };
   const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened] }, 30_000, {});
   if (!("ok" in r)) throw new Error(r.why);
   await h.setting("ship_paused", true);
+  await settled(h);
   await due(h, 71_001);
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(1);
   await h.setting("ship_paused", false);
+  await settled(h);
   await due(h, 71_002);
   expect((await h.db.owner.pool.query("select state, via from mod_ship.adoptions where number = 600")).rows).toEqual([{ state: "active", via: "task" }]);
 });
@@ -92,22 +96,29 @@ test("an opening that waits while Ship is paused is adopted once Ship resumes", 
 test("a paused Ship or a repo it no longer works asks for no work pass", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   const opened = (n: number, position: number) => ({ position: String(position), source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: n, head: "h1" } } });
   await h.setting("ship_paused", true);
+  await settled(h);
   const paused = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(610, 71_500)] }, 30_000, {});
   if (!("ok" in paused)) throw new Error(paused.why);
   expect(emits(paused.value)).toBe(0);
+  // The opening waits as an intent (the resume's own pass works it).
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 610")).rows[0]?.n).toBe(1);
   await h.setting("ship_paused", false);
+  await settled(h);
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
+  await settled(h);
   const disabled = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(611, 71_501)] }, 30_000, {});
   if (!("ok" in disabled)) throw new Error(disabled.why);
   expect(emits(disabled.value)).toBe(0);
-  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(2);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 611")).rows[0]?.n).toBe(1);
 });
 
 test("a PR whose work the database refuses is rolled back alone and backs off, never dropped, while the next PR completes", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   await h.facts({ task: null, checks: { state: "pending", failing: 0 } });
   await h.db.owner.pool.query("alter table mod_ship.watched add constraint no_boom check (author <> 'boom')");
   try {
@@ -138,6 +149,7 @@ test("a PR whose work the database refuses is rolled back alone and backs off, n
 test("a pending opening is retried after transient read failures instead of being dropped", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   await h.facts({ task: "t1", checks: { state: "pending", failing: 0 }, readFails: 4 });
   const opened = { position: "75000", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 750, head: "h1" } } };
   // The event itself never reads: a failing read can't fail (and poison) it.
@@ -161,6 +173,7 @@ test("a pending opening is retried after transient read failures instead of bein
 test("a fix task's start makes its PR due; a read that fails backs the PR off, and the next one ends the task of a PR closed meanwhile", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await settled(h);
   await h.facts({ state: "closed", readFails: 1, checks: { state: "pending", failing: 0 } });
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 760, 'active', 'task', 'h1')", [REPO]);
   await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, task, filed) values ('ship:fix:760', $1, 760, 'h1', 't-start', true)", [REPO]);
