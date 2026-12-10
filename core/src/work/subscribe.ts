@@ -979,20 +979,19 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     if (t2 - t0 >= SLOW_PASS_MS) console.warn(`consumer: pass took ${Math.round(t2 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)})`);
     if (!ports.workspace) return;
     // Each module's lanes run on their own: the pass kicks them and never waits for a handler.
-    const listed = await store.pool.query("select distinct module, filter->>'connection' = module as own from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
-    for (const r of listed.rows.map((x) => z.object({ module: z.string(), own: z.boolean() }).parse(x))) laneOf(ports.workspace, r.module, r.own).kick();
+    const listed = await store.pool.query("select distinct module from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
+    for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) laneOf(ports.workspace, r.module).kick();
   };
-  // A module's subscriptions on its own name (the only ones its own emitted events, ticks and receipts reach) form its work lane;
-  // the rest its event lane. A lane runs its subscriptions in turn, one invocation at a time; lanes run side by side.
+  // One lane a module: its subscriptions in turn, one invocation at a time, as module code expects (a work pass never runs beside
+  // the handler that records its work); the lanes of different modules run side by side.
   const lanes = new Map<string, ReturnType<typeof serialLane>>();
-  const laneOf = (ws: WorkspaceId, module: string, own: boolean) => {
-    const key = `${module}|${own ? "work" : "events"}`;
-    const known = lanes.get(key);
+  const laneOf = (ws: WorkspaceId, module: string) => {
+    const known = lanes.get(module);
     if (known) return known;
-    const lane = serialLane(`consumer ${key}`, async () => {
+    const lane = serialLane(`consumer ${module}`, async () => {
       const { rows } = await store.pool.query(
-        "select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1 and module = $2 and (filter->>'connection' = module) = $3 order by handler",
-        [ws, module, own],
+        "select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1 and module = $2 order by handler",
+        [ws, module],
       );
       let more = false;
       for (const s of rows.map((r) => ModuleSub.parse(r))) {
@@ -1001,7 +1000,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       }
       return more;
     });
-    lanes.set(key, lane);
+    lanes.set(module, lane);
     return lane;
   };
   const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
@@ -1084,8 +1083,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:r${k}:${n}`;
       const first = events[0];
       const delivery = first ? kindOf(first, s.module) : "event";
-      // In the subscription's own lane, so a replay never runs beside the live delivery of the same handlers.
-      return laneOf(ws, s.module, s.filter.connection === s.module).exclusive(async () => {
+      // In the module's lane, so a replay never runs beside the module's live delivery.
+      return laneOf(ws, s.module).exclusive(async () => {
         const done = await runHandler(s, events, calls, delivery, keyOf);
         if ("error" in done) return refuse("handler_failed", done.error);
         await oneAtATime(() =>
