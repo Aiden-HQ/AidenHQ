@@ -60,14 +60,10 @@ function slotOf(moment: Moment, combo: Combo, at: Run[], auto: boolean): Slot {
  */
 export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Need {
   const at = runs.filter((r) => r.head === head && r.status !== "skipped");
-  // A head spends a round when every push reviewer's newest run there posted: a batch a newer head cut short spends none, nor
-  // a carried review (a bare rebase).
-  const pushed = new Map<string, Run[]>();
-  // Only the push reviewers the tier names now count (a retired combo's run left over says nothing about the round).
-  const reviewers = cfg.on_push.some((c) => c.mandatory) ? cfg.on_push.filter((c) => c.mandatory) : cfg.on_push;
-  for (const r of runs) if (r.head !== head && r.moment === "push" && r.kind !== "carried" && (r.mandatory !== false || !cfg.on_push.some((c) => c.mandatory)) && reviewers.some((c) => sameCombo(c, r))) pushed.set(r.head, [...(pushed.get(r.head) ?? []), r]);
-  const latest = (list: Run[]) => list.filter((r) => !list.some((x) => x !== r && sameCombo(x, r) && x.created > r.created));
-  const rounds = [...pushed.values()].filter((list) => latest(list).every(good)).length;
+  // A head spends a round when a push review posted there, under whatever setting it ran (a settings change never gives rounds
+  // back); a carried review (a bare rebase) spends none. Advisory push reviews count only in a tier with no mandatory one.
+  const counts = (r: Run) => r.mandatory !== false || !cfg.on_push.some((c) => c.mandatory);
+  const rounds = new Set(runs.filter((r) => r.head !== head && r.moment === "push" && r.kind !== "carried" && counts(r) && good(r)).map((r) => r.head)).size;
   const holds = runs.filter((r) => r.mandatory !== false && r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");
   // The PR has an opening combo when one of its opening reviews was posted at any head, or one is under way at this head.
   const had = (c: Combo) => runs.some((r) => r.moment === "open" && sameCombo(r, c) && (good(r) || (r.head === head && live(r))));

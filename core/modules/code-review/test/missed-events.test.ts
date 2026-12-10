@@ -298,7 +298,8 @@ test("a classification held while the author changes never leaves the older auth
     await h.db.owner.pool.query("update mod_github.answers set f = f - 'hold'");
     // The author changes while that classification is held: its event waits for the held pass's PR row.
     edit = deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
-    await Bun.sleep(300);
+    // Released only once the edit waits on the held pass's lock, so the race is the one this test names.
+    await until("the edit to wait on the held PR row", async () => (await h.db.owner.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query not ilike '%pg_advisory%' and query ilike '%prs%'")).rows.length > 0 || undefined, 20_000);
   } finally {
     await lock.query("select pg_advisory_unlock($1)", [hold]).catch(() => undefined);
     lock.release();

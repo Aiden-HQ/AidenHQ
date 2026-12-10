@@ -193,6 +193,8 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
  */
 async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<Date | null> {
   // The claim holds the PR's row, so its head is the one read; a head that moved meanwhile is marked due again by its event.
+  // An older head's review an event's skip could not see (queued by a pass that had not committed yet) is skipped here.
+  for (const r of (await tx.query("select id from runs where repo = $1 and number = $2 and head <> $3 and kind <> 'oneoff' and status in ('queued', 'running')", [p.repo, p.number, p.head])).rows) await skipRun(tx, text(r.id), "superseded: a newer head is being reviewed");
   if (!(await classifyHead(ctx, tx, entry, p, retargeted))) return null;
   const found = tierOf(entry, text((await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier));
   if (!found) return null;

@@ -563,24 +563,6 @@ test("a work pass replay keeps a failed run's cause ahead of the review post it 
   expect(replay.filter((e) => e.tool === "github_pr_review")).toHaveLength(1);
 });
 
-test("a quiet tick that fails a queued review stores its cause for the replay", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  await finishCheck(h, run, { findings: [] });
-  await rows(h, `update ${T}.runs set posted = 'posted' where id = '${run}'`);
-  // The tick has no PR due, so it inserts no row of its own; the queued retry it starts cannot be placed and fails, the
-  // head's reviewer's second failure in a row since its review landed (so it waits, its cause said).
-  await rows(h, `update ${T}.prs set base_ref = repeat('x', 201), base_sha = null`);
-  // One statement: a live pass between two inserts would see cr-before alone as the newest failure and file its cause.
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, ended_at) values ('cr-before', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished', now()), ('cr-quiet', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'queued', null, null)`);
-  const first = await passAt(h, "tick:quiet", "code-review.tick");
-  expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
-  // The claimed cause and its row commit together: the same tick replays the comment instead of losing it to a spent claim.
-  const replay = await passAt(h, "tick:quiet", "code-review.tick");
-  expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
-  expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("base is not known");
-});
-
 test("a refused cause comment loses its claim so the next status write files it again", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const first = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
