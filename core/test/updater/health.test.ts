@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { composeServices, createHealth, diskUsage, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
-function setup(o: { total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: () => Promise<void> } = {}) {
+function setup(o: { total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: (tight?: boolean) => Promise<void>; cache?: (tight?: boolean) => Promise<void> } = {}) {
   const log: string[] = [];
   const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
   const clock = { t: 1_000_000 };
@@ -18,9 +18,13 @@ function setup(o: { total?: number; usage?: () => Promise<string>; free?: number
     ping: async (u) => void calls.push(`ping ${u}`),
     ...(o.usage ? { usage: o.usage } : {}),
     ...(o.services ? { services: async () => o.services?.() ?? [] } : {}),
-    ...(o.reclaim ? { reclaim: async () => {
-      calls.push("reclaim");
-      await o.reclaim?.();
+    ...(o.reclaim ? { reclaim: async (tight?: boolean) => {
+      calls.push(tight ? "reclaim tight" : "reclaim");
+      await o.reclaim?.(tight);
+    } } : {}),
+    ...(o.cache ? { cache: async (tight?: boolean) => {
+      calls.push(tight ? "cache tight" : "cache");
+      await o.cache?.(tight);
     } } : {}),
   };
   const health = createHealth(deps);
@@ -182,4 +186,36 @@ test("a crowded disk is measured for the fleet's read whether or not it is low, 
   expect(await w.alerts()).toEqual([]);
   await w.at(16);
   expect(w.health.usedBy()).toBeNull();
+});
+
+test("a disk over 80% used runs the no-age reclaim, leaving the reserve prune alone", async () => {
+  const w = setup({ free: [19e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  expect(w.calls).toContain("reclaim tight");
+  expect(w.calls).toContain("cache tight");
+  expect(w.calls).not.toContain("prune");
+  expect(await w.alerts()).toEqual([]);
+});
+
+test("a disk under 80% with no forecast takes no no-age reclaim", async () => {
+  const w = setup({ free: [21e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  expect(w.calls).not.toContain("reclaim tight");
+  expect(w.calls).not.toContain("cache tight");
+  expect(w.calls).not.toContain("prune");
+});
+
+test("6 h of falling samples trigger the alert's forecast clause while free is under half", async () => {
+  const free = Array.from({ length: 24 }, (_, i) => 90e9 - i * 2e9);
+  const w = setup({ free, total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  for (let i = 0; i < 23; i++) await w.at(15);
+  expect(w.calls).toContain("reclaim tight");
+});
+
+test("a falling disk with under 6 h of samples leaves the forecast clause inert", async () => {
+  const w = setup({ free: [80e9, 70e9, 60e9, 50e9, 40e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
+  await w.health.tick();
+  for (let i = 0; i < 4; i++) await w.at(15);
+  expect(w.calls).not.toContain("reclaim tight");
 });
