@@ -526,7 +526,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const r = res.data;
     if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs, r.rateLimited.why);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
-    if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
+    if ("cursorInvalid" in r) return await repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
     if (!page.done && !page.next) return (owedWalk ? walkFail : fail)("fetch answered an unfinished page with no next cursor");
@@ -577,6 +577,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}), ...(seqFrom ? { seqFrom } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
+    if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
     return fail(errText(err).slice(0, 500));
   }
 }
@@ -600,8 +601,20 @@ async function repair(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: Loa
   return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
 }
 
-async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey, since: Date | "now", deadlineMs: number, now = deps.now()) {
-  return StartResult.parse(await deps.calls.start(src, key.account, key.scope, since, deadlineMs, now));
+// A `start` the vendor refused for authorization only throws this, so every caller's own failure path sees it and a first
+// pass records the same authorization state a refused fetch does.
+class StartNeedsAuthorization extends Error {
+  readonly need: AuthNeed;
+  constructor(need: AuthNeed) {
+    super(need.message);
+    this.need = need;
+  }
+}
+
+async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey, since: Date | "now", deadlineMs: number, now = deps.now()): Promise<Cursor | { windowExpired: { earliest: string } }> {
+  const r = StartResult.parse(await deps.calls.start(src, key.account, key.scope, since, deadlineMs, now));
+  if ("needsAuthorization" in r) throw new StartNeedsAuthorization(r.needsAuthorization);
+  return r;
 }
 
 // A direct pass's claim on its scope: `live_run` names it and `live_until` (database time) expires it unless its heartbeat
@@ -982,15 +995,15 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
   return reconcileScopes(deps, ws, source, account);
 }
 
-// An owner's connect, reconnect or explicit reset clears a scope's authorization backoff: it runs at its normal cadence again
-// (its cursors and rows are untouched). One account's scopes, or the one scope a resync names. Through the state machine, so a
+// An owner's connect, reconnect or explicit reset clears a scope's authorization and failure backoff: it runs at its normal cadence
+// again at once (its cursors and rows are untouched; an account pause is separate and stays). One account's scopes, or the one scope a resync names. Through the state machine, so a
 // scope partway through a history walk stays constraint-valid.
 async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string): Promise<void> {
   const src = deps.source(source);
   if (!src) return;
   const { rows } = await deps.store.pool.query(
     `select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and ($4::text is null or scope = $4)
-       and (state = 'needs_authorization' or auth is not null)`,
+       and (state = 'needs_authorization' or auth is not null or fails > 0)`,
     [ws, source, account, scope ?? null],
   );
   for (const r of rows) {

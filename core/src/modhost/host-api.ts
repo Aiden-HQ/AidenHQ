@@ -14,7 +14,7 @@ import type { NetPolicy } from "./netpolicy.ts";
 import { entryField } from "./secret-maps.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { redactText, secretsOf } from "./redact.ts";
-import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
+import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
 
 // The kernel's side of a connection credential (Task 6 binds the store): the headers to send for one account.
@@ -171,7 +171,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
     const bound = call.bound ?? refuse("unreachable");
     const conn = ownConnection(bound.connection) ?? refuse(`connection ${bound.connection} is not this module's`);
     if (!secureAt(connectionHosts(conn))) refuse(`${url.origin} is not an https origin of connection ${bound.connection}`);
-    const missing = () => refuse(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
+    const missing = (): never => {
+      throw new HostUnauthorized(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
+    };
     if (conn.transport.kind === "http" && conn.transport.auth !== "none" && "path_token" in conn.transport.auth) {
       // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled after every check, never
       // seen by the worker, and only for a method the connection declares a read.

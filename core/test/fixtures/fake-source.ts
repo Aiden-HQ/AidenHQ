@@ -16,6 +16,8 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     earliest: 0,
     scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }] as ScopeDecl[],
     script: [] as Intercept[],
+    // The next `start`s' answers, taken before the vendor's own.
+    startScript: [] as (() => StartResult | undefined)[],
     log: [] as string[],
     add(scope: string, id: string, at: number, text = `text ${id}`, deleted = false) {
       v.items.push({ id, at, scope, text, deleted, seq: ++v.seq });
@@ -43,6 +45,8 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     },
     async start(_src, _account, scope, since): Promise<StartResult> {
       v.log.push(`start:${scope}:${since === "now" ? "now" : since.toISOString()}`);
+      const hit = v.startScript.shift()?.();
+      if (hit) return hit;
       if (since !== "now" && since.getTime() < v.earliest) return { windowExpired: { earliest: iso(v.earliest) } };
       if (o.cursor === "time") return { kind: "time", high: (since === "now" ? o.now() : since).toISOString() };
       return { kind: "token", token: String(v.seq) };

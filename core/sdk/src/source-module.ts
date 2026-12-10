@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { HostApi, Json, ModuleDef } from "./module.ts";
-import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
+import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
 
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
@@ -35,6 +35,25 @@ export class RateLimited extends Error {
   }
 }
 
+// Thrown by a `start` or `fetch` (or `readTool`) when the vendor refused for authorization only: the owner must fix it (a sign-in that
+// expired or was revoked, an org's SAML SSO, an OAuth app an org restricts, a GitHub App not installed). A transient refusal
+// (a timeout, a 5xx, a rate limit) is never this. `sourceOps` answers it as `{ needsAuthorization }`.
+export class NeedsAuthorization extends Error {
+  readonly need: AuthNeed;
+  constructor(need: AuthNeed) {
+    super(need.message);
+    this.name = "NeedsAuthorization";
+    this.need = need;
+  }
+}
+
+/** The need a `NeedsAuthorization` carries, by name as well as class: a module's bundle may carry its own copy of the SDK. */
+export const authNeedOf = (err: unknown): AuthNeed | undefined => {
+  if (!(err instanceof Error) || err.name !== "NeedsAuthorization" || !("need" in err)) return undefined;
+  const r = AuthNeed.safeParse(err.need);
+  return r.success ? r.data : undefined;
+};
+
 // A vendor answer that is not the shape the mapper reads: it fails the pass loudly, never skips.
 export class ShapeError extends Error {}
 
@@ -44,7 +63,6 @@ const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({
 const From = z.union([
   z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
   z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
-  z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
   z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
 ]);
 const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}), now: z.iso.datetime({ offset: true }).exactOptional() });
@@ -75,7 +93,13 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
       case "start": {
         const a = Start.parse(input);
         const start = () => impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
-        return a.now === undefined ? start() : kernelNow.run(new Date(a.now), start);
+        try {
+          return await (a.now === undefined ? start() : kernelNow.run(new Date(a.now), start));
+        } catch (err) {
+          const need = authNeedOf(err);
+          if (need) return { needsAuthorization: need } satisfies StartResult;
+          throw err;
+        }
       }
       case "fetch": {
         const a = Fetch.parse(input);
@@ -83,8 +107,11 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
           const fetch = () => impl.fetch({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.from, a.mode, a.state, ctx);
           return { page: await (a.now === undefined ? fetch() : kernelNow.run(new Date(a.now), fetch)) } satisfies FetchResult;
         } catch (err) {
-          // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
-          if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
+          // A vendor that refuses the page token it handed out is a dead cursor, which the runner replaces; any other failure retries.
+          const need = authNeedOf(err);
+          if (need) return { needsAuthorization: need } satisfies FetchResult;
+          const sent = a.from.page;
+          if (sent !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } } satisfies FetchResult;
           throw err;
@@ -126,11 +153,13 @@ const RATE_LIMITED = /^rate_limited:[^\n]*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+
 
 export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
-    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
+    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string(), unauthorized: z.literal(true).optional() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
     .parse(await ctx.tools.call(connection, tool, args));
   if (r.kind === "ok") return r.result;
   if (r.kind === "unknown") throw new Error(`${tool} failed: no answer`);
   const said = r.kind === "failed" ? r.error : r.why;
+  // The connection holds no usable credential for the account, or the vendor answered 401: only the owner can fix it.
+  if (r.kind === "failed" && r.unauthorized) throw new NeedsAuthorization({ cause: "expired", message: `${tool} failed: ${said.slice(0, 300)}` });
   const reset = RATE_LIMITED.exec(said)?.[1];
   const message = `${tool} failed: ${said.slice(0, 300)}`;
   if (reset !== undefined && Date.parse(reset) > Date.now()) throw new RetryAt(message, Date.parse(reset));
@@ -179,7 +208,7 @@ export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: s
 }
 
 // An adapter's update queue (`updateFeed` in `@aidenhq/core-sdk/adapter`) read as a token source: the page after `token`, and the token to commit.
-// `reset`: the adapter's queue was replaced, so the source's cursor is dead (the runner repairs it).
+// `reset`: the adapter's queue was replaced, so the source's cursor is dead (the runner replaces it and owes its gap).
 export async function feedPage(ctx: HostApi, connection: string, tool: string, token: string, limit = 100): Promise<{ updates: unknown[]; next: string; full: boolean }> {
   const r = z.object({ updates: z.array(z.unknown()), next: z.string(), reset: z.literal(true).optional() }).parse(toolObject(tool, await readTool(ctx, connection, tool, { after: token, limit })));
   if (r.reset) throw new CursorInvalid(`${tool}: the adapter's queue no longer holds the cursor`);
