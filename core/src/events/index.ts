@@ -180,11 +180,20 @@ export async function pruneKeys(store: Store, ws: WorkspaceId, before: Date, bat
     const n = await store.tx(async (tx) => {
       await lockHead(tx, ws);
       const { rowCount } = await tx.query(
-        // A receipt whose log row is still kept stays (a backdated row can sit behind the log's contiguous prune).
-        `delete from events.keys where (workspace_id, source, source_id) in (
-           select k.workspace_id, k.source, k.source_id from events.keys k where k.workspace_id = $1 and k.at < $2
-             and not exists (select 1 from events.log l where l.workspace_id = k.workspace_id and l.source = k.source and l.source_id = k.source_id)
-           limit $3)`,
+        // A receipt whose log row is still kept stays (a backdated row can sit behind the log's contiguous prune), and so does
+        // one taken at or after the oldest range its connection's sources still owe or walk: the walk reads that range back,
+        // and only the receipt keeps it from announcing again.
+        `with floor as (
+           select c.connection, min(least(coalesce(s.owed_from, 'infinity'), case when s.resync->>'owed' = 'true' then (s.resync->>'from')::timestamptz else 'infinity' end)) as at
+             from core.source_scopes s join core.source_schemas c on c.workspace_id = s.workspace_id and c.source = s.source
+            where s.workspace_id = $1 group by c.connection)
+         delete from events.keys where (workspace_id, source, source_id) in (
+           select k.workspace_id, k.source, k.source_id from events.keys k left join floor f on f.connection = k.source
+            where k.workspace_id = $1 and k.at < least($2, coalesce(f.at, $2))
+              -- Debt on a source not loaded since its connection was recorded: which receipts it needs is unknown, so none go.
+              and not exists (select 1 from floor u where u.connection is null and u.at < 'infinity')
+              and not exists (select 1 from events.log l where l.workspace_id = k.workspace_id and l.source = k.source and l.source_id = k.source_id)
+            limit $3)`,
         [ws, before, batch],
       );
       return rowCount ?? 0;

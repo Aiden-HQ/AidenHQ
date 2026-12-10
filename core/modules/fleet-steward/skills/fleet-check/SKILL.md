@@ -65,13 +65,12 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   core records you as the one who paused it; a pause the owner or the chief of staff made stays theirs, and the core refuses
   your resume of it. One with `paused_rev` 0 and no hold was paused before this install moved to the new core, so nobody
   here made it: tell the chief of staff once, naming the routine and what would release it, so no routine stays paused forgotten.
-- `failing_sources` (a connected source whose last 3 passes failed, that lost its place: `needs_resync`, or that waits on
-  the owner: `needs_authorization`): the runner already repairs a bad cursor, so what is left is a judgement. A row with
+- `failing_sources` (a connected source whose last 3 passes failed, or that waits on the owner: `needs_authorization`): the
+  runner already repairs a bad cursor and reads a gap back itself, so what is left is a judgement. A row with
   `auth` set (the `needs_authorization` state, or a history walk backed off while its live read still succeeds) carries
   the provider's own words and the connect/authorize link: send the owner that one line, with the link, and say the
   source retries on a backoff until they reconnect or reset it. Otherwise read
-  `last_error`: a refused or expired credential, or `needs_resync` (the owner's Resync on the Board's Sources page restarts
-  it), goes to the chief of staff once, naming the source and account, since reconnecting is the owner's; a vendor outage
+  `last_error`: a refused or expired credential goes to the chief of staff once, naming the source and account, since reconnecting is the owner's; a vendor outage
   gets a `remind_at` check; anything else is a product bug. A row with `overdue_since` is a scope whose pass was due over an
   hour ago and never ran, error or not: with `connected` false its connection is the cause (the chief of staff once, naming
   the connection, since reconnecting is the owner's); with `connected` true the scheduler is not starting it, a product bug.

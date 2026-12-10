@@ -164,7 +164,7 @@ describe("cutover offsets", () => {
     const first = await eventsTail(s.ctx);
     expect(first).toEqual({ legacy: 3, imported: 2, dropped: { backfill: 1 } });
     const rows = await s.w.q("select source, source_id, actor, body, at from events.log order by position");
-    expect(rows.map((r) => [r.source, r.source_id])).toEqual([[CONN, `${ACCT}/m1`], [CONN, `${ACCT}/m3`]]);
+    expect(rows.map((r) => [r.source, r.source_id])).toEqual([[CONN, `${ACCT}/m1/`], [CONN, `${ACCT}/m3/`]]);
     expect(rows[0].actor).toEqual({ kind: "connector", connection: CONN, externalId: "UOWNER", attestedOwner: true });
     expect(rows[0].body.account).toBe(ACCT);
     expect(Date.now() - rows[0].at.getTime()).toBeGreaterThan(30_000);
@@ -218,7 +218,7 @@ describe("cutover offsets", () => {
     await s.reopen();
     const [claim] = await s.w.q("select state, task_id, conversation, message from core.summon_claims");
     expect([claim.state, claim.task_id, claim.conversation, claim.message]).toEqual(["filed", task, `${CONN}|${ACCT}|D1|`, "m1"]);
-    await s.w.tx((x) => import("../../src/events/index.ts").then(({ append }) => append(x.tx, x.ws, { source: CONN, sourceId: `${ACCT}/m2`, kind: "message", actor: { kind: "connector", connection: CONN, externalId: "UOWNER", attestedOwner: true }, body: { id: "m2", kind: "message", resource: "D1", connection: CONN, account: ACCT, text: "more", from_owner: true } })));
+    await s.w.tx((x) => import("../../src/events/index.ts").then(({ append }) => append(x.tx, x.ws, { source: CONN, sourceId: `${ACCT}/m2/`, kind: "message", actor: { kind: "connector", connection: CONN, externalId: "UOWNER", attestedOwner: true }, body: { id: "m2", kind: "message", resource: "D1", connection: CONN, account: ACCT, text: "more", from_owner: true } })));
     await until("the line is held on the task", async () => (await s.w.core.pass(), (await s.w.q("select 1 from core.comments where task_id = $1", [task])).length === 1));
     expect((await s.w.q("select count(*)::int n from core.summon_claims"))[0].n).toBe(1);
     expect(s.reacts).toEqual([]);
@@ -285,7 +285,7 @@ describe("cutover offsets", () => {
     expect(claims.map((c) => c.state).sort()).toEqual(["closed", "pending"]);
     // The newest summons stays open and holds both lines.
     expect(claims.find((c) => c.state === "pending")?.events).toHaveLength(2);
-    expect((await s.w.q("select body->>'text' t from events.log where source_id = $1", [`${ACCT}/m2`]))[0].t).toBe("only in the summons");
+    expect((await s.w.q("select body->>'text' t from events.log where source_id = $1", [`${ACCT}/m2/`]))[0].t).toBe("only in the summons");
     expect(await head(s)).toBe(BigInt((await s.w.q("select position from core.subscriptions where owner_kind = 'router'"))[0].position));
   });
 
@@ -317,7 +317,7 @@ describe("cutover offsets", () => {
     const counts = await eventsTail(s.ctx);
     expect(counts.dropped).toEqual({ "outside approved scope": 1 });
     await routingTail(s.ctx);
-    expect((await s.w.q("select source_id from events.log order by position")).map((r) => r.source_id)).toEqual([`${ACCT}/in`]);
+    expect((await s.w.q("select source_id from events.log order by position")).map((r) => r.source_id)).toEqual([`${ACCT}/in/`]);
   });
 
   test("an opening ask that already landed is not posted again, and a finished task takes no follow-up", async () => {

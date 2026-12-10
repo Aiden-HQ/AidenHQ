@@ -26,7 +26,7 @@ function moduleDir(root: string, name: string, files: Record<string, string>, ex
     mkdirSync(join(dir, f, ".."), { recursive: true });
     writeFileSync(join(dir, f), text);
   }
-  writeFileSync(join(dir, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  ${name}:\n    transport: { kind: worker }\n    tools: { read: [hello] }\n${extra}`);
+  writeFileSync(join(dir, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  ${name}:\n    transport: { kind: worker }\n    tools: { read: [hello] }\n${extra}`);
   return dir;
 }
 

@@ -24,7 +24,7 @@ describe("warehouse sources", () => {
     const sent: { path: string; method: string }[] = [];
     const sources = [
       row({}),
-      row({ source: "gmail", state: "needs_resync", resync: true }),
+      row({ source: "gmail", behind: true, resync: true }),
       row({ source: "notion", state: "history", gap: true, resync: true, auth: { cause: "sso", message: { text: "Authorise SSO", untrusted: true }, url: "https://github.com/orgs/acme/sso" } }),
       row({ source: "jira", auth: { cause: "forbidden", message: { text: "Refused", untrusted: true }, url: "javascript:alert(1)" }, resync: true }),
       row({ source: "slack", scope: "a/b", account: "x/y", fails: 3, error: { text: "503", untrusted: true } }),

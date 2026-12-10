@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: library-hub
 title: Module library
 description: Shares the instance's own modules, scanned in the kernel before anything leaves, and watches the saved marketplaces for advisories against the installed modules.

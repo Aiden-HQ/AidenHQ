@@ -22,6 +22,7 @@ const half = Math.floor(T.length / 2);
 let revReads = 0;
 let reusedReads = 0;
 let samedayReads = 0;
+let lgFixReads = 0;
 const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", webViewLink: "https://docs.example.test/" + id });
 const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
@@ -65,6 +66,23 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-reused-guess") return { file: { ...file("doc-reused-guess", "Cascade session (2026-11-20 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T06:50:00Z" }, revision: "r1", text: "Cascade session notes. Dana Example: the rollout plan is agreed.", truncated: false };
     if (a.id === "doc-late-unrelated") return { file: { ...file("doc-late-unrelated", "Sales review (2026-11-20 10:00 GMT+04:00) - Transcript"), modifiedTime: "2026-12-07T06:50:00Z" }, revision: "r1", text: "Sales review transcript. Dana Example: the pipeline is agreed.", truncated: false };
     if (a.id === "doc-series-late") return { file: { ...file("doc-series-late", "Product Weekly (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Product Weekly notes. Dana Example joined.", truncated: false };
+    // A transcript of one occurrence of a recurring series, uploaded weeks after that occurrence.
+    if (a.id === "doc-lg") return { file: { ...file("doc-lg", "L-Group Staff Meeting (bi-weekly) - 2025/02/10 11:56 EST - Transcript"), modifiedTime: "2025-03-12T16:45:18.849Z" }, revision: "r1", text: "L-Group staff meeting transcript. Dana Example: the staffing plan is agreed.", truncated: false };
+    if (a.id === "doc-lg-during") return { file: { ...file("doc-lg-during", "L-Group Staff Meeting (bi-weekly) - 2025/02/10 11:56 EST - Transcript"), modifiedTime: "2025-03-10T18:20:00.000Z" }, revision: "r1", text: "L-Group staff meeting transcript. Dana Example: the staffing plan is agreed.", truncated: false };
+    // A daily series' transcript first registered during the next day's occurrence, both instances carrying the attachment.
+    if (a.id === "doc-lg-next") return { file: { ...file("doc-lg-next", "L-Group Staff Meeting (daily) - 2025/02/10 11:56 EST - Transcript"), modifiedTime: "2025-02-11T17:30:00.000Z" }, revision: "r1", text: "L-Group staff meeting transcript. Dana Example: the staffing plan is agreed.", truncated: false };
+    // A Meet meeting that runs past midnight, its transcript titled with the next day's recording time.
+    if (a.id === "doc-midnight") return { file: { ...file("doc-midnight", "Late review - 2026/12/02 00:05 UTC - Transcript"), modifiedTime: "2026-12-16T09:00:00Z" }, revision: "r1", text: "Late review transcript. Dana Example: the handover is agreed.", truncated: false };
+    // A late transcript first matched to its occurrence, then corrected weeks after that occurrence.
+    if (a.id === "doc-lg-fix") {
+      lgFixReads++;
+      return {
+        file: { ...file("doc-lg-fix", "L-Group Staff Meeting (bi-weekly) - 2025/02/10 11:56 EST - Transcript"), modifiedTime: lgFixReads === 1 ? "2025-03-12T16:45:18.849Z" : "2025-03-20T09:10:00.000Z" },
+        revision: "r" + lgFixReads,
+        text: lgFixReads === 1 ? "L-Group staff meeting transcript. Dana Example: the staffing plan is agreed." : "L-Group staff meeting transcript, corrected. Dana Example: the staffing plan is approved.",
+        truncated: false,
+      };
+    }
     if (a.id === "doc-sync-late") return { file: { ...file("doc-sync-late", "Weekly Sync (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Weekly sync notes for the team.", truncated: false };
     if (a.id === "doc-sync-one-word") return { file: { ...file("doc-sync-one-word", "Weekly Sync (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Weekly sync notes for the team.", truncated: false };
     if (a.id === "doc-stopword-shared") return { file: { ...file("doc-stopword-shared", "Cascade Sync (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Cascade sync notes for the team.", truncated: false };
@@ -96,7 +114,7 @@ function root(): string {
   cpSync(join(here, "../tasks"), join(dir, "tasks"), { recursive: true });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });

@@ -770,6 +770,83 @@ test("a first-ever late document is not claimed for one occurrence of a recurrin
   expect(["needs_review", "unmatched"]).toContain(String(m?.status));
 }, 60_000);
 
+// A Meet transcript is one occurrence's immutable document, so unlike a running Gemini notes document it may claim
+// its own recurrence instance; a later instance that inherited the attachment is not the occurrence it names.
+const LGROUP = "L-Group Staff Meeting (bi-weekly)";
+const LGROUP_SERIES = "pm6cps9i4lppnqppdh3tc0573g";
+
+test("a first-ever late transcript claims the recurring-series occurrence its title names", async () => {
+  h = await fresh();
+  const feb10 = { ...EVENT, id: `${LGROUP_SERIES}_20250210T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [feb10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: feb10.id });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("later instances inheriting a transcript's attachment do not veto its occurrence", async () => {
+  h = await fresh();
+  const feb10 = { ...EVENT, id: `${LGROUP_SERIES}_20250210T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const feb24 = { ...EVENT, id: `${LGROUP_SERIES}_20250224T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-24T17:00:00Z", end: "2025-02-24T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const mar10 = { ...EVENT, id: `${LGROUP_SERIES}_20250310T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-03-10T17:00:00Z", end: "2025-03-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [feb10, feb24, mar10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: feb10.id });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a transcript edited during a later occurrence still matches the occurrence its title names", async () => {
+  h = await fresh();
+  const feb10 = { ...EVENT, id: `${LGROUP_SERIES}_20250210T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-during") };
+  const mar10 = { ...EVENT, id: `${LGROUP_SERIES}_20250310T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-03-10T17:00:00Z", end: "2025-03-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-during") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg-during" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [feb10, mar10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: feb10.id });
+}, 60_000);
+
+test("a transcript first registered during the next occurrence matches the day its title names", async () => {
+  h = await fresh();
+  const daily = "L-Group Staff Meeting (daily)";
+  const day1 = { ...EVENT, id: "evt-lg-day1", series_id: "series-lg-daily", title: daily, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-next") };
+  const day2 = { ...EVENT, id: "evt-lg-day2", series_id: "series-lg-daily", title: daily, start: "2025-02-11T17:00:00Z", end: "2025-02-11T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-next") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg-next" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [day1, day2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-lg-day1" });
+}, 60_000);
+
+test("a late transcript naming two same-date occurrences matches neither", async () => {
+  h = await fresh();
+  const first = { ...EVENT, id: "evt-lg-a", series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const second = { ...EVENT, id: "evt-lg-b", series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:30:00Z", end: "2025-02-10T18:30:00Z", attendees: [dana], attachments: attachedTo("doc-lg") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [first, second], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m?.event_id).toBeUndefined();
+  expect(m?.status).toBe("unmatched");
+}, 60_000);
+
+test("a transcript whose recording starts after midnight claims the occurrence its title date falls inside", async () => {
+  h = await fresh();
+  const overnight = { ...EVENT, id: "evt-midnight", title: "Late review", start: "2026-12-01T23:30:00Z", end: "2026-12-02T00:30:00Z", attendees: [dana], attachments: attachedTo("doc-midnight") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-midnight" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [overnight], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-midnight" });
+}, 60_000);
+
+test("a correction to a late-matched transcript carries its occurrence forward", async () => {
+  h = await fresh();
+  const feb10 = { ...EVENT, id: `${LGROUP_SERIES}_20250210T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-fix") };
+  const mar10 = { ...EVENT, id: `${LGROUP_SERIES}_20250310T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: "2025-03-10T17:00:00Z", end: "2025-03-10T18:00:00Z", attendees: [dana], attachments: attachedTo("doc-lg-fix") };
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg-fix" } }]);
+  const v1 = String(first?.source_id);
+  const [matched] = await run(h, [{ tool: "meeting_match", args: { source_id: v1, calendar_status: "ok", events: [feb10, mar10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(matched).toMatchObject({ status: "matched", event_id: feb10.id });
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-lg-fix" } }]);
+  const v2 = String(second?.source_id);
+  expect(v2).not.toBe(v1);
+  const [revised] = await run(h, [{ tool: "meeting_match", args: { source_id: v2, calendar_status: "ok", events: [feb10, mar10], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(revised).toMatchObject({ status: "matched", event_id: feb10.id });
+}, 60_000);
+
 test("a note attached to a recurring event, saved the next day while a vacation block covers the edit, matches the event it is attached to", async () => {
   h = await fresh();
   const bd = { ...EVENT, id: "evt-bd_20261206", series_id: "evt-bd", title: "Global BD Priority", start: "2026-12-06T11:00:00Z", end: "2026-12-06T12:00:00Z", attachments: attachedTo("doc-recurring") };
@@ -846,6 +923,31 @@ test("the scan's pre-check: due while Drive lists a document not registered at i
   await store(h, "update mod_meetings.files set read_at = read_at - interval '1 hour' where file_id = 'doc-notes'");
   expect(await due(agent, check)).toBe(true);
 }, 90_000);
+
+test("a history walk over the meetings source reads the meetings published inside its window, page by page", async () => {
+  h = await fresh("history");
+  const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
+  // Two published inside the window, one before it, one after it, and one inside it never published.
+  await store(h, `insert into mod_meetings.meetings (id, title, start_at, end_at, note, published_at, changed_at) values
+    ('in-1', 'One', '2026-11-01T09:00Z', '2026-11-01T10:00Z', 'n1', '2026-11-01T10:05Z', '2026-11-01T10:05Z'),
+    ('in-2', 'Two', '2026-11-01T11:00Z', '2026-11-01T12:00Z', 'n2', '2026-11-01T12:05Z', '2026-11-01T12:05Z'),
+    ('before', 'Before', '2026-10-31T09:00Z', '2026-10-31T10:00Z', 'n', '2026-10-31T10:05Z', '2026-10-31T10:05Z'),
+    ('after', 'After', '2026-11-02T09:00Z', '2026-11-02T10:00Z', 'n', '2026-11-02T10:05Z', '2026-11-02T10:05Z'),
+    ('draft', 'Draft', '2026-11-01T13:00Z', '2026-11-01T14:00Z', null, null, '2026-11-01T14:05Z')`);
+  const read = async (f: Record<string, unknown>) => {
+    const r = await h.host.workers.invoke("meetings", "source:meetings.fetch", { account: "default", scope: "meetings", from: f, mode: "history" }, 20_000, { bound: { connection: "meetings", account: "default" } });
+    if (!("ok" in r)) throw new Error("the history read failed");
+    return r.value as { page: { items: { at: string; row: { meeting_id: string } }[]; done: boolean; lost?: unknown } };
+  };
+  const { page } = await read(from);
+  expect(page.items.map((i) => [i.row.meeting_id, i.at])).toEqual([["in-1", "2026-11-01T10:05:00.000Z"], ["in-2", "2026-11-01T12:05:00.000Z"]]);
+  expect(page.done).toBe(true);
+  expect(page.lost).toBeUndefined();
+  // A later page starts past the last row read, so one edited out of the window between pages shifts nothing.
+  const [first] = await store(h, `select to_char(changed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at, rev from mod_meetings.meetings where id = 'in-1'`);
+  await store(h, "update mod_meetings.meetings set changed_at = '2026-11-03T00:00Z' where id = 'in-1'");
+  expect((await read({ ...from, page: `${String(first?.at)}|${String(first?.rev)}|row` })).page.items.map((i) => i.row.meeting_id)).toEqual(["in-2"]);
+});
 
 test("a late companion document's restatement keeps the action's key through same_as, and a reworded ask without it is a new action", async () => {
   h = await fresh();

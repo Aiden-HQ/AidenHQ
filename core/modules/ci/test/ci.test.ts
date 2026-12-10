@@ -13,7 +13,7 @@ function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-ci-"));
   cpSync(here, join(dir, "ci"), { recursive: true, filter: (p) => !p.includes("/test") });
   mkdirSync(join(dir, "github"), { recursive: true });
-  writeFileSync(join(dir, "github", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: github\ntitle: github\ndescription: A stand-in for the github module.\n");
+  writeFileSync(join(dir, "github", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: github\ntitle: github\ndescription: A stand-in for the github module.\n");
   return dir;
 }
 

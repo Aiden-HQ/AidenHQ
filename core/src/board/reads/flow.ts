@@ -46,7 +46,9 @@ const Logged = z.object({ source: z.string(), source_id: z.string(), kind: z.str
 const Body = z.record(z.string(), z.unknown()).catch({});
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 // An event's id is `[<account>/]<subject>[@<version>]:<what>[:<more>]` (`acme/api#12:opened`, `acme/api#12@3f9c:review.started`): its subject is what comes before the first `:` and `@`, once the account's prefix is off.
-const subjectOf = (sourceId: string, account: string) => ((account && sourceId.startsWith(`${encodeURIComponent(account)}/`) ? sourceId.slice(encodeURIComponent(account).length + 1) : sourceId).split(":")[0] ?? sourceId).split("@")[0] ?? sourceId;
+// A source event's subject is its object id's first part (`<object>:<detail>@<host>`); the id is the body's own, never parsed out
+// of the event key.
+const subjectOf = (id: string) => (id.split(":")[0] ?? id).split("@")[0] ?? id;
 const text = (v: string | undefined, max: number) => (v ?? "").split("\n")[0]!.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, max);
 
 /** The values at a dotted path of a body; a segment ending in `[]` fans out over a list. */
@@ -129,7 +131,7 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
       const body = Body.parse(e.body);
       const account = str(body["account"]) ?? "";
       const rule = d.subjects[e.kind];
-      const subjects = typeof rule === "string" ? subjectsOf(body, rule) : rule ? (links.get(`${rule.from}\0${valueAt(body, rule.by)}`) ?? []) : [subjectOf(e.source_id, account)];
+      const subjects = typeof rule === "string" ? subjectsOf(body, rule) : rule ? (links.get(`${rule.from}\0${valueAt(body, rule.by)}`) ?? []) : [subjectOf(str(body["id"]) ?? e.source_id)];
       for (const x of rules) if (x.from === e.kind) links.set(`${e.kind}\0${valueAt(body, x.by)}`, subjects);
       const own = d.sources.includes(e.source);
       for (const subject of subjects) {

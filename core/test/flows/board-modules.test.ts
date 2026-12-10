@@ -57,7 +57,7 @@ function fakeRepo() {
     },
   };
 }
-const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
+const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
 
 // The core with a stand-in registry binding: the settings ports see the modules the last load found, as the runtime binds them.
 async function modulesWorld() {
@@ -755,20 +755,18 @@ test("suggestions offer only official modules that are off, run something and wh
   put("paused", `kind: recipe\nneeds: [mailbox]\n${routine("paused")}`);
   const facts = catalogue(official);
   const off = new Set(facts.map((f) => f.name));
-  const names = (connected: string[], o = off, on = new Set<string>()) => suggestions(facts, o, on, new Set(connected)).map((s) => s.name);
+  const names = (connected: string[], o = off) => suggestions(facts, o, new Set(connected)).map((s) => s.name);
   expect(names([])).toEqual([]);
   // A module's need is every one of its connections: the module being on with one of two connected is not enough.
   expect(names(["gmail"])).toEqual(["by-connection"]);
   expect(names(["gmail", "docs"])).toEqual(["by-connection", "digest", "with-optional"]);
-  expect(suggestions(facts, off, new Set(), new Set(["gmail", "docs"])).find((s) => s.name === "digest")).toMatchObject({ title: "digest", because: ["mailbox"] });
-  // An optional need counts once its provider is on: the scheduler then waits for it too.
+  expect(suggestions(facts, off, new Set(["gmail", "docs"])).find((s) => s.name === "digest")).toMatchObject({ title: "digest", because: ["mailbox"] });
+  // An optional need never holds a routine, so it is not read.
   expect(names(["gmail", "docs"])).toContain("with-optional");
-  expect(names(["gmail", "docs"], off, new Set(["side"]))).not.toContain("with-optional");
-  expect(names(["gmail", "docs", "sidec"], off, new Set(["side"]))).toContain("with-optional");
   // One already on is never offered again, and at most three are offered.
   expect(names(["gmail", "docs"], new Set(["by-connection"]))).toEqual(["by-connection"]);
   for (const n of ["a", "b", "c"]) put(n, `kind: recipe\nneeds: [mailbox]\n${routine()}`);
-  expect(suggestions(catalogue(official), new Set(catalogue(official).map((f) => f.name)), new Set(), new Set(["gmail", "docs"]))).toHaveLength(3);
+  expect(suggestions(catalogue(official), new Set(catalogue(official).map((f) => f.name)), new Set(["gmail", "docs"]))).toHaveLength(3);
 });
 
 test("GET /api/library/suggestions reads the catalogue, the off official modules and their connections", async () => {

@@ -74,7 +74,7 @@ function module(root: string, base: string) {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: exhttp
 title: Http
 description: Planned http writes written by a test.

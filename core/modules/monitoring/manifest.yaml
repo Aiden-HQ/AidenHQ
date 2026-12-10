@@ -6,7 +6,7 @@
 # module network, and the node-exporter textfile directory.
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: monitoring
 title: Monitoring
 description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off) that closes itself once the alert has really cleared; critical ones also tell you in one line.

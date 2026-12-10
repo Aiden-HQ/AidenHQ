@@ -29,7 +29,6 @@ type NoEmail = (after: string) => Promise<{ user_id: string; handle: string }[]>
 export async function emailsFetch(org: string, r: Read, people: NoEmail, deadline = Date.now() + BUDGET_MS): Promise<FetchResult> {
   const cur = "token" in r.from ? r.from.token : "";
   const same = { page: { items: [], next: { kind: "token" as const, token: cur }, done: true } };
-  if (r.mode === "history") return same;
   if (cur.startsWith("done:") && r.now - Date.parse(cur.slice(5)) < EVERY_MS) return same;
   const after = cur.startsWith("after:") ? cur.slice(6) : "0";
   const rows = await people(after);

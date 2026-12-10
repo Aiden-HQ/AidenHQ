@@ -5,7 +5,7 @@ import { z } from "zod";
 import { append, type HeldHead, lockHead, NOTICE_EVENT } from "../events/index.ts";
 import { isMap, type Refusal, refuse, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { classify, deriveEvent, emitsEvents, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
+import { classify, deriveEvent, emitsEvents, owedOf, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
 import { schemaOf } from "./schema.ts";
 
 const ident = pg.escapeIdentifier;
@@ -23,15 +23,21 @@ export type Guard =
   | { kind: "replay" }
   | { kind: "webhook" };
 
-export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measured" | "unread"> & { items: unknown[]; silent?: boolean; position?: string };
+export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measured" | "unread" | "invalid"> & { items: unknown[]; silent?: boolean; position?: string };
 
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
-type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
+// `writes(table, requiredBy)`: an item's own `requiredBy` replaces its table's. `seqFrom`: when the live page sequence this page
+// ends began (coverage moves to it once the sequence is done).
+type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string, requiredBy?: readonly string[]): boolean; now: Date; startedAt?: Date; fetchedAt?: Date; seqFrom?: Date };
 
-/** A source event's identity in the log: two accounts of one connection may reuse an id, so the account is part of it. */
-export const eventSourceId = (account: string, e: { id: string; revision?: string | undefined }) =>
-  `${account ? `${encodeURIComponent(account)}/` : ""}${e.revision === undefined ? e.id : `${e.id}:${e.revision}`}`;
+// `%` and `/` escaped, so the three parts of a key never run into each other.
+const esc = (s: string) => s.replace(/%/g, "%25").replace(/\//g, "%2F");
+/**
+ * A source event's identity (C2): the vendor namespace it is unique in, the object and its transition. The same item from
+ * push, poll, a recovery walk or another account of the namespace has one key, so `events.keys` announces it once.
+ */
+export const canonicalKey = (ns: string, e: { id: string; revision?: string | undefined }) => `${esc(ns)}/${esc(e.id)}/${esc(e.revision ?? "")}`;
 
 export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
 
@@ -44,23 +50,24 @@ export function capText(s: string | null, cap = TEXT_CAP): string | null {
 }
 
 const ScopeRow = z.object({
-  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization", "retired"]),
+  state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
   retire: z.enum(["keep", "purge"]),
   live_since: z.date().nullable(),
   live: Cursor.nullable(),
   history: Cursor.nullable(),
   high_committed: z.date().nullable(),
-  polled_at: z.date().nullable(),
-  repaired_from: Cursor.nullable(),
+  covered_to: z.date().nullable(),
+  owed_from: z.date().nullable(),
   history_days: z.number(),
   every_ms: z.coerce.number(),
-  resync: z.object({ from: z.string(), to: z.string() }).nullable(),
+  resync: z
+    .object({ from: z.string(), to: z.string(), id: z.string().optional(), owed: z.literal(true).optional(), lost: z.array(z.object({ from: z.string(), to: z.string() })).optional(), retryAt: z.string().optional(), fails: z.number().optional() })
+    .nullable(),
   next_at: z.date().nullable(),
   live_run: z.string().nullable(),
   fails: z.number(),
   last_error: z.string().nullable(),
   auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
-  repairs: z.number(),
   retired_at: z.date().nullable(),
 });
 const SCOPE_COLS = Object.keys(ScopeRow.shape).join(", ");
@@ -78,9 +85,9 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   if (!rows[0]) return undefined;
   const r = ScopeRow.parse(rows[0]);
   const s: ScopeState = {
-    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, polledAt: r.polled_at,
-    repairedFrom: r.repaired_from, historyDays: r.history_days, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
-    fails: r.fails, lastError: r.last_error, auth: r.auth, repairs: r.repairs, retiredAt: r.retired_at,
+    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to,
+    owedFrom: r.owed_from, historyDays: r.history_days, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
+    fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at,
   };
   return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
 }
@@ -88,8 +95,8 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.polledAt, j(s.repairedFrom), s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.repairs, s.retiredAt];
-  const cols = "state, retire, live_since, live, history, high_committed, polled_at, repaired_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, auth, repairs, retired_at";
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
+  const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.
   const names = cols.split(", ");
   const sets = [...names.map((c, i) => `${c} = $${i + 5}`), `live_until = case when $${names.indexOf("live_run") + 5}::text is null then null else core.source_scopes.live_until end`].join(", ");
@@ -150,10 +157,13 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       // Done once: a purged scope owes nothing more (a later declaration sets its retire rule again).
       await tx.query("update core.source_scopes set retire = 'keep' where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, k.source, k.account, k.scope]);
     } else if (e.kind === "resolve_window") {
+      // Only what the walk served: a range it could not read stays open.
       await tx.query(
-        `update core.dispositions set resolved_at = $7 where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null
-           and (detail->>'from')::timestamptz >= $5::timestamptz and (detail->>'to')::timestamptz <= $6::timestamptz`,
-        [ws, k.source, k.account, k.scope, e.from, e.to, ctx.now],
+        `update core.dispositions d set resolved_at = $7 where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null
+           and (detail->>'from')::timestamptz >= $5::timestamptz and (detail->>'to')::timestamptz <= $6::timestamptz
+           and not exists (select 1 from jsonb_to_recordset($8::jsonb) as x("from" timestamptz, "to" timestamptz)
+             where x."from" < (d.detail->>'to')::timestamptz and x."to" > (d.detail->>'from')::timestamptz)`,
+        [ws, k.source, k.account, k.scope, e.from, e.to, ctx.now, JSON.stringify(e.except)],
       );
     }
   }
@@ -189,7 +199,10 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   // A page that can write no row and no event (an empty live poll, the usual one) leaves the head alone, so it never queues
   // behind the workspace's appends.
   const head = page.items.length > 0 || (guard.kind === "pass" && emitsEvents({ kind: "committed", walk: guard.walk, done: page.done, lost: page.lost })) ? await lockHead(tx, ws) : undefined;
+  let owed: ReturnType<typeof owedOf>;
   let liveSince: Date;
+  // The account's activation: what lies before it is Day 0 (a scope that started later still dates Day 0 from its account).
+  let activation: Date;
   let scope: ScopeState | undefined;
   if (guard.kind === "pass") {
     scope = await loadScope(tx, ws, key, { lock: true });
@@ -199,8 +212,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     liveSince = scope.liveSince;
     // Read without a lock (reconcile locks the account before its scopes): a page fetched before a disconnect or a
     // switch-off lands nothing.
-    const acct = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
+    const acct = await tx.query("select live_since from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
     if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
+    activation = z.date().parse(acct.rows[0]?.live_since);
   } else {
     const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
     const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
@@ -209,9 +223,12 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
+    activation = acct.data.live_since;
   }
-  // A replay or resync is silent only up to its own end: a vendor that lists past the window still yields news.
-  const replayTo = guard.kind === "pass" && guard.walk === "history" && scope?.resync != null ? Date.parse(scope.resync.to) : undefined;
+  // A recovery walk announces what it owes (C1); a silent re-baseline is silent only up to its own end: a vendor that lists
+  // past the window still yields news.
+  if (guard.kind === "pass" && guard.walk === "history" && scope) owed = owedOf(scope);
+  const replayTo = guard.kind === "pass" && guard.walk === "history" && scope?.resync != null && !owed ? Date.parse(scope.resync.to) : undefined;
   const silentAt = (at: Date) => page.silent === true || (replayTo !== undefined && at.getTime() < replayTo);
   const history = guard.kind === "pass" && guard.walk === "history";
 
@@ -231,6 +248,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   let events = 0;
   let high: Date | null = null;
   const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source", key });
+  // Records the module could not read as items: a payload-free record of each, in this page's transaction, so the cursor never moves past one unseen.
+  for (const x of page.invalid ?? []) await bad(x.why.replace(/\u0000/g, ""), { ref: x.ref.replace(/\u0000/g, "") });
   for (const raw of page.items) {
     const parsed = Item.safeParse(raw);
     if (!parsed.success) {
@@ -260,18 +279,21 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       let up: Up = "none";
       let stored: Row | undefined;
       let appended = 0;
-      if (table && item.row && ctx.writes(table.name)) {
-        const { baseline } = classify(item, "new", liveSince, silent);
+      // An item's own `requiredBy` decides its row and its events alike (bulk ingest off keeps only what features need).
+      if (item.requiredBy !== undefined && !ctx.writes(item.table ?? "", item.requiredBy)) return { up, appended };
+      if (table && item.row && ctx.writes(table.name, item.requiredBy)) {
+        const { baseline } = classify(item, "new", liveSince, { silent, owed });
         ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
       const t = r ? tables.get(r.table) : undefined;
       if (r && t && !history && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
-      const { announce } = classify(item, up, liveSince, silent);
+      const { announce, recovered } = classify(item, up, liveSince, { silent, owed });
       if (!announce) return { up, appended };
-      // Derived from the row as stored; a tombstone's explicit events lose their text too.
-      const derived = table && stored && up !== "none" ? deriveEvent(table, stored, item.at, up) : undefined;
+      // Derived from the row as stored, when it moved or is owed; a tombstone's explicit events lose their text too.
+      // A recovery re-read of an unchanged row keys as a new row: its first announcement, or the one a silent read never made.
+      const derived = table && stored && (up === "new" || up === "changed" || recovered) ? deriveEvent(table, stored, item.at, up) : undefined;
       for (const ev of item.events ?? (derived ? [derived] : [])) {
         const parsed = SourceEvent.parse(ev);
         const { text: _text, data: _data, ...scrubbed } = parsed;
@@ -285,13 +307,19 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event", key });
           continue;
         }
+        const ns = ctx.decl.namespace === "event" ? e.ns : key.account;
+        if (!ns) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "the source keys events by their own namespace, and this one names none", detail: {} }, { sourceId: e.id, kind: "event", key });
+          continue;
+        }
         const res = await append(tx, ws, {
           source: key.connection,
-          sourceId: eventSourceId(key.account, e),
+          sourceId: canonicalKey(ns, e),
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
-          body: { ...e, connection: key.connection, account: key.account },
+          // `occurred_at` and `recovered` are the kernel's: when it happened at the vendor, and whether an owed range brought it.
+          body: { ...e, ns, connection: key.connection, account: key.account, occurred_at: item.at, ...(recovered ? { recovered: true, ...(Date.parse(item.at) < activation.getTime() ? { day0: true } : {}) } : {}) },
           // The log's time is the kernel's clock, the one retention prunes by: the database's own would age a source's events
           // out from under a clock that was moved (a test's frozen year), the moment retention next ran.
           at: ctx.now,
@@ -309,7 +337,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   }
 
   if (guard.kind === "pass" && scope) {
-    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}), ...(head ? { head } : {}) });
+    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, ...(ctx.seqFrom ? { seqFrom: ctx.seqFrom } : {}), ...(page.lost?.length ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}), ...(head ? { head } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
   } else if (page.position !== undefined) {

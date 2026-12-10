@@ -8,7 +8,9 @@ import type { SourceCalls } from "../../src/sources/index.ts";
 export type VItem = { id: string; at: number; scope: string; text?: string; deleted?: boolean; seq: number; item?: Item };
 type Intercept = (from: FetchFrom, mode: "live" | "history") => FetchResult | "throw" | undefined | Promise<FetchResult | "throw" | undefined>;
 
-export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pageSize?: number; now: () => Date }) {
+// `existsNow`: a token vendor's cursor from now starts after the last change that exists now, not after items added ahead
+// with a future time (the captured replay loads its future up front; those come to the new cursor later, as news).
+export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pageSize?: number; now: () => Date; existsNow?: boolean }) {
   const pageSize = o.pageSize ?? 2;
   const v = {
     items: [] as VItem[],
@@ -16,6 +18,8 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     earliest: 0,
     scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }] as ScopeDecl[],
     script: [] as Intercept[],
+    // The next `start`s' answers, taken before the vendor's own.
+    startScript: [] as (() => StartResult | undefined)[],
     log: [] as string[],
     add(scope: string, id: string, at: number, text = `text ${id}`, deleted = false) {
       v.items.push({ id, at, scope, text, deleted, seq: ++v.seq });
@@ -43,9 +47,12 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     },
     async start(_src, _account, scope, since): Promise<StartResult> {
       v.log.push(`start:${scope}:${since === "now" ? "now" : since.toISOString()}`);
+      const hit = v.startScript.shift()?.();
+      if (hit) return hit;
       if (since !== "now" && since.getTime() < v.earliest) return { windowExpired: { earliest: iso(v.earliest) } };
       if (o.cursor === "time") return { kind: "time", high: (since === "now" ? o.now() : since).toISOString() };
-      return since === "now" ? { kind: "token", token: String(v.seq) } : { kind: "token", token: String(v.seq), repair: { since: since.toISOString() } };
+      const past = (i: VItem) => i.at <= (since === "now" ? o.now() : since).getTime();
+      return { kind: "token", token: String(o.existsNow ? Math.max(0, ...v.items.filter(past).map((i) => i.seq)) : v.seq) };
     },
     async fetch(_src, _account, scope, from, mode): Promise<FetchResult> {
       v.log.push(`fetch:${scope}:${mode}:${JSON.stringify(from)}`);
@@ -58,12 +65,6 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
         const p = slice(list, from.page);
         const next: Cursor = o.cursor === "time" ? { kind: "time", high: from.since, page: p.nextPage } : { kind: "token", token: "history", page: p.nextPage };
         return { page: { items: p.got.map(item), done: p.done, ...(p.done ? {} : { next }) } };
-      }
-      if ("repair" in from) {
-        const list = mine.filter((i) => i.at >= Date.parse(from.repair.since)).sort(byTime);
-        const p = slice(list, from.repair.page);
-        const next: Cursor = p.done ? { kind: "token", token: from.token } : { kind: "token", token: from.token, repair: { since: from.repair.since, page: p.nextPage } };
-        return { page: { items: p.got.map(item), done: p.done, next } };
       }
       if ("token" in from) {
         const list = mine.filter((i) => i.seq > Number(from.token)).sort((a, b) => a.seq - b.seq);

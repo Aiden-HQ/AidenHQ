@@ -154,7 +154,7 @@ export async function sourceWorld(o: {
   });
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
-  const scopes = () => w.q("select scope, state, live_run, next_at, polled_at, last_error from core.source_scopes order by scope");
+  const scopes = () => w.q("select scope, state, live_run, next_at, covered_to, last_error from core.source_scopes order by scope");
   // Every scope started, none running, none due: the pass that was owed has run. While a scope is due and idle, the pass that
   // would start it runs now (the account's first pass, the clock moved) instead of at the next backstop: one scheduler pass at
   // a time, and only while work is owed, never per poll.
@@ -172,7 +172,7 @@ export async function sourceWorld(o: {
       const t2 = now().getTime();
       const owed = rows.some((s) => s.live_run === null && s.state !== "retired" && s.next_at !== null && new Date(String(s.next_at)).getTime() <= t2);
       if (owed && !passing) passing = w.core.pass().finally(() => void (passing = undefined));
-      return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.polled_at !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
+      return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.covered_to !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
     }, settleMs);
   return {
     w,

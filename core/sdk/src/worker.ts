@@ -1,7 +1,7 @@
 import { connect } from "node:net";
 import { z } from "zod";
 import type { HostApi, ModuleDef } from "./module.ts";
-import { retryAtOf } from "./source-module.ts";
+import { NeedsAuthorization, retryAtOf } from "./source-module.ts";
 import { isRefused } from "./util.ts";
 import { encode, ERR, HOOKS, KernelNotice, KernelRequest, lineReader, MAX_LINE, opParts, parseJson, Response, type CallId, type Invoke } from "./protocol.ts";
 
@@ -190,7 +190,8 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const p = pending.get(res.data.id);
       if (!p) return;
       pending.delete(res.data.id);
-      if ("error" in res.data) p.reject(new HostError(res.data.error.code, res.data.error.message));
+      // A host call that found no usable credential for its account is the same authorization signal a source's read raises.
+      if ("error" in res.data) p.reject(res.data.error.code === ERR.unauthorized ? new NeedsAuthorization({ cause: "expired", message: res.data.error.message.slice(0, 1000) }) : new HostError(res.data.error.code, res.data.error.message));
       else p.resolve(res.data.result);
     }
   }

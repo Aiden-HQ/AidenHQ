@@ -482,7 +482,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     const t = await w.task(b, { title });
     await until("the run fails", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'failed'", [t]))?.length === 1);
   }
-  // Connected sources: one failing its last 3 passes, one that lost its place, one healthy and one failing but disconnected.
+  // Connected sources: one failing its last 3 passes, one healthy and one failing but disconnected.
   await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_fleet_test')", [w.ws]);
   for (const [account, gone] of [["a1", false], ["a2", true]] as const)
     await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, disconnected_at) values ($1, 'slack', $2, now(), $3)", [w.ws, account, gone ? new Date() : null]);
@@ -493,7 +493,6 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
       [w.ws, account, name, state, fails, fails ? "401 invalid_auth" : null],
     );
   await scope("a1", "messages", "live", 3);
-  await scope("a1", "channels", "needs_resync", 0);
   // A history walk backed off while its live read still succeeds: `fails` is 1 (a live page resets it) but `auth` carries the wait.
   await w.q(
     `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
@@ -512,7 +511,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     [w.ws],
   );
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
-  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/messages live 401 invalid_auth"]);
   expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
   // A scope whose newest pass was a rate limit (not counted in `fails`) that has had no good poll since its account connected an hour ago:
   // a backfill that is not getting through.
@@ -795,7 +794,7 @@ test("fleet_status names a startup gap while a scope's first pass is overdue, an
   await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
   await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
   await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  // A scope started 30 minutes ago that has not taken its first pass yet: no `live_since`/`polled_at` of its own.
+  // A scope started 30 minutes ago that has not taken its first pass yet: no `live_since`/`covered_to` of its own.
   await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(1800)]);
   await worldNow.db.owner.pool.query(
     "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'starting', 'keep', 0, 60000, $2)",

@@ -122,6 +122,22 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     const from = isMap(input) && isMap(input.from) ? input.from : {};
     const repair = isMap(from.repair) ? from.repair : undefined;
     const token = typeof from.token === "string" ? from.token : "0";
+    // A history walk names its window and resumes from its page (a row sequence). It reads rows by their own time and leaves the
+    // live cursor's bookkeeping (republish marks, purge markers) to the live walk.
+    if (isMap(input) && input.mode === "history" && typeof from.since === "string" && typeof from.until === "string") {
+      const [lo, hi] = [Date.parse(from.since), Date.parse(from.until)];
+      const start = Number(typeof from.page === "string" ? from.page : "0");
+      if (!Number.isFinite(start)) return { cursorInvalid: true };
+      const { all, more } = await since(ctx.db.query, start);
+      const items = all.flatMap((r) => {
+        if (r._t === "purged") return [];
+        const at = iso(r._t === "zerowire" ? (r.published ?? new Date()) : r.changed_at);
+        if (!(Date.parse(at) >= lo && Date.parse(at) < hi)) return [];
+        return [r._t === "zerowire" ? { at, table: "zerowire_entry", row: zerowireRow(r) } : { at, table: "finding", row: findingRow(r) }];
+      });
+      const last = String(Number(all[all.length - 1]?.seq ?? start));
+      return { page: { items, done: !more, next: { kind: "token" as const, token: "history", ...(more ? { page: last } : {}) } } };
+    }
     const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
     if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
     let rep = await republishMark(ctx.db.query);
