@@ -192,6 +192,7 @@ services:
       TS_HOSTNAME: "${APPS_TS_HOSTNAME:-aidenhq-apps}"
       TS_AUTHKEY: file:/run/secrets/tailscale_apps_authkey # read by `tailscale up`, never an env value
       TS_AUTH_ONCE: "true"
+      TS_BOOT_TIMEOUT: "1h"
       TS_USERSPACE: "true"
       TS_ACCEPT_DNS: "false"
       TS_STATE_DIR: /state
