@@ -40,7 +40,7 @@ const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.arr
 const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound })]);
 
 const DESCRIPTION =
-  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope`, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: none of the account's scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope`: clears the account's pause). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
+  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -107,9 +107,11 @@ async function restartCheck(host: FleetHost | undefined, target: string): Promis
 const AccountRow = z.object({ pause_end: z.date().nullable(), limit_end: z.date().nullable() });
 const accountRow = (tx: Tx, ws: WorkspaceId, key: { source: string; account: string }, o: { lock?: boolean } = {}) =>
   tx.query(`select paused_until as pause_end, limited_until as limit_end from core.source_accounts where workspace_id = $1 and source = $2 and account = $3${o.lock ? " for no key update" : ""}`, [ws, key.source, key.account]).then((r) => AccountRow.safeParse(r.rows[0]));
-const place = (a: { source: string; account: string; scope?: string | undefined }) => `${a.source}/${a.account}${a.scope ? ` (scope ${a.scope})` : ""}`;
+const accountName = (a: { source: string; account: string }) => `${a.source}/${a.account}`;
+const place = (a: { source: string; account: string; scope?: string | undefined }) => `${accountName(a)}${a.scope ? ` (scope ${a.scope})` : ""}`;
 
-// The account is the row `paused_until` lives on; `scope`, when named, must be one of its scopes`.
+// The account is the row `paused_until` lives on; `scope`, when named, must be one of its scopes and is context only: the
+// pause and the resume cover every scope, and the reviewer's card says so.
 async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; source: string; account: string; scope?: string | undefined; expiry: string } | { op: "resume_source"; source: string; account: string; scope?: string | undefined }, now: Date): Promise<{ sentence: string } | Refusal> {
   const acct = await accountRow(tx, ws, a);
   if (!acct.success) return refuse("unknown_account", `no source account ${a.source}/${a.account} on this install`);
@@ -120,13 +122,15 @@ async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; sou
   if (a.op === "resume_source") {
     const endsAt = acct.data.pause_end;
     if (!endsAt || endsAt.getTime() <= now.getTime()) return refuse("nothing_to_do", `${place(a)} is not paused`);
-    return { sentence: `Resume ${place(a)}: clear its pause (paused until ${endsAt.toISOString()}).` };
+    const reach = a.scope === undefined ? "" : `, for every scope (not only ${a.scope})`;
+    return { sentence: `Resume ${accountName(a)}: clear the account's pause (paused until ${endsAt.toISOString()})${reach}.` };
   }
   const endsAt = new Date(a.expiry);
   if (acct.data.pause_end && acct.data.pause_end.getTime() >= endsAt.getTime()) {
     return refuse("nothing_to_do", `${place(a)} is already paused until ${acct.data.pause_end.toISOString()}, at or beyond ${endsAt.toISOString()}`);
   }
-  return { sentence: `Pause ${place(a)} until ${endsAt.toISOString()}: none of its scopes starts a pass before then.` };
+  const reach = a.scope === undefined ? "" : `, not only ${a.scope}`;
+  return { sentence: `Pause ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` };
 }
 
 export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost }) {
@@ -236,7 +240,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
             }
             await tx.query("update core.source_accounts set paused_until = $4 where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account, endsAt]);
             await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
-            return { outcome: "delivered" as const, result: { text: `Paused ${target} until ${endsAt.toISOString()}: none of its scopes starts a pass before then.` } };
+            const reach = a.scope === undefined ? "" : `, not only ${a.scope}`;
+            return { outcome: "delivered" as const, result: { text: `Paused ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` } };
           }
           const now = d.now();
           if (!pauseEnd || pauseEnd.getTime() <= now.getTime()) {
@@ -253,9 +258,13 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
           // vendor's end when it still holds, otherwise now. A later next_at is a wait the pause did not create, so it stays.
           await tx.query("update core.source_scopes set next_at = $5 where workspace_id = $1 and source = $2 and account = $3 and next_at = $4", [who.ws, a.source, a.account, pauseEnd, vendorEnd ?? now]);
           await done(w, x.effectKey, { op: a.op, target, expiry: null });
-          const text = vendorEnd
-            ? `Resumed ${target}: the operator pause is cleared, and the vendor's rate-limit wait still holds its passes until ${vendorEnd.toISOString()}.`
-            : `Resumed ${target}: its scopes are eligible again at their next_at.`;
+          // The vendor's wait can reach or pass the pause's end (an operator pause it subsumed, or one that never existed):
+          // then clearing the pause starts no pass sooner, and the reply says that rather than claiming a clear.
+          const text = vendorEnd && vendorEnd.getTime() >= pauseEnd.getTime()
+            ? `Nothing resumed: the vendor's rate-limit wait holds ${accountName(a)} until ${vendorEnd.toISOString()}, at or beyond the pause's end; clearing the pause starts no pass sooner.`
+            : vendorEnd
+            ? `Resumed ${accountName(a)}: the account's operator pause is cleared for every scope, and the vendor's rate-limit wait still holds its passes until ${vendorEnd.toISOString()}.`
+            : `Resumed ${accountName(a)}: the account's pause is cleared, and its scopes are eligible again at their next_at.`;
           return { outcome: "delivered" as const, result: { text } };
         });
       }

@@ -100,7 +100,7 @@ test("a source pause sets the account's paused_until; resume clears it; an at-or
   const expiry = new Date(Date.now() + 6 * HOUR).toISOString();
   expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", scope: "c1", expiry, reason: "runaway ingest" })).toMatchObject({ kind: "ok" });
   expect((await paused()).toISOString()).toBe(expiry);
-  expect(seen).toEqual([expect.objectContaining({ op: "pause_source", bound: expect.objectContaining({ sentence: `Pause ${SOURCE}/acct (scope c1) until ${expiry}: none of its scopes starts a pass before then.` }) })]);
+  expect(seen).toEqual([expect.objectContaining({ op: "pause_source", bound: expect.objectContaining({ sentence: `Pause ${SOURCE}/acct until ${expiry}: the whole account pauses, not only c1, so none of its scopes starts a pass before then.` }) })]);
   expect((await x.events("fleet.operated")).at(-1)?.body).toMatchObject({ op: "pause_source", target: `${SOURCE}/acct (scope c1)`, expiry });
   // The account already pauses at or beyond this expiry: the settler hears it and nothing is filed.
   expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", scope: "c1", expiry, reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
@@ -111,6 +111,7 @@ test("a source pause sets the account's paused_until; resume clears it; an at-or
   const deferred = (await x.q("select next_at from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = 'c1'", [x.ws, SOURCE, "acct"]))[0].next_at;
   expect(deferred.getTime()).toBeLessThanOrEqual(Date.now());
   expect(await paused()).toBeNull();
+  expect(seen[1]).toEqual(expect.objectContaining({ op: "resume_source", bound: expect.objectContaining({ sentence: `Resume ${SOURCE}/acct: clear the account's pause (paused until ${expiry}), for every scope (not only c1).` }) }));
   expect((await x.events("fleet.operated")).at(-1)?.body).toMatchObject({ op: "resume_source", target: `${SOURCE}/acct (scope c1)`, expiry: null });
   expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
   // Missing, past and over-24h expiries are refused before the reviewer and leave the row alone.
@@ -149,6 +150,26 @@ test("resume clears only the operator pause: a vendor rate-limit wait still hold
   expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "the operator's pause is over" })).toMatchObject({ kind: "ok" });
   expect((await account()).paused_until).toBeNull();
   expect((await scope()).getTime()).toBeLessThanOrEqual(Date.now() + x.clock.offsetMs);
+}, 60_000);
+
+test("a named scope never narrows the account: resume releases every scope the pause deferred, and a vendor-only wait resumes nothing", async () => {
+  const { x, steward } = await open();
+  await sourceAccount(x, { scopes: ["c1", "c2"] });
+  const now = Date.now();
+  const operatorEnd = new Date(now + 6 * HOUR);
+  const vendorEnd = new Date(now + 2 * HOUR);
+  const next = async (s: string) => (await x.q("select next_at from core.source_scopes where workspace_id = $1 and source = $2 and scope = $3", [x.ws, SOURCE, s]))[0].next_at;
+  await x.q("update core.source_accounts set paused_until = $3, limited_until = $4 where source = $1 and account = $2", [SOURCE, "acct", operatorEnd, vendorEnd]);
+  for (const s of ["c1", "c2"]) await x.q("update core.source_scopes set next_at = $3 where workspace_id = $1 and source = $2 and scope = $4", [x.ws, SOURCE, operatorEnd, s]);
+  // The settler names only c1, but the pause deferred every scope of the account: resume releases both to the vendor's end.
+  expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "fixed" })).toMatchObject({ kind: "ok" });
+  expect((await next("c1")).toISOString()).toBe(vendorEnd.toISOString());
+  expect((await next("c2")).toISOString()).toBe(vendorEnd.toISOString());
+  // The vendor's wait now reaches the pause's end: resume says clearing it starts no pass sooner, not that a pause was cleared.
+  await x.q("update core.source_accounts set paused_until = $3 where source = $1 and account = $2", [SOURCE, "acct", vendorEnd]);
+  const r = await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "again" });
+  expect(JSON.stringify(r)).toContain("clearing the pause starts no pass sooner");
+  expect((await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until.toISOString()).toBe(vendorEnd.toISOString());
 }, 60_000);
 
 test("a settler demoted while the reviewer reads the write: the executor checks again and does nothing", async () => {
