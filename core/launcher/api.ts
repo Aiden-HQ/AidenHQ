@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -27,6 +27,8 @@ class Problem extends Error {
 }
 
 const JSON_MAX = 1024 * 1024;
+// A bulk export file: the kernel's own bound (32 MB) is the most one request may carry.
+const WORKSPACE_MAX = 32 * 1024 * 1024;
 // The labels an app image may carry of ours: the ones its build set.
 const IMAGE_LABELS = new Set<string>(Object.values(LABELS));
 const PROGRESS_PAGE = 1000;
@@ -873,6 +875,35 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
+  // A bulk export into a running session's own workspace: the kernel has already checked the attempt, and this checks the
+  // container is that session's generation, then writes through it, so the file lands where the box's own tools read it. The
+  // name comes validated and is passed as an argument, never interpolated; a temporary name is renamed into place, so a reader
+  // sees a whole file or none.
+  async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const box = latest(await boxes(id));
+    if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
+    const buf = await body(req, WORKSPACE_MAX);
+    const dir = runDir(cfg.state, id);
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `workspace-${randomBytes(6).toString("hex")}`);
+    try {
+      writeFileSync(tmp, buf, { mode: 0o600 });
+      const fd = openSync(tmp, "r");
+      try {
+        const script = 'umask 077; mkdir -p /workspace/.aidenhq/exports && cat > "/workspace/.aidenhq/exports/$1.part" && mv -f "/workspace/.aidenhq/exports/$1.part" "/workspace/.aidenhq/exports/$1"';
+        const r = await docker(["exec", "-i", box.name, "sh", "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
+        if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    return { file: `/workspace/.aidenhq/exports/${name}`, bytes: buf.length };
+  }
+
   // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
   // or ready is joined, its upload left unread.
   async function putAppBuild(app: string, id: string, req: http.IncomingMessage, o: AppBuildOptions) {
@@ -1096,12 +1127,13 @@ export function controlServer(cfg: Config, runtime: string) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
       return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|workspace|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
+    if (m === "POST" && sub === "workspace") return json(res, 200, await putWorkspace(id, req, url));
     if (m === "DELETE" && !sub) {
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");

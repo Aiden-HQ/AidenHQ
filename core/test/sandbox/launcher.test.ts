@@ -922,3 +922,29 @@ test("an agent's workspace volume is removed on request, and kept while a contai
     spawnSync("docker", ["volume", "rm", "-f", vol]);
   }
 }, 60_000);
+
+test("an export file is written into the running session's own workspace and nowhere else", async () => {
+  const client = launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
+  const id = `${RUN}ws`;
+  const vol = `ws-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
+  sh("docker", ["volume", "create", vol]);
+  const body = session(id, "sleep=60");
+  try {
+    expect((await put(id, { ...body, spec: { ...body.spec, volume: vol } })).status).toBe(200);
+    const name = "source-export-0123456789ab.jsonl";
+    const text = `${Array.from({ length: 5 }, (_, i) => JSON.stringify({ seq: i + 1, text: `row-${i}` })).join("\n")}\n`;
+    const saved = await client.workspace(id, 1, name, new TextEncoder().encode(text));
+    expect(saved).toEqual({ file: `/workspace/.aidenhq/exports/${name}`, bytes: Buffer.byteLength(text) });
+    // The box's own tools read the file where it was written, whole.
+    const got = sh("docker", ["exec", `aidenhq-sbx-${id}-g1`, "sh", "-c", `wc -l < /workspace/.aidenhq/exports/${name}; cat /workspace/.aidenhq/exports/${name}`]);
+    const [count = "", ...lines] = got.split("\n");
+    expect(count.trim()).toBe("5");
+    expect(lines.join("\n").trim()).toBe(text.trim());
+    // A path outside the export folder, or another generation, is refused.
+    await expect(client.workspace(id, 1, "../../etc/passwd", new TextEncoder().encode("x"))).rejects.toThrow();
+    await expect(client.workspace(id, 2, "source-export-0123456789ac.jsonl", new TextEncoder().encode("{}\n"))).rejects.toThrow("not_running");
+  } finally {
+    spawnSync("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
+    spawnSync("docker", ["volume", "rm", "-f", vol]);
+  }
+}, 60_000);

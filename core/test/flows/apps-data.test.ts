@@ -50,6 +50,10 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const held = { promise: o.hold ?? Promise.resolve() };
   const budgets: number[] = [];
   const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
+  // The workspace-write port: what the kernel's export host call would put into an attempt's own volume.
+  const files = new Map<string, Uint8Array>();
+  const boxes: { sandbox: string; gen: number }[] = [];
+  const exportState = { fail: false };
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
     start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
@@ -76,7 +80,19 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     http: true,
     livenessMs: 20_000,
     dirs: { official, local: LOCAL },
-    parts: { apps: appsPart }, apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) },
+    parts: { apps: appsPart },
+    apps: {
+      port,
+      images,
+      toolsUrl: "http://gate:3130/apps/v1",
+      workspace: async (box, name, data) => {
+        if (exportState.fail) throw new Error("the workspace write failed");
+        boxes.push(box);
+        files.set(name, data);
+        return { file: `/workspace/.aidenhq/exports/${name}`, bytes: data.length };
+      },
+      ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }),
+    },
     sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
   });
   const refused = [...w.host.registry.refused.entries()];
@@ -120,9 +136,12 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     sent.length = 0;
     ran.length = 0;
     budgets.length = 0;
+    files.clear();
+    boxes.length = 0;
+    exportState.fail = false;
     Object.assign(answer, { ...answer0, headers: { ...answer0.headers } });
   };
-  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status, held, budgets, reset };
+  return { ...w, sent, answer, ran, files, boxes, exportState, port, as, read, write, direct, fails, gate, share, agentId, mod, status, held, budgets, reset };
 }
 type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
 const reset = (w: DataWorld) => w.reset();
@@ -426,6 +445,118 @@ test("source_new delivers a bounded page inside a tool result, and its cursor re
   const rest = (await a.read("source_new", { view: "src_test.messages", channels: ["C6"], limit: 500 }, agent)) as { rows: unknown[]; more: boolean };
   expect(rest.rows).toHaveLength(1);
   expect(rest.more).toBe(false);
+}, 120_000);
+
+type ExportManifest = { file: string | null; rows: number; first_seq: number | null; last_seq: number | null; cursor: string | null; bytes: number };
+// A box the kernel records as the calling attempt's own: the export host call checks this row, so the test's ref is no wider.
+const exportBox = async (a: DataWorld, agentKey: string, sandbox: string, volume: string) => {
+  const agent = await a.agentId(agentKey);
+  const task = await a.tx((x) => createTask(x, { title: `export ${sandbox}`, assignee: { agent: agent as never }, by: a.owner, authority: "owner" }));
+  const item = `wi-${sandbox}`;
+  await a.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [a.ws, item, agent, task]);
+  await a.q(
+    "insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, volume, gen) values ($1, $2, 'session', $3, 'run', $4, $5, 'running', '{\"mode\":\"agent\"}', $6, 1)",
+    [a.ws, sandbox, item, agent, task, volume],
+  );
+  const ref = { ws: a.ws, agent, task, attempt: `attempt-${sandbox}`, fence: 1, authority: "external", box: { sandbox, gen: 1 } } as never;
+  const invoke = (r: unknown, args: Record<string, unknown>) => a.host.workers.invoke("apps-platform", "tool:apps.source_export", args, 60_000, { ref: r as never, bound: { connection: "apps", account: "default" } });
+  const run = async (args: Record<string, unknown>) => {
+    const r = await invoke(ref, args);
+    if (!("ok" in r)) throw new Error(`source_export: ${r.why}`);
+    return r.value as ExportManifest;
+  };
+  return { agent, task, ref, invoke, run };
+};
+const linesOf = (a: DataWorld, m: ExportManifest) => {
+  const data = a.files.get(String(m.file).split("/").pop() ?? "");
+  if (!data) throw new Error(`no export file for ${m.file}`);
+  return new TextDecoder().decode(data).split("\n").filter(Boolean);
+};
+const textsOf = (a: DataWorld, m: ExportManifest) => linesOf(a, m).map((l) => (JSON.parse(l) as { text: string }).text);
+
+test("source_export writes one bounded JSON Lines batch into the attempt's workspace, and one ack covers exactly it", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-a", "ws-aaaaaaaaaaaa");
+  for (let i = 0; i < 30; i++) await message(a, "C7", String(100 + i), `row-${String(i).padStart(2, "0")}`);
+  const cursors = () => a.mod("select filter_key, seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_test.messages' order by filter_key");
+  const served = () => a.mod("select filter_key, seq::int as seq from <m>.served_cursors where agent = 'reader-bot' and view = 'src_test.messages' order by filter_key");
+
+  // One call: all 30 rows, in seq order, in one file; the manifest stays small.
+  const out = await reader.run({ view: "src_test.messages", channels: ["C7"] });
+  expect(out.rows).toBe(30);
+  expect(out.first_seq).toBeTypeOf("number");
+  expect(out.last_seq).toBeTypeOf("number");
+  expect(out.bytes).toBeTypeOf("number");
+  expect(out.file).toMatch(/^\/workspace\/\.aidenhq\/exports\/source-export-[0-9a-f]{12}\.jsonl$/);
+  expect(out.cursor).toMatch(/^\d+\.[0-9a-f]{16}$/);
+  expect(String(out.cursor)).toBe(`${String(out.last_seq)}.${String(out.cursor).split(".")[1]}`);
+  const rows = linesOf(a, out).map((l) => JSON.parse(l) as { seq: number; channel_id: string; text: string });
+  expect(rows.map((r) => r.text)).toEqual(Array.from({ length: 30 }, (_, i) => `row-${String(i).padStart(2, "0")}`));
+  expect(rows.every((r) => r.channel_id === "C7")).toBe(true);
+  expect(rows.map((r) => r.seq)).toEqual([...(rows.map((r) => r.seq))].sort((x, y) => x - y));
+  expect(out.first_seq).toBe(rows[0]?.seq ?? null);
+  expect(out.last_seq).toBe(rows.at(-1)?.seq ?? null);
+  expect(out.bytes).toBe(a.files.get(String(out.file).split("/").pop() ?? "")?.length ?? -1);
+  expect(JSON.stringify(out).length).toBeLessThan(500);
+  // The write went to this attempt's own box, never a path or box the module named.
+  expect(a.boxes).toEqual([{ sandbox: "sbx-export-a", gen: 1 }]);
+  // The read position advances only with the ack; served records what the complete file may be acked to.
+  expect(await cursors()).toEqual([]);
+  expect(await served()).toEqual([{ filter_key: String(out.cursor).split(".")[1], seq: out.last_seq }]);
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
+  expect(await cursors()).toEqual([{ filter_key: String(out.cursor).split(".")[1], seq: out.last_seq }]);
+
+  // The next export continues after the batch: no overlap and no gap.
+  expect(await reader.run({ view: "src_test.messages", channels: ["C7"] })).toMatchObject({ file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0 });
+  for (let i = 30; i < 35; i++) await message(a, "C7", String(100 + i), `row-${String(i).padStart(2, "0")}`);
+  const next = await reader.run({ view: "src_test.messages", channels: ["C7"] });
+  expect(textsOf(a, next)).toEqual([30, 31, 32, 33, 34].map((i) => `row-${i}`));
+  expect(next.first_seq).toBe((out.last_seq ?? 0) + 1);
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(next.cursor) }, a.as("reader-bot"));
+
+  // A failed write advances nothing; the retry starts at the same cursor and repeats rows at worst, never skips one.
+  for (let i = 0; i < 8; i++) await message(a, "C8", String(200 + i), `eight-${i}`);
+  const beforeCursors = await cursors(), beforeServed = await served();
+  a.exportState.fail = true;
+  const failed = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C8"] });
+  expect(failed).toMatchObject({ error: expect.anything() });
+  expect(await cursors()).toEqual(beforeCursors);
+  expect(await served()).toEqual(beforeServed);
+  a.exportState.fail = false;
+  const retried = await reader.run({ view: "src_test.messages", channels: ["C8"] });
+  expect(textsOf(a, retried)).toEqual(Array.from({ length: 8 }, (_, i) => `eight-${i}`));
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(retried.cursor) }, a.as("reader-bot"));
+
+  // Another agent's own box and cursor are separate: its unfiltered export sees every row, and its ack moves only its own.
+  const other = await exportBox(a, "tracker-bot", "sbx-export-b", "ws-bbbbbbbbbbbb");
+  const readerCursors = await cursors();
+  const all = await other.run({ view: "src_test.messages" });
+  expect(all.rows).toBe(43);
+  expect(textsOf(a, all).slice(0, 30)).toEqual(Array.from({ length: 30 }, (_, i) => `row-${String(i).padStart(2, "0")}`));
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(all.cursor) }, a.as("tracker-bot"));
+  expect(await cursors()).toEqual(readerCursors);
+  const moved = (await a.mod("select agent, filter_key from <m>.cursors where view = 'src_test.messages'")) as { agent: string; filter_key: string }[];
+  expect(moved.map((r) => `${r.agent}:${r.filter_key}`).sort()).toEqual(
+    [
+      `reader-bot:${String(out.cursor).split(".")[1]}`,
+      `reader-bot:${String(retried.cursor).split(".")[1]}`,
+      "tracker-bot:",
+    ].sort(),
+  );
+  // A ref that names another box's sandbox (and so another agent's attempt) is refused.
+  const stolen = await reader.invoke({ ...(reader.ref as object), box: { sandbox: "sbx-export-b", gen: 1 } }, { view: "src_test.messages" });
+  expect(stolen).toMatchObject({ error: expect.anything() });
+
+  // The byte bound ends a batch at a row boundary; the next export starts there with no overlap or gap.
+  for (let i = 0; i < 14; i++) await message(a, "C9", String(300 + i), `big-${i}-${"x".repeat(19_000)}`);
+  const firstPart = await reader.run({ view: "src_test.messages", channels: ["C9"], bytes: 262_144 });
+  expect(firstPart.rows).toBeGreaterThan(0);
+  expect(firstPart.rows).toBeLessThan(14);
+  expect(firstPart.bytes).toBeLessThanOrEqual(262_144);
+  await a.write("source_ack", { view: "src_test.messages", cursor: String(firstPart.cursor) }, a.as("reader-bot"));
+  const rest = await reader.run({ view: "src_test.messages", channels: ["C9"], bytes: 262_144 });
+  expect([...textsOf(a, firstPart), ...textsOf(a, rest)]).toEqual(Array.from({ length: 14 }, (_, i) => `big-${i}-${"x".repeat(19_000)}`));
+  expect(rest.first_seq).toBe((firstPart.last_seq ?? 0) + 1);
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {

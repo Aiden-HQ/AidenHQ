@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { randomBytes } from "node:crypto";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { agentSigner, accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
@@ -19,9 +20,14 @@ export type AppsData = {
   vault: Vault;
   port: AppPort;
   reader: ReturnType<typeof warehouseReader>;
+  /** Writes a bounded export file into the calling attempt's own workspace; absent when this build runs no launcher. */
+  workspace?: WorkspaceWrite;
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
   runWaitMs?: number;
 };
+
+/** The one channel from a module into an attempt's workspace: a name the kernel made and bytes the kernel bounded. */
+export type WorkspaceWrite = (box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>) => Promise<{ file: string; bytes: number }>;
 
 // Session headers outlive the 300 s identity token, so the agent never gets them.
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
@@ -322,6 +328,46 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("warehouse.read", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), search_path: z.array(z.string()).max(4).optional() }), async (call, a) => {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
     return { rows };
+  });
+
+  // A bulk export's file: the calling attempt's own workspace, never a path or box the module names. The kernel checks the box
+  // against its own record of the attempt, reads with the same agent reader as `warehouse.read`, bounds the batch again, and
+  // writes only the JSON Lines it counted, so the returned file and last seq always agree.
+  const EXPORT = { rows: 20_000, bytes: 32 * 1024 * 1024 };
+  const Exported = z.object({ n: z.union([z.string(), z.number()]), r: z.string().nullable() });
+  add("apps.workspace_export", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), rows: z.number().int().min(1).max(EXPORT.rows), bytes: z.number().int().min(1).max(EXPORT.bytes) }), async (call, a) => {
+    const ref = call.ref, box = ref?.box;
+    if (!ref || !box) throw new HostRefused("an export writes into the calling agent attempt's own workspace, and this call has none: use source_new");
+    if (!d.workspace) throw new HostRefused("this install runs no launcher, so an export has no workspace to write");
+    // The box is the kernel's record, never the module's word: same agent, same task, at the generation that holds this call.
+    const { rows } = await d.store.pool.query("select volume, agent_id::text as agent_id, task_id::text as task_id, kind, state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [d.ws, box.sandbox, box.gen]);
+    const s = rows[0];
+    if (!s || s.agent_id !== ref.agent || s.task_id !== ref.task || s.kind !== "session" || !["launching", "running"].includes(String(s.state)) || typeof s.volume !== "string" || !/^ws-[0-9a-f]{12}$/.test(s.volume)) {
+      throw new HostRefused("this call's own attempt is not running with a workspace: use source_new");
+    }
+    const raw = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())) });
+    const lines: string[] = [];
+    let bytes = 0, first: number | null = null, last: number | null = null;
+    for (const row of raw) {
+      if (lines.length >= a.rows) break;
+      const x = Exported.safeParse(row);
+      if (!x.success) throw new HostRefused("an export needs rows of {n, r}");
+      // `r` null is the query's own byte cap ending the batch at a row boundary.
+      if (x.data.r === null) break;
+      const size = Buffer.byteLength(x.data.r) + 1;
+      // The first row always goes (a batch must make progress); the rest while they stay within the byte bound.
+      if (lines.length && bytes + size > a.bytes) break;
+      const n = Number(x.data.n);
+      if (!Number.isSafeInteger(n)) break;
+      lines.push(x.data.r);
+      bytes += size;
+      first ??= n;
+      last = n;
+    }
+    if (!lines.length) return { file: null, rows: 0, first_seq: null, last_seq: null, bytes: 0 };
+    const data = new TextEncoder().encode(`${lines.join("\n")}\n`);
+    const out = await d.workspace(box, `source-export-${randomBytes(6).toString("hex")}.jsonl`, data);
+    return { file: out.file, rows: lines.length, first_seq: first, last_seq: last, bytes: data.length };
   });
 }
 

@@ -33,6 +33,8 @@ export type LauncherClient = {
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
   // The runner's progress lines from byte `after` (whole lines; `next` is where to read on). A box not running reads as none.
   progress(id: string, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
+  // One bounded file written into a running session's own workspace at `.aidenhq/exports/<name>`.
+  workspace(id: string, gen: number, name: string, data: Uint8Array<ArrayBuffer>): Promise<{ file: string; bytes: number }>;
 };
 /** One line of a runner's progress file; `step` marks a harness step (a command, an edit, a tool call), not the runner's own words. */
 type ProgressLine = z.infer<typeof ProgressLine>;
@@ -112,6 +114,11 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
         }
       });
       return { lines, next: p.next };
+    },
+    async workspace(id, gen, name, data) {
+      const res = await call("POST", `${path(id)}/workspace?gen=${gen}&name=${encodeURIComponent(name)}`, data, "application/x-ndjson", 120_000);
+      if (!res.ok) return fail(`POST /runs/${id}/workspace`, res);
+      return z.object({ file: z.string(), bytes: z.number().int().nonnegative() }).parse(await res.json());
     },
     async removeImage(ref) {
       const res = await call("DELETE", `/images/${encodeURIComponent(ref)}`);
