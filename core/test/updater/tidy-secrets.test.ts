@@ -7,13 +7,15 @@ import { join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
-function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean; legacy?: boolean; otherLegacy?: boolean; mountChecks?: number; failed?: boolean; startFails?: boolean } = {}) {
+function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean; legacy?: boolean; otherLegacy?: boolean; legacyCipher?: boolean; mountChecks?: number; failed?: boolean; startFails?: boolean } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const etc = join(tmp, "etc");
   const home = join(tmp, "root");
-  for (const d of [paths.opt, paths.secrets, join(paths.data, "vault.enc"), join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(paths.data, "vault.enc", "gocryptfs.conf"), "x");
+  for (const d of [paths.opt, paths.secrets, join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
+  const cipher = o.legacyCipher ? join(home, ".local/share/aidenhq/vault.enc") : join(paths.data, "vault.enc");
+  mkdirSync(cipher, { recursive: true });
+  writeFileSync(join(cipher, "gocryptfs.conf"), "x");
   writeFileSync(join(paths.opt, "manifest.json"), JSON.stringify(manifest({ images: { ...manifest().images, gate: `ghcr.io/aiden-hq/gate@sha256:${"9".repeat(64)}` } })));
   writeFileSync(join(paths.data, "master.key"), "k");
   const files = {
@@ -26,12 +28,12 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
   };
   writeFileSync(files.unit, `[Service]\nExecStart=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}\n`);
   for (const f of [files.dropIn, files.sealed, files.recovery]) writeFileSync(f, "x");
-  if (o.legacy || o.otherLegacy) {
+  if (o.legacy || o.otherLegacy || o.legacyCipher) {
     const view = o.otherLegacy ? join(home, ".config/aidenhq") : paths.secrets;
     writeFileSync(files.legacyUnit, `[Service]\nExecStart=/usr/bin/gocryptfs ${join(home, ".local/share/aidenhq/vault.enc")} ${view}\n`);
     writeFileSync(files.legacyDropIn, "x");
   }
-  const units = o.legacy ? ["aidenhq-core-vault.service", "aidenhq-vault.service"] : ["aidenhq-core-vault.service"];
+  const units = o.legacy || o.legacyCipher ? ["aidenhq-core-vault.service", "aidenhq-vault.service"] : ["aidenhq-core-vault.service"];
   let mounted = !o.unmounted;
   const active = new Set<string>(o.unmounted ? [] : ["aidenhq-core-vault.service"]);
   const failed = new Set<string>(o.failed ? ["aidenhq-core-vault.service"] : []);
@@ -91,8 +93,8 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
     return { code: 0, out: "", err: "" };
   };
   const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
-  return { host, log, files, paths, units, sleeps, failed, active, gone: () => {
-    const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
+  return { host, log, files, paths, home, units, sleeps, failed, active, gone: () => {
+    const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
     return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
   } };
 }
@@ -208,6 +210,20 @@ test("both vault unit names are stopped when the legacy name still exists", asyn
   }
   // Both units held this view (an earlier core used the legacy name): both go with their Docker requirements.
   expect(w.gone()).toMatchObject({ unit: true, dropIn: true, legacyDropIn: true, legacyUnit: true, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("an unmounted vault under the legacy name is imported from its own ciphertext before it is removed", async () => {
+  const w = world({ legacy: true, legacyCipher: true, unmounted: true });
+  expect(await w.host.tidySecrets(async () => void w.log.push("backup"))).toContain("removed");
+  // Its ciphertext is not at paths.data/vault.enc: the unit that names it is started and provision takes its files into the
+  // database before the dump, so cleanup never deletes the only copy of a secret that never reached the database.
+  const started = w.log.indexOf("systemctl enable --now aidenhq-vault.service");
+  expect(started).toBeGreaterThan(-1);
+  expect(started).toBeLessThan(w.log.indexOf("provision"));
+  expect(w.log.indexOf("provision")).toBeLessThan(w.log.indexOf("backup"));
+  expect(w.log).not.toContain("systemctl enable --now aidenhq-core-vault.service");
+  expect(w.gone()).toMatchObject({ unit: true, legacyUnit: true, sealed: true, recovery: true });
+  expect(existsSync(join(w.home, ".local/share/aidenhq/vault.enc"))).toBe(false);
 });
 
 test("a legacy installer unit on another view is left alone", async () => {

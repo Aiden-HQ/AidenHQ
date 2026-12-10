@@ -105,6 +105,22 @@ export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.r
 /** The old encrypted vault's units: the core's own name, and the name earlier cores and legacy gave the same view. */
 const VAULT_UNITS = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
 const VAULT_UNIT = VAULT_UNITS[0];
+/** The ciphertext directory a vault unit's `ExecStart` mounts at `view`: the argument before the view, never an option. */
+const unitCipher = (file: string, view: string): string | null => {
+  const lines = readFileSync(file, "utf8").split("\n");
+  const at = lines.map((line) => line.trimStart().startsWith("ExecStart=")).lastIndexOf(true);
+  if (at < 0) return null;
+  const argv: string[] = [];
+  for (let i = at; ; i++) {
+    const line = lines[i]!.trimEnd();
+    const text = i === at ? line.trimStart().slice("ExecStart=".length) : line;
+    argv.push(...text.replace(/\\$/, "").split(/\s+/).filter(Boolean));
+    if (!line.endsWith("\\")) break;
+  }
+  const viewAt = argv.lastIndexOf(view);
+  const cipher = viewAt > 0 ? argv[viewAt - 1] : undefined;
+  return cipher && cipher !== view && !cipher.startsWith("-") ? cipher : null;
+};
 /** How long the old vault's unmount may take before the cutover rolls back, and how often it is checked. */
 const UNMOUNT_WAIT_MS = 30_000;
 const UNMOUNT_POLL_MS = 200;
@@ -624,9 +640,13 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     async tidySecrets(backup) {
       const etc = o.etc ?? "/etc";
-      // A legacy installer's unit of the same name mounts its own folder: only a unit whose file names this view holds it.
-      const units = VAULT_UNITS.map((name) => ({ name, file: join(etc, "systemd", "system", name) }))
-        .filter((u) => existsSync(u.file) && readFileSync(u.file, "utf8").includes(paths.secrets));
+      // A legacy installer's unit of the same name mounts its own folder: only a unit whose ExecStart mounts this view holds it,
+      // and its ciphertext is wherever that ExecStart mounts from (an earlier core could use another folder).
+      const units = VAULT_UNITS.flatMap((name) => {
+        const file = join(etc, "systemd", "system", name);
+        const cipher = existsSync(file) ? unitCipher(file, paths.secrets) : null;
+        return cipher ? [{ name, file, cipher }] : [];
+      });
       // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
       if (!units.length || !(await vaultTable())) return null;
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
@@ -658,10 +678,13 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         }
       };
       const backedUp = join(paths.opt, "secrets-moved.dumped");
-      const cipher = join(paths.data, "vault.enc");
       // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
+      // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.
       let wasMounted = await mounted();
-      if (!wasMounted && !existsSync(backedUp) && existsSync(join(cipher, "gocryptfs.conf"))) {
+      const serving = units.find((u) => u.name === VAULT_UNIT && existsSync(join(u.cipher, "gocryptfs.conf")))
+        ?? units.find((u) => existsSync(join(u.cipher, "gocryptfs.conf")));
+      if (!wasMounted && !existsSync(backedUp) && serving) {
+        restore = [serving.name];
         await startAgain(restore);
         if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
         wasMounted = true;
@@ -752,7 +775,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         const vault = name.replace(/\.service$/, "");
         for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(o.home ?? "/root", `${vault}-recovery.txt`)]) rmSync(f, { force: true });
       }
-      rmSync(cipher, { recursive: true, force: true });
+      for (const dir of new Set(units.map((u) => u.cipher))) rmSync(dir, { recursive: true, force: true });
       rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await resetFailed(units.map((u) => u.name));
