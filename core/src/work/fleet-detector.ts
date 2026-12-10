@@ -246,7 +246,10 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
   const poison = await tx.query(
     `select s.module, s.handler, count(*)::int as count, left((array_agg(d.why order by d.at desc))[1], 300) as why
      from core.dispositions d join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
-     where d.workspace_id = $1 and s.owner_kind = 'module' and d.outcome = 'poison' and d.resolved_at is null group by 1, 2`,
+     where d.workspace_id = $1 and s.owner_kind = 'module' and d.outcome = 'poison' and d.resolved_at is null
+       -- Only what can still be replayed: a set-aside event retention has since removed is listed in dead_events, not here.
+       and (d.position is null or d.position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = d.workspace_id), 0))
+     group by 1, 2`,
     [ws],
   );
   for (const r of poison.rows.map((x) => z.object({ module: z.string(), handler: z.string(), count: z.number(), why: z.string() }).parse(x))) {
