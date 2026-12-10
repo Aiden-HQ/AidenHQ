@@ -882,7 +882,7 @@ test("retention keeps a scope's retirement record, so its reason and bulk intent
     expect((await s.dispositions()).map((d) => [d.outcome, d.detail])).toEqual([["retired", { bulk: true }]]);
   }), 30_000);
 
-test("retention keeps 14 days of the ingest log and each scope's newest row", () =>
+test("retention keeps 14 days of the ingest log and each scope's newest row and newest pass", () =>
   run({}, async (s) => {
     const ago = (d: number) => new Date(s.now().getTime() - d * DAY);
     await s.w.db.owner.tx(async (tx) => {
@@ -894,10 +894,17 @@ test("retention keeps 14 days of the ingest log and each scope's newest row", ()
       // A start marker whose pass never ended ages from its start.
       await row("acct/stuck", ago(20), null, "running");
       await row("acct/stuck", ago(2), ago(2), null);
+      // Markers only: the newest stays, the older go.
+      await row("acct/dead", ago(30), null, "running");
+      await row("acct/dead", ago(20), null, "running");
+      // A pass followed only by failures stays: it anchors the outage.
+      await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error) values ($1, 'test', 'acct/down', $2, $2, 'HTTP 502')", [s.w.ws, ago(16)]);
+      await row("acct/down", ago(20), ago(20), null);
+      await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error) values ($1, 'test', 'acct/down', $2, $2, 'HTTP 502')", [s.w.ws, ago(1)]);
     });
     await sourcesRetention({ store: s.w.core.store, now: s.now }, 1);
-    const left = await s.w.q("select scope, finished_at is null as open from src_meta.ingest_run where source = 'test' order by scope, started_at");
-    expect(left.map((r) => [r.scope, r.open])).toEqual([["acct/old", false], ["acct/quiet", false], ["acct/stuck", false]]);
+    const left = await s.w.q("select scope, finished_at is null as open, error from src_meta.ingest_run where source = 'test' order by scope, started_at");
+    expect(left.map((r) => [r.scope, r.open, r.error])).toEqual([["acct/dead", true, null], ["acct/down", false, null], ["acct/down", false, "HTTP 502"], ["acct/old", false, null], ["acct/quiet", false, null], ["acct/stuck", false, null]]);
   }), 30_000);
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>

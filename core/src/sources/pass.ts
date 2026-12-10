@@ -651,8 +651,8 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
 // Hourly upkeep beside the due pass. Dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
 // still needs it) and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
 // again, which is what the board and the owner's resync read).
-// The ingest log keeps 14 days, bar each scope's newest row (what a quiet scope last did); a start marker whose pass never
-// ended ages from its start. Deleted in batches, so one hour's backlog never holds a long transaction.
+// The ingest log keeps 14 days, bar each scope's newest row and newest pass; a start marker whose pass never ended ages from
+// its start and goes once any later row of its scope exists. Deleted in batches, so one hour's backlog never holds a long transaction.
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
   await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
   const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
@@ -660,8 +660,12 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
     const { rowCount } = await deps.store.pool.query(
       `delete from src_meta.ingest_run where id = any(array(
          select i.id from src_meta.ingest_run i where (i.finished_at < $1 or (i.finished_at is null and i.started_at < $1))
-           and exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope
-                         and n.finished_at > coalesce(i.finished_at, i.started_at))
+           and (exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope and n.finished_at > coalesce(i.finished_at, i.started_at))
+                or (i.finished_at is null and exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope and n.started_at > i.started_at)))
+           -- The scope's newest pass stays too: the fleet's stall check pairs it with the next one after an outage.
+           and not (i.status is null and i.error is null and i.finished is true
+                    and not exists (select 1 from src_meta.ingest_run p where p.workspace_id = i.workspace_id and p.source = i.source and p.scope = i.scope
+                                      and p.status is null and p.error is null and p.finished is true and p.finished_at > i.finished_at))
          limit $2))`,
       [cutoff, batch],
     );
