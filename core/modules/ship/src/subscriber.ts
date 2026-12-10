@@ -618,8 +618,8 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision,
   const code = waiting?.code ?? null;
   const w = code ? waitOf(code) : null;
   const owner = w?.owner ?? "ship";
-  // A wait is read again at the soonest of when it says, its recheck and its bound; one with none (a person's) waits for an event
-  // of its PR, or for the feed's snapshot to show the PR changed (`onState`).
+  // A wait is read again at the soonest of when it says, its recheck and its bound, or sooner when an event of its PR or the feed's
+  // snapshot (`onState`) shows it changed. Only the kill switch and a repo turned off wait with no deadline.
   const soonest = decided.kind === "wait" ? Math.min(decided.in ?? Infinity, w?.recheck ?? Infinity, w?.bound ?? Infinity) : Infinity;
   const inMs = decided.kind === "wait" ? (Number.isFinite(soonest) ? soonest : null) : decided.kind === "ask" && decided.ask === "settle" ? refusedWait(1) : AFTER_ACTION_MS;
   const sticky = code === "paused" || code === "off" || inMs === null;

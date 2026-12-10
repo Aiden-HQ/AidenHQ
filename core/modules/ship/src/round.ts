@@ -62,16 +62,16 @@ const HOUR = 60 * MIN;
 /** How often a wait on GitHub's word that may change with no event of the PR's own (checks still running or unread, the code host's
  *  merge verdict not in yet: its merge state is worked out lazily) is read again: a PR ready by then merges within minutes. */
 const SOON = 2 * MIN;
-/** How often a person's wait whose exit the feed's snapshot does not show (a branch rule, the App's permission, a review thread
- *  resolved, the approval checker's verdict) is read again. */
-const RECHECK = 30 * MIN;
+/** How often a person's wait is read again: most end on an event or a change the feed's snapshot shows, but some end on something
+ *  neither shows (a branch rule or a check's required flag changed, a thread resolved, a retention gap): never the path of a merge. */
+const PERSON_RECHECK = 30 * MIN;
 /**
  * Every wait Ship makes, with who acts on it and how long a machine's wait may last before it is late (the PR and `ship_status`
  * say so; Ship keeps retrying). A person's wait has no bound: the PR says what it waits on, and Ship asks a review where a
  * person's approval is all that is left. `hold`: the PR says Ship stopped working on it, and its people are told once (`quiet`:
  * only its author is assigned, a fleet PR's task is not woken: its push would cancel an approval); `cap` words the hold as a cap.
- * Any other wait is read again at its bound, or when its PR changes (an event of its own, or the feed's snapshot); `recheck` reads
- * it again sooner, for a wait that may end on something neither shows.
+ * Every wait is read again when its PR changes (an event of its own, or the feed's snapshot), and at the soonest of when it says,
+ * its `recheck` and its bound; a person's wait at least every PERSON_RECHECK.
  */
 export const WAITS = {
   paused: { owner: "person", bound: null },
@@ -91,23 +91,23 @@ export const WAITS = {
   fix_settling: { owner: "engineer", bound: 3 * HOUR },
   fix_backoff: { owner: "engineer", bound: 3 * HOUR },
   updating: { owner: "github", bound: HOUR },
-  update_refused: { owner: "person", bound: null, hold: true, recheck: RECHECK },
-  carry_person: { owner: "person", bound: null, recheck: RECHECK },
+  update_refused: { owner: "person", bound: null, hold: true },
+  carry_person: { owner: "person", bound: null },
   reapprove: { owner: "person", bound: null, hold: true, quiet: true },
   checker: { owner: "checker", bound: HOUR },
   title: { owner: "ship", bound: HOUR },
   rerun: { owner: "github", bound: HOUR },
   capped: { owner: "person", bound: null, hold: true, cap: true },
-  threads_uncovered: { owner: "person", bound: null, hold: true, recheck: RECHECK },
-  threads_unresolvable: { owner: "person", bound: null, hold: true, recheck: RECHECK },
+  threads_uncovered: { owner: "person", bound: null, hold: true },
+  threads_unresolvable: { owner: "person", bound: null, hold: true },
   resolving: { owner: "ship", bound: HOUR },
   checks_unread: { owner: "github", bound: HOUR, recheck: SOON },
   checks_running: { owner: "github", bound: 2 * HOUR, recheck: SOON },
   red_uncovered: { owner: "person", bound: null, hold: true },
-  approval: { owner: "person", bound: null, recheck: RECHECK },
+  approval: { owner: "person", bound: null },
   approving: { owner: "ship", bound: HOUR },
-  app_cannot_approve: { owner: "person", bound: null, hold: true, quiet: true, recheck: RECHECK },
-  verdict_fail: { owner: "person", bound: null, hold: true, quiet: true, recheck: RECHECK },
+  app_cannot_approve: { owner: "person", bound: null, hold: true, quiet: true },
+  verdict_fail: { owner: "person", bound: null, hold: true, quiet: true },
   verdict_wait: { owner: "github", bound: HOUR, recheck: SOON },
   merge_left: { owner: "person", bound: null },
   merging: { owner: "github", bound: HOUR },
@@ -120,7 +120,10 @@ export const WAITS = {
 export type WaitCode = keyof typeof WAITS;
 /** A stored wait code, read back (a code no longer in the table reads as none). */
 export const isWaitCode = (v: unknown): v is WaitCode => typeof v === "string" && Object.hasOwn(WAITS, v);
-export const waitOf = (code: WaitCode): { owner: Owner; bound: number | null; hold?: true; quiet?: true; cap?: true; recheck?: number } => WAITS[code];
+export const waitOf = (code: WaitCode): { owner: Owner; bound: number | null; hold?: true; quiet?: true; cap?: true; recheck?: number } => {
+  const w: { owner: Owner; bound: number | null; hold?: true; quiet?: true; cap?: true; recheck?: number } = WAITS[code];
+  return w.owner === "person" ? { ...w, recheck: w.recheck ?? PERSON_RECHECK } : w;
+};
 
 export type Decision =
   // `in`: how long until a round is worth running again (a time-based wait's exact remainder); absent, the wait's bound or recheck (round.ts `WAITS`).

@@ -970,7 +970,7 @@ test("the feed's snapshot makes a PR Ship holds due only when it drifted; a repl
   expect(await waitRow(h, 23)).toMatchObject({ state: "closed" });
 });
 
-// Live 12-10 (#4070): code review's verdict landed and Ship merged 31 minutes later, on its recheck. The verdict is the
+// Live 12-10: code review's verdict landed and Ship merged 31 minutes later, on its recheck. The verdict is the
 // `aidenhq/review` commit status: its edge, or the feed's snapshot when the edge is missed, rounds the PR at once.
 test("code review's verdict landing merges the PR in one pass: by its status event, or by the snapshot when that event is missed", async () => {
   h = await fresh();
@@ -990,7 +990,7 @@ test("code review's verdict landing merges the PR in one pass: by its status eve
   }
 });
 
-// Live 12-10 (#4080): ready but for one check still running, Ship waited, and nothing rounded it again when the check finished.
+// Live 12-10: ready but for one check still running, Ship waited, and nothing rounded it again when the check finished.
 test("a PR waiting on a running check merges in one pass once it completes: by its event, else by its two-minute re-read", async () => {
   h = await fresh();
   await h.setting("ship", ship);
