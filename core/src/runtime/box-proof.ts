@@ -1,0 +1,233 @@
+import { z } from "zod";
+import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentModels, ModelError, ROLES, type Models, type ProviderId } from "../models/index.ts";
+import type { ReviewTarget } from "../sandbox/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { CANARY, createTask, openIncidents, PROOF_FILER, ProofEvidence, proofCause, rekeyIncident, type IncidentPort, type ProofSpec, type ProofVerdict, type W } from "../work/index.ts";
+
+// The release proof (docs/design: one real agent run per configured route): a task for the kernel's own proof agent whose one turn
+// must call core__task_get on itself through the box's MCP, the way every agent's run does. Its verdict (loop/proof.ts) is the
+// canary's incident for that route (`box:<harness>:<provider>:<model>`), and what graduation reads.
+
+export const PROOF_AGENT = "core-box-proof";
+const FILER = PROOF_FILER;
+const Evidence = ProofEvidence;
+
+/** One route a configured agent run takes: the harness its provider runs on, the provider and the model. `unavailable`: the pick does not resolve. */
+export type BoxRoute = ProofSpec["route"];
+
+/** The kernel's own proof agent: internal (no teammate list, no assignment tool reaches it), no module, no grants. */
+export async function proofAgent(tx: Tx, ws: WorkspaceId): Promise<AgentId> {
+  const { rows } = await tx.query(
+    `insert into core.agents (workspace_id, key, name, model, internal, max_parallel) values ($1, $2, 'Release proof', 'role:default', true, 4)
+     on conflict (workspace_id, key) do update set internal = true, enabled = true where core.agents.module is null
+     returning id`,
+    [ws, PROOF_AGENT],
+  );
+  const id = rows[0]?.id ?? (await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module is null", [ws, PROOF_AGENT])).rows[0]?.id;
+  if (!id) throw new Error(`agent key ${PROOF_AGENT} belongs to a module: the release proof has no agent`);
+  return AgentId.parse(id);
+}
+
+const harnessOf = (p: ProviderId): BoxRoute["harness"] => (p === "claude" ? "claude" : "codex");
+// A cause carries a model id as the incident key allows it.
+const keyed = (model: string) => model.replace(/[^A-Za-z0-9_.:/@-]/g, "_").slice(0, 120);
+
+export type Inventory = { provider: ProviderId; notConfigured: boolean; routes: BoxRoute[] };
+type InventoryDeps = { store: Pick<Store, "tx">; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider"> };
+
+/**
+ * Every route the install's agent runs take now, on the provider in use: each role's pick, each enabled agent's own picks and
+ * declared model, each enabled routine's model and each open task's pinned model. A pick that no longer resolves is a route of its
+ * own, marked unavailable (its proof fails without a run). An unreadable inventory throws. `notConfigured`: the provider was never
+ * connected (or the owner disabled it), so there is nothing to prove; an expired login is configured and its proof fails.
+ */
+export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
+  const provider = d.models.provider();
+  const harness = harnessOf(provider);
+  return d.store.tx(async (tx) => {
+    const conn = await tx.query("select status, last_ok_at from core.connections where workspace_id = $1 and name = $2", [d.ws, provider]);
+    const c = conn.rows[0];
+    const configured = c !== undefined && (c.status === "connected" || c.status === "problem" || (c.status === "needs_connect" && c.last_ok_at !== null));
+    if (!configured) return { provider, notConfigured: true, routes: [] };
+    const out = new Map<string, BoxRoute>();
+    const add = (raw: string, pick: () => { model: string; effort: string }) => {
+      try {
+        const p = pick();
+        const route = { harness, provider, model: p.model, effort: p.effort };
+        if (!out.has(proofCause(route))) out.set(proofCause(route), route);
+      } catch (e) {
+        if (!(e instanceof ModelError)) throw e;
+        const route = { harness, provider, model: keyed(raw), effort: "", unavailable: e.message.slice(0, 300) };
+        if (!out.has(proofCause(route))) out.set(proofCause(route), route);
+      }
+    };
+    // A model id a routine, task or agent declares is OpenRouter's; a role is whatever the provider in use picks for it.
+    const declared = (id: string) => {
+      const m = id.trim().replace(/^openrouter\//, "");
+      if (m.startsWith("role:")) add(m, () => d.models.resolve(m));
+      else if (m && provider === "openrouter") add(m, () => d.models.resolveAgent({ openrouter: { model: m, effort: "" } }, "default"));
+    };
+    for (const role of ROLES) add(`role:${role}`, () => d.models.resolve(`role:${role}`));
+    const agents = await tx.query("select model, models from core.agents where workspace_id = $1 and enabled and not internal", [d.ws]);
+    for (const r of agents.rows) {
+      const models = AgentModels.parse(r.models ?? {});
+      add("agent", () => d.models.resolveAgent(models, "default"));
+      add("agent", () => d.models.resolveAgent(models, "chat"));
+      declared(z.string().parse(r.model));
+    }
+    const routines = await tx.query(
+      `select s.model from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       where s.workspace_id = $1 and not s.paused and a.enabled and s.model is not null and s.model <> ''`,
+      [d.ws],
+    );
+    for (const r of routines.rows) declared(z.string().parse(r.model));
+    const pinned = await tx.query(
+      `select distinct executor->>'model' as model, executor->>'effort' as effort from core.tasks
+       where workspace_id = $1 and status not in ('done', 'cancelled') and executor ? 'model' and not executor ? 'proof' and coalesce(executor->>'provider', $2) = $2`,
+      [d.ws, provider],
+    );
+    for (const r of pinned.rows) {
+      const m = z.string().parse(r.model);
+      if (m.startsWith("role:")) add(m, () => d.models.resolve(m));
+      else add(m, () => ({ model: m, effort: z.string().nullable().parse(r.effort) ?? d.models.resolve("role:default").effort }));
+    }
+    return { provider, notConfigured: false, routes: [...out.values()] };
+  });
+}
+
+export type Occasion = { kind: "reopen" } | { kind: "ask" } | { kind: "hour"; episode: string; hour: string };
+export type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
+
+const markerOf = (release: string, cause: string, occasion: string) => `box-proof:${release}|${cause}|${occasion}`;
+
+/**
+ * Files the proof of one route for this release, or joins the one that answers for it: a reopen joins this release's reopen proof
+ * (a restart buys nothing); an owner's ask joins a proof running or passed for this release and route, and files a fresh one only
+ * after a failed or inconclusive one; an hourly recheck is always its own evidence, once per hour and episode.
+ */
+export async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: Occasion }): Promise<ProofRef> {
+  const cause = proofCause(o.route);
+  const prefix = markerOf(o.release, cause, "");
+  await w.tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`${w.ws}:${prefix}`]);
+  const { rows } = await w.tx.query(
+    `select m.marker, m.evidence, t.id, t.number, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = $1 and m.filer = $2 and starts_with(m.marker, $3) order by t.created_at desc`,
+    [w.ws, FILER, prefix],
+  );
+  const known = rows.map((r) => ({ marker: String(r.marker), task: TaskId.parse(r.id), number: Number(r.number), open: r.status !== "done" && r.status !== "cancelled", ...Evidence.parse(r.evidence ?? {}) }));
+  const ref = (k: (typeof known)[number]): ProofRef => ({ cause, task: k.task, number: k.number, verdict: k.verdict, detail: k.detail });
+  let occasion: string;
+  if (o.occasion.kind === "hour") {
+    occasion = `hour:${o.occasion.episode}:${o.occasion.hour}`;
+    // A proof of this route still running answers for this hour too: proofs of one route never overlap.
+    const same = known.find((k) => k.marker === prefix + occasion || k.open);
+    if (same) return ref(same);
+  } else {
+    const reopen = known.find((k) => k.marker === `${prefix}reopen`);
+    if (o.occasion.kind === "reopen" && reopen) return ref(reopen);
+    const current = known.find((k) => !k.marker.startsWith(`${prefix}hour:`));
+    if (current && (current.open || current.verdict === "pass")) return ref(current);
+    occasion = current ? `ask:${known.filter((k) => k.marker.startsWith(`${prefix}ask:`)).length + 1}` : "reopen";
+  }
+  // Settled against the episode open when the proof was filed: a pass resolves only what it was filed to recheck.
+  const episode = o.occasion.kind === "hour" ? o.occasion.episode : (await openIncidents(w, CANARY)).find((i) => i.cause === cause)?.episode;
+  const agent = await proofAgent(w.tx, w.ws);
+  const task = await createTask(w, {
+    title: `Release proof: ${o.route.model} on ${o.route.provider}`.slice(0, 200),
+    body: "Release proof.",
+    assignee: { agent },
+    tools: ["core.task_get"],
+    by: { kind: "system" },
+    authority: "external",
+    file: { key: prefix + occasion, filer: FILER, evidence: episode ? { episode } : {} },
+  });
+  const number = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
+  const spec: ProofSpec = { release: o.release, cause, route: o.route, number };
+  await w.tx.query("update core.tasks set body = $3, executor = $4 where workspace_id = $1 and id = $2", [
+    w.ws,
+    task,
+    `Call core__task_get with task ${number}, then answer ok in one word.`,
+    JSON.stringify({ provider: o.route.provider, model: o.route.model, effort: o.route.effort, proof: spec }),
+  ]);
+  return { cause, task, number };
+}
+
+/** This release's proofs, newest first, each with its verdict once its run has finished. */
+export async function proofResults(tx: Tx, ws: WorkspaceId, release: string): Promise<ProofRef[]> {
+  const { rows } = await tx.query(
+    `select split_part(m.marker, '|', 2) as cause, m.evidence, t.id, t.number from core.task_markers m
+     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = $1 and m.filer = $2 and starts_with(m.marker, $3) order by t.created_at desc`,
+    [ws, FILER, `box-proof:${release}|`],
+  );
+  return rows.map((r) => {
+    const e = Evidence.parse(r.evidence ?? {});
+    return { cause: String(r.cause), task: TaskId.parse(r.id), number: Number(r.number), verdict: e.verdict, detail: e.detail };
+  });
+}
+
+/**
+ * Before either producer runs: an open incident the model probe raised for a route agents run on (`model:<provider>:responses:<model>`)
+ * becomes that route's box incident, whole. One the review models still need stays, and so does every one while the review
+ * inventory can't be read.
+ */
+export async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inventory, review: ReviewTarget[] | undefined): Promise<number> {
+  if (!review) return 0;
+  const reviewed = new Set(review.map((t) => `openrouter:${t.model}`));
+  const box = new Map(inv.routes.filter((r) => !r.unavailable).map((r) => [`${r.provider}:${r.model}`, r]));
+  return run(ws, async (w) => {
+    let moved = 0;
+    for (const i of await openIncidents(w, CANARY)) {
+      const m = /^model:(openrouter|chatgpt|claude):responses:(.+)$/.exec(i.cause);
+      const route = m ? box.get(`${m[1]}:${m[2]}`) : undefined;
+      if (!m || !route || reviewed.has(`${m[1]}:${m[2]}`)) continue;
+      if (await rekeyIncident(w, CANARY, i.cause, proofCause(route))) moved++;
+    }
+    return moved;
+  });
+}
+
+export type BoxProofDeps = InventoryDeps & { release: string; run: IncidentPort; review?(): Promise<ReviewTarget[]>; log(msg: string, fields?: Record<string, unknown>): void };
+
+/** Files (or joins) one proof per route the install's agents take now. */
+export async function proveRelease(d: BoxProofDeps, occasion: Exclude<Occasion, { kind: "hour" }>): Promise<{ inventory: Inventory; proofs: ProofRef[] }> {
+  const inventory = await boxInventory(d);
+  const proofs: ProofRef[] = [];
+  for (const route of inventory.routes) proofs.push(await d.run(d.ws, (w) => fileProof(w, { release: d.release, route, occasion })));
+  return { inventory, proofs };
+}
+
+const BoxFacts = z.object({ harness: z.enum(["codex", "claude"]), provider: z.enum(["openrouter", "chatgpt", "claude"]), model: z.string().min(1) });
+const RECHECK_MS = 60 * 60_000;
+
+/**
+ * Once this release is open: the model probe's incidents for agent routes become box incidents (`carryForward`), then this release's
+ * proofs are filed (`ready` settles after both, so the model probe starts only once its old causes have moved). Every hour after, an
+ * open box incident gets a fresh proof of its route.
+ */
+export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date }): { ready: Promise<void>; stop(): void } {
+  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
+  const ready = (async () => {
+    const inventory = await boxInventory(d);
+    const review = d.review ? await d.review().then((r) => r, () => undefined) : [];
+    const moved = await carryForward(d.run, d.ws, inventory, review);
+    if (moved) d.log("release proof: model incidents of agent routes moved to their box causes", { moved });
+    if (inventory.notConfigured) return;
+    for (const route of inventory.routes) await d.run(d.ws, (w) => fileProof(w, { release: d.release, route, occasion: { kind: "reopen" } }));
+  })();
+  const recheck = async () => {
+    const open = (await d.run(d.ws, (w) => openIncidents(w, CANARY))).filter((i) => i.cause.startsWith("box:"));
+    if (!open.length) return;
+    const effort = new Map((await boxInventory(d)).routes.map((r) => [proofCause(r), r.effort]));
+    const hour = (d.now?.() ?? new Date()).toISOString().slice(0, 13);
+    for (const i of open) {
+      const f = BoxFacts.safeParse(i.facts);
+      if (!f.success) continue;
+      const route = { ...f.data, effort: effort.get(i.cause) ?? "" };
+      await d.run(d.ws, (w) => fileProof(w, { release: d.release, route, occasion: { kind: "hour", episode: i.episode, hour } }));
+    }
+  };
+  const timer = setInterval(() => void recheck().catch(fail("the hourly recheck")), d.everyMs ?? RECHECK_MS);
+  return { ready: ready.catch(fail("the release's proofs")), stop: () => clearInterval(timer) };
+}

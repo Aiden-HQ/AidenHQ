@@ -104,7 +104,9 @@ export type AttemptCtx = {
 // recorded `failed`, while finish still posts what the body returned (the body already said how it stopped and that the
 // owner's "continue" picks it up, or armed its own retry). Its work item is finished: a Retry of the same item would collect
 // the same box (its sandbox is keyed by the item), so new input runs it again instead.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: string }>;
+// `settle`: what the run's outcome records beside the task (a release proof's verdict), in the finish transaction once its fence
+// holds, so a refused finish records nothing.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: string; settle?: (w: W) => Promise<void> }>;
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -327,6 +329,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished ?? null],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
+            if (out.settle) await out.settle(w);
             if (out.reply) {
               await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where

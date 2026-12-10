@@ -27,6 +27,8 @@ const AskArgs = z.object({ question: z.string(), questions: Questions.optional()
 // What an untrusted run may still use (ADR 0022): the core's own tools, which reach no connection.
 const UNTRUSTED_OK = (t: Pick<ToolView, "connection">) => t.connection === "core";
 
+const RELEASED_MAX = 64;
+
 /** What a run's calls left for its finish, kept on its box's row. */
 export const RunState = z.object({
   close: z.enum(["done", "cancelled"]).optional(),
@@ -57,6 +59,9 @@ export const RunState = z.object({
   // The latest calls in a row that were the same call answered the same way, and why the run was told to stop repeating it.
   streak: z.object({ call: z.string(), answer: z.string(), n: z.number().int() }).optional(),
   looped: z.string().optional(),
+  // The first distinct calls whose answers the box's MCP released (after its last check that the run still holds its task), with their
+  // arguments: what a run's calls verifiably reached.
+  released: z.array(z.object({ tool: z.string(), args: z.unknown() })).optional(),
 });
 export type RunState = z.infer<typeof RunState>;
 
@@ -159,6 +164,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (spec === undefined || z.object({ toolCatalogGen: z.number().optional() }).loose().parse(spec).toolCatalogGen === caller.gen) return;
         // Typed: a field the row's reader would refuse is never written, so the box keeps a record it can be served by.
         await tx.query("update core.sandboxes set spec = $4 where workspace_id = $1 and id = $2 and gen = $3", [caller.ws, caller.sandbox, caller.gen, JSON.stringify(patchedSpec(spec, { toolCatalog: catalog, toolCatalogGen: caller.gen }))]);
+      });
+    },
+    async released(caller, name, args) {
+      await store.tx(async (tx) => {
+        const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
+        if (!rows[0]) return;
+        const s = RunState.parse(rows[0].run_state ?? {});
+        const seen = s.released ?? [];
+        if (seen.length >= RELEASED_MAX || seen.some((c) => c.tool === name && hashOf(c.args) === hashOf(args))) return;
+        s.released = [...seen, { tool: name, args }];
+        await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
       });
     },
     async offers(caller, name) {

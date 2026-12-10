@@ -1111,7 +1111,7 @@ test("an agent box's MCP is its run's: every tool it offers, as the item's owner
   ];
   const calls: AgentCalls = {
     tools: async (c) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools),
-    listed: async () => {},
+    listed: async () => {}, released: async () => {},
     offers: async (c, name) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools).some((t) => t.name === name),
     async call(c, name, args) {
       as.push(`${c.ref.attempt} ${c.item}${c.untrusted ? " untrusted" : ""}`);
@@ -1163,7 +1163,7 @@ test("a mark that lands during an agent run's call withholds a connection tool's
     agent: {},
     agentCalls: {
       tools: async (c) => (c.untrusted ? [] : [{ name: "gh__pr_read", description: "", inputSchema: {}, ack: false }]),
-      listed: async () => {},
+      listed: async () => {}, released: async () => {},
       offers: async (c, name) => !c.untrusted && name === "gh__pr_read",
       call: async () => (started(), await held, { text: "SECRET-DATA", isError: false }),
     },
@@ -1179,14 +1179,14 @@ test("a mark that lands during an agent run's call withholds a connection tool's
 });
 
 test("an agent box whose attempt does not wait on it is told to ask again", async () => {
-  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, listed: async () => {}, offers: async () => false, call: async () => ({ text: "", isError: true }) } });
+  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, listed: async () => {}, released: async () => {}, offers: async () => false, call: async () => ({ text: "", isError: true }) } });
   const r = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
   expect(r.status).toBe(503);
 });
 
 test("a coding session's box is never served as an agent run", async () => {
   let asked = 0;
-  const w = await world({ agentCalls: { tools: async () => (asked++, []), listed: async () => {}, offers: async () => false, call: async () => (asked++, { text: "", isError: false }) } });
+  const w = await world({ agentCalls: { tools: async () => (asked++, []), listed: async () => {}, released: async () => {}, offers: async () => false, call: async () => (asked++, { text: "", isError: false }) } });
   await (await w.mcp()).listTools();
   expect(asked).toBe(0);
 });
@@ -1201,7 +1201,7 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   const tools = ["code__publish", "code__publish_reviewed"].map((name) => ({ name, description: name, inputSchema: { type: "object" }, ack: false }));
   const agentCalls: AgentCalls = {
     tools: async () => tools,
-    listed: async () => {},
+    listed: async () => {}, released: async () => {},
     offers: async (_c, name) => tools.some((t) => t.name === name),
     call: async (_c, name, args) => (called.push({ name, args }), name === "code__publish" ? { text: "error: needs_review:\nthis push needs review", isError: true } : { text: "{\"repo\":\"acme/app\"}", isError: false }),
   };
@@ -1436,7 +1436,7 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   await makeRepo(join(dir, "acme", "inst.git"), 1);
   const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const called: { name: string; args: unknown }[] = [];
-  const agentCalls: AgentCalls = { tools: async () => [], listed: async () => {}, offers: async () => false, call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
+  const agentCalls: AgentCalls = { tools: async () => [], listed: async () => {}, released: async () => {}, offers: async () => false, call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
   // The instance repository is outside every list a publish reaches (`listed`).
   const w = await world({ agent: {}, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: () => false, instanceRepo: "acme/inst" });
   const grant = (tool: string) =>

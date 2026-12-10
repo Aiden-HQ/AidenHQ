@@ -18,4 +18,5 @@ export { resumeCapped } from "./capped.ts";
 export { checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitNotice, subjectOf } from "./owner-call.ts";
 export { questionRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
-export { Cause, Episode, IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, resolveIncident, type IncidentPort, type OpenIncident } from "./incidents.ts";
+export { CANARY, PROOF_FILER, ProofEvidence, ProofRoute, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";
+export { Cause, Episode, IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, rekeyIncident, resolveIncident, type IncidentPort, type OpenIncident } from "./incidents.ts";

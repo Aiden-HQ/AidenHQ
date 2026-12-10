@@ -181,43 +181,14 @@ test("a canary that no model refuses raises nothing, and one over the spend limi
   expect(spent.or.requests).toHaveLength(0);
 });
 
-test("the configured models are the roles' picks, agents' own and declared models, and code review's, each once", async () => {
-  const w = await world();
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("insert into core.agents (workspace_id, key, name, model, models) values ($1, 'a', 'A', 'role:advisor', $2), ($1, 'b', 'B', 'vendor/declared', '{}'), ($1, 'c', 'C', 'role:default', $3)", [w.ws, "{}", JSON.stringify({ openrouter: { model: "vendor/own", effort: "high" } })]);
-    await tx.query("insert into core.agents (workspace_id, key, name, model, enabled) values ($1, 'off', 'Off', 'vendor/disabled', false)", [w.ws]);
-  });
-  const roles: Record<string, string> = { "role:default": "vendor/d", "role:checker": "vendor/c", "role:advisor": "vendor/a", "role:chat": "vendor/d" };
-  // The catalog lists these; a declared id it no longer lists is left out, as the loop runs its role's model instead.
-  const listedIds = new Set(["vendor/own", "vendor/declared"]);
-  const models = {
-    provider: () => "openrouter" as const,
-    resolve: (id: string) => ({ model: roles[id] ?? "", effort: "" }),
-    resolveAgent: (m: { openrouter?: { model: string } }) => {
-      const id = m.openrouter?.model;
-      if (id && !listedIds.has(id)) throw new Error("unlisted");
-      return { model: id ?? "vendor/d", effort: "" };
-    },
-  };
-  await w.db.owner.tx((tx) => tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'gone', 'Gone', 'vendor/delisted')", [w.ws]));
-  const list = await configuredModels({ store: w.db.store, ws: w.ws, models, review: async () => [{ engine: "codex", model: "vendor/c", route: "responses" }, { engine: "codex", model: "vendor/review", route: "responses" }] });
-  const keys = [...new Set(list.map((t) => `${t.provider}:${t.model}`))].sort();
-  expect(keys).toEqual(["openrouter:vendor/a", "openrouter:vendor/c", "openrouter:vendor/d", "openrouter:vendor/declared", "openrouter:vendor/own", "openrouter:vendor/review"]);
-  // Agents' models follow the provider in use; code review's stay OpenRouter's.
-  const onPlan = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "chatgpt" as const }, review: async () => [{ engine: "codex", model: "vendor/review", route: "responses" }] });
-  expect(onPlan.filter((t) => t.model === "vendor/review")).toEqual([{ model: "vendor/review", provider: "openrouter", engine: "codex", route: "responses" }]);
-  expect(onPlan.filter((t) => t.model === "vendor/declared")).toEqual([]);
-  const claude = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "claude" as const }, review: async () => [{ engine: "codex", model: "vendor/review", route: "responses" }] });
-  expect(claude).toEqual([{ model: "vendor/review", provider: "openrouter", engine: "codex", route: "responses" }]);
+test("the probe's models are code review's alone: agents' routes are proved by a real run", async () => {
+  const list = await configuredModels({ review: async () => [{ engine: "codex", model: "vendor/c", route: "responses" }, { engine: "codex", model: "vendor/review", route: "responses" }] });
+  expect(list.map((t) => `${t.provider}:${t.model}`).sort()).toEqual(["openrouter:vendor/c", "openrouter:vendor/review"]);
+  expect(await configuredModels({})).toEqual([]);
 });
 
 test("configured models carry each code-review target's engine and its engine's route", async () => {
-  const w = await world();
-  const models = { provider: () => "openrouter" as const, resolve: (id: string) => ({ model: id, effort: "" }), resolveAgent: () => ({ model: "vendor/d", effort: "" }) };
   const list = await configuredModels({
-    store: w.db.store,
-    ws: w.ws,
-    models,
     review: async () => [
       { engine: "claude-code", model: "vendor/claude", route: "messages" },
       { engine: "skill:acme", model: "vendor/skill", harness: "claude-code", route: "messages" },

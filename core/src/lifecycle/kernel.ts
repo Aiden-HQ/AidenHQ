@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountHttpTimings, openCanaryTargets, settleCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountHttpTimings, openCanaryTargets, proofResults, proveRelease, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -196,6 +196,17 @@ export async function runKernel(env: Env): Promise<void> {
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
+  // Graduation's release proof (`/api/box-proof`), on the core once it runs.
+  const proofCore = () => startedCore ?? (() => { throw new Error("the core has not started yet: try again"); })();
+  const boxProof = {
+    release,
+    ask: async () => {
+      const c = proofCore();
+      const r = await proveRelease({ store: c.store, ws, models, release, run: c.incidents, log: (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "") }, { kind: "ask" });
+      return { notConfigured: r.inventory.notConfigured, proofs: r.proofs };
+    },
+    results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
+  };
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
   const ownerUpdateEntry = updater
     ? {
@@ -223,7 +234,7 @@ export async function runKernel(env: Env): Promise<void> {
     appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_DOOR_ORIGIN ? { doorOrigin: env.AIDENHQ_DOOR_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, library, stream: loop.stream, models, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, setKey: async (key) => { const r = await provider(p.store).setKey(p.ws, "openrouter", key); return "kind" in r ? r : { connected: true as const }; }, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    board: { ws, library, stream: loop.stream, models, boxProof, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, setKey: async (key) => { const r = await provider(p.store).setKey(p.ws, "openrouter", key); return "kind" in r ? r : { connected: true as const }; }, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
     modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
@@ -245,16 +256,20 @@ export async function runKernel(env: Env): Promise<void> {
   // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
   // what fails is the fleet's incident, probed again hourly until it answers (`settleCanary`).
   let canary: ReturnType<typeof startCanary> | undefined;
+  let proofs: ReturnType<typeof startBoxProof> | undefined;
   mountHttpTimings(core.http, { probeKey: env.AIDENHQ_PROBE_KEY });
   const gateway = core.gateway;
   if (gateway) {
     const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
-    void gate.whenOpen().then(() => {
+    const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
+    void gate.whenOpen().then(async () => {
+      // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
+      proofs = startBoxProof({ store: core.store, ws, models, release, run: core.incidents, log, ...(review ? { review } : {}) });
+      await proofs.ready;
       canary = startCanary({
         log,
         run: async (only) => {
-          const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
-          const targets = only ?? (await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) }));
+          const targets = only ?? (await configuredModels(review ? { review } : {}));
           // Code review's models are OpenRouter's whatever runs the agents: its list loads beside the active provider's.
           await catalogsLoaded(models, [...new Set(targets.map((t) => t.provider))]);
           return runCanary({ store: core.store, ws, gateway, release, log }, targets);
@@ -350,6 +365,7 @@ export async function runKernel(env: Env): Promise<void> {
     clearInterval(attesting);
     updates?.stop();
     canary?.stop();
+    proofs?.stop();
     control?.stop();
     void cutoverOwner.close();
     models.close();

@@ -147,6 +147,22 @@ export async function resolveIncident(w: W, producer: string, r: IncidentResolve
   return "closed";
 }
 
+/**
+ * Moves the producer's open incident from one cause to another, keeping its task, episode, history and delivered notices: the
+ * finding marker, the task's record and the episode's receipt take the new cause, so a raise of the same episode under it is a
+ * replay. Nothing is filed or said. False: no open incident under `from`, or one is already open under `to`.
+ */
+export async function rekeyIncident(w: W, producer: string, from: string, to: string): Promise<boolean> {
+  Cause.parse(to);
+  for (const c of [from, to].sort()) await lock(w, producer, c);
+  const open = await openTask(w, producer, from);
+  if (!open || (await openTask(w, producer, to))) return false;
+  await w.tx.query("update core.task_markers set marker = $4 where workspace_id = $1 and task_id = $2 and marker = $3", [w.ws, open.id, marker(producer, from), marker(producer, to)]);
+  await w.tx.query("update core.effects set result = $3 where workspace_id = $1 and effect_key = $2", [w.ws, taskRecord(open.id), JSON.stringify({ ...open.record, cause: to })]);
+  await w.tx.query("update core.effects set effect_key = $3 where workspace_id = $1 and effect_key = $2", [w.ws, receipt(producer, from, open.record.episode), receipt(producer, to, open.record.episode)]);
+  return true;
+}
+
 /** The producer's open incidents, for it to look for their recovery. */
 export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): Promise<OpenIncident[]> {
   const { rows } = await w.tx.query(

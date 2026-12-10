@@ -19,6 +19,8 @@ export type AgentCalls = {
   // `images`: data URLs a tool returned (a file read), shown to Codex beside its text.
   // `id`: the MCP request's id, so a transport retry of the same call is the same step (answered from its journal, never done twice).
   // `as`, `ack`: the tool that answered and its `ack`, when it is not the one listed under `name` (a tail tool's call, by the name it gives).
+  // A call's answer went back to the box (it cleared the release check), answered without error.
+  released(caller: SandboxCaller, name: string, args: Record<string, unknown>): Promise<void>;
   call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[]; as?: string; ack?: boolean }>;
   // Whether the run can call `name` now, listed or not.
   offers(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string): Promise<boolean>;
@@ -83,6 +85,7 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
         return { content: [{ type: "text", text: `unknown tool ${real.slice(0, 80)}` }], isError: true };
       }
     }
+    if (!out.isError && "at" in out && out.at) await o.calls.released(out.at, real, r.params.arguments ?? {});
     const images = "images" in out && out.images ? out.images.flatMap(imageBlock) : [];
     return { content: [{ type: "text", text: out.text }, ...images], ...(out.isError ? { isError: true } : {}) };
   });

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { startOfDay } from "../notify/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { AttemptCtx, ModuleGate } from "../work/index.ts";
+import { ProofSpec, type AttemptCtx, type ModuleGate } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
 import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
@@ -27,7 +27,7 @@ export type EnvDeps = Pick<ContextDeps, "prompts" | "skills" | "facts" | "now"> 
   fleet?: ModuleGate;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional(), proof: ProofSpec.optional() }).nullable() });
 export type AgentRow = z.infer<typeof AgentRow>;
 
 export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow; chat: boolean; standing: boolean; scope: string[] | null; taskSince: Date | undefined; env: ToolEnv }> {
