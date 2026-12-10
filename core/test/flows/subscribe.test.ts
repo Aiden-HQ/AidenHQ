@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
-import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, episodeKey, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -146,6 +146,46 @@ test("close_marked ends the open tasks this module's subscriber filed with the m
     await s.post({ id: "c3" });
     await drained(s, sub);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [filed])).toHaveLength(1);
+  }));
+
+test("close_marked with unarmed_item closes only while that item is still the task's newest and unarmed", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix PR 9", markers: ["fix:a#9"] }));
+    await s.post({ id: "g1" });
+    await drained(s, sub);
+    const t = TaskId.parse((await s.w.q("select id from core.tasks where title = 'Fix PR 9'"))[0]?.id);
+    await s.w.settled(t);
+    const newest = async () => z.string().parse((await s.w.q("select id from core.work_items where task_id = $1 order by ended_at desc nulls first, id desc limit 1", [t]))[0]?.id);
+    const first = await newest();
+    const reported = (item: string) => until("the episode is reported", async () => (await s.w.q("select 1 from core.effects where effect_key = $1", [episodeKey(item)])).length > 0 || (await s.w.core.pass(), false));
+    await reported(first);
+    const status = async () => (await s.w.q("select status from core.tasks where id = $1", [t]))[0]?.status;
+    const closeWith = async (id: string, item: string) => {
+      s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:a#9"], body: "closing", unarmed_item: item }));
+      await s.post({ id });
+      await drained(s, sub);
+    };
+    // New input starts the next item's run before the module reads anything: the stale report closes nothing.
+    const hold = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await hold.promise, {}));
+    await s.w.tx((x) => enqueue(x, { agent, task: t, key: "more", input: { sender: { kind: "system" }, authority: "owner", body: { more: true } } }));
+    await until("the next run started", async () => (await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [t])).length > 0 || (await s.w.core.pass(), false));
+    await closeWith("g2", first);
+    expect(await status()).toBe("open");
+    expect(await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [t])).toHaveLength(1);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'closing'", [t])).toEqual([]);
+    hold.resolve();
+    await s.w.settled(t);
+    // The newest item, once reported and with nothing armed, closes it.
+    const second = await newest();
+    expect(second).not.toBe(first);
+    await reported(second);
+    await closeWith("g3", first);
+    expect(await status()).toBe("open");
+    await closeWith("g4", second);
+    expect(await status()).toBe("cancelled");
   }));
 
 test("a module subscribed to attempt.started hears each run start with its task", () =>

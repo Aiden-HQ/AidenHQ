@@ -8,6 +8,7 @@ import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { unarmedSql } from "./unarmed.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -66,8 +67,10 @@ export const Effect = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
   // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
-  // and so is one waiting on a delivery whose outcome is unknown.
-  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
+  // and so is one waiting on a delivery whose outcome is unknown. `unarmed_item` (the `item` of the `task.unarmed` event being
+  // answered): each task closes only while that item is still its newest work item and still unarmed, checked under the task's
+  // lock; otherwise it stays open (no event, no error: input arrived since, and its run's start reaches the module).
+  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), unarmed_item: z.string().min(1).max(500).optional() }),
   // Ends the open task carrying the filing `key`, when this module filed it (role 'owner') or its manifest's `closes_labelled`
   // names one of the task's labels; `body` is a notice that wakes no one. A delivery wait still unknown keeps it, as above.
   z.strictObject({ kind: z.literal("close_keyed"), position, key: FilingKey, as: z.enum(["done", "cancelled"]).default("cancelled"), body: z.string().min(1).max(100_000) }),
@@ -1183,6 +1186,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         for (const row of open.rows) {
           const task = TaskId.parse(row.id);
           assertLocked(locked, task, "close_marked");
+          if (e.unarmed_item !== undefined && (await w.tx.query(`select 1 from (${unarmedSql("$1", "$2", true)}) u where u.item = $3`, [w.ws, task, e.unarmed_item])).rowCount === 0) continue;
           await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
           await close(w, task, "cancelled", { kind: "system" }, { key: `${k}:close:${task}`, item });
         }
