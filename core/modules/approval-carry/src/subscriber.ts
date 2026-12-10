@@ -1,27 +1,36 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
-//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs;
-//              and any event first retries a settings pass that has not finished.
+//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.pr_state`
+//              marks what drifted or still waits due (DB only); any event first retries a settings pass that has not finished.
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
+//   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
-import { bindingOf, changedRepos, evaluate, groupClosed, groupRequested, outcome, resync, settle } from "./evaluate.ts";
+import { backOff, bindingOf, changedRepos, drain, evaluate, moreDue, oldestDue, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
-const Stored = z.array(z.object({ position: z.string(), kind: z.literal("call"), connection: z.literal("github_checker"), tool: z.string(), args: z.record(z.string(), z.unknown()) }));
+const Stored = z.array(
+  z.union([
+    z.object({ position: z.string(), kind: z.literal("call"), connection: z.literal("github_checker"), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
+    z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal("approval_carry.due"), body: z.record(z.string(), z.never()) }),
+  ]),
+);
+type Effect = CallEffect | Emit;
 type Ev = z.infer<typeof Event>;
 
 const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
 
-async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<CallEffect[]>): Promise<CallEffect[]> {
-  const events = z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((e) => {
+const events = (input: unknown): Ev[] =>
+  z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((e) => {
     const p = Event.safeParse(e);
     return p.success ? [p.data] : [];
   });
-  const out: CallEffect[] = [];
-  for (const e of events) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
+
+async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>): Promise<Effect[]> {
+  const out: Effect[] = [];
+  for (const e of events(input)) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
   return out;
 }
 
@@ -52,8 +61,8 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
 export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
 
-async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> {
-  if (e.kind === "github.resync") return resync(ctx, repo, e.position);
+async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
+  if (e.kind === "github.pr_state") return snapshot(ctx, repo, e.body.data, e.position);
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));
     return [];
@@ -109,3 +118,33 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
     }
     return [];
   });
+
+// One transaction per event: the verdict, the due row and the effects it owes commit together. A judging that fails rolls all
+// of that back; the PR is then backed off on its own and the event records only the ask for the next pass, so one failing PR
+// never holds the others (nor poisons the event).
+export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
+  const out: Effect[] = [];
+  for (const e of events(input)) {
+    const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+    if (prior) {
+      out.push(...Stored.parse(prior.effects));
+      continue;
+    }
+    let mine: Effect[];
+    try {
+      mine = await ctx.db.tx(async (tx) => {
+        const owed = e.kind === "approval_carry.due" ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position) : [];
+        await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(owed)]);
+        return owed;
+      });
+    } catch (err) {
+      const failed = await oldestDue(ctx.db.query);
+      console.error(`approval-carry: judging ${failed ? `${failed.repo}#${failed.number}` : "a due PR"} failed; it is tried again after a backoff`, err);
+      if (failed) await backOff(ctx.db.query, failed);
+      mine = await moreDue(ctx.db.query, e.position);
+      await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [e.position, JSON.stringify(mine)]);
+    }
+    out.push(...mine);
+  }
+  return out;
+}

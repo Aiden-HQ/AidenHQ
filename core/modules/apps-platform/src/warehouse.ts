@@ -10,8 +10,10 @@ import { Refused, pageRows, parse, who } from "./util.ts";
 const ROWS = 200;
 const BYTES = 200_000;
 // What a source_new page reads from the warehouse, and the part of it the answer keeps: the model keeps 16,000 characters of a
-// tool result (core's TOOL_RESULT_MAX), cut from the end, so a page is bounded here, before its cursor is computed, and the
-// cursor names the last row actually returned. A row is cut to SOURCE_ROW_CHARS, which always fits the page.
+// tool result (core's TOOL_RESULT_MAX), cut from the end, so the delivered page is bounded here, before its cursor is
+// computed, and the cursor names the last row actually delivered. A row is cut to SOURCE_ROW_CHARS, which always fits the
+// page. SOURCE_BYTES is the internal fetch guard: it keeps a large result out of the worker, and PAGE_CHARS is the page the
+// caller reads.
 const SOURCE_BYTES = 40_000;
 const SOURCE_ROW_CHARS = 3_000;
 const PAGE_CHARS = 12_000;
@@ -198,16 +200,33 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
     if (kept > 0 && size > PAGE_CHARS) break;
   }
   const got = { rows: parsed.rows.slice(0, kept), cut: parsed.cut };
+  // Which size guard ended the page: the delivered-page budget (`page_chars`), or the internal fetch guard (`byte_cap`).
+  // `limit` ending it is not a size guard. A trimmed page is the common case: PAGE_CHARS is below SOURCE_BYTES, so the page
+  // budget ends it first; the fetch guard only ends a page whose rows are bytes-heavy (non-ASCII) enough to pass SOURCE_BYTES
+  // before PAGE_CHARS.
   const trimmed = kept < parsed.rows.length;
+  const capped = trimmed || got.cut;
   const last = got.rows.length ? raw[got.rows.length - 1]?.n : undefined;
   const seq = last != null ? String(last) : cursor !== null ? String(cursor) : null;
+  if (seq !== null) {
+    // A read can only move this position up; one above the view's newest row is from a seq reset and is replaced.
+    await ctx.db.query(
+      `insert into served_cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
+       on conflict (agent, view, filter_key) do update set seq = case when served_cursors.seq > $5::bigint then excluded.seq else greatest(served_cursors.seq, excluded.seq) end, updated_at = now()`,
+      [agent, view, key, seq, newest],
+    );
+  }
   return {
     rows: got.rows,
     // Ack this once the rows are handled; the next call with the same filter starts after it.
     cursor: seq !== null && key ? `${seq}.${key}` : seq,
-    capped: got.cut,
-    byte_cap: SOURCE_BYTES,
-    more: got.cut || trimmed || raw.length === limit,
+    capped,
+    ...(got.cut && !trimmed ? { byte_cap: SOURCE_BYTES } : {}),
+    page_chars: PAGE_CHARS,
+    row_chars: SOURCE_ROW_CHARS,
+    // A row cut to row_chars is delivered as {_truncated_row}; say so rather than let it read as a whole row.
+    rows_truncated: got.rows.some((r) => "_truncated_row" in r),
+    more: capped || raw.length === limit,
   };
 }
 
@@ -224,6 +243,24 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
   if (newest === null || Number(m[1]) > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
+  const filterKey = m[2] ?? "";
+  const served = await ctx.db.query("select seq from served_cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+  const servedRaw = served.rows.length ? Number(served.rows[0]?.seq) : null;
+  // A position above the view's newest row is stale (a seq reset): it guards nothing in this epoch, so it cannot authorise an ack.
+  const servedSeq = servedRaw !== null && servedRaw <= newest ? servedRaw : null;
+  if (servedSeq !== null && Number(m[1]) > servedSeq) {
+    throw new Refused(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
+  }
+  if (servedSeq === null) {
+    // No read has served this cursor in this epoch: only a position the agent already acked may be repeated, so a warehouse_query read
+    // (or any ack source_new never returned) cannot move the cursor past rows the agent was not served.
+    const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+    const storedRaw = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
+    const storedSeq = storedRaw !== null && storedRaw <= newest ? storedRaw : null;
+    if (storedSeq === null || Number(m[1]) > storedSeq) {
+      throw new Refused(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
+    }
+  }
   // Forward only, but a stored position already past the view's newest row (a seq reset or a foreign value) is replaced.
   await ctx.db.query(
     `insert into cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)

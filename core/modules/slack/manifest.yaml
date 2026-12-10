@@ -777,6 +777,7 @@ pages:
     icon: chat
     order: 30
     connection: slack_config
+    static: true
     tools:
       - create_agent_app
       - update_app

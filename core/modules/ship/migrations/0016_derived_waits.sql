@@ -23,7 +23,7 @@ update fixes set ended_at = at where ended;
 alter table asks add column refused text;
 alter table asks drop constraint asks_kind_check;
 -- `dismiss`: the approval check's dismissal; `review`: Ship's request for a person's review at that head.
-alter table asks add constraint asks_kind_check check (kind in ('retarget', 'update', 'rerun', 'unwedge', 'title', 'fork_review', 'approve', 'unapprove', 'resolve', 'dismiss', 'review'));
+alter table asks add constraint asks_kind_check check (kind in ('retarget', 'update', 'rerun', 'unwedge', 'title', 'fork_review', 'approve', 'unapprove', 'resolve', 'dismiss', 'review', 'settle'));
 
 -- A repair that ended for a person keeps its words at that head; its attempts are retried with backoff, never capped.
 alter table repairs add column held text;
@@ -44,7 +44,7 @@ update adoptions set next_at = now() where state <> 'closed';
 -- A fix task's start is no longer a queued read: its PR's round sees a close itself.
 delete from pending where kind = 'started';
 
-alter table adoptions drop column held_kind, drop column held_for, drop column held_why, drop column rounded_at;
+alter table adoptions drop column held_kind, drop column held_for, drop column held_why, drop column rounded_at, drop column settling_since;
 alter table adoptions drop constraint adoptions_state_check, add constraint adoptions_state_check check (state in ('active', 'stopped', 'closed'));
 create index adoptions_due on adoptions (next_at) where state <> 'closed';
 

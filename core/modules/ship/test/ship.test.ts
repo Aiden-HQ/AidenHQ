@@ -1051,7 +1051,7 @@ test("a merge GitHub refused is asked again hourly, said on the PR once per reas
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", why)).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "active" });
   const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
-  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again hourly); ${REPO}#24: 403`));
+  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again, at most hourly); ${REPO}#24: 403`));
   // Within the hour nothing is asked, however often it is rounded; after it, the merge is asked again through the full round.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [24] })), "pr_merge")).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
@@ -1123,7 +1123,7 @@ test("a refusal's note that failed to post is sent again by a later round", asyn
   await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' where number = 224");
   const retry = await feed(h, event("status", { head: "h1", prs: [224] }));
   expect(calls(retry, "pr_merge")).toEqual([]);
-  expect(calls(retry, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  expect(calls(retry, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again soon, then less often (at most hourly).") })]);
   // Delivered this time, so another round says nothing.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [224] })), "pr_note")).toEqual([]);
 });
@@ -1133,7 +1133,7 @@ test("a member's PR is told GitHub's refusal once, and a new head clears it", as
   await h.setting("ship", ship);
   await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
   const refuse = () => outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
-  expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again soon, then less often (at most hourly).") })]);
   expect(calls(await refuse(), "pr_note")).toEqual([]);
   // The hourly ask says nothing of its own, and the same refusal again is not said twice.
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 224");
@@ -2103,4 +2103,78 @@ test("a push by someone else while a fix is queued ends that fix, and Ship takes
   await dueNow(h, 122);
   const after = await tick(h);
   expect(after).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") }), merge(122, "h2")]));
+});
+
+// Merge races (12-10): GitHub's merge state is advisory, and a refused or unsent merge is asked again within minutes on a doubling
+// backoff (from a minute, at most an hour), never held; a move of the default branch brings the longest-waiting PR forward.
+const dueIn = async (x: ShipWorld, n: number) => Number((await rows(x, `select extract(epoch from next_at - now())::float8 as s from mod_ship.adoptions where number = ${n}`))[0]?.s);
+
+test("a merge refused at its head is asked again within minutes, never held: a recheck before sending, a merge that collided", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 30, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(30, "h1")]);
+  // The code host's recheck right before sending found the PR not ready: nothing was sent, and it is read again a minute later.
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: wait: GitHub has not said it can merge it yet (it reads UNKNOWN)")).toEqual([]);
+  expect(await dueIn(h, 30)).toBeGreaterThan(0);
+  expect(await dueIn(h, 30)).toBeLessThanOrEqual(60);
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await dueNow(h, 30);
+  expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(30, "h1")]);
+  // GitHub refused it (two merges landed at once): asked again on a doubling wait from a minute.
+  await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Base branch was modified. Review and try the merge again.");
+  expect(await dueIn(h, 30)).toBeGreaterThan(60);
+  expect(await dueIn(h, 30)).toBeLessThanOrEqual(120);
+  expect(await waitRow(h, 30)).toMatchObject({ state: "active" });
+  // The default branch moving (the feed's push) makes the longest-refused PR due now, not after its wait.
+  expect((await feed(h, event("push", { ref: "refs/heads/main" }))).filter((e) => e.tool === "pr_merge")).toEqual([merge(30, "h1")]);
+  // A refusal of a head the PR has since moved off is no word on the new head.
+  await h.facts({ task: "t1", head: "h2" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 30, head: "h2" })), "pr_merge")).toEqual([{ repo: REPO, number: 30, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 30, head: "h1" }, "failed", "failed: the vendor refused the write: 409 Head branch was modified.")).toEqual([]);
+  expect((await rows(h, "select head, merge_asked, refused from mod_ship.adoptions where number = 30"))[0]).toEqual({ head: "h2", merge_asked: "h2", refused: null });
+});
+
+test("a green PR GitHub has not yet said it can merge is read again within minutes on a doubling wait, never held, and merges once it can", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", settling: true });
+  expect(calls(await feed(h, event("pull_request.opened", { number: 50, head: "h1" }, { author: "aidenhq" })), "pr_merge")).toEqual([]);
+  expect(await waitRow(h, 50)).toMatchObject({ state: "active", wait_code: "settling" });
+  expect(await dueIn(h, 50)).toBeLessThanOrEqual(60);
+  for (const tries of [2, 3, 4]) {
+    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '2 hours' where kind = 'settle'");
+    await dueNow(h, 50);
+    expect(calls(await tick(h), "pr_merge")).toEqual([]);
+    expect((await rows(h, "select tries from mod_ship.asks where kind = 'settle'"))[0]).toEqual({ tries });
+    expect(await waitRow(h, 50)).toMatchObject({ state: "active", wait_code: "settling" });
+  }
+  // A settle's read is no merge ask: a read that finds the PR ready merges at once. A push to the default branch brings it forward.
+  await h.facts({ task: "t1" });
+  expect((await feed(h, event("push", { ref: "refs/heads/main" }))).filter((e) => e.tool === "pr_merge")).toEqual([merge(50, "h1")]);
+});
+
+test("a PR moved onto another base by a person brings that base in before it merges, so CI runs against it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 }, base: "main" });
+  await feed(h, event("pull_request.opened", { number: 51, head: "h1" }, { author: "aidenhq" }));
+  await h.facts({ task: "t1", base: "release" });
+  const round = await feed(h, event("status", { head: "h1", prs: [51] }));
+  expect(calls(round, "pr_merge")).toEqual([]);
+  expect(calls(round, "pr_update_branch")).toEqual([{ repo: REPO, number: 51, head: "h1" }]);
+});
+
+test("each move of the default branch makes the repo's longest-refused PR due: one PR a move, never one whose ask is in flight", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  for (const n of [41, 42, 43]) expect(await feed(h, event("pull_request.opened", { number: n, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(n, "h1")]);
+  for (const n of [42, 43]) await outcome(h, "pr_merge", { repo: REPO, number: n, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check \"ci-required\" is expected.");
+  await rows(h, "update mod_ship.adoptions set refused_at = refused_at - interval '1 second' where number = 42");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await said(h, `merge:${REPO.toLowerCase()}#41@h1`, "pr_merge", "delivered");
+  expect(calls(await feed(h, event("push", { ref: "refs/heads/main" })), "pr_merge")).toEqual([{ repo: REPO, number: 42, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  // 42's ask is in flight: the next move skips it and takes 43.
+  expect(calls(await feed(h, event("push", { ref: "refs/heads/main" })), "pr_merge")).toEqual([{ repo: REPO, number: 43, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
 });

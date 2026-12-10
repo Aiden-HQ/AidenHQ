@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { holds, PolicyRefused } from "../policy/index.ts";
@@ -44,10 +45,8 @@ export const RunState = z.object({
   stalled: z.string().optional(),
   // The provider refused a call for its limit or a lost sign-in (the box gateway): the run waits it out and goes on.
   paused: z.object({ kind: z.enum(["quota", "auth"]), resetAt: z.string().optional(), message: z.string() }).optional(),
-  // The calls whose effect on this state is applied (their step names): a retried request is not applied twice.
+  // What a box that ran before the journal became rows (`core.sandbox_answers`) journaled here: read, never added to.
   applied: z.array(z.string()).optional(),
-  // The completed answers of the calls `applied` names, by step: a retried request reads its first answer back rather
-  // than running its handler again against newer state (the advisor cap, a counter, a list that has since moved on).
   answers: z.record(z.string(), z.object({ text: z.string(), isError: z.boolean() })).optional(),
   // The comments the box's turn has read (steered into it mid-run), by generation: the run's work item covers them once the box ends done.
   read: z.object({ gen: z.number().int(), ids: z.array(z.string()) }).optional(),
@@ -60,6 +59,50 @@ export const RunState = z.object({
   looped: z.string().optional(),
 });
 export type RunState = z.infer<typeof RunState>;
+
+// The journal of a box's calls, a row per step (`core.sandbox_answers`): a retried request is not applied twice and reads its first
+// answer back rather than running its handler again against newer state (the advisor cap, a counter, a list that has since moved on).
+// The newest REPLAY_ANSWERS answers are readable (a retry follows its lost response at once) and the last REPLAY_STEPS stay applied;
+// older rows lose their text and go in blocks of REPLAY_BLOCK, so a call writes one row, not a delete too.
+const REPLAY_STEPS = 200;
+const REPLAY_ANSWERS = 16;
+const REPLAY_BLOCK = 50;
+type Journaled = { applied: boolean; kept?: { text: string; isError: boolean } };
+type Box = { ws: string; sandbox: string; gen: number };
+
+async function lookup(q: Pick<Tx, "query">, c: Box, state: RunState, step: string): Promise<Journaled> {
+  const { rows } = await q.query(
+    `select text, is_error, step in (select step from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and text is not null order by seq desc limit $5) as recent
+     from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and step = $4`,
+    [c.ws, c.sandbox, c.gen, step, REPLAY_ANSWERS],
+  );
+  if (rows[0]) return { applied: true, ...(typeof rows[0].text === "string" && rows[0].recent === true ? { kept: { text: rows[0].text, isError: rows[0].is_error === true } } : {}) };
+  const kept = state.answers?.[step];
+  return { applied: state.applied?.includes(step) === true, ...(kept ? { kept } : {}) };
+}
+
+/** Journals a step in the transaction that holds the box's row (`for update`); false when it was already applied. No `answer`: nothing kept (images can be megabytes). */
+async function journal(tx: Tx, c: Box, state: RunState, step: string, answer: { text: string; isError: boolean } | undefined): Promise<boolean> {
+  if (state.applied?.includes(step)) return false;
+  const { rows } = await tx.query(
+    `insert into core.sandbox_answers (workspace_id, sandbox, gen, step, seq, text, is_error)
+     select $1::uuid, $2::text, $3::int, $4::text, coalesce(max(seq), 0) + 1, $5::text, $6::boolean from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3
+     on conflict do nothing returning seq`,
+    [c.ws, c.sandbox, c.gen, step, answer?.text ?? null, answer?.isError ?? false],
+  );
+  if (!rows[0]) return false;
+  const seq = z.coerce.number().parse(rows[0].seq);
+  if (seq % REPLAY_BLOCK === 0) {
+    await tx.query("delete from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and seq <= $4", [c.ws, c.sandbox, c.gen, seq - REPLAY_STEPS]);
+    // The text outside the window can no longer be replayed; the step rows stay to keep a retry from applying twice.
+    await tx.query(
+      `update core.sandbox_answers set text = null where workspace_id = $1 and sandbox = $2 and gen = $3 and text is not null
+         and step not in (select step from core.sandbox_answers where workspace_id = $1 and sandbox = $2 and gen = $3 and text is not null order by seq desc limit $4)`,
+      [c.ws, c.sandbox, c.gen, REPLAY_ANSWERS],
+    );
+  }
+  return true;
+}
 
 /** The tools a Codex run is offered, in the loop's order: every one is callable by name, the tail ones too. */
 export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !HELD(t) && (!untrusted || UNTRUSTED_OK(t)));
@@ -131,12 +174,12 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // A retried request reads its first answer back, whatever resolves now: the named tool's (journaled under its own step), else
       // the tail tool's own (a miss).
       if (tail && id !== undefined) {
-        const answers = (await readState(caller.ws, caller.sandbox)).answers ?? {};
+        const state = await readState(caller.ws, caller.sandbox);
         // Only for a tool the run may still use (an untrusted run keeps the core's alone): its connection may just be down.
         const c = "call" in tail && (!caller.untrusted || UNTRUSTED_OK(tail.call)) ? tail.call : undefined;
-        const named = c && answers[`mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(c.connection, c.tool), c.args])}`];
-        if (named) return { text: named.text, isError: named.isError, as: modelToolName(c.connection, c.tool), ack: c.view ? asMcp(c.view).ack : false };
-        const own = answers[signalStep];
+        const named = c && (await lookup(store.pool, caller, state, `mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(c.connection, c.tool), c.args])}`)).kept;
+        if (c && named) return { text: named.text, isError: named.isError, as: modelToolName(c.connection, c.tool), ack: c.view ? asMcp(c.view).ack : false };
+        const own = (await lookup(store.pool, caller, state, signalStep)).kept;
         if (own) return { text: own.text, isError: own.isError };
       }
       if (tail && ("answer" in tail || !tail.call.view)) {
@@ -171,7 +214,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const real = got.tools.find((t) => t.name === name);
       // The tool that answered, for the MCP's release checks (a tail call's is the tool it named, not core__tool_call).
       const as = real ? { as: name, ack: asMcp(real).ack } : {};
-      const kept = id === undefined || !real ? undefined : before.answers?.[step];
+      const journaled = id === undefined ? undefined : await lookup(store.pool, caller, before, step);
+      const kept = real ? journaled?.kept : undefined;
       if (kept) return { text: kept.text, isError: kept.isError, ...as };
       const call = hashOf([name, args]);
       // The same call already answered the same way REPEAT_MAX - 1 times in a row is not run again: its answer will not change.
@@ -181,7 +225,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       }
       const out = await answer(got, caller, name, args, id, step);
       // A retried request already applied (one whose answer was not kept, such as an image) is counted once.
-      if (out !== STALE && !(id !== undefined && before.applied?.includes(step))) await tally(caller, call, out);
+      if (out !== STALE && !journaled?.applied) await tally(caller, call, out);
       return out === STALE ? out : { ...out, ...as };
     },
   };
@@ -194,11 +238,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
       if (!rows[0]) return;
       const s = RunState.parse(rows[0]?.run_state ?? {});
-      if (step && out) {
-        if (s.applied?.includes(step)) return;
-        s.applied = [...(s.applied ?? []), step].slice(-200);
-        s.answers = Object.fromEntries(Object.entries({ ...s.answers, [step]: { text: out.text, isError: out.isError } }).slice(-16));
-      }
+      if (step && out && !(await journal(tx, caller, s, step, out))) return;
       s.calls += 1;
       s.failing = !out || out.isError ? s.failing + 1 : 0;
       if (!out) s.looped ??= `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again`;
@@ -248,14 +288,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       if (!rows[0]) return false;
       const s = RunState.parse(rows[0]?.run_state ?? {});
       // A call answered from its journal (a retried request) changes nothing a second time.
-      if (id !== undefined) {
-        if (s.applied?.includes(step)) return false;
-        s.applied = [...(s.applied ?? []), step].slice(-200);
-        // An answer carrying images is not kept (it can be megabytes); a retried one runs again, and `applied` keeps
-        // its effect from landing twice.
-        // The last few only: a retry follows its lost response at once, and an answer's text is not small.
-        if (!r.images?.length) s.answers = Object.fromEntries([...Object.entries({ ...s.answers, [step]: { text: r.output, isError: !r.moved } })].slice(-16));
-      }
+      // An answer carrying images is not kept: a retried one runs again, and its journaled step keeps its effect from landing twice.
+      if (id !== undefined && !(await journal(tx, caller, s, step, r.images?.length ? undefined : { text: r.output, isError: !r.moved }))) return false;
       // The latest close stands whole: a later one with no note drops an earlier note.
       if (r.close) {
         s.close = r.close;

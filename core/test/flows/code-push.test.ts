@@ -182,7 +182,8 @@ test("push lands the session's head once", async () => {
   const [row] = await r.x.q("select effect_key from core.writes where connection = 'code'");
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
   // A push proved only after a restart still gets its event, once.
-  await r.x.db.owner.pool.query("delete from events.log where kind = 'code.pushed'");
+  // Never recorded at all: neither the log row nor its receipt.
+  await r.x.db.owner.pool.query("with gone as (delete from events.log where kind = 'code.pushed' returning workspace_id, source, source_id) delete from events.keys k using gone g where k.workspace_id = g.workspace_id and k.source = g.source and k.source_id = g.source_id");
   await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key });
   await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key });
   expect(await pushed(r)).toHaveLength(1);

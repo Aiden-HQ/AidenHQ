@@ -504,7 +504,7 @@ export const codehostReads: Record<string, Read> = {
       // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
       const open_threads = open ? await openThreads(gh, owner, name, a.number, pr) : [];
       const app = await appApprovals(ctx, `${owner}/${name}`, a.number, pr.headRefOid);
-      const verdict = decide(state, pr.headRefOid, Date.now(), seen.review, path);
+      const verdict = decide(state, pr.headRefOid, seen.review, path);
       // An App approval left on an earlier commit may still count for GitHub's rules: nothing merges until it is dismissed.
       // The App's approval on this head counts only while GitHub still holds that review as an approval (a maintainer may have dismissed it).
       const appHere = app.here && verdict.do === "wait" && verdict.approval === true ? await stillApproved(gh, owner, name, a.number, pr.headRefOid, ctx) : app.here;
@@ -679,8 +679,8 @@ export const codehostWrites: Record<string, Write> = {
       const state = await mergeStateOf(gh, { owner, name, number: a.number });
       const path = await pathOf(gh, owner, name, state);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
-      const pre = decide(state, a.head, Date.now(), "unchecked", path);
-      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
+      const pre = decide(state, a.head, "unchecked", path);
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       if ((await appApprovals(ctx, `${owner}/${name}`, a.number, a.head)).stale) throw new Refused(`wait: ${owner}/${name}#${a.number} ${STALE_APPROVAL}`);
       const { mark: kept, pr_id: _id, ...rest } = a;
@@ -774,7 +774,7 @@ export const codehostWrites: Record<string, Write> = {
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       if (pr.baseRefName === state.repository?.defaultBranchRef?.name) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: it is on the default branch`);
       // Asked at intent and again right before sending: only a PR whose parent merged into the default branch moves.
-      const d = decide(state, pr.headRefOid, Date.now(), "unchecked", await pathOf(gh, owner, name, state));
+      const d = decide(state, pr.headRefOid, "unchecked", await pathOf(gh, owner, name, state));
       if (d.do !== "wait" || !d.retarget) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: ${d.do === "merge" ? "it is on the default branch" : d.why}`);
       return { ...a, repo: `${owner}/${name}`, base: d.retarget };
     },

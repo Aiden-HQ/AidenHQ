@@ -436,6 +436,34 @@ test("expired replay window shows resync", () =>
     expect((await inputsOf(s, task)).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id)).toEqual(["g3"]);
   }));
 
+test("a module subscription that declares on_behind: resync moves past a retention gap itself; one that doesn't stops", () =>
+  run(async (s) => {
+    const modules = [{ handler: "on_chat", filter: { connection: CONN, resource: "*" as const }, onBehind: "resync" as const }];
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", modules));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));
+    const id = async (m: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1", [m]))[0]?.id);
+    const [converges, needsAll] = [await id("watcher"), await id("other")];
+    // Both stop reading; retention removes what they had not seen.
+    await s.w.q("update core.subscriptions set state = 'behind' where module in ('watcher', 'other')");
+    await s.post({ id: "g1" });
+    await s.post({ id: "g2" });
+    await s.w.core.pass();
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
+    await s.w.q("update core.subscriptions set state = 'active' where module in ('watcher', 'other')");
+    await s.post({ id: "g3" });
+    await s.w.core.pass();
+    await s.w.core.pass();
+    // The converging one moved to the floor in the same transaction and read on; the gap stays on record, resolved.
+    expect((await s.subRow(converges)).state).toBe("active");
+    expect(s.handled.flat().map((e) => z.object({ body: z.object({ id: z.string() }) }).parse(e).body.id)).toContain("g3");
+    expect((await s.w.q("select outcome, resolved_at is not null as resolved from core.dispositions where subject = $1 order by at", [`subscription:${converges}`])).map((r) => [r.outcome, r.resolved])).toEqual([["window_expired", true], ["resynced", false]]);
+    // The other stops until the owner resyncs it, as before.
+    expect((await s.subRow(needsAll)).state).toBe("behind");
+    // A row already behind that comes to declare it is moved at the next sync.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" }, onBehind: "resync" }]));
+    expect((await s.subRow(needsAll)).state).toBe("active");
+  }));
+
 test("selector filters resource, data and contains as legacy", () => {
   const ev = { connection: "slack", resource: "C1", kind: "message", author: "U1", text: "Please pay the INVOICE", bot: false, data: { team: "T1", n: 2 } };
   const cases: [unknown, boolean][] = [

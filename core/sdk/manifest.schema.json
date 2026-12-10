@@ -3287,6 +3287,9 @@
             "type": "string",
             "pattern": "^ui:\\/\\/.*"
           },
+          "static": {
+            "type": "boolean"
+          },
           "tools": {
             "default": [],
             "type": "array",
@@ -3561,6 +3564,10 @@
           },
           "history": {
             "type": "boolean"
+          },
+          "on_behind": {
+            "type": "string",
+            "const": "resync"
           }
         },
         "required": [

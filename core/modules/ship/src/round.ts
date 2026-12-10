@@ -12,7 +12,8 @@ export type Fix = "conflicts" | "ci" | "review" | "carry" | "intent";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` is the checker's to finish, `approval` needs a person's approval, `changes` a reviewer asked for changes, `substantive` is a change a person must see. */
 export type Carry = "outage" | "approval" | "changes" | "substantive";
 /** The code-made writes Ship makes at most once per head. */
-export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title" | "fork_review" | "approve" | "unapprove";
+// `settle`: a read again of a PR GitHub has not yet called mergeable (nothing is sent; its tries pace the reads).
+export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title" | "fork_review" | "approve" | "unapprove" | "settle";
 /** The writes kept in `asks`: the code-made ones above, the resolve of the open review threads, the approval check's dismissal, and the review Ship requests of a person. */
 export type Asked = Ask | "resolve" | "dismiss" | "review";
 export type Book = {
@@ -22,7 +23,7 @@ export type Book = {
   /** The head a merge was last asked at, how long ago, and how many times at that head. */
   mergeAsked: { head: string; agoMs: number } | null;
   mergeAsks: number;
-  /** GitHub's refusal of the merge (direct or through its stack API), and how long ago: asked again hourly while it lasts. */
+  /** GitHub's refusal of the merge (direct or through its stack API), and how long ago: asked again on `refusedWait` while it lasts. */
   refused: { why: string; agoMs: number } | null;
   ciRounds: number;
   /** How long ago (ms) each code-made write was last asked at this head, how many times, whether GitHub took it, and the words of a refusal that keeps it from going again at this head. */
@@ -103,6 +104,7 @@ export const WAITS = {
   merge_left: { owner: "person", bound: null },
   merging: { owner: "github", bound: HOUR },
   merge_refused: { owner: "person", bound: null },
+  settling: { owner: "github", bound: 15 * MIN },
   carry_unread: { owner: "checker", bound: HOUR },
   repair: { owner: "ship", bound: HOUR },
   repair_held: { owner: "person", bound: null, hold: true },
@@ -134,8 +136,10 @@ const WEDGE_MS = 20 * MIN;
 const LAND_MS = 10 * MIN;
 /** How long a head made by a conflict fix waits on the repo's regenerating workflow before a person is told. */
 const REGEN_HOLD_MS = 30 * MIN;
-/** A merge GitHub refused is asked again after this long. */
-const REFUSED_WAIT_MS = HOUR;
+/** How long after a merge at a head was refused (by GitHub, or not sent by its own recheck), or GitHub read it not yet mergeable, it
+ *  is asked or read again: doubling from a minute with each ask at that head, at most an hour. A refusal is often GitHub's merge
+ *  state catching up after the base moved, or two merges landing at once: the next ask a minute later merges it. */
+export const refusedWait = (asks: number): number => Math.min(MIN * 2 ** Math.min(Math.max(asks - 1, 0), 6), HOUR);
 /** The wait before the n-th ask again of something that did not land or did nothing (a write, a fix): doubling from ten minutes, at most two hours. Never capped (owner): a stuck one is reported, not stopped. */
 export const backoff = (n: number): number => Math.min(10 * MIN * 2 ** Math.max(0, n - 1), 2 * HOUR);
 /** The check that judges a PR's title (a Conventional Commit), which no commit turns green. */
@@ -288,12 +292,22 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   // One it says needs something done (a branch rule, a change request, a skipped scan) is a person's, said on the PR; the round reads
   // it again, so a rule lifted at the same head merges.
   if (!f.ready && f.verdict.do === "fail") return wait("verdict_fail", `the code host won't merge it: ${f.verdict.why || "no reason given"}`);
-  if (!f.ready) return wait("verdict_wait", `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}`);
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
+  // Everything Ship judges passes and GitHub has not said it can merge yet (its merge state is stale after the base moved): read
+  // again on the merge's backoff (sooner when the default branch moves), never held; a read that finds it ready merges at once.
+  if (!f.ready && f.settling && rule === "ready") {
+    const why = `GitHub has not said it can merge yet${f.verdict.why ? `: ${f.verdict.why}` : ""}`;
+    const ago = b.asked.settle;
+    const left = ago === undefined ? 0 : refusedWait(b.tries.settle ?? 1) - ago;
+    return left > 0 ? wait("settling", why, left) : { kind: "ask", ask: "settle", then: { code: "settling", why } };
+  }
+  if (!f.ready) return wait("verdict_wait", `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}`);
   if (rule !== "ready") return wait("merge_left", "this repo's settings leave the merge to a person");
-  // GitHub's no to a merge may lift with no new commit (an App permission granted, a rule changed): asked again hourly.
-  if (b.refused && b.refused.agoMs < REFUSED_WAIT_MS) return wait("merge_refused", `GitHub refused the merge: ${b.refused.why}`, REFUSED_WAIT_MS - b.refused.agoMs);
+  // GitHub's no to a merge may lift with no new commit (its merge state caught up, another merge landed first, an App permission
+  // granted, a rule changed): asked again on a backoff, or sooner when the default branch moves.
+  const refusedFor = refusedWait(b.mergeAsks);
+  if (b.refused && b.refused.agoMs < refusedFor) return wait("merge_refused", `GitHub refused the merge: ${b.refused.why}`, refusedFor - b.refused.agoMs);
   if (b.mergeAsked?.head === f.head) {
     const left = backoff(b.mergeAsks) - b.mergeAsked.agoMs;
     if (left > 0) return wait("merging", "the merge was asked for at this head", left);
@@ -306,10 +320,12 @@ export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
 
 /** The status note a person reads on the PR, in fixed words: what Ship is doing, coarsely, so it changes only with the state. */
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"; why: string }): string | undefined {
+export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused" | "stale"; why: string }): string | undefined {
   switch (d.kind) {
     case "refused":
-      return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again every hour.`;
+      return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again soon, then less often (at most hourly).`;
+    case "stale":
+      return `GitHub has not said this pull request can merge, though everything Ship checks passes: ${d.why}. Ship keeps checking, at most hourly.`;
     case "adopted":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":

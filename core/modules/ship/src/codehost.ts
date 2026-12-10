@@ -99,7 +99,8 @@ const State = z.object({
   stale_app_approval: z.boolean().default(false),
   app_approved_here: z.boolean().default(false),
   open_threads: z.array(z.object({ id: z.string(), comment: z.number().int(), path: z.string().default(""), author: z.string().default(""), can_resolve: z.boolean().default(true) })).default([]),
-  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional() }).loose(),
+  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional(), settling: z.boolean().optional() }).loose(),
+  base_ref: z.string().nullish().transform((v) => v ?? ""),
 });
 
 /** What Ship reads of a PR: the code host's state, reduced to the facts the rounds judge. */
@@ -123,6 +124,10 @@ export type Facts = {
   ready: boolean;
   /** The code host's verdict when it is not `merge`: `fail` needs something done before it can merge (no wait clears it), `wait` clears by itself; `why` in its words. */
   verdict: { do: "merge" | "wait" | "fail" | "done"; why: string };
+  /** Everything Ship judges passes and GitHub has not yet said it can merge (its merge state is stale or not worked out): read again soon. */
+  settling: boolean;
+  /** The branch the PR merges into: a change (a retarget, by anyone) brings it in before the PR merges, so CI runs against it. */
+  base: string;
   /** Everything else passes, and the branch rules need an approving review on the head. */
   needsApproval: boolean;
   /** The App made an approval on an earlier commit that may still stand: it is dismissed before anything merges. */
@@ -180,6 +185,8 @@ function factsOf(s: z.infer<typeof State>): Facts {
     staleApproval: s.stale_app_approval,
     appApproved: s.app_approved_here,
     needsApproval: s.merge.do === "wait" && s.merge.approval === true,
+    settling: s.merge.do === "wait" && s.merge.settling === true,
+    base: s.base_ref,
     viaQueue: s.merge.do === "merge" && s.merge.via === "queue",
     retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,
     dirty: s.merge_state.toUpperCase() === "DIRTY",

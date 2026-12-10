@@ -142,7 +142,7 @@ export const shipTools = {
     const { rows: all } = await ctx.db.query("select repo, number, state, via, refused, wait_code, wait_why, needs_handoff, at from adoptions where state <> 'closed' and ($1::text is null or repo = $1) order by at", [only ?? null]);
     const rows = all.flatMap((x) => {
       if (x.state === "stopped") return [{ repo: x.repo, number: x.number, state: "stopped", why: "a draft or the stop label", owner: "person" }];
-      if (x.refused !== null) return [{ repo: x.repo, number: x.number, state: String(x.state), why: `GitHub refused the merge; Ship asks again every hour: ${String(x.refused)}`, owner: "github" }];
+      if (x.refused !== null) return [{ repo: x.repo, number: x.number, state: String(x.state), why: `GitHub refused the merge; Ship asks again, at most hourly: ${String(x.refused)}`, owner: "github" }];
       const w = isWaitCode(x.wait_code) ? waitOf(x.wait_code) : undefined;
       return w?.hold ? [{ repo: x.repo, number: x.number, state: "held", why: String(x.wait_why ?? ""), owner: String(w.owner) }] : [];
     });

@@ -15,7 +15,8 @@ cite them) for any change under `core/`.
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
 - **[R:core.event-positions]** An event's position comes from its workspace's `events.heads` row, locked in the append
-  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none, and
+  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none (its receipt in
+  `events.keys`, the only dedupe, outlives the log: 30 days), and
   pruning raises `pruned_through` but never lowers the head. Readers checkpoint a position and treat `gap` as missed
   events. Enforced by: `core/test/flows/events.test.ts`.
 - **[R:core.step-contract]** Every side effect inside an attempt (model, tool, clock, randomness, network, a local
@@ -39,9 +40,10 @@ cite them) for any change under `core/`.
   transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
   the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
   result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
-  under one install-wide lock, against the install's day and month limits (summed over every workspace) and, for an
-  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started
-  settles at zero. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
+  against the install's day and month limits (summed over every workspace) and, for an attempt, its task's cap
+  (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started settles at zero. The day and
+  month limits read the kernel's running total (`src/policy/meter.ts`, ADR 0032), with no lock and no database read: a
+  kernel may pass a limit by about its concurrent calls times the largest call. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
   lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
@@ -151,8 +153,9 @@ cite them) for any change under `core/`.
   coverage or more; the report informs and does not block, and is re-run as tape days arrive; each task is scored against its recorded outcome, an owner correction in the capture overriding it. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
   `core/test/flows/evals.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
-  transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
-  order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
+  transaction (a page over 200 items in chunks, the cursor with the last). A page that can write a row or an event takes the workspace's
+  `events.heads` lock first, so warehouse `seq` and event positions follow commit order, and so does any scope transition that appends an event;
+  a page that can write neither (an empty live poll) leaves the head alone; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
   `core/test/flows/sources-commit.test.ts`.
 - **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
   baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is
