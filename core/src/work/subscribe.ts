@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentNotice, append, read, recordNotice, type Logged } from "../events/index.ts";
+import { AgentNotice, append, lockHead, read, recordNotice, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, refuse, TaskId, UserId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -182,10 +182,68 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   const sc = await w.tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [w.ws, s.schedule_id]);
   if (!sc.rowCount) return undefined;
   const t = Template.parse(sc.rows[0]?.task_template);
+  // The task a move left behind is locked before the new one is made (task, then numbering and head: the order its runs take).
+  const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
+  if (left) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, left]);
   const task = await createTask(w, { title: t.title, body: t.body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
   await routineModel(w, task, s.schedule_id);
-  await w.tx.query("update core.subscriptions set task_id = $3 where workspace_id = $1 and id = $2", [w.ws, s.id, task]);
+  // The routine moved to another agent (`handoff_from`): the standing task it left is handed over here, in the same transaction
+  // that names the new one, so a routine never has two.
+  const moved = await w.tx.query("update core.subscriptions set task_id = $3, handoff_from = null where workspace_id = $1 and id = $2 returning (select handoff_from from core.subscriptions where workspace_id = $1 and id = $2) as former", [w.ws, s.id, task]);
+  const former = TaskId.nullable().optional().parse(moved.rows[0]?.former);
+  if (former) await handOver(w, former, { agent: s.agent_id, task }, s.due_at ?? undefined);
   return task;
+}
+
+/**
+ * A routine's former standing task, once its routine runs as another agent: what it still owed (its run's snapshot too: the
+ * run is superseded) moves to the new standing task under the same keys and the routine's due time, and the former task closes
+ * as cancelled. The caller decides when the new task's batch is due.
+ */
+async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId }, due?: Date): Promise<number> {
+  const open = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [w.ws, former]);
+  const holder = AgentId.nullable().optional().parse(open.rows[0]?.assignee_agent_id);
+  if (!holder) return 0;
+  const { rows } = await w.tx.query(
+    `select i.key, i.sender, i.authority, i.body, i.tools from core.inputs i join core.pending p on p.workspace_id = i.workspace_id and p.agent_id = i.agent_id and p.task_id = i.task_id
+     where i.workspace_id = $1 and i.task_id = $2 and i.agent_id = $3 and i.revision > p.acked order by i.revision`,
+    [w.ws, former, holder],
+  );
+  for (const r of rows.map((x) => z.object({ key: z.string().nullable(), sender: Actor, authority: Authority, body: z.unknown(), tools: z.array(z.string()).nullable() }).parse(x))) {
+    await enqueue(w, { agent: to.agent, task: to.task, ...(r.key ? { key: r.key } : {}), ...(r.tools ? { tools: r.tools } : {}), ...(due ? { due } : {}), hold: true, input: { sender: r.sender, authority: r.authority, body: r.body } });
+  }
+  await close(w, former, "cancelled", { kind: "system" });
+  return rows.length;
+}
+
+/**
+ * A routine whose agent changed (`handoff_from`) and that may run: the standing task left behind is handed over at once. With
+ * nothing owed it just closes; the new standing task is made by the next delivery, as any routine's first. One routine per
+ * transaction, so the former task's lock is always taken before the workspace locks.
+ */
+export async function handOverRoutine(w: W, sub: string): Promise<void> {
+  const { rows } = await w.tx.query(
+    `select s.id, s.agent_id, s.task_id, s.schedule_id, s.handoff_from, ${ROUTINE_DUE} as due_at from core.subscriptions s
+     where s.workspace_id = $1 and s.id = $2 and s.owner_kind = 'agent' and s.routine is not null and s.handoff_from is not null and not ${ROUTINE_HELD}
+     for update of s skip locked`,
+    [w.ws, sub],
+  );
+  for (const r of rows.map((x) => z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), handoff_from: TaskId, due_at: z.date().nullable() }).parse(x))) {
+    // Under the former task's lock and the event head, so no input reaches it between this check and its close.
+    await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.handoff_from]);
+    // Tasks waiting on its replies are locked before the head too, as a finish that closes does: the close expires those waits.
+    await lockQuestions(w, r.handoff_from);
+    await lockNumbering(w.tx, w.ws);
+    await lockHead(w.tx, w.ws);
+    const owed = await w.tx.query("select 1 from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and t.assignee_agent_id = p.agent_id where p.workspace_id = $1 and p.task_id = $2 and p.revision > p.acked", [w.ws, r.handoff_from]);
+    if (owed.rowCount) {
+      const task = await routineTask(w, r);
+      if (task) await applyPending(w, { agent: r.agent_id, task }, { kind: "due", now: w.now() });
+      continue;
+    }
+    await w.tx.query("update core.subscriptions set handoff_from = null where workspace_id = $1 and id = $2", [w.ws, r.id]);
+    await handOver(w, r.handoff_from, { agent: r.agent_id, task: r.handoff_from });
+  }
 }
 const MODULE_BATCH = 50;
 const MODULE_LANES = 4;
@@ -945,7 +1003,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         targets.set(`${agent}:${target}`, { agent, task: target });
-        await enqueue(w, { agent, task: target, key: k, hold: true, ...(sub?.due_at ? { due: sub.due_at } : {}), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
+        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
         break;
       }
       case "create_task": {
@@ -1277,7 +1335,8 @@ export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: s
 
 // An event routine (any tier) is its agent's subscription, bound to its schedule row: the row decides whether it runs
 // and when, and removing the row removes it. A new one starts at the head (with `history`, at the oldest retained
-// event); a changed agent drops the old agent's standing task. A recipe's scope is read from the schedule row.
+// event); a changed agent names the former standing task `handoff_from` until it is handed over (`routineTask`). A recipe's scope
+// is read from the schedule row.
 export async function syncRoutineSubscription(
   tx: Tx,
   ws: WorkspaceId,
@@ -1290,6 +1349,7 @@ export async function syncRoutineSubscription(
      values ($1, coalesce($8::uuid, gen_random_uuid()), 'agent', $2, $3, $4, $5, $6, ${start})
      on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id,
        task_id = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.task_id end,
+       handoff_from = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.handoff_from else coalesce(core.subscriptions.task_id, core.subscriptions.handoff_from) end,
        filter = excluded.filter, schedule_id = excluded.schedule_id, history = excluded.history`,
     [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true, resume?.position.toString() ?? null, resume?.id ?? null],
   );
