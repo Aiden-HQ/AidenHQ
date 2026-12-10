@@ -209,6 +209,7 @@ const Send = z
     save: Saves.optional(),
     recheck: z.literal(true).optional(),
     // Deprecated, no effect: a module that can prove a lost write answers `hook:status` for it (core asks every connection's module).
+    // Removed in module API 2.0.0 (the deprecation window ends with the 1.x major); core/sdk/test/manifest.test.ts fails once MODULE_API reaches it.
     readback: z.literal(true).optional(),
   })
   .superRefine((s, ctx) => {
