@@ -69,6 +69,9 @@ test("a note the core refuses on a task closed meanwhile sends the item to judgm
   const [d] = await rows(x, "select position from intake.items where id = 'google_workspace:owner@example.com:m3'");
   await x.tx((w) => append(w.tx, w.ws, { source: "intake", sourceId: "sub:test:comment:refused", kind: "comment.outcome", actor: { kind: "system" }, body: { position: d?.position, task: id, outcome: "refused", why: "the task is done" } }));
   await settledOn(x, "the item is judged", async () => (await rows(x, "select state from intake.items where id = 'google_workspace:owner@example.com:m3'"))[0]?.state === "queued");
+  // The agent is told which task closed, by its number.
+  const [t] = await x.q("select number from core.tasks where id = $1", [id]);
+  expect(await rows(x, "select (hint->>'closed_task')::int as closed from intake.items where id = 'google_workspace:owner@example.com:m3'")).toEqual([{ closed: Number(t?.number) }]);
 }, 120_000);
 
 test("an owed filing the core refuses stays owed and is asked again, never dropped", async () => {

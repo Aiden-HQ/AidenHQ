@@ -355,10 +355,12 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
 }
 
 /** A note the core refused because its task had closed: the item it was for is judged now (the legacy re-judge). */
-async function noteRefused(q: Query, e: Delivered): Promise<Out[]> {
+async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   if (b.outcome !== "refused" || typeof b.position !== "string") return [];
-  const hint = { action: "judge", closed: typeof b.task === "string" ? b.task : null };
+  // The agent reads the closed task by its number (`closed_task`), as for any message in a conversation whose task closed.
+  const [closed] = typeof b.task === "string" ? await find(host, { task: b.task }) : [];
+  const hint = { action: "judge", ...(closed ? { closed_task: closed.number } : {}) };
   const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_at = null where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $1::text || ':' || $3::text)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
   return rowCount ? [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE }] : [];
 }
@@ -381,7 +383,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     for (const e of events) {
       const prior = (await q("select effects from deliveries where handler = $1 and position = $2", [handler, e.position])).rows[0];
       const fresh = async (): Promise<Out[]> => {
-        if (handler === "work") return e.kind === NOTE_OUTCOME ? noteRefused(q, e) : e.position === wake ? work(q, host, e.position) : [];
+        if (handler === "work") return e.kind === NOTE_OUTCOME ? noteRefused(q, host, e) : e.position === wake ? work(q, host, e.position) : [];
         if (!b) return [];
         return handler === "batch" ? onItem(q, host, b, e) : onTask(q, host, b, e);
       };
