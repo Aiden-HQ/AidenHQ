@@ -532,3 +532,12 @@ test("a repo with more open PRs than one pass judges is recorded fast, judged ov
   expect(await dueRows(x)).toEqual([]);
   expect(await drain(x)).toEqual([]);
 });
+
+test("a kept dismissal waits while the PR's verdict is still pending, and is not lost", async () => {
+  const x = await open("enforce", H);
+  await push(x);
+  expect((await x.runs()).length).toBe(1);
+  await x.db.owner.pool.query(`insert into "mod_approval_carry".pending_dismissals (repo, number, head, review_ids) values ($1, 7, $2, '{1}')`, [REPO, H]);
+  expect(await drain(x)).toEqual([]);
+  expect(await rows(x, `select number, retry_at > now() as later from "mod_approval_carry".pending_dismissals`)).toEqual([{ number: 7, later: true }]);
+});

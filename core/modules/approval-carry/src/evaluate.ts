@@ -428,7 +428,14 @@ export async function drain(ctx: HostApi, position: string, work?: Work): Promis
     return [...out, ...(await moreDue(q, position))];
   }
   if (w.kind === "dismissal") {
-    const out = [...(await evaluate(ctx, w.repo, w.number, position, false)), ...(await dismissNow(ctx, w.repo, w.number, w.head, z.array(z.coerce.number()).parse(w.review_ids), position))];
+    const out = await evaluate(ctx, w.repo, w.number, position, false);
+    // A verdict still pending (a judge run going, or an outage) decides nothing yet: the ask is kept and looked at again later.
+    const v = (await q("select reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [w.repo, w.number])).rows[0];
+    if (v?.reason === "pending" || v?.reason === "outage") {
+      await backOffWork(q, w);
+      return out;
+    }
+    out.push(...(await dismissNow(ctx, w.repo, w.number, w.head, z.array(z.coerce.number()).parse(w.review_ids), position)));
     await q("delete from pending_dismissals where repo = $1 and number = $2 and head = $3", [w.repo, w.number, w.head]);
     return [...out, ...(await moreDue(q, position))];
   }
