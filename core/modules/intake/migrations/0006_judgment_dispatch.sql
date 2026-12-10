@@ -5,14 +5,12 @@
 alter table items add column claim_until timestamptz;
 alter table items add column reader text;
 alter table items add column reader_fence int;
-alter table items drop column claim_at;
 update items set claim = null, next_at = now() where state = 'queued';
 
--- The core is the one truth for which task holds a conversation (C4 filings), lane A owes each source's Day 0, and Intake
--- learns no rules: their old tables go.
+-- The core is the one truth for which task holds a conversation (C4 filings) and Intake learns no rules: tables no release
+-- since reads go. `day0` and `items.claim_at`, which the previous release still writes, go in a later release.
 drop table markers;
 drop table tasks;
 drop table routed;
-drop table day0;
 drop table decisions;
 drop table proposals;

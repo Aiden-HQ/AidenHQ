@@ -53,10 +53,10 @@ test("the dispatcher asks once per authority class: the owner's own items with t
   await settledOn(x, "both are claimed", async () => (await rows(x, "select 1 from intake.items where claim is not null")).length === 2);
   await settledOn(x, "two asks, one per class", async () => (await asks(x)).length >= 2);
   expect((await asks(x)).map((a) => a.authority).sort()).toEqual(["external", "owner"]);
-  // Each class's run reads only its own items.
+  // The owner's run reads only the owner's own items; any other run reads every claimed one (with no owner authority).
   const owner = runRef(x, { authority: "owner" });
   expect(await call(x, "intake_items", {}, owner)).toMatchObject({ items: [expect.objectContaining({ item: "slack:D1:1765000000.000100" })], done: true });
-  expect(await call(x, "intake_items", {}, runRef(x))).toMatchObject({ items: [expect.objectContaining({ item: item("m1") })], done: true });
+  expect(await call(x, "intake_items", {}, runRef(x))).toMatchObject({ items: [expect.objectContaining({ item: item("m1") }), expect.objectContaining({ item: "slack:D1:1765000000.000100" })], done: true });
 }, 120_000);
 
 test("an ask left undecided is asked again when its lease ends, and nothing is dropped", async () => {
@@ -98,6 +98,8 @@ test("waiting files the owner's obligation once per thing owed; the same promise
   await settledOn(x, "both obligations are filed", async () => (await filed(1)).length === 1 && (await filed(2)).length === 1);
   expect(await filed(1)).toEqual([{ labels: ["waiting-on"], owner: true, party: "dana@acme.com" }]);
   expect(await filed(2)).toEqual([{ labels: ["waiting-on"], owner: true, party: "lee@acme.com" }]);
+  // Its origin is filed as the vendor gives each part, so Open Loops reads it and parses no key.
+  expect(await x.q("select evidence->'origin' as origin from core.task_markers where marker = $1", [obKey(item("m4"), 1)])).toEqual([{ origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "m4", message: "owner@example.com:m4", at: expect.any(String) } }]);
   // Dana's later message about the same contract: the item lists the open obligation, and `same` adds it there.
   await mail(x, "m5", { text: "Contract coming Friday as promised" });
   await settledOn(x, "the later one is claimed", async () => (await rows(x, "select 1 from intake.items where id = $1 and claim is not null", [item("m5")])).length === 1);

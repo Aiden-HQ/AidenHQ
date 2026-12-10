@@ -47,8 +47,9 @@ const runOf = (ctx: HostApi): { attempt: string; fence: number; owner: boolean }
   const ref = ctx.call.ref ?? fail("Refused: Intake's items are read and decided in its judgment run.");
   return { attempt: String(ref.attempt), fence: Number(ref.fence), owner: ref.authority === "owner" };
 };
-// The claim class a run reads: an owner-authority run the items whose sender the kernel attested as the owner, any other run the rest.
-const CLASS = "(i.owner and i.position is not null) = $2";
+// What a run reads: an owner-authority run only the items whose sender the kernel attested as the owner; any other run every
+// claimed item (an attempt that took both classes' asks runs external, and an owner item judged there carries no owner authority).
+const CLASS = "(not $2 or (i.owner and i.position is not null))";
 // Open obligations one item's parties (its author too) already have: a later origin of the same promise names one with `same`.
 const PARTY_LOOKUPS = 10;
 
@@ -220,7 +221,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         const origin = evidenceOf(ev, c, cv);
         for (const [i, w] of d.waiting.entries()) {
           const key = obKey(d.item, i + 1);
-          const evidence = { ...origin, ...(ev.url ? { url: ev.url } : {}), ...(ev.at ? { at: ev.at } : {}), ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
+          const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
           ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: findingMarkers(ev, [cv]), evidence });
         }
       }

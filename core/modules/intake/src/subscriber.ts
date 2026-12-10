@@ -107,7 +107,12 @@ export async function owe(q: Query, row: { id: string; conv: string; ev: Ev; out
 export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<string, unknown> {
   const pin = ev.kind.startsWith("reaction_");
   const k = pin ? undefined : keysOf(ev, c)[0];
+  // Where it came from, as the vendor gives each part (never Intake's conversation key, which is lossy): a consumer reads
+  // these fields and parses nothing.
+  const account = ev.account ?? (ev.connection === "google_workspace" || ev.connection === "microsoft_365" ? ev.resource : undefined);
+  const origin = { connection: ev.connection, ...(account ? { account } : {}), resource: ev.resource, ...(ev.thread ? { thread: ev.thread } : {}), message: ev.id, ...(ev.url ? { url: ev.url } : {}), ...(ev.at ? { at: ev.at } : {}) };
   return {
+    origin,
     conv: cv,
     ...(k ? { key: k.key, ...(k.name ? { name: k.name } : {}) } : {}),
     ...(!pin && ev.author ? { author: ev.author } : {}),
@@ -356,7 +361,8 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
         ops = ops.slice(1);
         continue;
       }
-      const carrying = found.filter((t) => ownFilings(t).some((f) => f.key === o.key));
+      // A create files Intake's own filing; an attach records Intake's origin as evidence on the obligation it joins.
+      const carrying = found.filter((t) => t.filings.some((f) => f.key === o.key && f.filer === "intake" && (o.op === "attach" || f.role === "owner")));
       // An attach the core refused (its obligation closed meanwhile) is done too: nothing is left to attach to.
       const done = o.op === "close" ? !carrying.some(isOpen) : carrying.length > 0 || (o.op === "attach" && !(await find(host, { keys: [o.onto] })).some(isOpen));
       if (done) {

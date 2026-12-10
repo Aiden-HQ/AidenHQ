@@ -36,7 +36,7 @@ export function asEv(v: unknown): Ev | undefined {
   const connection = s(v.connection), resource = s(v.resource), id = s(v.id), kind = s(v.kind);
   if (!connection || resource === undefined || !id || !kind) return undefined;
   const ev: Ev = { connection, resource, id, kind };
-  for (const k of ["at", "object", "author", "author_name", "text", "url", "thread"] as const) {
+  for (const k of ["at", "account", "object", "author", "author_name", "text", "url", "thread"] as const) {
     const x = s(v[k]);
     if (x !== undefined) ev[k] = x;
   }

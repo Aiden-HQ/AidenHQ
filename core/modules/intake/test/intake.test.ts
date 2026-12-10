@@ -92,7 +92,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
   // Each item to judge is due now, unclaimed.
   expect(await sql(h, "select id from intake.items where state = 'queued' and next_at <= now() and claim is null order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
-  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { conv: "gmail:t9", account: "owner@example.com" } })]);
+  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
   // The same item delivered again at a later position is not settled again.
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
@@ -236,7 +236,8 @@ test("an owner-authority run acts only on items whose event carried the owner's 
   const own = run({ authority: "owner" });
   expect((await tool(h, "intake_items", {}, own)).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m22" })] });
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:m21", outcome: "nothing" }] }, own)).ok).toMatchObject({ decided: 0, already: ["google_workspace:owner@example.com:m21"] });
-  expect((await tool(h, "intake_items", {}, run({ attempt: "run-x" }))).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m21" })] });
+  // Any other run reads every claimed item: an owner item judged there carries no owner authority.
+  expect((await tool(h, "intake_items", {}, run({ attempt: "run-x" }))).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m21" }), expect.objectContaining({ item: "google_workspace:owner@example.com:m22" })] });
 }, 60_000);
 
 test("a note on a conversation whose task already closed is refused: the item stays for a new decision", async () => {
@@ -310,7 +311,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   // An owner task is the agent's words; Intake files it, once, under the item's own key with what it came from.
   expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner" }] })).toEqual({ error: expect.stringContaining("gives the task's title and body") });
   expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner", title: "Reply to Dana: sign-off", body: "Dana asks you to sign off." }] })).toEqual({ ok: { decided: 1, already: [], unknown: [] } });
-  expect(await ops(h, "google_workspace:i1")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana: sign-off", markers: ["source:gmail:t1"], evidence: { conv: "gmail:t1", key: "google_workspace|author|dana@acme.com", author: "dana@acme.com", account: "owner@example.com" } })]);
+  expect(await ops(h, "google_workspace:i1")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana: sign-off", markers: ["source:gmail:t1"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t1", message: "i1", at: T0 }, conv: "gmail:t1", key: "google_workspace|author|dana@acme.com", author: "dana@acme.com", account: "owner@example.com" } })]);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "nothing" }, { item: "nope", outcome: "nothing" }] })).ok).toMatchObject({ decided: 0, already: ["google_workspace:i1"], unknown: ["nope"] });
   // The owner wrote in the thread after the ask: an `owner` outcome is kept as nothing.
   await seedItem(h, "google_workspace:i2", ev("i2", { thread: "t3", at: "2026-12-06T09:00:00Z" }), "gmail:t3");
@@ -327,8 +328,8 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).error).toBeDefined();
   expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.not.arrayContaining([expect.objectContaining({ origin: "learned" })]), deciding: expect.any(Number), oldest_items: expect.any(Array), sources: expect.any(Object) });
-  // The learning tables are gone, with Intake's own conversation tables and Day 0's: the core holds what they held.
-  expect(await sql(h, "select to_regclass('mod_intake.' || t) as gone from unnest(array['decisions', 'proposals', 'markers', 'tasks', 'routed', 'day0']) t")).toEqual(Array(6).fill({ gone: null }));
+  // The learning tables are gone, with Intake's own conversation tables: the core holds what they held.
+  expect(await sql(h, "select to_regclass('mod_intake.' || t) as gone from unnest(array['decisions', 'proposals', 'markers', 'tasks', 'routed']) t")).toEqual(Array(5).fill({ gone: null }));
 }, 60_000);
 
 test("the ignore list is the owner's: the page, or a run with the owner's authority; any other attempt is refused", async () => {

@@ -14,6 +14,8 @@ import { str } from "@aidenhq/core-sdk";
 export type Ev = {
   at?: string;
   connection: string;
+  // The connected account the event came through, as the source names it.
+  account?: string;
   resource: string;
   id: string;
   kind: string;
