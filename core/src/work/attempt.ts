@@ -186,6 +186,8 @@ const failedNotice = (number: number, agent: string, state: "refused" | "failed"
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery }): Promise<Outcome> {
   const { state, why, actor } = o;
   await lockTask(w.tx, ref);
+  // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order).
+  await lockNumbering(w.tx, w.ws);
   const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
   const ended = await w.tx.query(
     "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3",
@@ -223,6 +225,16 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
 
 // Why a run that still holds its row lost authority: its agent was turned off, else the box it waited on moved on.
 const lostWhy = async (w: W, ref: AttemptRef) => ((await w.tx.query("select enabled from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.enabled === false ? "agent_off" : "stale_authority");
+/** A run that died before its attempt row existed (the scheduler's orphan pass): its item parks, and is reported once, as any parked item. */
+export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run: string; why: string }): Promise<void> {
+  await lockTask(w.tx, { ws: w.ws, task: o.task });
+  await lockNumbering(w.tx, w.ws);
+  const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
+  const item = z.string().nullable().optional().parse(held.rows[0]?.item);
+  await applyPending(w, { agent: o.agent, task: o.task }, { kind: "failed", run: o.run, now: w.now(), recovery: { kind: "park" } });
+  if (item) await report(w, { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" }, item, o.why, { kind: "system" });
+}
+
 const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, agent])).rows[0]?.name ?? "its agent");
 
 /**
@@ -334,6 +346,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
+            // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
+            if (out.unfinished) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
             const unread = (await w.tx.query("select p.revision > wi.to_rev as unread from core.pending p join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = $4 where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3", [w.ws, i.agent, i.task, i.item])).rows[0]?.unread === true;
             // The run is still recorded as not finished, but its close stands: the work is the closed task's, not a parked item.

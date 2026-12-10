@@ -113,6 +113,14 @@ describe("reducers", () => {
     expect([stopped.state.item, stopped.state.acked, kinds(stopped.effects)]).toEqual([null, 1n, ["end_item"]]);
   });
 
+  test("input held until a later time stays held when it arrives while a run is live", () => {
+    const live = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
+    const held = pendingStep(live, { kind: "enqueue", due: at(1_000_000), now: at(1) }).state;
+    expect(held.dueAt).toEqual(at(1_000_000));
+    const r = pendingStep(held, { kind: "finished", run: live.liveRun ?? "", now: at(2) });
+    expect([kinds(r.effects), r.state.revision, r.state.acked]).toEqual([["end_item"], 2n, 1n]);
+  });
+
   test("input after everything was acked keeps its own due time", () => {
     const idle = { ...fresh, revision: 1n, acked: 1n };
     const r = pendingStep(idle, { kind: "enqueue", due: at(100), now: at(0) });

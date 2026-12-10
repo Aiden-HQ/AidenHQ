@@ -11,3 +11,10 @@ where t.workspace_id = w.workspace_id and t.id = w.task_id and not w.chat
 
 -- The body's own retry wake is gone (a run the machinery lost resumes its kept item); one still armed fires once as a reminder.
 update core.wakes set kind = 'reminder', note = 'Your last run on this task ended before finishing. Carry on from where it stands.' where kind = 'retry';
+
+-- A parked item is reported once per episode (`failed:<item>`, claimed before routing). Items already parked were reported under
+-- their attempt's key: their episode is claimed here, so an upgrade never tells anyone (the owner included) again.
+insert into core.effects (workspace_id, effect_key, work_item, kind)
+select p.workspace_id, 'failed:' || p.item, p.item, 'episode' from core.pending p
+where p.failed_rev is not null and p.item is not null
+on conflict do nothing;

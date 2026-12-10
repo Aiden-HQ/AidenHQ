@@ -141,8 +141,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       );
     } else if (fx.kind === "extend_item") {
       await w.tx.query("update core.work_items set to_rev = $3, exec_gen = $4 where workspace_id = $1 and id = $2", [w.ws, fx.item.id, fx.item.toRev.toString(), fx.item.gen]);
-      // Its context is rendered again for the new range (its tools narrowed by the input added).
+      // Its context is rendered again for the new range (its tools narrowed by the input added), and a box an earlier execution left
+      // running is stopped: it never acts for the new one.
       await w.tx.query("delete from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, fx.item.id]);
+      await w.tx.query("update core.sandboxes set stop_reason = 'superseded', updated_at = now() where workspace_id = $1 and work_item = $2 and kind = 'session' and state in ('launching', 'running') and stop_reason is null", [w.ws, fx.item.id]);
     } else if (fx.kind === "end_item") {
       await w.tx.query("update core.work_items set state = $3, ended_at = $4 where workspace_id = $1 and id = $2 and state = 'open'", [w.ws, fx.item, fx.as, w.now()]);
     } else if (fx.kind === "spawn") {
@@ -202,8 +204,8 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
     const same = news.success
       ? await w.tx.query(
           `select 1 from core.inputs where workspace_id = $1 and agent_id = $2 and task_id = $3 and revision > $4 and body->>'kind' = 'subscriber'
-             and body->>'module' = $5 and body->'body' is not distinct from $6::jsonb and authority = $7 and tools is not distinct from $8 and sender = $9::jsonb limit 1`,
-          [w.ws, b.agent, b.task, claimed.toString(), news.data.module, JSON.stringify(news.data.body ?? null), b.input.authority, tools, JSON.stringify(b.input.sender)],
+             and body->>'module' = $5 and body->'body' is not distinct from $6::jsonb and authority = $7 and tools is not distinct from $8 limit 1`,
+          [w.ws, b.agent, b.task, claimed.toString(), news.data.module, JSON.stringify(news.data.body ?? null), b.input.authority, tools],
         )
       : undefined;
     if (same?.rowCount) {
@@ -952,10 +954,14 @@ const lowestOf = (xs: Authority[]): Authority => (xs.some((x) => rank(x) === 0) 
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }, said?: { reply?: string; earlier: { body: string; authority: Authority; by: Actor }[] }): Promise<void> {
   if (effect && !(await claimEffect(w, effect.key, effect.item, "close")).fresh) return;
   const before = z.string().parse((await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task])).rows[0]?.status);
+  // A closed task stays as it closed: a second close is no transition (reopen it first), so its end is said once.
+  if (before === "done" || before === "cancelled") {
+    if (effect) await recordEffect(w, effect.key, task);
+    return;
+  }
   await applyTask(w, task, { kind: "close", as }, by);
-  const real = before !== "done" && before !== "cancelled";
   const freed = await releaseEdges(w, task);
-  const told = real ? await deliverClose(w, task, as, by, freed, said) : undefined;
+  const told = await deliverClose(w, task, as, by, freed, said);
   for (const f of freed) {
     if (f.still || f.task === told || !f.agent) continue;
     const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
@@ -970,6 +976,8 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
  * one closed, are due now. Answers how many edges went.
  */
 export async function unblock(w: W, task: TaskId): Promise<number> {
+  // The event head before the edges, the order a close takes them.
+  await lockHead(w.tx, w.ws);
   const gone = (await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [w.ws, task])).rowCount ?? 0;
   const { rows } = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
   const agent = AgentId.nullable().optional().parse(rows[0]?.assignee_agent_id);

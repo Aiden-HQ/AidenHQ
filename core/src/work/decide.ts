@@ -208,8 +208,9 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
   const effects: PendingEffect[] = [];
   switch (e.kind) {
     case "enqueue": {
-      // Owed input keeps the earliest due time; the first input after everything was acked sets its own.
-      const owed = p.revision > p.acked;
+      // Unclaimed owed input keeps the earliest due time; the first input after everything was claimed or acked sets its own (a
+      // run's claimed range never makes later input due early).
+      const owed = p.revision > (p.item && p.item.toRev > p.acked ? p.item.toRev : p.acked);
       const next = { ...p, revision: p.revision + 1n, dueAt: owed && p.dueAt < e.due ? p.dueAt : e.due };
       return e.hold ? { state: next, effects } : spawnIfDue(next, e.now, effects);
     }

@@ -162,8 +162,9 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
     const open = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [w.ws, s.task_id]);
     const holder = AgentId.nullable().optional().parse(open.rows[0]?.assignee_agent_id);
     if (holder === s.agent_id) return s.task_id;
-    // The routine moved to another agent: its standing task is handed over below, never left open beside the new one.
-    if (open.rowCount) former = s.task_id;
+    // The routine moved to another agent: its standing task is handed over below, never left open beside the new one. One the
+    // owner took for themselves stays theirs.
+    if (holder) former = s.task_id;
   }
   if (!s.schedule_id) return undefined;
   const sc = await w.tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [w.ws, s.schedule_id]);
@@ -198,8 +199,9 @@ async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId
 export async function handOverRoutines(w: W): Promise<void> {
   const { rows } = await w.tx.query(
     `select s.id, s.agent_id, s.task_id, s.schedule_id, ${ROUTINE_DUE} as due_at from core.subscriptions s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
-     where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine is not null and t.status in ('open', 'waiting_owner') and t.assignee_agent_id is distinct from s.agent_id
-     limit 50 for update of s skip locked`,
+     where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine is not null and t.status in ('open', 'waiting_owner') and t.assignee_agent_id <> s.agent_id
+       and not ${ROUTINE_HELD}
+     for update of s skip locked`,
     [w.ws],
   );
   for (const r of rows) await routineTask(w, z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), due_at: z.date().nullable() }).parse(r));
