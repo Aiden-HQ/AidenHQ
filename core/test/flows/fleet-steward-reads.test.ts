@@ -221,8 +221,8 @@ test("fleet_status feed_lag: a module subscription whose events have waited over
   await w.q("insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, at) values ($1, 'subscription', $2, 'window_expired', 'retention removed events this subscription had not read', $3)", [w.ws, `subscription:${behind}`, new Date(now.getTime() - 30 * 60_000)]);
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
   expect(s.feed_lag.items).toEqual([
-    { reader: "module:watcher:on_behind", connection: "github", position: expect.any(String), waiting: 0, state: "behind", since: new Date(now.getTime() - 30 * 60_000) },
-    { reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, state: "active", since: new Date(now.getTime() - 11 * 60_000) },
+    { subscription: expect.any(String), reader: "module:watcher:on_behind", connection: "github", position: expect.any(String), waiting: 0, state: "behind", since: new Date(now.getTime() - 30 * 60_000) },
+    { subscription: expect.any(String), reader: "module:watcher:on_old", connection: "github", position: expect.any(String), waiting: 1, state: "active", since: new Date(now.getTime() - 11 * 60_000) },
   ]);
 }, 30_000);
 

@@ -36,7 +36,7 @@ const SPEND_BASELINE_DAYS = 3;
 const SPEND_FLOOR_USD = 10;
 /** A module subscription with events waiting this long is behind (the legacy readers view's window). */
 const LAG_MS = 10 * MIN;
-/** The most matching events one subscription counts as waiting; the read walks the retained log past the ones it does not take. */
+/** The most log events one waiting count reads (legacy's scan bound), so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
 
 type List<T> = { items: T[]; more: boolean };
@@ -60,12 +60,12 @@ export type DetectorLists = {
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
-  feed_lag: List<{ reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }>;
+  feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
 };
 
-const Sub = z.object({ module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
-type ModuleReader = { reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null };
+const Sub = z.object({ id: z.string(), module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
+type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null };
 
 /**
  * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
@@ -74,7 +74,7 @@ type ModuleReader = { reader: string; connection: string; position: string; wait
  */
 async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
   const { rows } = await tx.query(
-    `select s.module, s.handler, s.position, s.filter, s.state,
+    `select s.id, s.module, s.handler, s.position, s.filter, s.state,
        (select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired') as behind_since
      from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' order by s.module, s.handler`,
     [ws],
@@ -91,8 +91,8 @@ async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
     // after its position are not what it missed, so it is listed without a scan.
     if (s.state === "active" && s.position < head) {
       // The same selector delivery applies, so an event the subscription would never be handed is not counted as waiting.
-      // Pages scan past events the selector does not take; only its matches count toward the bound.
-      for (let after = s.position; after < head && waiting < WAITING_SCAN; ) {
+      // Pages keep walking past events the selector does not take, bounded by the number read so a stale cursor stays cheap.
+      for (let after = s.position, scanned = 0; after < head && scanned < WAITING_SCAN; ) {
         const { rows: page } = await read(tx, wsId, after, { limit: 1_000, through: head, ...(s.filter.kind ? { kinds: s.filter.kind } : {}) });
         const last = page.at(-1);
         if (!last) break;
@@ -100,12 +100,12 @@ async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
           if (moduleSelects(e, s.filter, s.module) === undefined) continue;
           waiting += 1;
           if (oldest === null || e.at < oldest) oldest = e.at;
-          if (waiting >= WAITING_SCAN) break;
         }
         after = last.position;
+        scanned += page.length;
       }
     }
-    out.push({ reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since });
+    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since });
   }
   return out;
 }
@@ -114,11 +114,11 @@ async function moduleReaders(tx: Tx, ws: string): Promise<ModuleReader[]> {
  * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
  * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
  */
-function feedLag(readers: ModuleReader[], t: number): { reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] {
-  const out: { reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] = [];
+function feedLag(readers: ModuleReader[], t: number): { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] {
+  const out: { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; since: Date }[] = [];
   for (const r of readers) {
-    if (r.state === "behind") out.push({ reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
-    else if (r.waiting > 0 && r.oldest !== null && t - r.oldest.getTime() > LAG_MS) out.push({ reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.oldest });
+    if (r.state === "behind") out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
+    else if (r.waiting > 0 && r.oldest !== null && t - r.oldest.getTime() > LAG_MS) out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.oldest });
   }
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
 }
