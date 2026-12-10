@@ -19,6 +19,8 @@ afterEach(() => {
 });
 
 const REPO = "acme/api";
+// Ship works acme/api: what `settings.read` answers.
+const SETTINGS = { ship: { value: { defaults: "cautious", repos: { [REPO]: "cautious" } } } };
 const prEvent = (n: number) => ({ position: String(n), kind: "check_run.completed", body: { resource: REPO, data: { prs: [n] } } });
 
 /** A host whose database is Ship's schema, recording what it tells the kernel. */
@@ -30,7 +32,7 @@ async function hostOf() {
   const told: unknown[] = [];
   const ctx = {
     db: { query: (sql: string, args?: unknown[]) => c.query(sql, args) },
-    host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : undefined),
+    host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : fn === "settings.read" ? SETTINGS : undefined),
   } as unknown as HostApi;
   await c.query("insert into adoptions (repo, number, state, via, head) values ($1, 7, 'active', 'label', 'h1')", [REPO]);
   return { told, ctx, q: (sql: string) => c.query(sql) };
@@ -128,6 +130,7 @@ test("a kernel that refuses Ship's health report never breaks the round it follo
   const refusing = {
     ...ctx,
     host: async (fn: string, args: { state?: string }) => {
+      if (fn === "settings.read") return SETTINGS;
       if (fn !== "module.health") return undefined;
       asked.push(args);
       if (args.state === "ok") throw new Error('bad arguments for module.health: Unrecognized key: "evidence"');
@@ -151,4 +154,38 @@ test("a kernel that refuses Ship's health report never breaks the round it follo
   // The recovery was told (and refused) on each batch after it, said once; the batches went on.
   expect(asked).toEqual([{ state: "degraded", detail: expect.stringContaining("acme/api#7") }, { state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) }, { state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) }]);
   expect(said.filter((m) => m.includes("could not be reported"))).toHaveLength(1);
+});
+
+test("after an upgrade, what the release before told is unknown: the first pass that succeeds clears it, with that evidence", async () => {
+  const { told, ctx } = await hostOf();
+  const health = new Health();
+  await health.report(ctx);
+  expect(told).toEqual([]);
+  await health.passed(ctx.db, "acme/api#7");
+  await health.report(ctx);
+  expect(told).toEqual([{ state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) }]);
+});
+
+test("a failing PR with no row yet stays failing; one on a repo Ship is now off for is retired with that evidence", async () => {
+  const { told, ctx, q } = await hostOf();
+  const health = new Health();
+  await health.failed(ctx.db, "acme/api#41", "boom");
+  await q("update health_failing set since = since - interval '16 minutes'");
+  await health.report(ctx);
+  expect(told).toEqual([{ state: "degraded", detail: expect.stringContaining("acme/api#41") }]);
+  await health.report(ctx, undefined, (repo) => repo !== "acme/api");
+  expect(told[1]).toEqual({ state: "ok", evidence: "acme/api#41: Ship no longer works acme/api" });
+});
+
+test("while whether GitHub refuses a merge is unknown, no ok is claimed, whatever was reported last", async () => {
+  const { told, ctx, q } = await hostOf();
+  const health = new Health();
+  await health.failed(ctx.db, "acme/api#7", "boom");
+  await q("update health_failing set since = since - interval '16 minutes'");
+  await health.report(ctx);
+  await health.passed(ctx.db, "acme/api#7");
+  await health.report(ctx, "unknown");
+  expect(told).toHaveLength(1);
+  await health.report(ctx);
+  expect(told[1]).toEqual({ state: "ok", evidence: expect.stringMatching(/^acme\/api#7 passed at /) });
 });

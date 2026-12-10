@@ -33,17 +33,18 @@ export class Health {
 
   /** `works`: whether Ship still works a repo (from its settings; absent when they could not be read). */
   async state(db: Db, works?: (repo: string) => boolean): Promise<State> {
-    // A failing PR that closed, or a repo Ship no longer works, is no longer tried: that is observed (the evidence), and it is dropped.
+    // A failing PR seen closed, or a repo Ship no longer works, is no longer tried: that is observed (the evidence), and it is
+    // dropped. A PR with no row yet is not proof of anything: its failure stays until it passes.
     for (const key of (await db.query("select key from health_failing")).rows.map((r) => String(r.key))) {
       const pr = PR_KEY.exec(key);
-      if (pr) {
-        const args = [pr[1]!.toLowerCase(), Number(pr[2])];
-        const open = await db.query("select 1 from adoptions where repo = $1 and number = $2 and state <> 'closed' union all select 1 from watched where repo = $1 and number = $2", args);
-        if (!open.rowCount) await retire(db, key, `${key}: its pull request closed, so Ship no longer works it`);
+      const repo = (pr?.[1] ?? REPO_KEY.exec(key)?.[1])?.toLowerCase();
+      if (repo && works && !works(repo)) {
+        await retire(db, key, `${key}: Ship no longer works ${repo}`);
         continue;
       }
-      const repo = REPO_KEY.exec(key)?.[1]?.toLowerCase();
-      if (repo && works && !works(repo)) await retire(db, key, `${key}: Ship no longer works ${repo}`);
+      if (!pr) continue;
+      const closed = await db.query("select 1 from adoptions where repo = $1 and number = $2 and state = 'closed'", [repo, Number(pr[2])]);
+      if (closed.rowCount) await retire(db, key, `${key}: its pull request closed, so Ship no longer works it`);
     }
     const { rows } = await db.query("select key, count, err, to_json(since) #>> '{}' as since from health_failing where last - since >= $1 * interval '1 millisecond' order by since, key", [DEGRADED_MS]);
     const f = rows[0];
@@ -70,8 +71,8 @@ export class Health {
         return;
       }
       if (!told || told.said === "ok") return;
-      // Whether GitHub still refuses a merge could not be read: no ok is claimed from that.
-      if (told.said === REFUSED && refused === "unknown") return;
+      // Whether GitHub still refuses a merge could not be read: no ok is claimed while it is unknown.
+      if (refused === "unknown") return;
       // The refusals ended: each PR merged, moved to a new head, or left Ship (read from its rows).
       const evidence = told.said === REFUSED ? "no merge GitHub refused is left: each merged, moved to a new head or left Ship" : told.evidence;
       if (typeof evidence !== "string") return;
@@ -86,9 +87,10 @@ export class Health {
   }
 }
 
-/** A failing pass is over: its row goes and its evidence is kept, in one statement. */
+/** A failing pass is over: its row goes and its evidence is kept, in one statement. After an upgrade (`unknown`: what the release
+ *  before told), any pass that succeeds is that evidence. */
 async function retire(db: Db, key: string, evidence: string): Promise<void> {
-  await db.query("with gone as (delete from health_failing where key = $1 returning key) update health_told set evidence = $2 where said <> $3 and exists (select 1 from gone)", [key, evidence.slice(0, 300), REFUSED]);
+  await db.query("with gone as (delete from health_failing where key = $1 returning key) update health_told set evidence = $2 where said <> $3 and (exists (select 1 from gone) or said = 'unknown')", [key, evidence.slice(0, 300), REFUSED]);
 }
 
 export const health = new Health();
