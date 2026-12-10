@@ -6,7 +6,7 @@ export { Actor };
 // `at`: a time the event happened before it was logged (the legacy importer keeps each event's own time).
 type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown; at?: Date };
 
-const LoggedRow = z.object({
+export const LoggedRow = z.object({
   position: z.coerce.bigint(),
   source: z.string(),
   sourceId: z.string(),
