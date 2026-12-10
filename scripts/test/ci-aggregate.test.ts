@@ -1,5 +1,6 @@
 // `.github/workflows/ci.yml`'s aggregate: a cancelled run posts no red `ci-required`: its jobs are `cancelled`, not
-// failed), a failed or skipped suite is judged as the gate script says, and the PR title is the `title` workflow's alone.
+// failed), a same-base edit runs the gate alone and reports the head's own verdict, a failed or skipped suite is judged as
+// the gate script says, and the PR title is the `title` workflow's alone.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -13,12 +14,16 @@ type Workflow = { jobs: Record<string, { if?: string; steps?: { run?: string }[]
 const workflow = parse(read(".github/workflows/ci.yml")) as Workflow;
 
 test("ci-required posts nothing for a cancelled run", () => {
-  assert.match(workflow.jobs["ci-required"]!.if!, /^\$\{\{\s*!cancelled\(\) && /);
+  // The gate runs on every non-cancelled run (a same-base edit included, so the newest suite carries the required context);
+  // a cancelled run's job is `cancelled`, never posted as a check.
+  assert.match(workflow.jobs["ci-required"]!.if!, /^\$\{\{\s*always\(\) && !cancelled\(\)\s*\}\}$/);
 });
 
-test("an edit that keeps the PR's base skips every root job and cancels nothing", () => {
+test("an edit that keeps the PR's base skips every test job, cancels nothing and still runs the gate", () => {
   const keepsBase = "(github.event.action != 'edited' || github.event.changes.base != null)";
-  for (const job of ["suites", "core-pg", "core-tier", "images", "policy", "tiers", "ci-required"]) assert.ok((workflow.jobs[job]!.if ?? "").includes(keepsBase), `${job} gated`);
+  for (const job of ["suites", "core-pg", "core-tier", "images", "policy", "tiers"]) assert.ok((workflow.jobs[job]!.if ?? "").includes(keepsBase), `${job} gated`);
+  // The gate is not gated on the base: on a same-base edit every other job is skipped, and it posts the head's own verdict.
+  assert.ok(!(workflow.jobs["ci-required"]!.if ?? "").includes(keepsBase), "ci-required runs on a same-base edit");
   const { concurrency } = parse(read(".github/workflows/ci.yml")) as { concurrency: { group: string; "cancel-in-progress": string } };
   assert.ok(concurrency.group.includes(keepsBase) && concurrency["cancel-in-progress"].includes(keepsBase));
 });
