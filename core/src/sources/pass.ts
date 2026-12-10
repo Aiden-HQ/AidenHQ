@@ -85,6 +85,8 @@ const CALL_MS = 5 * 60_000;
 const START_ROW_MS = 10_000;
 const DAY = 86_400_000;
 const RETAIN_DISPOSITIONS_MS = 62 * DAY;
+const RETAIN_INGEST_MS = 14 * DAY;
+const RETAIN_BATCH = 5_000;
 const PassInput = z.object({ ws: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
 const StepOut = z.object({
   walk: z.enum(["live", "history"]).optional(),
@@ -646,11 +648,25 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   }
 }
 
-// Hourly upkeep beside the due pass: dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
+// Hourly upkeep beside the due pass. Dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
 // still needs it) and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
 // again, which is what the board and the owner's resync read).
-export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">): Promise<void> {
+// The ingest log keeps 14 days, bar each scope's newest row (what a quiet scope last did); a start marker whose pass never
+// ended ages from its start. Deleted in batches, so one hour's backlog never holds a long transaction.
+export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
   await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
+  for (;;) {
+    const { rowCount } = await deps.store.pool.query(
+      `delete from src_meta.ingest_run where id in (
+         select i.id from src_meta.ingest_run i where (i.finished_at < $1 or (i.finished_at is null and i.started_at < $1))
+           and exists (select 1 from src_meta.ingest_run n where n.workspace_id = i.workspace_id and n.source = i.source and n.scope = i.scope
+                         and n.finished_at > coalesce(i.finished_at, i.started_at))
+         limit $2)`,
+      [cutoff, batch],
+    );
+    if ((rowCount ?? 0) < batch) return;
+  }
 }
 
 // Applies the scopes the source declares now (hourly, on connect and on reconnect): S1 for a new one, S11 for a retired
