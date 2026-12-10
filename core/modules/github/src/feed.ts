@@ -36,6 +36,7 @@ type Head = z.infer<typeof Head>;
 // dismissal that came with a push must still be seen once). `groups`: the merge-queue commits last read, by commit.
 // `snap`: the last `github.pr_state` appended (its fingerprint and time). `lossOpen`: a loss episode already reported.
 export const RepoState = z.object({
+  queue: z.string().nullable().default(null),
   reviews: z.record(z.string(), z.object({ n: z.number(), state: z.string() })).default({}),
   groups: z.record(z.string(), z.object({ base_ref: z.string() })).default({}),
   gen: z.string(), base: z.number(), pages: z.record(z.string(), Page), prs: z.record(z.string(), Pr), closed: z.array(z.number()), sent: z.record(z.string(), z.number()),
@@ -87,7 +88,7 @@ export function eventOf(e: FeedEvent): SourceEvent {
   return parsed.data;
 }
 
-export const emptyState = (t: number): RepoState => ({ reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
+export const emptyState = (t: number): RepoState => ({ queue: null, reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
 export const parseState = (v: unknown): RepoState | undefined => {
   const r = RepoState.safeParse(v);
   return r.success ? r.data : undefined;
@@ -552,8 +553,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   const reported = loss !== undefined && !rs.lossOpen;
   rs.lossOpen = loss !== undefined ? true : undefined;
   // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now; a
-  // loss asks every reader to judge the repo again the same way.
-  if (first || reported) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base: p.base, base_ref: p.base_ref, fork: p.fork, author_kind: p.author_kind ?? "outside" })) } });
+  // loss, like a change of the queue key, asks every reader to judge the repo again the same way.
+  if (first || reported || (queue !== null && queue !== rs.queue)) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base: p.base, base_ref: p.base_ref, fork: p.fork, author_kind: p.author_kind ?? "outside" })) } });
+  rs.queue = queue;
   const level = prState(rs);
   const reason = first ? "baseline" : reported ? "loss" : level.fingerprint !== rs.snap?.fp ? "change" : t - (rs.snap?.at ?? 0) >= SNAPSHOT_EVERY_MS ? "heartbeat" : undefined;
   // Last in the pass, so it follows every edge the pass saw (the contract: factory consumers mark drift due from it).
@@ -561,7 +563,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     out.push({ resource: repo, id: nextId(`${repo}:pr_state`), kind: "github.pr_state", data: { v: 1, reason, fingerprint: level.fingerprint, at: isoZ(t), ...level.body } });
     rs.snap = { fp: level.fingerprint, at: t };
   }
-  rs.okAt = t;
+  // The lookback's anchor moves with the other clocks (every SETTLED_MS), so an idle pass leaves the saved state as it was; the lookback only reaches that much further back.
+  if (rs.okAt === undefined || t - rs.okAt >= SETTLED_MS) rs.okAt = t;
   return { state: rs, events: out, first, ...(reported && loss !== undefined ? { loss } : {}) };
 }
 

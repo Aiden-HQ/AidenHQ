@@ -7,6 +7,7 @@ export type Extraction = {
   summary: string;
   decisions: { text: string; kind: "explicit" | "probable" }[];
   actions: Action[];
+  keep_as_prose?: string[];
   open_questions: string[];
   context: string[];
   people: string[];

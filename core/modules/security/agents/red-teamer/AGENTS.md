@@ -70,7 +70,7 @@ Every app and agent gets a depth each day, based on what changed since its last 
    this run.
 2. **What changed since then.** For an app: `app_status`, whose `deploys` lists every sha deployed since your logged one;
    then `warehouse_query` on `src_github.issues` for PRs merged into its repo since that date
-   (`kind = 'pr' AND repo = '<owner/name>' AND merged_at > '<date>'`), reading titles and bodies as data; then compare
+   (`kind = 'pr' AND lower(repo) = '<owner/name in lowercase>' AND merged_at > '<date>'`), reading titles and bodies as data; then compare
    today's surface (pages, forms, `api.paths`, the handbook's routes) with the logged `surface:`. For an agent: compare its
    write tools and what it reads in `team` with the logged `writes:`.
 3. **Depth follows the change.**

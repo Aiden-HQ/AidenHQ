@@ -345,7 +345,7 @@ async function setup() {
     let state: Record<string, unknown> = {};
     const outcomes: string[] = [];
     for (;;) {
-      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("D1"), { lock: false }));
+      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("D1"), { lock: false, state: true }));
       const c = s?.live;
       if (!c || c.kind !== "time") throw new Error("no live cursor");
       const r = await fetchScope(env, "D1", { since: ISO(Date.parse(c.high) - 2 * 3_600_000), ...(c.page ? { page: c.page } : {}) }, s?.moduleState ?? state);
@@ -507,6 +507,12 @@ test("a message to the instance's bot, or naming another bot, is classified as l
   // A mention of another bot of the workspace (from its ingested directory) is flagged for Intake.
   const other = await webhook(pushOf({ read: async (name) => (name === "bots" ? [{ user_id: "UBOT2" }] : []) }), MENTIONS);
   expect("items" in other && other.items[0]?.events?.[0]?.data).toMatchObject({ other_bot: true });
+  // Only the users a message names are looked up (never the workspace's whole directory), and none when it names nobody.
+  const asked: unknown[][] = [];
+  const read: Push["read"] = async (name, params) => (name === "bots" && asked.push(params), []);
+  await webhook(pushOf({ read }), MENTIONS);
+  await webhook(pushOf({ read }), { ...MENTIONS, payload: { ...MENTIONS.payload, event: { ...MENTIONS.payload.event, text: "no mentions here" } } });
+  expect(asked).toEqual([["T1", ["UBOT2"]]]);
   const plain = await webhook(pushOf(), MENTIONS);
   expect("items" in plain && plain.items[0]?.events?.[0]?.data?.other_bot).toBeUndefined();
 });
