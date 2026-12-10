@@ -472,7 +472,7 @@ export function createExecutor(d: Deps): Executor {
         if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
         // A token short of a permission is told once per target (the next such write is refused when filed), in words that name what is missing.
         if (app && i === 0 && LACKED.test(`${res.status} ${text}`)) {
-          d.mints?.[app.identity]?.refused?.(app.target, app.permissions);
+          d.mints?.[app.identity]?.refused?.(app.target, app.permissions, app.operation);
           return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
         }
         if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
