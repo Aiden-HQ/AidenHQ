@@ -1,11 +1,11 @@
 // A local module's Share (docs/design/sharing.md): preview exactly what leaves this instance and where it lands, then publish exactly that.
 // Memory, the owner's profile, secrets and setting values are never module files, and the kernel scans the files before it shows them.
 import { useRef, useState } from "react";
+import { repoName } from "../../sdk/src/repo-name";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { modulesApi, type ModuleRow, type SharePreview } from "./kernel-modules";
 import { Banner, Button, Disclosure, Field, Input, LinkButton } from "./ui";
 
-const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const kb = (n: number) => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`);
 const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
 
@@ -21,10 +21,12 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
   const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof HttpStatusError ? e.body.why : (e as Error).message));
   const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => (set(e.target.value), setP(null), setDone(null), (asked.current = ""));
   const preview = () => {
-    const want = `${repo.trim()} ${ref.trim()}`;
+    const name = repoName(repo);
+    if (name === undefined) return;
+    const want = `${name} ${ref.trim()}`;
     asked.current = want;
     setBusy(true), setError(""), setDone(null), setP(null);
-    modulesApi.sharePreview({ module: m.name, repo: repo.trim(), ref: ref.trim() }).then((x) => { if (asked.current === want) setP(x); }, fail).finally(() => setBusy(false));
+    modulesApi.sharePreview({ module: m.name, repo: name, ref: ref.trim() }).then((x) => { if (asked.current === want) setP(x); }, fail).finally(() => setBusy(false));
   };
   const publish = () => {
     if (!p) return;
@@ -41,7 +43,7 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
       <div className="mod-share-form">
         <Field label="Public repository (owner/name)">{(id, d) => <Input id={id} aria-describedby={d} value={repo} placeholder="acme/modules" onChange={edit(setRepo)} />}</Field>
         <Field label="Branch">{(id, d) => <Input id={id} aria-describedby={d} value={ref} onChange={edit(setRef)} />}</Field>
-        <Button variant={p ? "default" : "primary"} disabled={busy || !REPO.test(repo.trim()) || !ref.trim()} onClick={preview}>{busy && !p ? "Reading…" : "Preview"}</Button>
+        <Button variant={p ? "default" : "primary"} disabled={busy || repoName(repo) === undefined || !ref.trim()} onClick={preview}>{busy && !p ? "Reading…" : "Preview"}</Button>
       </div>
       {error && <Banner tone="danger">{error}</Banner>}
       {done && (

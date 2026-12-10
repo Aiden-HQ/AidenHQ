@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
+import { repoValue } from "../../sdk/src/repo-name.ts";
 import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
@@ -84,6 +85,9 @@ function boundedProblem(v: unknown): string | null {
   };
   return walk(v, 0);
 }
+
+/** A setting that holds repositories saves them as `owner/name` whatever address was pasted (`repoValue`). */
+export const normaliseRepos = (d: SettingDecl, v: unknown): unknown => (d.repo ? repoValue(v) : v);
 
 /** Today's value rules for a setting (`settings-change.ts` `checkSettingValue`, `boundedValue`); `null` (reset) always passes. */
 export function validateValue(key: string, d: SettingDecl, v: unknown): Refusal | undefined {

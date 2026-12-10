@@ -56,6 +56,20 @@ test("the day limit is install-wide", async () => {
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, ws2, { key: "embed:2", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });
 
+test("a repository setting saves a pasted github.com address as owner/name, a text of repositories or a list, and refuses another host", async () => {
+  const x = (w = await settingsWorld());
+  const pattern = "^[\\w.-]+/[\\w.-]+( [\\w.-]+/[\\w.-]+)*$";
+  await x.addModule(moduleFacts("repos", { settings: { repos_text: { title: "Repos", default: "", pattern, repo: true }, repos_list: { title: "Repos", type: "array", default: [], pattern: "^[\\w.-]+/[\\w.-]+$", repo: true }, repos_plain: { title: "Plain", default: "", pattern: "^[\\w.-]+/[\\w.-]+$" } } }), true);
+  const saved = await x.s.ownerSave(x.ws, x.ownerId, [set("repos_text", " https://github.com/acme/api/ acme/web.git git@github.com:acme/ops.git ", await x.rev("setting:repos_text")), set("repos_list", ["https://github.com/acme/api/pull/3", "acme/web"], await x.rev("setting:repos_list"))], "board");
+  if ("kind" in saved) throw new Error(saved.why);
+  const rows = await x.q("select key, value from core.settings where workspace_id = $1 and key in ('repos_text', 'repos_list') order by key", [x.ws]);
+  expect(rows.map((r: { key: string; value: unknown }) => [r.key, r.value])).toEqual([["repos_list", ["acme/api", "acme/web"]], ["repos_text", "acme/api acme/web acme/ops"]]);
+  const other = await x.s.ownerSave(x.ws, x.ownerId, [set("repos_text", "https://gitlab.com/acme/api", await x.rev("setting:repos_text"))], "board");
+  expect(other).toMatchObject({ kind: "refused" });
+  // A setting that doesn't declare `repo` keeps the pattern's own rule.
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [set("repos_plain", "https://github.com/acme/api", await x.rev("setting:repos_plain"))], "board")).toMatchObject({ kind: "refused" });
+});
+
 test("a day of spend starts at the owner's midnight", async () => {
   const x = (w = await settingsWorld());
   await x.s.ownerSave(x.ws, x.ownerId, [set("timezone", "Pacific/Kiritimati", 0)], "board");

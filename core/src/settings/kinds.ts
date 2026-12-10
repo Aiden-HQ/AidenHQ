@@ -7,7 +7,7 @@ import type { Tx } from "../store/index.ts";
 import { agentTextProblem, type AgentTextField } from "../text/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
-import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
+import { MarketplaceValue, ModuleValue, normaliseRepos, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
 /** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
@@ -51,7 +51,7 @@ const setting: SubjectKind = {
     if (s.kind !== "setting") throw new Error("setting kind given another subject");
     const d = ctx.catalog.decl(s.key);
     if (!d) return refuse("not_found", `there is no setting ${s.key}`);
-    return z.unknown().superRefine((v, c) => {
+    return z.unknown().transform((v) => normaliseRepos(d.decl, v)).superRefine((v, c) => {
       const bad = validateValue(s.key, d.decl, v);
       if (bad) c.addIssue({ code: "custom", message: bad.why });
     });

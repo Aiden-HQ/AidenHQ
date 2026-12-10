@@ -26,6 +26,7 @@ settings:
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$
+    repo: true
 routines:
   release-notes-draft:
     title: Release notes draft
