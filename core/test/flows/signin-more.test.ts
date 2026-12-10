@@ -293,3 +293,13 @@ test("no install through the localhost address, nor before the module's app is k
   expect((await r.land((await r.authorize("sgn-install")).back)).status).toBe(200);
   expect(r.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
 });
+
+// Primer's sign-in (loopback_only, dynamic registration) on a board with an https name: the registered redirect is still the
+// loopback one, because Primer's OAuth server refuses the board's https callback.
+test("a loopback_only dynamic sign-in registers the loopback redirect on an https board", async () => {
+  const s = await setup({ board: "https://127.0.0.1" });
+  const { start, back } = await s.authorize("sgn-loop");
+  expect(start.searchParams.get("redirect_uri")).toBe("http://localhost:3121/loop/callback");
+  expect((await s.land(back)).status).toBe(200);
+  expect(await s.status("sgn-loop")).toEqual({ status: "connected", problem: null });
+});
