@@ -62,8 +62,12 @@ const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", 
 const TEXT_MAX = 2000;
 const WRITERS = new Set(["admin", "maintain", "write"]);
 const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-const clip = (t: string) => (t.length > TEXT_MAX ? { text: t.slice(0, TEXT_MAX), truncated: true } : { text: t });
-const short = (v: unknown) => str(v).slice(0, 200);
+// Text Postgres stores (jsonb holds no NUL and no lone surrogate, which a cut mid-emoji leaves), made so where it is read, so a
+// fresh read and the cached state compare equal and one unstorable string never drops the pass's single item.
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const sane = (t: string) => t.replace(LONE, "\uFFFD").replaceAll("\u0000", "");
+const clip = (t: string) => (t.length > TEXT_MAX ? { text: sane(t.slice(0, TEXT_MAX)), truncated: true } : { text: sane(t) });
+const short = (v: unknown) => sane(str(v).slice(0, 200));
 const bot = (login: string) => /\[bot\]$/i.test(login);
 
 // How AidenHQ signs what it writes on GitHub (kernel/sdk/src/attribution.ts at df9722227): a commit trailer and a text footer.
@@ -73,10 +77,8 @@ type FeedData = Record<string, Json | undefined>;
 // An event as legacy built it: JSON drops an undefined member, so `data` is cleaned of them.
 export type FeedEvent = { resource: string; id: string; kind: string; author?: string; text?: string; truncated?: boolean; labels?: string[]; bot?: boolean; url?: string; data?: FeedData };
 const defined = (d: FeedData): Record<string, Json> => Object.fromEntries(Object.entries(d).flatMap(([k, v]) => (v === undefined ? [] : [[k, v]])));
-// Text Postgres stores (jsonb holds no NUL and no lone surrogate, which a clip mid-emoji leaves): the pass commits as one item,
-// so one unstorable string would otherwise drop every event of it.
-const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-export const storable = (v: Json): Json => (typeof v === "string" ? v.replace(LONE, "\uFFFD").replaceAll("\u0000", "") : Array.isArray(v) ? v.map(storable) : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, storable(x)])) : v);
+// Every string of an event or the state as Postgres stores it (the backstop for text not read through `short`/`clip`).
+export const storable = (v: Json): Json => (typeof v === "string" ? sane(v) : Array.isArray(v) ? v.map(storable) : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, storable(x)])) : v);
 /** The event as the host stores it; one the host would refuse throws, so the pass fails loudly instead of dropping its item. */
 export function eventOf(e: FeedEvent): SourceEvent {
   const { data, ...rest } = e;
@@ -238,7 +240,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
 
   const prOf = (p: unknown): Pr => ({
     n: Number(dig(p, "number")), head: str(dig(p, "head", "sha")), base: str(dig(p, "base", "sha")), base_ref: short(dig(p, "base", "ref")), head_ref: short(dig(p, "head", "ref")), draft: dig(p, "draft") === true,
-    fork: str(dig(p, "head", "repo", "full_name")).toLowerCase() !== repo, title: str(dig(p, "title")), body: str(dig(p, "body")).slice(0, TEXT_MAX + 1),
+    fork: str(dig(p, "head", "repo", "full_name")).toLowerCase() !== repo, title: sane(str(dig(p, "title"))), body: sane(str(dig(p, "body")).slice(0, TEXT_MAX + 1)),
     author: str(dig(p, "user", "login")) || "ghost", association: str(dig(p, "author_association")), labels: list(dig(p, "labels")).map((l) => short(dig(l, "name"))).slice(0, 100),
     created_at: str(dig(p, "created_at")), url: str(dig(p, "html_url")),
   });
