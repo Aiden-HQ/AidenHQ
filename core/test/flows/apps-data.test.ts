@@ -332,10 +332,17 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "999999999" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("past the newest row") });
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "later" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("must be the cursor source_new returned") });
   expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'tracker-bot'")).toEqual([{ n: 1 }]);
-  // An agent that has not read since the guard shipped can still ack a resumed cursor.
+  // No read has served this cursor: a warehouse_query read (or any ack source_new never returned) cannot advance it.
   const fresh = a.as("app-maintainer", "apps-platform");
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, fresh)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor for src_test.messages (unfiltered)") });
+  expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'app-maintainer'")).toEqual([{ n: 0 }]);
+  // A resumed pre-ship pass can repeat the position it already acked, but must read again before advancing.
+  await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('app-maintainer', 'src_test.messages', '', $1)", [firstSeq]);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: first.cursor });
-  expect(await a.mod("select seq::int as seq from <m>.cursors where agent = 'app-maintainer' and view = 'src_test.messages' and filter_key = ''")).toEqual([{ seq: firstSeq }]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, fresh)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor") });
+  const resumed = (await a.read("source_new", { view: "src_test.messages", limit: 1 }, fresh)) as { rows: { text: string }[]; cursor: string };
+  expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {

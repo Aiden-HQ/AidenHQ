@@ -239,6 +239,15 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   if (servedSeq !== null && servedSeq <= newest && Number(m[1]) > servedSeq) {
     throw new Refused(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
   }
+  if (servedSeq === null) {
+    // No read has served this cursor: only a position the agent already acked may be repeated, so a warehouse_query read
+    // (or any ack source_new never returned) cannot move the cursor past rows the agent was not served.
+    const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+    const storedSeq = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
+    if (storedSeq === null || Number(m[1]) > storedSeq) {
+      throw new Refused(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
+    }
+  }
   // Forward only, but a stored position already past the view's newest row (a seq reset or a foreign value) is replaced.
   await ctx.db.query(
     `insert into cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
