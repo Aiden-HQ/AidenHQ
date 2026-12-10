@@ -426,7 +426,7 @@ test("every agent searches and reads the web unless its declaration turns it off
   const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
   writeFileSync(
     join(pair, "manifest.yaml"),
-    ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
+    ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
   );
   for (const a of ["open-bot", "closed-bot"]) {
     mkdirSync(join(pair, "agents", a), { recursive: true });
@@ -520,7 +520,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
   const commit = (listed: boolean, note = "") => {
     const base = "modules/library";
     mkdirSync(join(repoDir, base, "skills/owner-taste"), { recursive: true });
-    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
+    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
     writeFileSync(join(repoDir, base, "skills/owner-taste/SKILL.md"), `---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.${note}\n`);
     git("add", "-A");
     git("commit", "-q", "--allow-empty", "-m", "library");
@@ -545,7 +545,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
     mkdirSync(dirname(join(folder, "library", rel)), { recursive: true });
     writeFileSync(join(folder, "library", rel), text);
   };
-  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
   write("manifest.yaml", manifest(true));
   write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
   h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: (repo) => (known && repo === "acme/instance" ? { url: repoDir } : undefined) } });

@@ -138,6 +138,9 @@ export type Item = z.infer<typeof Item>;
 export const Page = z.strictObject({
   // Items are parsed one by one by the kernel, so one malformed item never fails its page.
   items: z.array(z.unknown()),
+  // Records of the vendor's feed the module could not read as an item (a malformed or corrupt one): each becomes a visible
+  // `invalid_item` disposition naming `ref` (its place in the feed) and `why`, never the record, and the cursor moves past it.
+  invalid: z.array(z.strictObject({ ref: z.string().max(500), why: z.string().max(1000) })).optional(),
   next: Cursor.optional(),
   done: z.boolean(),
   // The vendor asked for a pause on a good page (a limit it paces by): the whole account waits it.

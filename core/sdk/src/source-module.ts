@@ -220,18 +220,27 @@ export async function raiseNotices(ctx: HostApi, connection: string, tool: strin
   const r = z.object({ notices: z.array(z.unknown()) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
   // The host's own bounds, so a notice it would refuse is skipped and reported here rather than failing the feed read on every pass.
   const Notice = z.object({ key: z.string().min(1).max(200), kind: z.enum(["alert", "info"]), text: z.string().trim().min(1).max(4_000) });
-  for (const n of parseFeed(r.notices, Notice, tool)) await ctx.notify(n.text, { key: n.key, kind: n.kind });
+  // Notices are not intake: a reject is logged, not a disposition.
+  const { ok, invalid } = splitFeed(r.notices, Notice, tool);
+  for (const x of invalid) console.error(`${tool}: notice ${x.ref} was skipped: ${x.why}`);
+  for (const n of ok) await ctx.notify(n.text, { key: n.key, kind: n.kind });
 }
 
-// The records of an adapter's feed that fit `schema`. One that doesn't is a permanent fault of that record (the adapter wrote it), so it is skipped and
-// reported loudly with its place in the feed, never left to block every record behind it; a failure to read or reach anything stays a thrown error
-// that retries.
-export function parseFeed<T>(records: unknown[], schema: z.ZodType<T>, tool: string): T[] {
-  return records.flatMap((r) => {
-    const p = schema.safeParse(r);
-    if (p.success) return [p.data];
+// The records of an adapter's feed split into those that fit `schema` and those that don't. One that doesn't is a permanent fault of that record
+// (the adapter wrote it, or its stored body is corrupt), so it is reported with its place in the feed (`ref`: its `seq`) and never the record, for the
+// source to hand the kernel as `Page.invalid`, and never left to block every record behind it; a failure to read or reach anything stays a thrown
+// error that retries. A record the adapter itself marked `{ seq, invalid }` (a corrupt stored body) is invalid with the adapter's reason.
+export function splitFeed<T>(records: unknown[], schema: z.ZodType<T>, tool: string): { ok: T[]; invalid: { ref: string; why: string }[] } {
+  const ok: T[] = [];
+  const invalid: { ref: string; why: string }[] = [];
+  records.forEach((r, i) => {
     const at = z.object({ seq: z.number() }).safeParse(r);
-    console.error(`${tool}: update ${at.success ? at.data.seq : "?"} was skipped, it is not the shape this source reads: ${p.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-    return [];
+    const ref = at.success ? String(at.data.seq) : `${tool} record ${i}`;
+    const marked = z.object({ seq: z.number(), invalid: z.string() }).safeParse(r);
+    if (marked.success) return void invalid.push({ ref, why: marked.data.invalid.slice(0, 1000) });
+    const p = schema.safeParse(r);
+    if (p.success) return void ok.push(p.data);
+    invalid.push({ ref, why: `not the shape this source reads: ${p.error.issues.slice(0, 3).map((x) => `${x.path.join(".")}: ${x.code}`).join("; ")}`.slice(0, 1000) });
   });
+  return { ok, invalid };
 }

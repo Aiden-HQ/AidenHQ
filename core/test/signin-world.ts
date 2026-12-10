@@ -30,7 +30,7 @@ function signinModule(base: string): string {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: sgnvendor
 title: Sign-in vendor
 description: Connections that sign in to the test vendor.

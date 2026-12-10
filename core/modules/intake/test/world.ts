@@ -95,7 +95,7 @@ function root(): string {
   cpSync(here, join(dir, "intake"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
     for (const a of [...(s.agent ? [s.agent] : []), ...(s.agents ?? [])]) {
       mkdirSync(join(dir, name, "agents", a), { recursive: true });

@@ -23,7 +23,7 @@ export type Guard =
   | { kind: "replay" }
   | { kind: "webhook" };
 
-export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measured" | "unread"> & { items: unknown[]; silent?: boolean; position?: string };
+export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measured" | "unread" | "invalid"> & { items: unknown[]; silent?: boolean; position?: string };
 
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
@@ -242,6 +242,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   let events = 0;
   let high: Date | null = null;
   const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source", key });
+  // Records the module could not read as items: a payload-free record of each, in this page's transaction, so the cursor never moves past one unseen.
+  for (const x of page.invalid ?? []) await bad(x.why.replace(/\u0000/g, ""), { ref: x.ref.replace(/\u0000/g, "") });
   for (const raw of page.items) {
     const parsed = Item.safeParse(raw);
     if (!parsed.success) {

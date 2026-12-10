@@ -12,7 +12,7 @@ function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-monitoring-"));
   cpSync(here, join(dir, "monitoring"), { recursive: true, filter: (p) => !p.includes("/test") });
   mkdirSync(join(dir, "chief-of-staff", "agents", "chief-of-staff"), { recursive: true });
-  writeFileSync(join(dir, "chief-of-staff", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: A stand-in for the chief of staff.\nagents:\n  chief-of-staff: { name: Aiden }\n");
+  writeFileSync(join(dir, "chief-of-staff", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: A stand-in for the chief of staff.\nagents:\n  chief-of-staff: { name: Aiden }\n");
   writeFileSync(join(dir, "chief-of-staff", "agents", "chief-of-staff", "AGENTS.md"), "A stand-in agent.\n");
   return dir;
 }

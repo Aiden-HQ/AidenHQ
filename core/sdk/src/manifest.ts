@@ -17,9 +17,9 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
-export const MODULE_API = "1.2.0";
+export const MODULE_API = "2.0.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any 1.x kernel can load it. */
-export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^1.0.0" } as const;
+export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 // One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
@@ -28,6 +28,17 @@ const triple = (v: string) => {
   const [major = 0, minor = 0, patch = 0] = v.split(/[.-]/).map(Number);
   return { major, minor, patch };
 };
+/** What each major changed, named in the refusal of a module declaring an older major: there is no shim, so the module must be updated. */
+const API_BREAKS: Record<number, string> = {
+  2: "parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid",
+};
+/** Why a `core:` range that misses `api` is refused: the module is told what the major changed, when it is an older one. */
+export function coreMiss(range: string, api: string = MODULE_API): string {
+  const major = triple(api).major;
+  const older = range.split(" || ").every((term) => triple(term.slice(1)).major < major);
+  const change = older ? API_BREAKS[major] : undefined;
+  return `core: this module works with module API ${range}, and this AidenHQ provides ${api}${change ? ` (module API ${major} changed: ${change})` : ""}: use a version of the module made for it, or update AidenHQ`;
+}
 /** Whether a `core:` range covers a module API version: some caret term has its major and is at or below it. */
 export function coreCovers(range: string, api: string = MODULE_API): boolean {
   const a = triple(api);
@@ -1119,8 +1130,8 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 
 /**
  * A local module's manifest written before manifests named their version (module API 1.0.0): version 1.0.0 working with
- * ^1.0.0, so an install's pinned modules keep loading across that upgrade; until their manifests name the keys. The window
- * ends with module API 2.0.0 ([R:design.module-api]). A manifest that names either key keeps it.
+ * the current major's base range (MANIFEST_HEADER), until their manifests name the keys; the `^1` default ended with module
+ * API 2.0.0 ([R:design.module-api]). A manifest that names either key keeps it.
  */
 export function withLegacyLocalHeader(raw: unknown): unknown {
   return isMap(raw) && raw.protocol === 2 ? { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw } : raw;
@@ -1259,7 +1270,7 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   if (todo.length) return { ok: false, errors: todo };
   // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
   const core = isMap(raw) ? raw.core : undefined;
-  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [`core: this module works with module API ${core}, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`] };
+  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [coreMiss(core)] };
   const parsed = Manifest.safeParse(raw);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
   const manifest = parsed.data;

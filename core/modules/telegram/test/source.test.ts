@@ -101,11 +101,28 @@ test("a delete after a post in the same page, in a chat muted by then, is applie
   expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["chat", "message", "message"].map((t, i) => (i === 2 ? "tombstone" : t)));
 });
 
-test("a record that is not the shape the source reads is skipped, and the records behind it still land", async () => {
+test("a record that is not the shape the source reads is reported as invalid, and the records behind it still land", async () => {
   const bad = { seq: 1, kind: "reaction", chat: { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false }, message_id: "5", reactions: [{ reaction: "x", count: "many", mine: false }] };
   const user = { seq: 2, kind: "user", user_id: "20", handle: null, display_name: null, is_bot: false };
   const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [bad, user], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
   const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
   expect(p).toMatchObject({ done: true, next: { token: "2" } });
   expect(p.items.map((i) => i.table)).toEqual(["users"]);
+  expect(p.invalid).toEqual([{ ref: "1", why: expect.stringContaining("not the shape") }]);
 });
+
+// A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
+test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>
+  withWorld(suite, async (w, v) => {
+    v.db.exec(`insert into updates (body) values ('{"kind":"message","secret":"SECRET-PAYLOAD"}')`);
+    v.db.exec(`insert into updates (body) values ('{corrupt SECRET-BODY')`);
+    await suite.play(w, v);
+    const bad = (await w.dispositions()).filter((d) => d.outcome === "invalid_item");
+    expect(bad).toHaveLength(2);
+    expect(bad.map((d) => Object.keys(d.detail as object))).toEqual([["ref"], ["ref"]]);
+    expect(JSON.stringify(bad)).not.toContain("SECRET");
+    expect((await w.events()).map((e) => String(e.source_id))).toContain("7:10");
+    // Read past, not re-read: another pass adds no disposition.
+    await w.advance(MIN);
+    expect((await w.dispositions()).filter((d) => d.outcome === "invalid_item")).toHaveLength(2);
+  }), 120_000);

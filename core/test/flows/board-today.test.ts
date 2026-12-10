@@ -18,7 +18,7 @@ afterEach(async () => {
 
 const MANIFEST = `protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: agenda
 title: Agenda
 description: A calendar written by a test.

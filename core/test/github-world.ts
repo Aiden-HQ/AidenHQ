@@ -53,7 +53,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   for (const [at, stubs] of [[root, o.stubs ?? {}], [local, o.localStubs ?? {}]] as const) {
     for (const [name, stub] of Object.entries(stubs)) {
       mkdirSync(join(at, name, "src"), { recursive: true });
-      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
+      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
       if (stub.main) writeFileSync(join(at, name, "src", "main.ts"), stub.main);
       if (stub.agent) {
         mkdirSync(join(at, name, "agents", stub.agent), { recursive: true });

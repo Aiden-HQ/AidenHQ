@@ -5,7 +5,7 @@
 # compare-and-swap. Flow facts and churn are Flow's (later).
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: codehost-local
 title: Local code hosting
 description: "Keeps your code on this server instead of GitHub: repositories, change requests, check results and merging. No GitHub account needed."
