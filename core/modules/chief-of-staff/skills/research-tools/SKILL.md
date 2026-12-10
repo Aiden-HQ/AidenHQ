@@ -1,6 +1,6 @@
 ---
 name: research-tools
-description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack drafts, Primer publish, GitHub comment, issue, review and re-run). Use before any Researcher write tool, or when unsure which read tool fits."
+description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack drafts, Primer publish, GitHub comment, issue, review and re-run, Jira issue create). Use before any Researcher write tool, or when unsure which read tool fits."
 ---
 
 # Your tools
@@ -32,6 +32,10 @@ Publish: `primer_create_document` (`title`, `content`, `format` markdown unless 
 - `github_pr_review` (`approve`, `request_changes`, `comment`): you approve only on the owner's explicit verdict for that PR. When the owner asks you to review, answer on the task and call `github_pr_review` only once they decide.
 - `github_rerun_failed` (PR `url` or `run_url`): report the runs restarted.
 - Merging is the runner's job. When asked to merge, delegate to an Engineer with the PR links in order (skill `research-tasks`).
+
+## Jira writes
+
+`createJiraIssue` (`projectKey`, `issueTypeName`, `summary`, and the project's other fields): follow the handbook's Jira security rule for whether and where to create. Call it once: check the task's comments for an earlier "Opened:" link, and after a returned issue never again (tell the owner what to finish). Editing needs a Jira edit write tool in the grant; `createJiraIssue` alone can't edit.
 
 ## The board
 

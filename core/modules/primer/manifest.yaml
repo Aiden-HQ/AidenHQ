@@ -196,6 +196,7 @@ signins:
   - id: primer
     label: Primer
     connection: primer
-    route: {}
+    # Primer's OAuth server takes callbacks from a fixed list: claude.ai and loopback (http://localhost on any port), never the board's https address.
+    route: { loopback_only: true }
     missing: The agents can't read or publish documents until it is.
     stopped: The agents can't read or publish documents.
