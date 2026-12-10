@@ -111,7 +111,7 @@ const HEARTBEAT_MS = 20_000;
 const ALIVE = "coalesce((select l.alive from core.engine_run_liveness l where l.run = s.live_run), false)";
 // A scope whose pass is gone: an engine run with an outcome, no row or no live lease, or a direct claim past its expiry. An
 // engine run is looked up by its id (an index lookup per live scope), never joined to the engine's views.
-const ENGINE_RUN = "exists (select 1 from core.engine_runs t where t.run = s.live_run and t.outcome is null)";
+const ENGINE_RUN = "coalesce((select t.outcome is null from core.engine_runs t where t.run = s.live_run), false)";
 const ORPHAN = `where s.live_run is not null and case when s.live_until is null then not ${ENGINE_RUN} or not ${ALIVE} else s.live_until < now() end`;
 class Deadline extends Error {}
 class PassDeadline extends Deadline {}
