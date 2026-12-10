@@ -231,9 +231,12 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   let doc: Awaited<ReturnType<typeof readDrive>>;
   try {
     // The account that announced it may have lost access since: Drive's own answer for any other connected account stands.
-    doc = await readDrive(ctx, a.file_id, a.account).catch((err: unknown) => {
-      if (!a.account || !(err instanceof Refused)) throw err;
-      return readDrive(ctx, a.file_id);
+    doc = await readDrive(ctx, a.file_id, a.account).catch(async (err: unknown) => {
+      // Only a lost access switches accounts (a rate limit or a 5xx retries the same one). If the others fail transiently, that is the failure; if they lost it too, the first answer stands.
+      if (!a.account || !(err instanceof Refused) || !REFUSED_FOR_GOOD.test(err.message)) throw err;
+      return readDrive(ctx, a.file_id).catch((other: unknown) => {
+        throw other instanceof Refused && !REFUSED_FOR_GOOD.test(other.message) ? other : err;
+      });
     });
   } catch (err) {
     // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
