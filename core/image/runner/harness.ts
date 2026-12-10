@@ -157,7 +157,8 @@ async function listenerAnswers(kernelUrl: string, o: HarnessOpts): Promise<"up" 
     const said = await fetch(`${kernelUrl}/api/v1/models`, { headers: { authorization: `Bearer ${o.token}` }, signal: AbortSignal.timeout(10_000) }).then(
       async (r) => {
         const body = await r.text().catch(() => "");
-        if (!r.headers.has(KERNEL_ANSWER)) return "gone" as const;
+        // A 503 is the kernel saying "not yet" (its work item between runs, its model list loading): keep asking.
+        if (!r.headers.has(KERNEL_ANSWER) || r.status === 503) return "gone" as const;
         return r.status === 410 && body.includes(SANDBOX_ENDED) ? ("ended" as const) : ("up" as const);
       },
       () => "gone" as const,

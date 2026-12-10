@@ -192,8 +192,8 @@ cite them) for any change under `core/`.
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. A token that
-  does not verify is a 401. A verified token whose session is over (an old generation, a dead work item, a record the box
-  would refuse) is a terminal 410 `sandbox_ended`. A record the box would refuse also stops the current generation as a `fault`,
+  does not verify is a 401. A verified token whose session is over (an old generation, a stopped box, a record the box would
+  refuse) is a terminal 410 `sandbox_ended`; one whose work item has no live run now is a 503 (the reconciler decides). A record the box would refuse also stops the current generation as a `fault`,
   fenced by the token's id and generation. Enforced by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`,
   `core/test/flows/codex-steer.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go

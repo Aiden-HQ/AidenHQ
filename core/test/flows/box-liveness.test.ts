@@ -115,7 +115,8 @@ test("a turn cut by a kernel restart resumes only once the kernel itself answers
   let asked = 0;
   const kernel = Bun.serve({
     port: 0,
-    fetch: () => (++asked === 1 ? new Response(null, { status: 502 }) : new Response("{}", { headers: { [KERNEL_ANSWER]: "1" } })),
+    // A proxy's 502 while the kernel is down, then the kernel's own "not yet" (503), then its answer.
+    fetch: () => (++asked === 1 ? new Response(null, { status: 502 }) : asked === 2 ? new Response("not yet", { status: 503, headers: { [KERNEL_ANSWER]: "1" } }) : new Response("{}", { headers: { [KERNEL_ANSWER]: "1" } })),
   });
   try {
     const runs: (string | null)[] = [];
@@ -133,8 +134,8 @@ test("a turn cut by a kernel restart resumes only once the kernel itself answers
     const said: string[] = [];
     const r = await runHarness(harness, spec, { workdir: "/tmp", stateDir: "/tmp", resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "t", abort: new AbortController().signal, progress: (l) => said.push(l), log() {} });
     expect(r.exit).toBe("done");
-    // The proxy's 502 was not the kernel: it asked again before resuming the thread, once.
-    expect(asked).toBe(2);
+    // Neither the proxy's 502 nor the kernel's 503 is the kernel back: it asked until it was, then resumed the thread once.
+    expect(asked).toBe(3);
     expect(runs).toEqual([null, "s1"]);
   } finally {
     void kernel.stop(true);

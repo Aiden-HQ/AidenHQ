@@ -83,7 +83,8 @@ export function claudeStep(name: string, input: Record<string, unknown> = {}): s
 
 /**
  * The liveness facts of Claude Code's `stream-json`, the same contract as `codexFacts`: a tool call is a step once its result comes
- * back (a `tool_result` in a `user` event, a subagent's too), except an MCP call answered with an error; an assistant text is a step.
+ * back (a `tool_result` in a `user` event, a subagent's too), except a call other than a shell command answered with an error; an
+ * assistant text is a step.
  * A call that only started is none.
  */
 export function claudeFacts() {
@@ -97,7 +98,8 @@ export function claudeFacts() {
         if (e.type !== "user" || c.type !== "tool_result" || !c.tool_use_id) continue;
         const call = asked.get(c.tool_use_id);
         asked.delete(c.tool_use_id);
-        if (!call || (c.is_error === true && call.name.startsWith("mcp__"))) continue;
+        // A shell command that ended is progress whatever its exit; any other call that failed (an edit not applied, an MCP error) is not.
+        if (!call || (c.is_error === true && call.name !== "Bash")) continue;
         out.push({ line: claudeStep(call.name, call.input), step: true });
       }
       return out;

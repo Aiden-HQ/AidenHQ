@@ -95,7 +95,7 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
       // Nothing the kernel acted on is ever sent twice: the caller is held and the call resent with backoff until the kernel answers.
       const resend = (why: string) => {
         if (Date.now() >= giveUpAt) return false;
-        if (!holding) console.error(`launcher: ${why} for ${req.method} ${url.pathname}: holding the call until the kernel answers`);
+        if (!holding) console.error(`launcher: ${why} for ${req.method} ${url.pathname}: holding the call until it answers`);
         holding = true;
         setTimeout(send, delay);
         delay = Math.min(delay * 2, RETRY_MAX_MS);

@@ -459,6 +459,22 @@ test("a box whose session record no longer parses is stopped as a fault at its n
   expect(old.status).toBe(410);
   expect(await old.json()).toMatchObject({ error: { type: SANDBOX_ENDED } });
   expect((await w.row())?.stop_reason).toBeNull();
+  // A work item with no live run now (its task handed to another agent) may get one back: the box is told to wait, not that it ended.
+  // The reconciler is held off meanwhile (its pass lock taken), so it doesn't stop the box first.
+  const [assignee] = await w.l.q("select assignee_agent_id from core.tasks where id = $1", [w.task]);
+  const other = await w.l.agent("other");
+  const lock = await w.l.core.store.pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
+    await w.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [w.task, other]);
+    const moved = await ask("good");
+    expect([moved.status, moved.headers.get("retry-after")]).toEqual([503, "5"]);
+    await w.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [w.task, assignee?.assignee_agent_id]);
+    expect((await ask("good")).status).toBe(200);
+  } finally {
+    await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
+    lock.release();
+  }
   // The record breaks (a field its reader refuses): the current generation's next call is told it is over, and the box is stopped.
   await w.l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalogGen}', '\"two\"') where id = $1", [w.b.id]);
   const dead = await ask("good");

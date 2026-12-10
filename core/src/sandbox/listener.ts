@@ -69,7 +69,7 @@ const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const OP = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"];
 const status = (n: number, text: string) => new Response(text, { status: n });
-const ENDED_WHY = { ended: "this box's generation is no longer the running one", not_live: "this box's work item has no live run", record: "this box's session record no longer parses" } as const;
+const ENDED_WHY = { ended: "this box's generation is no longer the running one", record: "this box's session record no longer parses" } as const;
 const ended = (why: keyof typeof ENDED_WHY) => Response.json({ error: { code: 410, type: SANDBOX_ENDED, message: `${ENDED_WHY[why]}: its session is over` } }, { status: 410 });
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -124,7 +124,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await resolve(req);
     // A token that does not verify names no box; a box the kernel will never serve again is told so, terminally.
-    if ("refused" in who) return who.refused === "token" ? status(401, "unauthorized") : ended(who.refused);
+    if ("refused" in who) {
+      if (who.refused === "token") return status(401, "unauthorized");
+      // A work item with no live run now may have one again (a reassignment undone): the reconciler decides, the box waits.
+      if (who.refused === "not_live") return new Response("this box's work item has no live run now; retry shortly", { status: 503, headers: { "retry-after": "5" } });
+      return ended(who.refused);
+    }
     return h(who, req, params);
   };
   // An agent run on a plan calls its box tools' models (self-review) on that plan; a coding session on the Claude plan calls none here.
