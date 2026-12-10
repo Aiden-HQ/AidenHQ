@@ -111,11 +111,30 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
   };
 }
 
-/** The finding markers a task for this item carries: its conversations, and for an unthreaded chat message its chat. */
-export function findingMarkers(ev: Ev, convs: string[]): string[] {
+/**
+ * The chat marker of a chat message with no thread (each such message is its own conversation, so a later "any update?" in
+ * the same chat finds the open task through it): none for mail, a reaction, or a day-0 line.
+ */
+export function chatMarker(ev: Ev): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
-  const chat = !threaded && ev.connection !== "google_workspace" && (ev.labels ?? []).includes("dm") ? [`chat:${ev.connection}:${ev.resource}`] : [];
-  return [...convs.map((c) => `source:${c}`), ...chat];
+  if (threaded || ev.connection === "google_workspace" || ev.kind.startsWith("reaction_") || ev.data?.day0 !== undefined) return undefined;
+  return `chat:${ev.connection}:${ev.resource}`;
+}
+
+/** The chat's newest open task filed for the same sender (or for no named sender): advisory, never a filing key. */
+export async function chatTask(host: HostApi["host"], ev: Ev): Promise<{ task: string; number: number } | undefined> {
+  const marker = chatMarker(ev);
+  if (!marker) return undefined;
+  const open = (await find(host, { markers: [marker] })).filter(isOpen);
+  const mine = (t: (typeof open)[number]) => ownFilings(t).some((f) => f.evidence?.author === ev.author);
+  const t = open.find(mine) ?? open.find((x) => !ownFilings(x).some((f) => typeof f.evidence?.author === "string"));
+  return t ? { task: t.task, number: t.number } : undefined;
+}
+
+/** The finding markers a task for this item carries: its conversations, and its chat when it has no thread. */
+export function findingMarkers(ev: Ev, convs: string[]): string[] {
+  const chat = chatMarker(ev);
+  return [...convs.map((c) => `source:${c}`), ...(chat ? [chat] : [])];
 }
 
 /**
@@ -137,10 +156,14 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
     // under the route's own key, one per route source, with no message words in it.
     const source = s.source ?? cv;
     const target = s.target ?? "owner";
+    // A route whose close is still owed (the label removed, then added back before either was sent) files afresh under a key
+    // of its own generation, so the closed task never stands for the new one.
+    const pending = (await q("select 1 from items where id = $1 and filings @> '[{\"op\": \"close\"}]'", [`route:${source}`])).rowCount > 0;
+    const key = pending && it.position ? `${routeKey(source)}:${it.position}` : routeKey(source);
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, pinnedThread(ev)] : [cv];
     const t = taskText(ev, s, c);
     await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position ?? null }, [
-      { op: "create", key: routeKey(source), position: it.position ?? "", ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) },
+      { op: "create", key, position: it.position ?? "", ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) },
     ]);
     owed = true;
   }
@@ -204,7 +227,11 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   const c = await contextFor(host, b, ev);
   // The kernel gives an event the owner's authority only when it attests its sender as the owner.
   const owner = isMap(e.actor) && e.actor.attestedOwner === true;
-  const r = await settleItem(q, { ev, s: settle(ev, c), c, effects: true, owner, position: e.position });
+  let s = settle(ev, c);
+  // A rule's route of a chat line whose chat already has an open task for the same sender would file the same ask twice: the
+  // task wins, and the item is judged with it named.
+  if (s.action === "route" && !c.marker(conv(ev, c)) && (await chatTask(host, ev))) s = { action: "judge", why: `${s.why} Its chat already has an open task.`, ...(s.rule ? { rule: s.rule } : {}) };
+  const r = await settleItem(q, { ev, s, c, effects: true, owner, position: e.position });
   out.push(...r.out);
   if (r.queued) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE });
   if (r.owed) out.push({ kind: "emit", event: DUE, body: {} });
@@ -267,7 +294,8 @@ async function taskConnections(host: HostApi["host"], events: Delivered[]): Prom
 
 const OPS = new Set(["create", "close", "note"]);
 const isOp = (v: unknown): v is Op => isMap(v) && typeof v.op === "string" && OPS.has(v.op);
-const backoffMin = (fails: number) => Math.min(2 ** fails, 60);
+// The first look after an ask comes at once (the effect it returned has committed by then), the later ones back off.
+const backoffMin = (fails: number) => (fails === 0 ? 0 : Math.min(2 ** (fails - 1), 60));
 
 /**
  * The dispatcher (C3): every item that owes filing operations and is due, oldest first. Each item's operations go in order,
@@ -277,6 +305,7 @@ const backoffMin = (fails: number) => Math.min(2 ** fails, 60);
  */
 async function work(q: Query, host: HostApi["host"]): Promise<Out[]> {
   const out: Out[] = [];
+  let again = false;
   const { rows } = await q("select id, filings, fails from items where next_at <= now() order by next_at, seq limit 100 for update skip locked");
   for (const r of rows) {
     if (out.length >= PASS_EFFECTS) break;
@@ -302,11 +331,14 @@ async function work(q: Query, host: HostApi["host"]): Promise<Out[]> {
       break;
     }
     const fails = Number(r.fails) || 0;
-    if (ops.length) await q("update items set filings = $2, fails = $3, next_at = now() + make_interval(mins => $4) where id = $1", [r.id, JSON.stringify(ops), fails + 1, backoffMin(fails)]);
+    if (ops.length) {
+      await q("update items set filings = $2, fails = $3, next_at = now() + make_interval(mins => $4) where id = $1", [r.id, JSON.stringify(ops), fails + 1, backoffMin(fails)]);
+      again ||= backoffMin(fails) === 0;
+    }
     else await q("update items set filings = '[]', fails = 0, next_at = null where id = $1", [r.id]);
   }
-  // More due than one pass returns: the next pass is asked for now rather than at the next tick.
-  if (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where next_at <= now() limit 1")).rowCount) out.push({ kind: "emit", event: DUE, body: {} });
+  // More due than one pass returns, or an ask to read back at once: the next pass is asked for now rather than at the next tick.
+  if (again || (rows.length && (out.length >= PASS_EFFECTS || rows.length === 100) && (await q("select 1 from items where next_at <= now() limit 1")).rowCount)) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
 }
 

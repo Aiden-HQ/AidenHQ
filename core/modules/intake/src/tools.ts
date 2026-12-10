@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, refuser, storedRules, type Row } from "./store.ts";
-import { contextFor, DECIDED, evidenceOf, findingMarkers, itemKey, owe, settleItem, type Op } from "./subscriber.ts";
+import { chatTask, contextFor, DECIDED, evidenceOf, findingMarkers, itemKey, owe, settleItem, type Op } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -74,7 +74,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
       // advisory, the agent judges whether it is the same ask.
       const own = (await markers(ctx.host, [String(r.conv)])).get(String(r.conv));
-      const chat = !own?.open && (ev.labels ?? []).includes("dm") && !ev.thread ? (await find(ctx.host, { markers: findingMarkers(ev, []) })).find(isOpen) : undefined;
+      const chat = own?.open ? undefined : await chatTask(ctx.host, ev);
       const task = own?.open ? own.number : chat?.number;
       const closed = isMap(r.hint) && typeof r.hint.closed_task === "number" ? r.hint.closed_task : undefined;
       const missed = isMap(r.hint) && isMap(r.hint.missed) ? r.hint.missed : undefined;
