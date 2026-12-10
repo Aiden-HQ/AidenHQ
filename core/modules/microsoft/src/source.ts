@@ -140,6 +140,8 @@ function microsoftFns(http: Http, { now }: Deps) {
     const thread = short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`;
     const e: SourceEvent = {
       resource: email, id: `msg:${hash(email, m.id)}`, kind: "message", bot: false,
+      // Sent Items are the owner's own words: the kernel attests them from this flag.
+      ...(owner ? { from_owner: true } : {}),
       ...(from ? { author: from } : {}),
       ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
       // A clipped text says so: the reader opens the whole message with outlook_read_thread.
@@ -158,12 +160,17 @@ function microsoftFns(http: Http, { now }: Deps) {
   }
 
   // The files one delta page lists as events (a file changed twice in a page is listed once: its last listing stands).
-  function files(email: string, items: DriveItem[], since: number): Item[] {
-    const at = now().toISOString();
+  // A history read (`until` set) keeps the files modified inside the window and stamps each with the vendor's modification time.
+  function files(email: string, items: DriveItem[], since: number, until?: number): Item[] {
+    const fetched = now().toISOString();
     return [...new Map(items.filter((i) => i.id).map((i) => [i.id, i])).values()]
-      .filter((i) => i.file && !i.deleted && !i.folder && (!since || Date.parse(i.lastModifiedDateTime ?? "") >= since))
+      .filter((i) => {
+        if (!i.file || i.deleted || i.folder) return false;
+        const m = Date.parse(i.lastModifiedDateTime ?? "");
+        return until === undefined ? !since || m >= since : m >= since && m < until;
+      })
       .map((i) => ({
-        at,
+        at: until === undefined ? fetched : new Date(Date.parse(i.lastModifiedDateTime ?? "")).toISOString(),
         events: [
           {
             resource: email, id: `file:${hash(email, i.id, i.eTag ?? i.cTag ?? i.lastModifiedDateTime ?? "")}`, kind: "drive_file", bot: false,
@@ -210,20 +217,23 @@ function microsoftFns(http: Http, { now }: Deps) {
           // The owner's resync of an uncovered range: what changed in it, read as a plain listing (a drive's delta listing,
           // filtered to the window); the kernel writes it silently and the walk's end ignores any delta link.
           if (!("until" in from)) throw new Error("a history read names a window");
-          const filter = encodeURIComponent(`receivedDateTime ge ${from.since} and receivedDateTime lt ${from.until}`);
+          // Mail is enumerated and classified by the folder's own time: sent time in Sent Items, received time elsewhere.
+          const field = scope === "mail:sentitems" ? "sentDateTime" : "receivedDateTime";
+          const filter = encodeURIComponent(`${field} ge ${from.since} and ${field} lt ${from.until}`);
           const url = from.page ?? (scope === "drive" ? "/me/drive/root/delta" : `/me/mailFolders/${folderOf(scope)}/messages?$select=id&$filter=${filter}`);
           const items: Item[] = [];
           let next: string | undefined;
           if (scope === "drive") {
             const r = await get(DriveDelta, url);
-            items.push(...files(email, r.value, Date.parse(from.since)));
+            items.push(...files(email, r.value, Date.parse(from.since), Date.parse(from.until)));
             next = r["@odata.nextLink"];
           } else {
             const r = await get(MailDelta, url);
             next = r["@odata.nextLink"];
             for (const id of new Set(r.value.map((m) => m.id))) {
               const it = await message(email, id, folderOf(scope));
-              if (it) items.push(it);
+              // The listing is only a hint: a message whose own time lies outside the window is not part of it.
+              if (it && it.at >= new Date(from.since).toISOString() && it.at < new Date(from.until).toISOString()) items.push(it);
             }
           }
           return { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch };

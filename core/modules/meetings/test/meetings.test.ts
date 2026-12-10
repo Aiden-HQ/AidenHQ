@@ -823,3 +823,10 @@ test("the scan's pre-check: due while Drive lists a document not registered at i
   await store(h, "update mod_meetings.sources set drive_modified_at = drive_modified_at - interval '1 hour' where file_id = 'doc-notes'");
   expect(await due(agent, check)).toBe(true);
 }, 90_000);
+
+test("a history walk over the meetings source reports its range as lost and ends", async () => {
+  h = await fresh("history");
+  const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
+  const r = await h.host.workers.invoke("meetings", "source:meetings.fetch", { account: "default", scope: "meetings", from, mode: "history" }, 20_000, { bound: { connection: "meetings", account: "default" } });
+  expect("ok" in r && r.value).toEqual({ page: { items: [], done: true, lost: { from: from.since, to: from.until } } });
+});

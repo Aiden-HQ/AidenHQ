@@ -114,10 +114,11 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     if (kind === "org") return orgFetch(name, r, tuning);
     if (kind === "velocity") return velocityFetch(name, r, tuning);
     if (kind === "branch") return branchFetch(name, r);
+    if (kind === "emails" && r.mode === "history") return unserved(r.from);
     if (kind === "emails") return deps.config.noEmail ? emailsFetch(name, r, deps.config.noEmail) : { page: { items: [], done: true } };
     if (kind !== "feed") throw new Error(`unknown scope ${scope}`);
-    // A feed has no history: its first read is its baseline.
-    if (r.mode === "history") return { page: { items: [], done: true } };
+    // A feed has no history to read: a history walk names the range it could not serve.
+    if (r.mode === "history") return unserved(r.from);
     const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
     const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
@@ -137,12 +138,18 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
   }
 }
 
+// A history walk over a source that cannot read a past range answers the range it was asked for as lost, never an empty read.
+function unserved(from: FetchFrom): FetchResult {
+  if (!("until" in from)) throw new Error("a history read names a window");
+  return { page: { items: [], done: true, lost: { from: from.since, to: from.until } } };
+}
+
 // One branch's moves (an auto-deploying app's): a conditional read of its head, the first read a baseline. A move is a `push`
 // event like the feed's, for the apps platform's reconcile pass; a branch that is gone says nothing.
 // `n`: the moves seen, so a branch that returns to a commit announces that move again (ids stay stable across a retried read).
 const BranchState = z.object({ tip: z.string().optional(), etag: z.string().optional(), n: z.number().int().default(0) });
 async function branchFetch(name: string, r: Read): Promise<FetchResult> {
-  if (r.mode === "history") return { page: { items: [], done: true } };
+  if (r.mode === "history") return unserved(r.from);
   const at = name.indexOf("@");
   const repo = name.slice(0, at), branch = name.slice(at + 1);
   const was = BranchState.catch({ n: 0 }).parse(r.state["branch"] ?? {});

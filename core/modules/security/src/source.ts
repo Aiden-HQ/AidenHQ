@@ -122,8 +122,10 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     await seedStep(ctx, async (name, params) => rows.parse(await ctx.host("sources.read", { name, params })).rows);
     const from = isMap(input) && isMap(input.from) ? input.from : {};
     const repair = isMap(from.repair) ? from.repair : undefined;
+    // A history walk names its window and resumes from its page (a row sequence); it never reads the live token.
+    const win = isMap(input) && input.mode === "history" && typeof from.since === "string" && typeof from.until === "string" ? { since: Date.parse(from.since), until: Date.parse(from.until) } : undefined;
     const token = typeof from.token === "string" ? from.token : "0";
-    const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
+    const after = Number(win ? (typeof from.page === "string" ? from.page : "0") : repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
     if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
     let rep = await republishMark(ctx.db.query);
     // The incoming cursor proves the previous page committed, so a retried page still goes out as history.
@@ -149,7 +151,13 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
       if (r._t === "zerowire") return { at: held ? REPUBLISH_AT : iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) };
       return { at: held ? REPUBLISH_AT : iso(r.changed_at), table: "finding", row: findingRow(r) };
     });
+    // History reads the range: a row stamped outside it is not part of it (a purge or a republished row is not stamped by time).
+    const inside = win ? items.filter((i) => "replace" in i || i.at === REPUBLISH_AT || (Date.parse(i.at) >= win.since && Date.parse(i.at) <= win.until)) : items;
     const lastSeq = all.length ? String(Number(all[all.length - 1]?.seq)) : String(after);
+    if (win) {
+      const next = more ? { kind: "token" as const, token: "history", page: lastSeq } : { kind: "token" as const, token: "history" };
+      return { page: { items: inside, done: !more, next } };
+    }
     if (repair) {
       const since = typeof repair.since === "string" ? repair.since : "";
       return { page: { items, done: !more, next: more ? { kind: "token", token, repair: { since, page: lastSeq } } : { kind: "token", token } } };

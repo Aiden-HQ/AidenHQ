@@ -732,3 +732,29 @@ test("once a scan has listed an image as running, a Paperclip-named image is tri
   expect(String(effects[0]?.body)).toContain("docker ps");
   expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'p2'")).toEqual([{ verdict: null }]);
 });
+
+test("a history walk resumes from its page, reads only its window and ends", async () => {
+  h = await fresh();
+  const many = Array.from({ length: 600 }, (_, i) => finding({ finding_id: `h${String(i).padStart(3, "0")}`, package: `pkg${String(i).padStart(3, "0")}`, vuln_id: `CVE-2026-${2000 + i}` }));
+  expect(await scanned(h, result(many))).toEqual({ ok: { written: 600, failure: null, notes: 0 } });
+  type Page = { page: { items: { table: string; row: Record<string, unknown> }[]; done: boolean; next: { page?: string } } };
+  const walk = async (window: { since: string; until: string }) => {
+    const found: string[] = [];
+    let page: string | undefined;
+    for (let n = 0; n < 10; n++) {
+      const r = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { ...window, ...(page ? { page } : {}) }, mode: "history" })) as Page;
+      found.push(...r.page.items.filter((i) => i.table === "finding").map((i) => String(i.row.finding_id)));
+      if (r.page.done) return { found, pages: n + 1 };
+      expect(r.page.next.page).toBeDefined();
+      expect(r.page.next.page).not.toBe(page);
+      page = r.page.next.page;
+    }
+    throw new Error("the walk never ended");
+  };
+  const now = Date.now();
+  const inside = await walk({ since: new Date(now - 3_600_000).toISOString(), until: new Date(now + 3_600_000).toISOString() });
+  expect(inside.pages).toBeGreaterThan(1);
+  expect(new Set(inside.found).size).toBe(600);
+  // A window that holds none of the rows reads them all and returns none.
+  expect((await walk({ since: "2020-01-01T00:00:00.000Z", until: "2020-01-02T00:00:00.000Z" })).found).toEqual([]);
+});

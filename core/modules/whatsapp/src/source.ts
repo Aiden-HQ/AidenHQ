@@ -60,7 +60,12 @@ export function whatsapp(now: () => Date = callNow): SourceImpl {
     async start(): Promise<Cursor> {
       return { kind: "token", token: "0" };
     },
-    async fetch(_at, from, _mode, _state, ctx): Promise<Page> {
+    async fetch(_at, from, mode, _state, ctx): Promise<Page> {
+      // The queue cannot be read by time: a history walk names the range it could not serve.
+      if (mode === "history") {
+        if (!("until" in from)) throw new Error("a history read names a window");
+        return { items: [], done: true, lost: { from: from.since, to: from.until } };
+      }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
       await raiseNotices(ctx, CONNECTION, "whatsapp_notices");
       const at = now().toISOString();
