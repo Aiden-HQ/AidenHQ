@@ -6,6 +6,7 @@ import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import { close, comment, createTask } from "../../../src/work/index.ts";
+import { attachFilingToTask } from "../../../src/work/tasks.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { loopsWorld, rows } from "./world.ts";
@@ -149,4 +150,45 @@ test("a waiting-on task filed while Open Loops missed the event is adopted by th
   await tick(x, "6");
   await settled(x, "the open task is adopted and the closed one dropped", async () => Boolean(await obligation(x, "test:f")) && Boolean((await obligation(x, "test:g")).closed_at));
   expect(kept).toBeTruthy();
+}, 180_000);
+
+test("a waiting-on task nobody filed is adopted with an owner filing, then followed and closed by key", async () => {
+  h = await loopsWorld();
+  const x = h;
+  // Made by a plain agent's task_create: a label, no filing.
+  const id = await x.tx((w) => createTask(w, { title: "Sam owes the quote", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"] }));
+  const adopted = `open-loops:adopted:${id}`;
+  await settled(x, "the tick files its own key on it", async () => {
+    await tick(x, `7-${step++}`);
+    return (await x.q("select role, filer from core.task_markers where task_id = $1 and marker = $2", [id, adopted])).length === 1;
+  });
+  expect((await x.q("select role, filer from core.task_markers where task_id = $1 and marker = $2", [id, adopted]))[0]).toMatchObject({ role: "owner", filer: "open-loops" });
+  await settled(x, "the next look follows it", async () => {
+    await tick(x, `7-${step++}`);
+    return Boolean(await obligation(x, adopted));
+  });
+  const claim = await handOff(x, adopted, "7z");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const rev = ((due?.loops as Dict[])[0] as Dict).rev;
+  await asAgent(x, [{ tool: "loop_decide", args: { claim, rev, key: adopted, outcome: "delivered", note: "https://example.test/quote" } }]);
+  await tick(x, "7y");
+  await settled(x, "it is closed by key", async () => (await x.q("select status from core.tasks where id = $1", [id]))[0]?.status === "done");
+}, 180_000);
+
+test("an adoption is refused on a task without the label, a closed task, and a second adoption by the same module", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const mk = (labels: string[]) => x.tx((w) => createTask(w, { title: "t", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels }));
+  const adopt = (task: TaskId, key: string) => x.tx(async (w) => {
+    const r = await attachFilingToTask(w, task, { key, filer: "open-loops" }, { kind: "system" }, ["waiting-on"]);
+    return typeof r === "object" ? r.why : "adopted";
+  });
+  expect(await adopt(await mk(["todo"]), "open-loops:adopted:a")).toMatch(/no label this module closes/);
+  const done = await mk(["waiting-on"]);
+  await x.tx((w) => close(w, done, "done", { kind: "system" }));
+  expect(await adopt(done, "open-loops:adopted:b")).toMatch(/only an open task is adopted/);
+  const open = await mk(["waiting-on"]);
+  expect(await adopt(open, "open-loops:adopted:c")).toBe("adopted");
+  expect(await adopt(open, "open-loops:adopted:c")).toBe("adopted");
+  expect(await adopt(open, "open-loops:adopted:d")).toMatch(/already carries a filing of open-loops/);
 }, 180_000);

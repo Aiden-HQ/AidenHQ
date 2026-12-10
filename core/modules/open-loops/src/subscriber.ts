@@ -22,6 +22,7 @@ type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> }
   | { kind: "close_keyed"; key: string; as: "done"; body: string }
   | { kind: "comment"; task: string; body: string; open_only: true }
+  | { kind: "create_task"; owner: true; title: string; key: string; attach: { task: string }; role: "owner"; evidence: Record<string, unknown> }
   | { kind: "emit"; event: string; body: Record<string, unknown> };
 export type Effect = { position: string } & Out;
 
@@ -57,12 +58,12 @@ async function quiet(host: HostApi["host"]): Promise<{ days: number; timezone: s
 }
 
 /** A waiting-on task becomes a row (or is refreshed): its origin and counterparty are the filing's evidence. */
-async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]): Promise<void> {
-  // A task with no filing has no key to close it by: Open Loops follows only what a producer filed.
+async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]): Promise<Out[]> {
   const f = t.filings[0];
-  if (!f) return;
+  // A task nobody filed (a plain agent made it) has no key to close it by: Open Loops files its own on it, and follows it from the next look.
+  if (!f) return [{ kind: "create_task", owner: true, title: "Open Loops follows this", key: `open-loops:adopted:${t.task}`, attach: { task: t.task }, role: "owner", evidence: { adopted: true } }];
   // A replacement already holds this key open (the producer filed it again after this one closed): that one is the loop.
-  if ((await q("select 1 from obligations where key = $1 and closed_at is null and task_id <> $2", [f.key, t.task])).rowCount) return;
+  if ((await q("select 1 from obligations where key = $1 and closed_at is null and task_id <> $2", [f.key, t.task])).rowCount) return [];
   const ev = f.evidence;
   const origin = isMap(ev.origin) ? ev.origin : {};
   const party = isMap(ev.counterparty) ? ev.counterparty : {};
@@ -84,6 +85,7 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
       str(origin.thread) ?? parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
   );
+  return [];
 }
 
 async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Out[]> {
@@ -99,8 +101,7 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
   }
   const [t] = await findTasks(host, { task: e.taskId });
   if (!t || !isOpen(t) || !t.labels.includes(LABEL)) return [];
-  await adopt(q, host, t, await chaseEntries(host));
-  return [{ kind: "emit", event: DUE, body: {} }];
+  return [...(await adopt(q, host, t, await chaseEntries(host))), { kind: "emit", event: DUE, body: {} }];
 }
 
 /** A later item in an obligation's conversation, by someone else (the counterparty when one is known), is evidence: the row is due now. */
@@ -135,18 +136,20 @@ async function onItem(q: Query, host: HostApi["host"], chase: Chase[], e: Delive
 }
 
 /** Rows against the open `waiting-on` tasks: adopt the missing (a task filed while Open Loops was off, a missed event), close the gone. */
-async function repair(q: Query, host: HostApi["host"], chase: Chase[]): Promise<void> {
+async function repair(q: Query, host: HostApi["host"], chase: Chase[]): Promise<Out[]> {
   const open = await findTasks(host, { label: LABEL });
   const have = new Set((await q("select task_id from obligations where closed_at is null")).rows.map((r) => String(r.task_id)));
-  for (const t of open) if (!have.has(t.task)) await adopt(q, host, t, chase);
+  const out: Out[] = [];
+  for (const t of open) if (!have.has(t.task)) out.push(...(await adopt(q, host, t, chase)));
   const ids = open.map((t) => t.task);
   await q("update obligations set closed_at = now(), next_at = null, claim = null, claim_until = null where closed_at is null and task_id <> all($1::text[])", [ids]);
+  return out;
 }
 
 async function work(q: Query, host: HostApi["host"], position: string, tick: boolean): Promise<Out[]> {
   const out: Out[] = [];
   if (tick) {
-    await repair(q, host, await chaseEntries(host));
+    out.push(...(await repair(q, host, await chaseEntries(host))));
     // Closed rows are kept 90 days (the disposition of what happened), then pruned in batches.
     await q("delete from obligations where task_id in (select task_id from obligations where closed_at < now() - interval '90 days' limit $1)", [PRUNE_BATCH]);
   }

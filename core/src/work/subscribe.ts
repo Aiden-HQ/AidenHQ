@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -56,7 +56,7 @@ export const Effect = z.discriminatedUnion("kind", [
   // as a filing comes back (open, or in any status with `dedupe_closed`) and nothing new is made; `evidence` rides on it.
   // `attach` (with `key`): the filing goes onto the open task carrying the filing `attach` instead, as evidence (`role`
   // 'owner' only for a module that closes that task's label). `labels`, `priority`: set with the task.
-  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: FilingKey.optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), of: OfPositions.optional() })
+  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: z.union([FilingKey, z.strictObject({ task: TaskId })]).optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), of: OfPositions.optional() })
     .refine((e) => (e.agent === undefined) !== (e.owner === undefined), "a task names one assignee: `agent` or `owner: true`")
     .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
   // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
@@ -851,7 +851,7 @@ async function prelock(w: W, s: { module: string }, effects: Keyed[], ctx: Apply
   const keyed = new Map<string, TaskId[]>();
   for (const { effect: e } of effects) {
     if (e.kind === "comment" || (e.kind === "enqueue" && e.task)) ids.add(e.task ?? "");
-    if (e.kind === "create_task" && e.attach) for (const id of await filingTasks(w, e.attach, false)) ids.add(id);
+    if (e.kind === "create_task" && e.attach) for (const id of typeof e.attach === "string" ? await filingTasks(w, e.attach, false) : [e.attach.task]) ids.add(id);
     if (e.kind === "close_keyed") {
       const hit = await closableByKey(w, s.module, e.key, ctx.closesLabelled);
       keyed.set(e.key, hit);
@@ -952,7 +952,14 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "create_task": {
         const authority = await effectAuthority(w, s, ev, e.of, ctx);
         const file = e.key ? { key: e.key, filer: s.module, ...(e.dedupe_closed ? { closed: true } : {}), ...(e.evidence ? { evidence: e.evidence } : {}) } : undefined;
-        if (file && e.attach) {
+        if (file && typeof e.attach === "object") {
+          // An adoption: an owner filing on one open task that has none of this module's, allowed only for a label the module closes.
+          assertLocked(locked, e.attach.task, "create_task attach");
+          const r = e.role !== "owner" ? { why: "an adoption is an owner filing: pass role: owner" } : await attachFilingToTask(w, e.attach.task, file, { kind: "system" }, ctx.closesLabelled);
+          if (typeof r === "object") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${r.why}`, position: BigInt(e.position) });
+          break;
+        }
+        if (file && typeof e.attach === "string") {
           // A second filing on another producer's open task: evidence, or owner only for a module that closes its label.
           const onto = await filingTasks(w, e.attach, false);
           for (const t of onto) assertLocked(locked, t, "create_task attach");
