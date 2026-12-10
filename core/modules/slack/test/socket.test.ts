@@ -6,7 +6,7 @@ import { append } from "../../../src/events/index.ts";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { CLAIM } from "../src/socket.ts";
+import { CLAIM, RENEW } from "../src/socket.ts";
 import envelopes from "./tapes/envelopes.json" with { type: "json" };
 
 // Slack's Socket Mode through the real module host, the kernel's lease and push, and the real worker, against a fake Slack:
@@ -286,8 +286,15 @@ describe("the instance's socket", () => {
     await q("insert into mod_slack.teams (account, team) values ('second', $1), ('elsewhere', 'T2')", [TEAM]);
     expect((await q(CLAIM, [TEAM, "second"])).rowCount).toBe(0);
     expect((await q(CLAIM, [TEAM, ACCOUNT])).rowCount).toBe(1);
-    // A sign-in to another workspace never takes the bot workspace's socket, however stale the holder.
+    // A renewal is a compare-and-swap on the beat this listen wrote: a later claim of the same account (a restarted listen) fences the stale one.
+    const first = (await q(CLAIM, [TEAM, ACCOUNT])).rows[0]?.beat as string;
+    const renewed = (await q(RENEW, [TEAM, ACCOUNT, first])).rows[0]?.beat as string;
+    expect(renewed).toBeTruthy();
+    const restarted = (await q(CLAIM, [TEAM, ACCOUNT])).rows[0]?.beat as string;
+    expect((await q(RENEW, [TEAM, ACCOUNT, renewed])).rowCount).toBe(0);
+    expect((await q(RENEW, [TEAM, ACCOUNT, restarted])).rowCount).toBe(1);
     await q("update mod_slack.socket_holder set beat_at = now() - interval '5 minutes'");
+    // A sign-in to another workspace never takes the bot workspace's socket, however stale the holder.
     expect((await q(CLAIM, [TEAM, "elsewhere"])).rowCount).toBe(0);
     expect((await q(CLAIM, [TEAM, "unknown"])).rowCount).toBe(0);
     await q("update mod_slack.socket_holder set beat_at = now()");

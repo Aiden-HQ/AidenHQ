@@ -133,11 +133,13 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     };
     // The delivery's own push: `true` once it is stored (or there is nothing to store), or refused for good (another workspace's installation).
     const store = async (type: string, payload: unknown): Promise<boolean> => {
-      if (!(await ok)) return false;
+      if (!(await ok) || signal.aborted) return false;
       let answer: unknown;
       try {
         const e = await link.envelope(type, payload);
         if (e === undefined) return true;
+        // A hold given up while the delivery was prepared never pushes it: another listen may hold the sockets now.
+        if (signal.aborted) return false;
         answer = await ctx.host("sources.push", e);
       } catch (err) {
         // The host refused the push (a lost lease, a closed call), or the delivery could not be made ready: nothing was stored.
