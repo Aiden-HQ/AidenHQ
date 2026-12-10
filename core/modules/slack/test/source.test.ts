@@ -239,8 +239,9 @@ test("a pairing code DM'd to the bot is held for its sender and never logged or 
   const r = await webhook(pushOf({ held, ask, owner }), inChannel);
   expect("items" in r && r.items.length).toBe(1);
   expect(held).toHaveLength(1);
-  // So is an ordinary 22-character message in a DM that is not with the bot.
-  const person = await webhook(pushOf({ held, owner }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D8", channel_type: "im", user: "UNEW", text: code, ts: "1701000400.000300" } } });
+  // So is an ordinary 22-character message in a DM known to be between two people; one nobody can say who is in is guarded.
+  const people: ReturnType<Push["ask"]> = async (_r, _m, p) => ({ ok: true, channel: { id: p.channel, is_im: true, user: "UDANA" } });
+  const person = await webhook(pushOf({ held, owner, ask: people }), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D8", channel_type: "im", user: "UNEW", text: code, ts: "1701000400.000300" } } });
   expect(person).toMatchObject({ scope: "D8", items: [{ table: "message", row: { text: code } }] });
   expect(held).toHaveLength(1);
 });
@@ -556,9 +557,9 @@ test("a conversation of an agent's own app stays out of the warehouse, whichever
 
 // The first reply to a root the warehouse knows the owner is in, however old the root: found by the stored message, not the history.
 const OLD_ROOT = "1690000000.000100";
-const oldRoot = (o: { cold?: string } = {}) => {
+const oldRoot = (o: { cold?: string; replied?: boolean } = {}) => {
   const asked: string[] = [];
-  const env = homeEnv(tapeEnv({ stored: (name) => (name === "known_threads" ? [{ thread_ts: OLD_ROOT, last_ts: o.cold ?? OLD_ROOT }] : []) }));
+  const env = homeEnv(tapeEnv({ stored: (name) => (name === "known_threads" ? [{ thread_ts: OLD_ROOT, last_ts: o.cold ?? OLD_ROOT, replied: o.replied ?? false }] : []) }));
   const api = env.api;
   return {
     asked,
@@ -589,8 +590,8 @@ test("a first reply to an old root the owner is in is found by the warehouse's k
   expect(asked).toHaveLength(1);
 });
 
-test("a thread active in the last week is read on every poll, and a recovery walk reads every known thread over its own range", async () => {
-  const { env, asked } = oldRoot({ cold: tsAt(NOW - 3600_000) });
+test("a thread with replies that moved in the last week is read on every poll (one with none yet, weekly), and a recovery walk reads every known thread over its own range", async () => {
+  const { env, asked } = oldRoot({ cold: tsAt(NOW - 3600_000), replied: true });
   await fetchScope(env, "D1", from("D1"), { type: ["im"], cold: [String(NOW - 1000)] });
   expect(asked).toHaveLength(1);
   const old = oldRoot();
@@ -838,7 +839,7 @@ test("a channel message gives its thread root, a DM's top-level message gives no
 
 const pin = (channel: string, ts: string, users = ["UOWNER"]) => ({ type: "message", channel, message: { ts, reactions: [{ name: "pushpin", users }] } });
 function pinsEnv(items: Obj[]): Env & Tape {
-  return { ...tapeEnv(), api: async (method) => (method === "reactions.list" ? { ok: true, items, paging: { page: 1, pages: 1 } } : Promise.reject(new Error(`no ${method}`))) };
+  return { ...tapeEnv(), api: async (method) => (method === "reactions.list" ? { ok: true, items, response_metadata: { next_cursor: "" } } : Promise.reject(new Error(`no ${method}`))) };
 }
 const held = (state: { set?: Record<string, Json> | undefined; del?: string[] | undefined } | undefined, was: Record<string, unknown> = {}) => {
   const next = { ...was, ...state?.set };
@@ -885,12 +886,12 @@ test("pins: each observed transition is one event keyed by itself; the first lis
 });
 
 test("a listing that is not whole proves nothing: a failing page changes no state and announces nothing", async () => {
-  const env: Env = { ...tapeEnv(), api: async (method, params = {}) => (method === "reactions.list" && params.page === "2" ? Promise.reject(new SlackError(method, "ratelimited")) : { ok: true, items: [pin("C1", "1701000400.000100")], paging: { page: 1, pages: 2 } }) };
+  const env: Env = { ...tapeEnv(), api: async (method, params = {}) => (method === "reactions.list" && params.cursor === "p2" ? Promise.reject(new SlackError(method, "ratelimited")) : { ok: true, items: [pin("C1", "1701000400.000100")], response_metadata: { next_cursor: "p2" } }) };
   const one = await fetchScope(env, "reactions:T1", from("reactions:T1"), { "pin:C9:1.000100": true });
   if (!("page" in one)) throw new Error("no page");
-  expect(one.page).toMatchObject({ done: false, items: [], next: { page: "2" } });
+  expect(one.page).toMatchObject({ done: false, items: [], next: { page: "p2" } });
   expect(one.page.state?.del ?? []).toEqual([]);
-  await expect(fetchScope(env, "reactions:T1", from("reactions:T1", "2"), held(one.page.state, { "pin:C9:1.000100": true }))).rejects.toThrow("ratelimited");
+  await expect(fetchScope(env, "reactions:T1", from("reactions:T1", "p2"), held(one.page.state, { "pin:C9:1.000100": true }))).rejects.toThrow("ratelimited");
 });
 
 test("with nobody to attest as the owner, nothing is announced as theirs", async () => {
@@ -961,4 +962,38 @@ test("parties: a DM or group DM names its members, a channel message the users i
   const r = await fetchScope(env, "G5", from("G5"), { type: ["mpim"] });
   if (!("page" in r)) throw new Error("no page");
   expect(r.page.items[0]?.events?.[0]?.parties).toEqual(["UDANA", "UREMI"]);
+});
+
+test("a live pin's state is committed with its event, through the push path, and a removal takes it out", () =>
+  committed(async (s) => {
+    await s.q(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms, live_run)
+       select workspace_id, source, account, 'reactions:T1', 'live', 'purge', live_since, live, 0, 86400000, 'r1' from core.source_scopes where scope = 'D1'`,
+    );
+    const commit = async (r: Awaited<ReturnType<typeof webhook>>) => {
+      if (!("items" in r)) throw new Error("refused");
+      const out = await s.w.db.store.tx((tx) =>
+        commitPage(tx, s.w.ws, key(r.scope), { items: r.items, done: true, ...(r.state ? { state: r.state } : {}) }, { kind: "webhook" }, { decl: s.parsed, attests: true, writes: () => true, now: new Date(NOW) }),
+      );
+      if ("kind" in out) throw new Error(`refused: ${out.why}`);
+    };
+    const state = async () => (await s.q("select module_state from core.source_scopes where scope = 'reactions:T1'"))[0]?.module_state;
+    await commit(await webhook(pushOf(), socketEnvelope("events_api_pin")));
+    expect(await state()).toEqual({ "pin:C1:1701000400.000100": true });
+    expect((await s.q("select source_id from events.log where kind = 'reaction_added'")).map((e) => e.source_id)).toEqual(["T1/C1:1701000400.000100:reaction_added:1701000600.000200/"]);
+    const removed = { ...envelope("events_api_pin"), event: { ...(envelope("events_api_pin").event as Obj), type: "reaction_removed", event_ts: "1701000700.000100" } };
+    await commit(await webhook(pushOf(), { type: "events_api", payload: removed }));
+    expect(await state()).toEqual({});
+  }));
+
+test("a pairing-code-shaped message in a DM nobody can say who is in, or in a group DM, is never text", async () => {
+  forgetDms();
+  const code = "A".repeat(22);
+  const live = async (channel: string, channel_type: string) => {
+    const r = await webhook(pushOf(), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel, channel_type, user: "UNEW", text: code, ts: "1701000400.000100" } } });
+    return JSON.stringify(r);
+  };
+  expect(await live("D9", "im")).not.toContain(code);
+  expect(await live("G9", "mpim")).not.toContain(code);
+  expect(await live("C9", "channel")).toContain(code);
 });

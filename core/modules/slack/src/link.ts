@@ -1,6 +1,7 @@
 import { sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, str } from "./map.ts";
+import { pinsScope } from "./source.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
 // `sources.push` and ack it after the commit, reconnect on `disconnect` and on errors. The instance's bot and each agent's own
@@ -17,6 +18,8 @@ const BACKOFF_MAX_MS = 300_000;
 // One that dies young without a `disconnect` waits 1 s, then 2 s, doubling to 5 min, so a flapping path never hammers Slack.
 const REFRESH_MS = 1_000;
 const HEALTHY_MS = 60_000;
+// A refresh whose replacement says hello within this long of the old one closing missed nothing; any longer wait is a gap.
+const SMOOTH_MS = 10_000;
 // While connected, whether the connection is still wanted is asked this often.
 export const RECHECK_MS = 30_000;
 // How long Slack gets to close the socket after saying `disconnect`.
@@ -28,10 +31,12 @@ const Closed = z.object({ closed: z.string() });
 const ENVELOPES = new Map([["events_api", "ordered"], ["interactive", "own"]]);
 
 // The conversation an envelope's event is in: where a delivery that was not stored is owed.
+// (A pin's is the pins scope, whose listing is what reads it back.)
 const channelOf = (payload: unknown): string | undefined => {
   const p = isObj(payload) ? payload : {};
   const body = isObj(p.body) ? p.body : p;
   const ev = isObj(body.event) ? body.event : {};
+  if (str(ev.type)?.startsWith("reaction_") && str(body.team_id)) return pinsScope(String(body.team_id));
   return str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined);
 };
 
@@ -99,9 +104,10 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
   let backoff = BACKOFF_MIN_MS;
   let flaps = 0;
   let told = false;
-  // Whether the last connection ended as Slack asked (a routine refresh, the next one already open): nothing was missed. Any other
+  // Whether the last connection ended as Slack asked (a routine refresh) and this one followed at once: nothing was missed. Any other
   // way a connection began (the listen starting, a takeover, a drop) is a gap the kernel recovers from its own coverage.
   let smooth = false;
+  let endedAt = 0;
   const fail = async (err: unknown) => {
     console.error(`slack: socket mode (${link.name}) could not run (retrying)`, errText(err));
     await sleep(err instanceof Retry ? err.afterMs : backoff);
@@ -204,7 +210,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
             return ended(rejected);
           }
           // Nothing arrived while it was down: owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
-          if (!smooth) await sourceGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
+          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await sourceGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
         });
         return;
       }
@@ -255,6 +261,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       over = true;
       await link.ended?.().catch(() => undefined);
       await chain.catch(() => undefined);
+      smooth = false;
       if (!signal.aborted) await fail(new Error(`slack: the socket did not open: ${errText(err).replaceAll(url, "<address>")}`));
       continue;
     }
@@ -270,6 +277,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     // Only after what was accepted is stored (it is routed by the app's row) is the app marked not receiving.
     await link.ended?.().catch(() => undefined);
     smooth = refresh && rejected === undefined;
+    endedAt = Date.now();
     if (signal.aborted || stop) return;
     // The listen ends, and the lease keeper starts it again; the call's end closes the socket it still holds.
     if (stuck) throw new Error("slack did not close the socket it asked to replace");

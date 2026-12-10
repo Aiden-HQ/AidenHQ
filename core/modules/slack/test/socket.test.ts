@@ -156,7 +156,7 @@ async function world(o: { agents?: boolean; declare?: string; review?: boolean }
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   h.vault.put("secrets/slack/slack_live_app_token", APP_TOKEN);
   expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
-  await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name in ('slack', 'slack_bot', 'slack_user')", [h.ws]);
+  await h.db.owner.pool.query("update core.connections set status = 'connected', bulk_ingest = (name = 'slack') where workspace_id = $1 and name in ('slack', 'slack_bot', 'slack_user')", [h.ws]);
   await accountsSynced(h);
   // The source's schema is applied a moment after its module loads; an account can only be added once it is.
   const early = h;
@@ -351,7 +351,7 @@ describe("an agent's own Slack app", () => {
     await until("Ada's app reacts", async () => api.reactions.length === 1, 20_000);
     expect(api.reactions[0]).toEqual({ auth: `Bearer ${APPS.ada?.bot_token}`, body: { channel: "D5", timestamp: "1701000900.000100", name: "eyes" } });
     await until("the summons is filed", async () => (await claim(x, "D5:1701000900.000100"))?.state === "filed", 20_000);
-    expect((await claim(x, "D5:1701000900.000100"))?.conversation).toBe("slack|default|D5||slack:app:A2APP");
+    expect((await claim(x, "D5:1701000900.000100"))?.conversation).toBe("slack|T1|D5||slack:app:A2APP");
     expect(acks.some((a) => a.envelope_id === "ada-1")).toBe(true);
     // The same message as the owner's own stream sees it (their user event) is the same event, whichever came first.
     sendTo("instance", { type: "events_api", envelope_id: "own-1", payload: { type: "event_callback", team_id: TEAM, event_id: "EvOwn", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: dm.event } });

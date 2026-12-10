@@ -2,7 +2,7 @@ import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { instanceAppId, runApps } from "./agents.ts";
 import { deliveryRetired } from "./health.ts";
 import { connectLoop, errText, IDLE_MS, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
-import { bot, envFor, HOLD_SECONDS, ownerOf } from "./live.ts";
+import { bot, HOLD_SECONDS, learnDm, ownerOf } from "./live.ts";
 import { isObj, objs, str } from "./map.ts";
 import { noteEvent, noteSocket } from "./pair.ts";
 import { SlackError } from "./source.ts";
@@ -47,10 +47,12 @@ async function claim(ctx: HostApi, account: string): Promise<{ team: string; bea
   return typeof beat === "string" ? { team, beat } : undefined;
 }
 
-const instanceLink = (ctx: HostApi): Link => ({
+const instanceLink = (ctx: HostApi, account: string): Link => ({
   name: "instance",
   address: () => openAddress(ctx, { secret: APP_VAULT_NAME }),
   async envelope(type, payload) {
+    // A failure to learn a DM's members leaves the delivery to be stored without them (the poll's copy of it names them later).
+    if (type === "events_api") await learnDm(ctx, account, payload).catch((err: unknown) => console.error("slack: a DM's members could not be learned", errText(err)));
     await noteEvent(ctx, payload).catch(() => undefined);
     return { type, payload };
   },
@@ -117,7 +119,7 @@ export async function listen(at: { account: string; position: string | null }, c
       // Whether the sockets are still wanted (the setting, the bot) is its own check; a lookup that failed says nothing.
       const recheck = setInterval(() => void wanted(ctx).then((team) => void (team === me.team || hold.abort()), () => undefined), RECHECK_MS);
       try {
-        await Promise.all([connectLoop(ctx, hold.signal, instanceLink(ctx)), runApps(ctx, hold.signal)]);
+        await Promise.all([connectLoop(ctx, hold.signal, instanceLink(ctx, at.account)), runApps(ctx, hold.signal)]);
       } finally {
         clearInterval(beat);
         clearInterval(expiry);

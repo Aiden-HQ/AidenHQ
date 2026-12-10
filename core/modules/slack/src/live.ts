@@ -1,7 +1,7 @@
 import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { isObj, str, type Obj } from "./map.ts";
 import { APP_ENTRY } from "./map.ts";
-import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
+import { decl, dmOf, fetchScope, groupOf, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
@@ -190,4 +190,17 @@ export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
   if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));
   throw new Error(`slack has no source op ${op}`);
+}
+
+// What a DM's members are, asked as the account's own sign-in while the listen holds it (a delivery runs bound to no sign-in, so it
+// cannot): learned before the delivery is pushed, so its event names the same parties as the poll's copy.
+export async function learnDm(ctx: HostApi, account: string, payload: unknown): Promise<void> {
+  const ev = isObj(payload) && isObj(payload.event) ? payload.event : {};
+  const channel = str(ev.channel);
+  const type = str(ev.channel_type);
+  if (!channel || (type !== "im" && type !== "mpim")) return;
+  const env = envFor(ctx, account);
+  const ask = (reader: string, method: string, params: Record<string, string>) => (reader === "user" ? env.api(method, params) : reader === "bot" ? env.botApi(method, params) : env.entryApi(reader, method, params));
+  const paired = await pairedOwner(ctx);
+  await (type === "im" ? dmOf(ask, paired, channel, Date.now()) : groupOf(ask, paired, channel, Date.now()));
 }
