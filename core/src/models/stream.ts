@@ -148,7 +148,8 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
-    if (e.type !== "error" && e.type !== "response.failed") started = true;
+    const failed = e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type);
+    if (!failed) started = true;
     if (!produced && (e.delta !== undefined || e.item !== undefined)) {
       produced = true;
       o.onOutput();
@@ -162,7 +163,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data, produced, started);
+    if (failed) throw new StreamFailure(data, produced, started);
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;

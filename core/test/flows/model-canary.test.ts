@@ -62,14 +62,14 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
     classify: o.classify ?? ((_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text)),
   };
   const logs: string[] = [];
-  // A probe that is rate limited is asked again by the gateway until its deadline, which a test shortens.
-  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", idleMs: 400, log: (m: string) => void logs.push(m) };
+  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", log: (m: string) => void logs.push(m) };
   return { db, ws, or, deps, logs };
 }
 
 test("a model whose endpoint refuses the request is unhealthy and named; a rate limit is not", async () => {
   const w = await world();
-  const report = await runCanary(w.deps, [on(GOOD), on(BROKEN), on(BUSY), on(GOOD)]);
+  // A rate limited probe is asked again by the gateway until the probe's own deadline, which only this test shortens.
+  const report = await runCanary({ ...w.deps, idleMs: 400 }, [on(GOOD), on(BROKEN), on(BUSY), on(GOOD)]);
   expect(report.release).toBe("core-2026.12.20");
   expect(report.problems).toEqual([{ model: BROKEN, route: "responses", status: 400, error: "Provider returned error: tool format not supported for this model" }]);
   // One request per distinct model, a second only for the refused one, each as an agent's call: a Responses stream with one small tool, ZDR on.
