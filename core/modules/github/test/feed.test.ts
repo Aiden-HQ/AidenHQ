@@ -410,10 +410,13 @@ test("a snapshot ends the baseline, each pass whose open PRs changed and, at lea
   const failed = await s.scope.pass();
   expect(all(failed).map((e) => e.kind)).toEqual(["check_run.completed", "github.pr_state"]);
   expect(levels(failed)[0]?.data).toMatchObject({ reason: "change", prs: [{ checks: { state: "failure", failed: ["ci"] } }] });
-  // Idle: only the heartbeat, with the same fingerprint, 15 minutes after the last one.
+  // Idle: only the heartbeat, with the same fingerprint, at the first five-minute clock tick at least 15 minutes after the
+  // last one (an idle pass between ticks writes nothing).
   s.clock.now += 14 * 60_000;
   expect(levels(await s.scope.pass())).toEqual([]);
   s.clock.now += 60_000;
+  expect(levels(await s.scope.pass())).toEqual([]);
+  s.clock.now += 5 * 60_000;
   const beat = levels(await s.scope.pass());
   expect(beat.map((e) => e.data?.reason)).toEqual(["heartbeat"]);
   expect(beat[0]?.data?.fingerprint).toBe(levels(failed)[0]?.data?.fingerprint);

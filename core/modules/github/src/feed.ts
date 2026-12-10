@@ -554,15 +554,18 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now; a
   // loss asks every reader to judge the repo again the same way.
   if (first || reported) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base: p.base, base_ref: p.base_ref, fork: p.fork, author_kind: p.author_kind ?? "outside" })) } });
+  // The idle state's clocks move together (every SETTLED_MS): the heartbeat waits for that tick, so an idle pass between
+  // ticks leaves the saved state as it was.
+  const tick = rs.okAt === undefined || t - rs.okAt >= SETTLED_MS;
   const level = prState(rs);
-  const reason = first ? "baseline" : reported ? "loss" : level.fingerprint !== rs.snap?.fp ? "change" : t - (rs.snap?.at ?? 0) >= SNAPSHOT_EVERY_MS ? "heartbeat" : undefined;
+  const reason = first ? "baseline" : reported ? "loss" : level.fingerprint !== rs.snap?.fp ? "change" : tick && t - (rs.snap?.at ?? 0) >= SNAPSHOT_EVERY_MS ? "heartbeat" : undefined;
   // Last in the pass, so it follows every edge the pass saw (the contract: factory consumers mark drift due from it).
   if (reason) {
     out.push({ resource: repo, id: nextId(`${repo}:pr_state`), kind: "github.pr_state", data: { v: 1, reason, fingerprint: level.fingerprint, at: isoZ(t), ...level.body } });
     rs.snap = { fp: level.fingerprint, at: t };
   }
   // The lookback's anchor moves with the other clocks (every SETTLED_MS), so an idle pass leaves the saved state as it was; the lookback only reaches that much further back.
-  if (rs.okAt === undefined || t - rs.okAt >= SETTLED_MS) rs.okAt = t;
+  if (tick) rs.okAt = t;
   return { state: rs, events: out, first, ...(reported && loss !== undefined ? { loss } : {}) };
 }
 
