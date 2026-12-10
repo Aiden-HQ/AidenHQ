@@ -585,6 +585,15 @@ async function moduleAccess(tx: Tx, ws: WorkspaceId, module: string, connection:
   return row.enabled === true ? "read" : "off";
 }
 
+// Whether a replay that answers a set-aside row finds it settled: the row exists (the event was poisoned) and a replay
+// that ran first resolved it, so this one must deliver nothing. A position with no poison row is not a set-aside replay
+// (the Board's eligibility checks decide it). In the module's lane two replays of one position run one after the other; an
+// agent replay takes the row under this lock in the transaction that enqueues and resolves it.
+const replaySettled = async (tx: Tx, ws: WorkspaceId, sub: string, at: bigint): Promise<boolean> => {
+  const rows = await tx.query("select resolved_at from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' for update", [ws, `subscription:${sub}`, at.toString()]);
+  return rows.rows.length > 0 && rows.rows.every((r) => r.resolved_at !== null);
+};
+
 export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void> } = {}) {
   const ports = o.ports ?? {};
   // A source connection's events reach an agent only while it holds one of that source's designated read tools (and,
@@ -1046,8 +1055,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       },
     },
     // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
-    // subscription would not be handed is refused. The `replayed` record commits with the delivery.
-    replay: async (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => {
+    // subscription would not be handed is refused. The `replayed` record commits with the delivery. `still` is the caller's
+    // authority recheck at delivery ([R:core.policy-one-check]): once where the handler starts, and again in the transaction
+    // that commits its effects, with that transaction's `tx`.
+    replay: async (ws: WorkspaceId, sub: string, at: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]): Promise<void | Refusal> => {
+      const [by, still] = rest;
       const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
       const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
       if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
@@ -1071,6 +1083,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         return store.tx(async (tx) => {
           const e = await one(tx);
           if (!e) return refuse("pruned", "the event is not in the routed log");
+          // Another replay of the same poisoned event may have delivered it while this one waited: the row lock orders the two.
+          if (await replaySettled(tx, ws, sub, at)) return refuse("settled", "the set-aside event was already replayed");
           // The live pass's guards, on the row read under its lock: an active subscription whose routine may run, or
           // whose fixed standing task is still its agent's, and its own kind and source filters.
           // Locked first, then read in a fresh statement, so the schedule columns are as current as the row.
@@ -1109,14 +1123,33 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const delivery = first ? kindOf(first, s.module) : "event";
       // In the module's lane, so a replay never runs beside the module's live delivery.
       return laneOf(ws, s.module).exclusive(async () => {
+        // The lane may have waited on a busy handler while the caller's authority was revoked: recheck where the handler
+        // starts. A replay that ran first has settled the row, so this one delivers nothing.
+        const held = await still?.();
+        if (held) return held;
+        if (await store.tx((tx) => replaySettled(tx, ws, sub, at))) return refuse("settled", "the set-aside event was already replayed");
         const done = await runHandler(s, events, calls, delivery, keyOf);
         if ("error" in done) return refuse("handler_failed", done.error);
-        await oneAtATime(() =>
-          store.tx(async (tx) => {
-            await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
-            await record(tx);
-          }),
-        );
+        try {
+          // Recheck in the transaction that commits the effects: authority revoked while the handler ran is refused there.
+          const atClaim = await oneAtATime(() =>
+            store.tx(async (tx) => {
+              const gone = await still?.(tx);
+              if (gone) return gone;
+              await applyEffects({ ...deps, tx, ws }, s, done.effects, events, applyCtx(s.module, keyOf));
+              await record(tx);
+              return undefined;
+            }),
+          );
+          if (atClaim) return atClaim;
+        } catch (err) {
+          // An effect the database refuses as data (class 22) or integrity (class 23) fails the same way every time: the
+          // event stays set aside, as a handler failure does, rather than throwing out of the write that filed this replay.
+          // Anything else is retried as is.
+          const code = z.object({ code: z.string() }).safeParse(err);
+          if (!code.success || !/^2[23]/.test(code.data.code)) throw err;
+          return refuse("effects_failed", err instanceof Error ? err.message.slice(0, 500) : code.data.code);
+        }
         return undefined;
       });
     },

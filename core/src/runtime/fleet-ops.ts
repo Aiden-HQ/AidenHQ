@@ -86,6 +86,14 @@ export async function installFleetTools(tx: Tx): Promise<void> {
 const settlerName = async (tx: Tx, ws: WorkspaceId, agent: AgentId) =>
   z.string().optional().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent])).rows[0]?.name);
 const NOT_SETTLER = refuse("not_the_settler", "only the fleet's settler (the Fleet Steward) operates the fleet this way");
+// A set-aside row still open within retention: what the card's position names and the replay may deliver again.
+const openPoison = async (tx: Tx, ws: WorkspaceId, sub: string, pos: string): Promise<boolean> =>
+  ((await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null and position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = $1), 0)", [ws, `subscription:${sub}`, pos])).rowCount ?? 0) > 0;
+// `claimant`'s `code: why` text back as a refusal, for the rechecks the replay answers.
+const refusalOf = (failed: string): Refusal => {
+  const at = failed.indexOf(": ");
+  return at === -1 ? refuse(failed, failed) : refuse(failed.slice(0, at), failed.slice(at + 2));
+};
 // The task's live run: its assignee's (the run a stop ends).
 const liveRuns = async (tx: Tx, ws: WorkspaceId, task: TaskId) =>
   (
@@ -137,8 +145,10 @@ async function replayCheck(tx: Tx, ws: WorkspaceId, subject: string): Promise<{ 
   const first = rows[0];
   if (!first) return refuse("nothing_to_do", "that subscription has no set-aside events left to replay");
   const n = Math.min(rows.length, REPLAY_MAX);
+  // `poisoned` reads oldest first: the newest failure in the batch is its last row, never the first's.
+  const newest = rows[n - 1] ?? first;
   const more = rows.length > REPLAY_MAX ? " (the oldest 200; the rest wait for the next op)" : "";
-  return { subscription: sub, positions: rows.slice(0, REPLAY_MAX).map((r) => r.position.toString()), sentence: `Deliver ${n} set-aside event${n === 1 ? "" : "s"} of ${first.module}.${first.handler} again${more}, as the Board's Replay does; an event that fails again stays set aside. What failed the newest: ${first.why}` };
+  return { subscription: sub, positions: rows.slice(0, REPLAY_MAX).map((r) => r.position.toString()), sentence: `Deliver ${n} set-aside event${n === 1 ? "" : "s"} of ${first.module}.${first.handler} again${more}, as the Board's Replay does; an event that fails again stays set aside. What failed the newest: ${newest.why}` };
 }
 
 const AccountRow = z.object({ pause_end: z.date().nullable(), limit_end: z.date().nullable() });
@@ -170,7 +180,7 @@ async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; sou
   return { sentence: `Pause ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` };
 }
 
-export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void>; replay?: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> }) {
+export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void>; replay?: (ws: WorkspaceId, subscription: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => Promise<void | Refusal> }) {
   const ports: Pick<ToolPorts, "prepare"> = {
     // The reviewer's card, from the live state: only the settler gets this far, and the runs a stop is bound to are the ones live now.
     async prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) {
@@ -317,15 +327,19 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
           const ok = await d.store.tx(async (tx) => {
             const still = await claimant(tx, x.writeId);
             if ("failed" in still) return still.failed;
-            const open = await tx.query("select 1 from core.dispositions where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null and position > coalesce((select h.pruned_through from events.heads h where h.workspace_id = $1), 0)", [who.ws, `subscription:${a.subscription}`, pos]);
-            return open.rowCount ? undefined : "settled";
+            const open = await openPoison(tx, who.ws, a.subscription, pos);
+            return open ? undefined : "settled";
           });
           if (ok === "settled") continue;
           if (ok) {
             refused ??= ok;
             break;
           }
-          const res = await d.replay(who.ws, a.subscription, BigInt(pos), by);
+          // The replay may wait for the module's busy lane: recheck the filer's authority where delivery acts, not only here.
+          const res = await d.replay(who.ws, a.subscription, BigInt(pos), by, async (tx) => {
+            const held = tx ? await claimant(tx, x.writeId) : await d.store.tx((one) => claimant(one, x.writeId));
+            return "failed" in held ? refusalOf(held.failed) : undefined;
+          });
           if (res) refused ??= `${res.code}: ${res.why}`;
           else delivered++;
         }
