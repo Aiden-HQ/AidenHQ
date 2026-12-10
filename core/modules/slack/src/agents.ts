@@ -1,4 +1,5 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
+import { appsUnproven, deliveryRetired, outstanding, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
@@ -130,33 +131,29 @@ const LOST_MS = 10 * 60_000;
 
 /**
  * An agent's app that worked (it has a row) and now fails to prove, 10 minutes running (a revoked or rotated token): `module.health` carries it to the
- * fleet's settler (fleet_status `degraded_modules`), since the owner is never asked to connect an agent's own app. Ok is said only when the apps table shows
- * every worked app connected, so a restarted worker clears what an earlier process left only on that evidence.
+ * fleet's settler (fleet_status `degraded_modules`), since the owner is never asked to connect an agent's own app. In memory: a restarted worker starts over
+ * and says ok once, clearing what an earlier process left (a bare ok: it proves no recovery the earlier process owed).
  */
 export class AppsHealth {
   private readonly since = new Map<string, number>();
   private told: string | undefined;
+  // The apps told stuck and not yet seen connected again: recovery evidence needs each of them back.
+  private readonly owed = new Set<string>();
 
-  /** The listen ended: its in-memory clocks go. Nothing is said: an ended listen is no evidence that an app recovered. */
-  clear(): void {
+  async clear(ctx: HostApi): Promise<void> {
+    // An ended listen is no evidence an owed app recovered: this outage's ok stays bare.
+    if (this.owed.size) appsUnproven();
     this.since.clear();
-    this.told = undefined;
+    this.owed.clear();
+    await this.say(ctx, [], "");
   }
 
-  // The apps told stuck and not yet seen connected again: evidence of recovery needs each of them back (one the owner removed stays
-  // owed, so no later outage's recovery closes its incident).
-  private readonly owed = new Set<string>();
-  // Whether this process told an outage: only then is every app connected evidence it recovered. After a restart the apps an earlier
-  // process owed are unknown (one may have been removed), so its first ok is bare.
-  private outage = false;
-
-  // With an app still owed (removed before it reconnected), ok is bare: it clears the row and closes nothing.
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : this.owed.size || !this.outage ? { state: "ok" } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
-      this.told = said;
-      this.outage = stuck.length > 0 || (this.outage && this.owed.size > 0);
       for (const a of stuck) this.owed.add(a);
+      setApps(stuck, this.owed.size > 0);
+      await publish(ctx);
+      this.told = said;
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
     }
@@ -177,13 +174,10 @@ export class AppsHealth {
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
-    // A bare ok (an app still owed) and an ok with evidence are different things said: the second follows the first.
-    const said = stuck.length ? stuck.join(",") : this.owed.size || !this.outage ? "ok:bare" : "ok";
-    // `ok` is said once, and only when no worked app is disconnected (an app still inside its ten minutes is no evidence either way);
-    // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
-    if (stuck.length) await this.say(ctx, stuck, said);
-    // After an evidenced ok nothing is owed: a bare one would say nothing new.
-    else if (!lost.size && said !== this.told && this.told !== "ok") await this.say(ctx, stuck, said);
+    // A bare ok (an app still owed) and the ok that follows once it is back are different things said.
+    const said = stuck.length ? stuck.join(",") : this.owed.size ? "ok:owed" : "ok";
+    // `ok` is said once; a degraded row is said again on every pass, since any listener ending clears the module-wide row.
+    if (stuck.length || said !== this.told || unpublished() || outstanding()) await this.say(ctx, stuck, said);
   }
 }
 
@@ -206,6 +200,8 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
         // Taken off the list: nothing of it is kept. Otherwise it is only not connected now.
         const still = await wantedAgents(ctx).then((l) => l.includes(agent), () => true);
         await (still ? ctx.db.query("update mod_slack.agent_apps set state = 'disconnected' where agent = $1", [agent]) : ctx.db.query("with a as (delete from mod_slack.agent_apps where agent = $1) delete from mod_slack.agent_app_problems where agent = $1", [agent])).catch(() => undefined);
+        // A retired app can no longer commit a delivery: a failure of its stream is not outstanding any more.
+        if (!still) await deliveryRetired(ctx, streamOf(agent)).catch(() => undefined);
       });
     running.set(agent, { stop, done });
   };
@@ -233,7 +229,8 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
   } finally {
     for (const r of running.values()) r.stop.abort();
     await Promise.all([...running.values()].map((r) => r.done));
-    // The listen ended by itself (Socket Mode turned off, or a shutdown): a restart reports afresh from the apps table.
-    health.clear();
+    // The listen ended by itself (Socket Mode turned off, or a shutdown): an outage told earlier is not this run's to keep, and a
+    // restart reports afresh. A listen cancelled with its lease is cleared by the source lease keeper before the call ends.
+    await health.clear(ctx);
   }
 }

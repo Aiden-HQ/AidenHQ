@@ -80,6 +80,8 @@ export function matches(s: Selector, e: Pick<Ev, "connection" | "resource" | "ki
 
 const LABEL = "aiden";
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
+/** The ts of the Slack message an event id names: the id is `[<team>:]<channel>:<ts>`, then an edit's `:edit:<ts>` or a reaction's `:<kind>:<at>`. */
+const slackTs = (id: string) => /[CGD][A-Z0-9]+:(\d{1,12}\.\d{1,8})/.exec(id)?.[1] ?? lastPart(id);
 /** A marker as the task store accepts it. */
 export const safe = (s: string) => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
 const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []);
@@ -88,8 +90,8 @@ const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
   return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false } : { prefix: connection, type: connection, channels: true };
 };
 
-/** The Slack message a reaction is on: its id is `<resource>:<ts>:<kind>:<at>`, where an extra workspace's resource is `<team>:<channel>`. */
-const reactedTs = (ev: Ev) => (ev.id.startsWith(`${ev.resource}:`) ? ev.id.slice(ev.resource.length + 1) : ev.id).split(":")[0] ?? "";
+/** The Slack message a reaction is on: its id is `[<team>:]<channel>:<ts>:<kind>:<at>`. */
+const reactedTs = (ev: Ev) => slackTs(ev.id);
 /** The thread marker of the message a Slack reaction is on. */
 export const pinnedThread = (ev: Ev) => safe(`slack:${ev.resource}:${reactedTs(ev)}`);
 /** A reaction names the owner who reacted, not the message's sender: it teaches nothing about anyone. */
@@ -103,7 +105,7 @@ export const isPin = (ev: Ev) => ev.kind.startsWith("reaction_");
 export function conv(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   if (ev.connection === "google_workspace") return safe(`gmail:${ev.thread ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id))}`);
   if (ev.connection === "slack" && ev.kind.startsWith("reaction_")) return safe(`slack:pin:${ev.resource}:${reactedTs(ev)}`);
-  const thread = ev.thread ?? str(ev.data?.thread) ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id));
+  const thread = ev.thread ?? str(ev.data?.thread) ?? (ev.connection === "slack" ? slackTs(ev.object ?? ev.id) : ev.object ? lastPart(ev.object) : lastPart(ev.id));
   return safe(`${sourceOf(ctx, ev.connection).prefix}:${ev.resource.replace(/@/g, "_")}:${thread}`);
 }
 
@@ -246,8 +248,9 @@ export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_chang
  */
 export function messageAt(ev: Ev): number {
   if (ev.connection === "slack") {
-    const ts = ev.id.split(":").reverse().find((p) => /^\d{10}(\.\d{1,6})?$/.test(p));
-    if (ts) return Math.round(Number(ts) * 1000);
+    // An edit is news at its revision's time; the original ts stays the conversation's identity (`slackTs`).
+    const ts = /:edit:(\d{1,12}\.\d{1,8})/.exec(ev.id)?.[1] ?? slackTs(ev.id);
+    if (/^\d{10}(\.\d{1,8})?$/.test(ts)) return Math.round(Number(ts) * 1000);
   }
   const sent = typeof ev.data?.sent_at === "string" ? Date.parse(ev.data.sent_at) : NaN;
   if (Number.isFinite(sent)) return sent;

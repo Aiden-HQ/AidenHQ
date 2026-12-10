@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { AppsHealth } from "../src/agents.ts";
+import { resetHealth } from "../src/health.ts";
+
+beforeEach(resetHealth);
 
 // An agent's own Slack app that worked and keeps failing to prove reaches the fleet's settler as the module's own degraded health.
 const world = (lost: { value: string[]; connected?: string[] }) => {
@@ -34,17 +37,18 @@ test("a worked app that keeps failing for ten minutes is degraded, said again ea
   lost.value = [];
   lost.connected = ["ada"];
   await h.report(ctx, 14 * MIN);
-  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every Slack app and delivery that failed works again" });
   await h.report(ctx, 15 * MIN);
   expect(told).toHaveLength(4);
 });
 
-test("a blip that proves again within ten minutes is never told, and an app inside its ten minutes is no evidence of recovery", async () => {
+test("a blip that proves again within ten minutes is never told", async () => {
   const lost = { value: ["ada"] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
   await h.report(ctx, 0);
-  expect(told).toEqual([]);
+  // A fresh start's bare ok: it clears an earlier process's row and proves nothing.
+  expect(told).toEqual([{ state: "ok" }]);
   lost.value = [];
   await h.report(ctx, 5 * MIN);
   lost.value = ["ada"];
@@ -53,15 +57,19 @@ test("a blip that proves again within ten minutes is never told, and an app insi
   expect(told).toEqual([{ state: "ok" }]);
 });
 
-test("ending the listen says nothing: it is no evidence an app recovered", async () => {
+test("ending the listen clears the row with a bare ok: it is no evidence an app recovered", async () => {
   const lost = { value: ["ada"] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
   await h.report(ctx, 0);
   await h.report(ctx, 11 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded" });
-  h.clear();
-  expect(told).toHaveLength(1);
+  await h.clear(ctx);
+  expect(told.at(-1)).toEqual({ state: "ok" });
+  // A later listen that sees the app back proves nothing about the outage the ended one owed.
+  const again = new AppsHealth();
+  await again.report({ ...ctx, db: { query: async () => ({ rows: [{ agent: "ada", state: "connected" }] }) } } as unknown as HostApi, 12 * MIN);
+  expect(told.at(-1)).toEqual({ state: "ok" });
 });
 
 test("an app whose socket never opens is reported even though it left no problem row", async () => {
@@ -108,7 +116,7 @@ test("each reconnection counts when it is seen, even if that app is removed befo
   lost.value = [];
   lost.connected = ["bo"];
   await h.report(ctx, 13 * MIN);
-  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every Slack app and delivery that failed works again" });
 });
 
 test("an app removed while owed, then back and reconnected, lets the evidence-bearing ok follow the bare one", async () => {
@@ -122,5 +130,5 @@ test("an app removed while owed, then back and reconnected, lets the evidence-be
   expect(told.at(-1)).toEqual({ state: "ok" });
   lost.connected = ["ada"];
   await h.report(ctx, 13 * MIN);
-  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every Slack app and delivery that failed works again" });
 });
