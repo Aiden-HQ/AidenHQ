@@ -74,6 +74,8 @@ const READS = {
   known_threads: `SELECT COALESCE(thread_ts, ts) AS thread_ts, max(ts) AS last_ts, bool_or(thread_ts IS NOT NULL) AS replied FROM src_slack.message WHERE ${IN_IT} AND COALESCE(thread_ts, ts) > $4 GROUP BY 1 ORDER BY 1 LIMIT 5000`,
   thread_known: `SELECT 1 AS known FROM src_slack.message WHERE ${IN_IT} AND COALESCE(thread_ts, ts) = $4 LIMIT 1`,
   week_messages: "SELECT ts, thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND ts > $4 AND ts < $5",
+  // Whether a conversation was served at all: any stored message (a live push included) is evidence it was readable.
+  stored_message: "SELECT 1 AS served FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 LIMIT 1",
   stored: "SELECT channel_id, max(channel_type) AS channel_type, max(source_ts) AS last_at FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id ORDER BY last_at DESC NULLS LAST",
   bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = ANY($3::text[]) AND is_bot",
   user_name: "SELECT COALESCE(NULLIF(display_name, ''), handle) AS name FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = $3",
@@ -407,7 +409,10 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     if (!got) {
       // A page after the first can't be taken over by another reader (its cursor is the first reader's).
       if (!first) throw new SlackError("conversations.history", "channel_not_found");
-      // None of our readers sees it: what it holds cannot be served, said with the stretch asked for.
+      // A scope an earlier pass or live push served is a real loss; one never served was never readable, so it is skipped.
+      const served = strings(state.type).length > 0 || strings(state.polled).length > 0 || state["live.newest"] !== undefined || state["history.newest"] !== undefined;
+      if (!served && (await env.read("stored_message", [team.team, channel])).length === 0) return { unreadable: true as const };
+      // None of our readers sees it now: what it holds cannot be served, said with the stretch asked for.
       return { lost: { from: iso(since), to: iso(from.until === undefined ? now : Date.parse(from.until)), why: "no sign-in, bot or agent app of this instance can read the conversation" } };
     }
     reader = got.reader;
@@ -632,6 +637,7 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     // The weekly sweep proves deletions against the last week's live read: a recovery walk of its range has nothing to add.
     if (week && from.until !== undefined) return { page: { items: [], done: true } };
     const p = await channelPage(env, channel, from, state, week);
+    if ("unreadable" in p) return { page: { items: [], done: true, ...(from.until === undefined ? { next: liveCursor(nowIso) } : {}) } };
     if ("lost" in p) return { page: { items: [], done: true, lost: [p.lost], ...(from.until === undefined ? { next: liveCursor(nowIso) } : {}) } };
     if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state, ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }) } };
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));

@@ -513,10 +513,27 @@ test("a poll of the bot's workspace attests the paired owner, never the signed-i
   for (const paired of [{}, { user: "UPAIRED" }]) expect((await mine(paired)).every((e) => e.from_owner === false)).toBe(true);
 });
 
-test("a conversation no reader of ours sees is a lost stretch, never an empty page, and a missing permission fails loudly", async () => {
+test("a conversation no reader of ours has ever served is skipped, one served before is a lost stretch, and a missing permission fails loudly", async () => {
   const failing = (code: string): Env => ({ ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, code)) });
-  const lost = await fetchScope(failing("channel_not_found"), "D1", from("D1"), {});
-  expect(lost).toMatchObject({ page: { items: [], done: true, lost: [{ from: from("D1").since, why: expect.stringContaining("can read the conversation") }] } });
+  for (const code of ["channel_not_found", "not_in_channel", "is_archived"]) {
+    expect(await fetchScope(failing(code), "D1", from("D1"), {})).toEqual({ page: { items: [], done: true, next: { kind: "time", high: ISO(NOW) } } });
+    const lost = await fetchScope(failing(code), "D1", from("D1"), { polled: [String(NOW - 1000)] });
+    expect(lost).toMatchObject({ page: { items: [], done: true, lost: [{ from: from("D1").since, why: expect.stringContaining("can read the conversation") }] } });
+  }
+  // A recovery walk of a scope never served finishes plainly, with no next cursor.
+  expect(await fetchScope(failing("channel_not_found"), "D1", { ...from("D1"), until: ISO(NOW) }, {})).toEqual({ page: { items: [], done: true } });
+  // A walk's own saved progress is evidence it was served, too.
+  const byWalk = await fetchScope(failing("channel_not_found"), "D1", from("D1"), { "live.newest": ["1700000000.000100"] });
+  if (!("page" in byWalk)) throw new Error("no page");
+  expect(byWalk.page.lost).toHaveLength(1);
+  // A weekly scope never sets `polled` and clears its walk keys when a pass completes; its learned type is durable evidence.
+  const weekly = await fetchScope(failing("channel_not_found"), "week:D1", from("week:D1"), { type: ["channel"] });
+  if (!("page" in weekly)) throw new Error("no page");
+  expect(weekly.page.lost).toHaveLength(1);
+  // A message stored by a live push is evidence the conversation was served, even before its first poll.
+  const byStored = await fetchScope({ ...failing("channel_not_found"), read: async (name) => (name === "stored_message" ? [{ served: 1 }] : []) }, "D1", from("D1"), {});
+  if (!("page" in byStored)) throw new Error("no page");
+  expect(byStored.page.lost).toHaveLength(1);
   for (const code of ["missing_scope", "access_denied"]) await expect(fetchScope(failing(code), "D1", from("D1"), {})).rejects.toThrow(code);
   // A page that is not a whole one is an error, not a shorter history.
   const page = (r: Obj): Env => ({ ...tapeEnv(), api: async () => r });
