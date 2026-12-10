@@ -151,6 +151,8 @@ test("close_marked ends the open tasks this module's subscriber filed with the m
 test("close_marked with unarmed_item closes only while that item is still the task's newest and unarmed", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
+    // The created task's first run does nothing; the holding body replaces it between settled runs.
+    s.w.bodies.set(agent, async () => ({}));
     const sub = await s.sub();
     s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix PR 9", markers: ["fix:a#9"] }));
     await s.post({ id: "g1" });
