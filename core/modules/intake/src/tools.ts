@@ -3,8 +3,8 @@
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
-import { asEv, base, refuser, storedRules, type Row } from "./store.ts";
-import { contextFor, settleItem } from "./subscriber.ts";
+import { asEv, base, find, isOpen, markers, refuser, storedRules, type Row } from "./store.ts";
+import { contextFor, DECIDED, evidenceOf, findingMarkers, itemKey, owe, settleItem, type Op } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -58,16 +58,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // A top-level Slack DM message is its own conversation, so a later one in the same DM looks for the DM's open task
       // (same channel, same author where the marker names one): advisory only, the agent still judges whether it is the same ask.
       // Live channel messages carry a thread, and a reaction names no sender: only a DM message without one uses this lookup.
-      `select i.id, i.seq, i.conv, i.ev, i.hint,
-         (select m.task from markers m where m.conv = i.conv and m.open) as own_task,
-         (select m.task from markers m
-           where m.open and i.ev->>'connection' = 'slack' and i.ev->>'kind' in ('message', 'app_mention')
-             and coalesce(i.ev->>'thread', '') = ''
-             and coalesce(i.ev->'data'->>'day0', '') = ''
-             and starts_with(m.conv, 'slack:' || (i.ev->>'resource') || ':')
-             and (m.author is null or m.author = i.ev->>'author')
-           order by (m.author is not null and m.author = i.ev->>'author') desc, m.at desc
-           limit 1) as dm_task
+      `select i.id, i.seq, i.conv, i.ev, i.hint
        from items i
        where i.state = 'queued' and i.seq > $1 and not (${HELD}) and (i.owner or not $3) order by i.seq limit 100 for update of i skip locked`,
       // A run with the owner's authority acts only on items that carried it; an external sender's wait for a run with theirs.
@@ -80,11 +71,14 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const ev = asEv(r.ev);
       if (!ev) continue;
       const answered_at = await answeredAfter(q, String(r.conv), ev);
-      const task = r.own_task ?? r.dm_task;
-      // A route hint files in code without judgment. When the DM's open task is only from an earlier message (the item's own
-      // conversation has none), the hint would file a duplicate of the same ask: the task wins and the item is judged instead.
-      const code_decided = isMap(r.hint) && !(!r.own_task && r.dm_task && r.hint.action === "route") ? r.hint : undefined;
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(code_decided ? { code_decided } : {}), ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}) };
+      // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
+      // advisory, the agent judges whether it is the same ask.
+      const own = (await markers(ctx.host, [String(r.conv)])).get(String(r.conv));
+      const chat = !own?.open && (ev.labels ?? []).includes("dm") && !ev.thread ? (await find(ctx.host, { markers: findingMarkers(ev, []) })).find(isOpen) : undefined;
+      const task = own?.open ? own.number : chat?.number;
+      const closed = isMap(r.hint) && typeof r.hint.closed_task === "number" ? r.hint.closed_task : undefined;
+      const missed = isMap(r.hint) && isMap(r.hint.missed) ? r.hint.missed : undefined;
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
@@ -97,7 +91,9 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
   });
 }
 
-type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true };
+type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; labels?: string[] };
+const TITLE_MAX = 200;
+const BODY_MAX = 20_000;
 
 function decisionsOf(a: Record<string, unknown>): Decision[] {
   const ds = Array.isArray(a.decisions) ? a.decisions : fail("decisions is required: an array of { item, outcome } with at least one entry");
@@ -105,27 +101,35 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
   return ds.map((d) => {
     const outcome = OUTCOMES.find((o) => isMap(d) && d.outcome === o);
-    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|closed, agent?, task?, text?, changed? }");
+    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|closed, agent?, title?, body?, labels?, task?, text?, changed? }");
     const agent = typeof d.agent === "string" ? d.agent : undefined;
     // A task by its number, as the core's task tools name it.
     const task = typeof d.task === "number" || (typeof d.task === "string" && /^\d+$/.test(d.task)) ? String(d.task) : undefined;
     if (outcome === "agent" && !agent) fail(`${d.item}: an agent outcome names the agent`);
-    if ((outcome === "note" || outcome === "owner" || outcome === "agent") && !task) fail(`${d.item}: ${outcome} names its task`);
+    if (outcome === "note" && !task) fail(`${d.item}: a note names its open task's number`);
     if (d.task !== undefined && task === undefined) fail(`${d.item}: task is the task's number`);
+    // Intake files the task itself, once, under the item's own key: the agent gives its words.
+    const title = typeof d.title === "string" ? d.title.trim().slice(0, TITLE_MAX) : "";
+    const body = typeof d.body === "string" ? d.body.trim().slice(0, BODY_MAX) : "";
+    if ((outcome === "owner" || outcome === "agent") && (!title || !body)) fail(`${d.item}: ${outcome} gives the task's title and body; Intake files it`);
+    const words = typeof d.text === "string" ? d.text.trim() : "";
+    if (outcome === "note" && !words) fail(`${d.item}: a note gives its text (the new information, in your words)`);
     // The alert's one line (what, who, what is needed): code adds the item's link and sends it.
-    const text = typeof d.text === "string" ? d.text.trim().slice(0, ALERT_TEXT_MAX) : "";
-    if (outcome === "alert" && !text) fail(`${d.item}: an alert gives its one-line text (what, who, what is needed)`);
-    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(outcome === "alert" ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}) };
+    if (outcome === "alert" && !words) fail(`${d.item}: an alert gives its one-line text (what, who, what is needed)`);
+    const text = outcome === "alert" ? words.slice(0, ALERT_TEXT_MAX) : outcome === "note" ? words.slice(0, BODY_MAX) : "";
+    const labels = Array.isArray(d.labels) ? d.labels.filter((l): l is string => typeof l === "string" && l.trim().length > 0).map((l) => l.trim().slice(0, 60)).slice(0, 10) : [];
+    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(labels.length ? { labels } : {}) };
   });
 }
 
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
-  return ctx.db.tx(async ({ query: q }) => {
+  const r = await ctx.db.tx(async ({ query: q }) => {
     const c = await base(ctx, q);
-    const out: { decided: number; already: string[]; unknown: string[]; close: string[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [], close: [] };
+    const out: { decided: number; already: string[]; unknown: string[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [] };
+    let owed = false;
     for (const d of ds) {
-      const row = (await q(`select conv, ev, state, owner, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
+      const row = (await q(`select conv, ev, state, owner, position, hint, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
         out.unknown.push(d.item);
@@ -150,33 +154,34 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
           continue;
         }
       }
-      await q("update items set state = 'decided', outcome = $2, decided_at = now() where id = $1", [d.item, outcome]);
-      // A pin names the owner who reacted: it names no sender.
-      const senderKeys = isPin(ev) ? [] : keysOf(ev, c);
-      // A task filed for an ask answered meanwhile is closed by the agent, unless it already tracks the conversation.
-      if (stale && d.task && !(await q("select 1 from markers where task = $1", [d.task])).rowCount) out.close.push(d.task);
-      // A task handed to a teammate is theirs: its conversation is not noted on.
-      if (!stale && d.task && kept !== "agent") {
-        const k = senderKeys[0];
-        const hint = (await q("select hint from items where id = $1", [d.item])).rows[0]?.hint;
-        const convs = isMap(hint) && Array.isArray(hint.convs) ? hint.convs.map(String) : [cv];
-        for (const one of convs) {
-          await q(
-            `insert into markers (conv, task, key, author, account, name) values ($1, $2, $3, $4, $5, $6)
-             on conflict (conv) do update set open = case when markers.task = excluded.task then markers.open else true end, account = coalesce(markers.account, excluded.account),
-               task = excluded.task,
-               key = case when markers.task = excluded.task then coalesce(markers.key, excluded.key) else excluded.key end,
-               author = case when markers.task = excluded.task then coalesce(markers.author, excluded.author) else excluded.author end,
-               name = case when markers.task = excluded.task then coalesce(markers.name, excluded.name) else excluded.name end,
-               at = case when markers.task = excluded.task then markers.at else now() end`,
-            [one, d.task, k?.key ?? null, isPin(ev) ? null : (ev.author ?? null), ev.connection === "google_workspace" ? ev.resource : null, k?.name ?? null],
-          );
+      // What code files for it: the task the agent's judgment decided, under the item's own key (never twice), or its note on
+      // the conversation's open task (found in the core by its number, never trusted as given).
+      const ops: Op[] = [];
+      const position = typeof row.position === "string" ? row.position : "";
+      if ((kept === "owner" || kept === "agent") && d.title && d.body) {
+        const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
+        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(d.labels ? { labels: d.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) });
+      }
+      if (kept === "note" && d.task && d.text) {
+        const target = (await find(ctx.host, { markers: findingMarkers(ev, [cv]) })).find((t) => String(t.number) === d.task && isOpen(t));
+        if (!target) {
+          (out.refused ??= []).push({ item: d.item, why: `task #${d.task} is not an open task of this conversation: decide the item again (owner, to file a new task, or nothing)` });
+          continue;
         }
+        ops.push({ op: "note", task: target.task, body: d.text });
+      }
+      await q("update items set state = 'decided', outcome = $2, decided_at = now() where id = $1", [d.item, outcome]);
+      if (ops.length) {
+        await owe(q, { id: d.item, conv: cv, ev, outcome, position }, ops);
+        owed = true;
       }
       out.decided++;
     }
-    return out;
+    return { out, owed };
   });
+  // The dispatcher files them now (Intake's own event), not at the next tick.
+  if (r.owed) await ctx.events.append({ kind: DECIDED, sourceId: `decided:${ctx.call.id}`, body: { resource: "intake" } });
+  return r.out;
 }
 
 /**
@@ -220,7 +225,7 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
   const connection = typeof a.connection === "string" ? a.connection : fail("connection is required");
   const list = day0Items(a.items);
   const found = Math.max(Number(a.found) || 0, list.length);
-  return ctx.db.tx(async ({ query: q }) => {
+  const r = await ctx.db.tx(async ({ query: q }) => {
     const s = (await q("select done, first from day0 where connection = $1 for update", [connection])).rows[0];
     if (!s) fail(`Refused: Intake has no day 0 waiting for ${connection}.`);
     if (s?.done) fail(`Refused: ${connection}'s day 0 was already taken.`);
@@ -233,20 +238,24 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
     const b = await base(ctx, q, [connection]);
     const done = new Set((await q("select object from processed where object = any($1)", [evs.map(objectOf)])).rows.map((r) => String(r.object)));
     let queued = 0;
+    let owed = false;
     for (const ev of evs) {
-      const c = await contextFor(q, b, ev);
+      const c = await contextFor(ctx.host, b, ev);
       // A conversation with an open task, or an item settled already, is in hand.
       if (done.has(objectOf(ev)) || c.marker(conv(ev, c))?.open) continue;
       const out = settle(ev, c);
-      await settleItem(q, { ev, s: out, c, effects: false, owner: false });
-      if (out.action === "judge" || out.action === "route") queued++;
+      const r = await settleItem(q, { ev, s: out, c, effects: false, owner: false });
+      if (r.queued || r.owed) queued++;
+      owed ||= r.owed;
     }
     const more = Math.max(0, found - (list.length - history.length) - newest.length);
     await q("update day0 set done = now() where connection = $1", [connection]);
     // Keyed per connection so a retried day 0 tells the owner once; the digest is informational, never an alert.
     if (more) await ctx.notify(`Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, { key: `day0:${connection}`, kind: "info" });
-    return { queued, set_aside: newest.length - queued, more };
+    return { out: { queued, set_aside: newest.length - queued, more }, owed };
   });
+  if (r.owed) await ctx.events.append({ kind: DECIDED, sourceId: `decided:${ctx.call.id}`, body: { resource: "intake" } });
+  return r.out;
 }
 
 async function status(q: Query) {

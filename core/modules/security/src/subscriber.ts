@@ -57,7 +57,7 @@ function asEffect(x: Record<string, unknown>): Effect[] {
         // A stored effect from before filing keys named its group among its markers.
         const markers = x.markers.filter((m): m is string => typeof m === "string");
         const key = typeof x.key === "string" ? x.key : groupKey(markers);
-        return key ? [{ position: String(x.position), kind: "create_task" as const, agent: String(x.agent), title: String(x.title), body: String(x.body), markers: markers.filter((m) => m !== key), key, dedupe_closed: true as const }] : [];
+        return key ? [{ position: String(x.position), kind: "create_task" as const, agent: String(x.agent), title: String(x.title), body: String(x.body), markers, key, dedupe_closed: true as const }] : [];
       })()
     : [];
 }
@@ -104,7 +104,7 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
           }
         }
         const t = taskFor(d, src);
-        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], key: `finding-group:${group}`, dedupe_closed: true }];
+        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], key: `finding-group:${group}`, dedupe_closed: true }];
       });
       out.push(...mine);
     }
