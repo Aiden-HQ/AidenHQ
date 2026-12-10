@@ -360,7 +360,7 @@ function tipsFor(gs: GetStarted): Tip[] {
   const chosen = gs.reach.set ? gs.reach.transports[0] : undefined;
   const where = chosen ? channelName(chosen) : "";
   return [
-    { id: "talk", title: "Talk to Aiden", text: <>Press <Kbd>{askKey}</Kbd> on any page{where ? `, or message them on ${where}` : ""}.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
+    { id: "talk", title: "Talk to Aiden", text: <>Ask Aiden from the button at the top of any page{where ? `, or message them on ${where}` : ""}, or press <Kbd>{askKey}</Kbd>. A browser extension can take {askKey} before the page does.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
     { id: "cc", title: "cc an agent", text: <>Write “cc {gs.teammate?.name ?? "a teammate's name"}” in any Slack, Telegram or email thread of yours and they pick it up.</> },
     { id: "others", title: "Others can reach your agents too", text: "Teammates can DM or @mention your Slack bot, or email an agent's address." },
     { id: "hire", title: "Hire a teammate", text: "Describe the job in one sentence.", action: <LinkButton size="sm" href="#/agents/hire">Open Hire</LinkButton> },
