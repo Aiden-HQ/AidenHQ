@@ -402,10 +402,14 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   let coolUntil = 0;
   const swept = new Map<WorkspaceId, string | null>();
   const booted = new Set<WorkspaceId>();
+  // Bumped by every import notice; a pass only marks a workspace booted when no notice arrived while it scanned, so a
+  // notice that races the pass is not erased by the pass's own late "booted" mark.
+  let notices = 0;
   const summarised = new Set<WorkspaceId>();
   const indexWorkspace = async (ws: WorkspaceId) => {
     for (;;) {
       const first = !booted.has(ws);
+      const seen = notices;
       const more = await store.tx(async (tx): Promise<boolean | undefined> => {
         await tx.query("insert into core.task_search_cursor (workspace_id) values ($1) on conflict do nothing", [ws]);
         const locked = await tx.query("select position from core.task_search_cursor where workspace_id = $1 for update skip locked", [ws]);
@@ -431,7 +435,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         return rows.length === BATCH || unindexed?.rowCount === BATCH;
       });
       if (more === undefined) return;
-      if (first && !more) booted.add(ws);
+      if (first && !more && notices === seen) booted.add(ws);
       if (!more) return;
     }
   };
@@ -477,10 +481,12 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
     notify: (payload) => {
       const ws = WorkspaceId.safeParse(payload);
       if (!ws.success) return;
+      notices++;
       booted.delete(ws.data);
       loop.kick();
     },
     reconnected: () => {
+      notices++;
       booted.clear();
       loop.kick();
     },
