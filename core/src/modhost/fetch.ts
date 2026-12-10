@@ -327,8 +327,37 @@ export async function fetchThirdParty(f: FetchOpts, root: string, name: string, 
   }
 }
 
+// What a marketplace lists is a function of its pin (repository, folder, commit), so a request never reads git for it twice: the answer is kept
+// by the pin and a moved pin is a new key. A read that failed is kept five minutes, so a dead remote is not asked by every request; a
+// concurrent request joins the read in flight.
+const KEPT = 64;
+const FAILED_MS = 5 * 60_000;
+const kept = new Map<string, { value: Promise<unknown>; until: number }>();
+function keep<T>(key: string, make: () => Promise<T>, o: { ttl?: (v: T) => number | undefined } = {}): Promise<T> {
+  const hit = kept.get(key);
+  if (hit && hit.until > Date.now()) return hit.value as Promise<T>;
+  const value = make();
+  // In flight, then for as long as the answer says; a thrown read is not kept.
+  kept.delete(key);
+  kept.set(key, { value, until: Infinity });
+  for (const k of kept.keys()) if (kept.size > KEPT) kept.delete(k);
+  value.then(
+    (v) => {
+      const ttl = o.ttl?.(v);
+      const e = kept.get(key);
+      if (e?.value === value) e.until = ttl === undefined ? Infinity : Date.now() + ttl;
+    },
+    () => {
+      if (kept.get(key)?.value === value) kept.delete(key);
+    },
+  );
+  return value;
+}
+const pinKey = (f: FetchOpts, m: Marketplace) => `${f.cacheDir}\0${m.name}\0${m.at.url}\0${m.at.path}\0${m.at.sha}`;
+
 /** A marketplace's index at its pin: only its marketplace.json is read, so one bad module never hides the others. */
-async function entriesOf(f: FetchOpts, m: Marketplace, deadline?: number): Promise<{ name: string; source: unknown }[]> {
+const entriesOf = (f: FetchOpts, m: Marketplace, deadline?: number) => keep(`entries\0${pinKey(f, m)}`, () => readEntries(f, m, deadline));
+async function readEntries(f: FetchOpts, m: Marketplace, deadline?: number): Promise<{ name: string; source: unknown }[]> {
   const repo = await repoAt(m.at, f, deadline);
   const file = posix.join(m.at.path, "marketplace.json");
   const entry = (await git(f, repo, ["ls-tree", "-z", m.at.sha, "--", file])).toString().split("\0").find(Boolean);
@@ -353,8 +382,14 @@ export type Listing = { name: string; marketplace: string; title: string; descri
 // The whole browse step across marketplaces, so a dead remote never holds a request.
 const BROWSE_MS = 90_000;
 
-/** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
+/** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out; kept by the pins. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
 export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
+  // Every listing at these pins, kept by them; what is installed (`skip`) is left out of the kept answer on the way out.
+  const all = await keep(`browse\0${marketplaces.map((m) => pinKey(f, m)).join("\0")}`, () => browseAll(f, marketplaces), { ttl: (v) => (v.problems.length ? FAILED_MS : undefined) });
+  return { listings: all.listings.filter((l) => !skip.has(l.name)), problems: all.problems };
+}
+
+async function browseAll(f: FetchOpts, marketplaces: Marketplace[]): Promise<{ listings: Listing[]; problems: string[] }> {
   const deadline = Date.now() + BROWSE_MS;
   const listings: Listing[] = [];
   const problems: string[] = [];
@@ -367,7 +402,6 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
       continue;
     }
     for (const e of entries) {
-      if (skip.has(e.name)) continue;
       if (Date.now() > deadline) {
         problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
         break;

@@ -6,7 +6,7 @@ import { TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { type RawRoute } from "./route.ts";
 
-const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"] as const;
+const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates"] as const;
 type BoardEvent = (typeof BOARD_EVENTS)[number];
 
 /** The loop's live-text bus, of which the Board only listens. */
@@ -28,6 +28,10 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   if (kind === "source.resync_needed" || kind === "source.resynced") names.push("connections");
   if (is("setup")) names.push("setup", "home");
   if (kind === "settings.changed") names.push("settings");
+  // Home's Since digest lists the owner's notices; its Today card is the board's own calendar slot (`board.today`).
+  if (kind === "notice.owner" || kind === "board.today") names.push("home");
+  // Settings' Updates row (the running release, the updater's last error) changes with a release that settled, a host alert or a problem an update found.
+  if (kind === "host.alert" || kind === "upgrade.problem" || kind === "deploy.settled") names.push("updates");
   return [...new Set(names)];
 }
 
