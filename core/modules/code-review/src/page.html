@@ -407,10 +407,10 @@
   function watchBelow() {
     const row = h("div", { className: "below" });
     if (!watching) return (row.append(btn("Watch a repo", () => { watching = true; render(); $("app").querySelector(".watchform input")?.focus(); }), h("span", { className: "sp" }), t("span", "", `Today ${usd(ov.day_usd)} across repos, within the install-wide limits in Settings.`)), row);
-    const name = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repo to watch", autocomplete: "off", spellcheck: false }); name.setAttribute("list", "repos");
+    const name = h("input", { type: "text", placeholder: "owner/name or GitHub address", ariaLabel: "Repo to watch", autocomplete: "off", spellcheck: false }); name.setAttribute("list", "repos");
     const add = () => {
-      const v = name.value.trim();
-      if (!/^[\w.-]+\/[\w.-]+$/.test(v)) return say("A repo is owner/name.", true);
+      const v = repoName(name.value);
+      if (!v) return say(`A repo is ${REPO_EXAMPLE}.`, true);
       if ([...ov.repos.map((r) => r.repo), ...Object.keys(pending.watch).map((r) => r.toLowerCase())].includes(v.toLowerCase())) return say(`${v} is already watched.`, true);
       watching = false; say("");
       pending.watch[v] = { preset: "standard", __new: true }; pending.unwatch = pending.unwatch.filter((r) => r.toLowerCase() !== v.toLowerCase());
@@ -770,7 +770,7 @@
   }
 
   /* -------------------------------------------------------------------------------- start a review */
-  const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?$/;
+  const prAsked = (v) => v.trim() !== "";
   function combos(label, list, onChange) {
     const box = h("div", { className: "combos", role: "group", ariaLabel: label });
     if (!list.length) box.append(t("span", "soft", "The repo's own opening reviewers, or one cheap review"));
@@ -788,7 +788,7 @@
   function prForm() {
     prDraft ??= { url: "", combos: [], focus: "" };
     const url = h("input", { type: "text", value: prDraft.url, placeholder: "https://github.com/owner/name/pull/42", ariaLabel: "Pull request link", autocomplete: "off", spellcheck: false });
-    url.addEventListener("input", () => { prDraft.url = url.value; go1.disabled = !PR_URL.test(prDraft.url.trim()); });
+    url.addEventListener("input", () => { prDraft.url = url.value; go1.disabled = !prAsked(prDraft.url); });
     const focus = h("input", { type: "text", value: prDraft.focus, placeholder: "Optional: what to look at", ariaLabel: "Focus", autocomplete: "off", maxLength: 300 });
     focus.addEventListener("input", () => (prDraft.focus = focus.value));
     const go1 = btn("Review now", async () => {
@@ -797,7 +797,7 @@
         const r = await tool("code_review_run", { pr_url: prDraft.url.trim(), ...(prDraft.combos.length ? { combos: prDraft.combos } : {}), ...(prDraft.focus.trim() ? { focus: prDraft.focus.trim() } : {}) });
         say(""); prDraft = null; await loadAll(); r.runs.length === 1 ? nav(`r/${r.runs[0].run}`) : nav("prs");
       } catch (e) { go1.disabled = false; fail(e); }
-    }, "primary"); go1.disabled = !PR_URL.test(prDraft.url.trim());
+    }, "primary"); go1.disabled = !prAsked(prDraft.url);
     return [back(), card("Review a pull request", null, h("div", { className: "pad" },
       t("span", "soft", "Any open or merged PR your GitHub sign-in can read. It is posted like a watched repo's review, by each reviewer below (the repo's own opening reviewers when none are given)."),
       field("Pull request", url), field("Focus", focus), field("Reviewers", combos("Reviewer", prDraft.combos, (v) => { prDraft.combos = v; render(); })),
@@ -807,12 +807,14 @@
     checkDraft ??= { repo: "", commit: "", model: "", effort: "medium", ticked: new Set() };
     // The checks belong to the repo and commit they were found for; a changed address drops them (Find checks again), so Run review can never run a commit the field no longer shows.
     if (repoOpts && repoOpts.key !== `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`) repoOpts = null;
-    const repo = h("input", { type: "text", value: checkDraft.repo, placeholder: "owner/name", ariaLabel: "Repository", autocomplete: "off", spellcheck: false }), commit = h("input", { type: "text", value: checkDraft.commit, placeholder: "Default branch head", ariaLabel: "Commit", autocomplete: "off", spellcheck: false });
+    const repo = h("input", { type: "text", value: checkDraft.repo, placeholder: "owner/name or GitHub address", ariaLabel: "Repository", autocomplete: "off", spellcheck: false }), commit = h("input", { type: "text", value: checkDraft.commit, placeholder: "Default branch head", ariaLabel: "Commit", autocomplete: "off", spellcheck: false });
     repo.setAttribute("list", "repos");
     const stale = () => { const rb = $("app").querySelector(".runbtn"); if (rb) rb.disabled = true; };
     repo.addEventListener("input", () => { checkDraft.repo = repo.value; stale(); }); commit.addEventListener("input", () => { checkDraft.commit = commit.value; stale(); });
     const find = btn("Find checks", async () => {
-      if (!/^[\w.-]+\/[\w.-]+$/.test(checkDraft.repo.trim())) return say("A repository is owner/name.", true);
+      const named = repoName(checkDraft.repo);
+      if (!named) return say(`A repository is ${REPO_EXAMPLE}.`, true);
+      checkDraft.repo = named;
       if (checkDraft.commit.trim() && !/^[0-9a-f]{40}$/i.test(checkDraft.commit.trim())) return say("A commit is a full 40-character SHA.", true);
       find.disabled = true; say("Reading the repository…");
       try {

@@ -165,7 +165,7 @@ const FIELDS = ["repo", "preset", "repo_class", "rules", "by_tier", "drafts", "f
 
 function entry(raw: unknown): Entry | { error: string } {
   if (!isMap(raw)) return { error: "a repo is { repo: owner/name, … }" };
-  if (typeof raw.repo !== "string" || !REPO_NAME.test(raw.repo)) return { error: "repo is owner/name" };
+  if (typeof raw.repo !== "string" || !REPO_NAME.test(raw.repo)) return { error: "repo is owner/name, for example acme/api" };
   const extra = Object.keys(raw).filter((k) => !FIELDS.includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")}` };
   const preset = raw.preset ?? "standard";

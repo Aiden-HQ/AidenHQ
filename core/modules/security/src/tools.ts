@@ -1,4 +1,4 @@
-import { z, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap, Refused, repoArg } from "@aidenhq/core-sdk";
 import { auditStep, type App, type Call, type Step } from "./auditor.ts";
 import { recordRound } from "./rounds.ts";
 import { seedState } from "./seed.ts";
@@ -211,8 +211,8 @@ export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<St
 /** The job an agent's `start_vibe_audit` returned for a repo, recorded so the next step collects it. */
 export async function securityAuditStarted(input: unknown, ctx: HostApi): Promise<{ repo: string }> {
   const a = only(input, ["repo", "job_id"], "security_audit_started");
-  const repo = need(a, "repo", 200);
-  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) throw new Refused("repo is owner/name");
+  const repo = repoArg(need(a, "repo", 500));
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) throw new Refused("repo is owner/name, for example acme/api");
   await ctx.db.query("insert into auditor (repo, job) values ($1, $2) on conflict (repo) do update set job = excluded.job", [repo, need(a, "job_id", 200)]);
   return { repo };
 }

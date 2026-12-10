@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { Refused, request, splitRepo, UNTRUSTED } from "./client.ts";
 import { discover, discoveryFile, DISCOVERY_FILES } from "./discover.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
@@ -14,7 +14,7 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 const SHA = /^[0-9a-f]{40}$/;
 const sha = z.string().regex(SHA, "a full commit sha");
-const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");

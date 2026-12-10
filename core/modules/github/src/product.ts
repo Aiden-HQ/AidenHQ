@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { noInstanceDetails, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, numberedRef, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
@@ -33,8 +33,8 @@ export function normaliseFingerprint(raw: string): string {
 
 const COMMENTS_ON = z
   .string()
-  .regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+$/)
-  .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, or owner/name#600 naming the product repo. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
+  .max(500)
+  .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, owner/name#600 naming the product repo, or the issue's full address. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
 const EVIDENCE = z
   .object({
     module: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("the module the defect is in (kernel for the kernel)"),
@@ -125,10 +125,12 @@ async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprin
 }
 
 function commentsOnTarget(owner: string, repo: string, raw: string): number {
-  const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
-  if (!m) throw new Refused("comments_on is #<number> or <owner>/<repo>#<number>");
-  if (m[1] && m[1].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Refused(`comments_on names ${m[1]}, not the product repo ${owner}/${repo}: a report is filed only there`);
-  return Number(m[2]);
+  const bare = raw.trim().match(/^#(\d+)$/);
+  if (bare) return Number(bare[1]);
+  const m = numberedRef(raw);
+  if (!m) throw new Refused("comments_on is #<number>, <owner>/<repo>#<number> or the issue's full address");
+  if (m.repo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Refused(`comments_on names ${m.repo}, not the product repo ${owner}/${repo}: a report is filed only there`);
+  return m.number;
 }
 
 /** Opaque, stable ids for the instance and agent: HMACs of the workspace and agent ids under the module's own random salt

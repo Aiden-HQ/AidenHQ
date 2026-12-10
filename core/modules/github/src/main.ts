@@ -1,8 +1,8 @@
-import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { defineModule, isMap, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
 import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
-import { client, GITHUB, Refused, type Api } from "./client.ts";
+import { canonicalArgs, client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
@@ -50,7 +50,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
   // A read that failed on a repository the install's settings don't name (a guessed owner/name) says which ones they do.
   const read = async (t: Read, input: unknown, ctx: HostApi): Promise<unknown> => {
     try {
-      return await words(() => t.run(input, ctxOf(ctx)));
+      return await words(() => t.run(canonicalArgs(input), ctxOf(ctx)));
     } catch (err) {
       const repo = repoOf(input);
       const hint = repo ? await unknownRepoHint(ctx, repo).catch(() => undefined) : undefined;
@@ -62,13 +62,13 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
   return defineModule({
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => read(t, input, ctx)])),
-      [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
-      [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(canonicalArgs(input), ctxOf(ctx)))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(canonicalArgs(input), ctxOf(ctx)))])),
     },
     plans: {
-      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
-      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
-      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
+      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
     },
     ops: {
       legacy_import: legacyImport,
@@ -135,10 +135,14 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       },
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
-        const fill = !c.success ? undefined : c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : c.data.connection === APPROVE ? approveWrites[c.data.tool]?.args : undefined;
-        if (!c.success || !fill) return {};
+        if (!c.success || ![CONNECTION, CHECKER, APPROVE].includes(c.data.connection)) return {};
+        const fill = c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : approveWrites[c.data.tool]?.args;
         try {
-          return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck === true) };
+          // The address a person pasted is checked and made owner/name before the kernel records the write.
+          const given = canonicalArgs(c.data.args);
+          const args = isMap(given) ? given : c.data.args;
+          if (!fill) return args === c.data.args ? {} : { args };
+          return { args: await fill(args, ctxOf(ctx), c.data.recheck === true) };
         } catch (err) {
           if (err instanceof Refused) return { refuse: err.message };
           throw err;

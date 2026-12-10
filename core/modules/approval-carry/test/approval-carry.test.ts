@@ -396,6 +396,18 @@ test("the page shows each enabled repo's PRs with their verdicts, and the config
   expect(await x.tool("approval_carry_configure", { repo: REPO, mode: "observe" })).toEqual({ changes: [`set ${REPO}`], _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } }, base: expect.any(Number) }] } });
 });
 
+test("the tools take a repository or a pull request as the full address people paste", async () => {
+  const x = await open("enforce", A);
+  await push(x, A);
+  const url = `https://github.com/${REPO}/pull/7/`;
+  expect(await x.tool("approval_carry_status", { repo: url })).toEqual(await x.tool("approval_carry_status", { repo: REPO, number: 7 }));
+  await expect(x.tool("approval_carry_status", { repo: url, number: 8 })).rejects.toThrow(/#7/);
+  await expect(x.tool("approval_carry_status", { repo: "https://gitlab.com/acme/api/pull/7" })).rejects.toThrow(/for example acme\/api/);
+  const proposed = await x.tool("approval_carry_configure", { repo: `https://www.github.com/${REPO}.git`, mode: "observe" });
+  expect(proposed).toMatchObject({ changes: [`set ${REPO}`] });
+  await expect(x.tool("approval_carry_configure", { repo: "https://example.com/acme/api" })).rejects.toThrow(/for example acme\/api or https:\/\/github\.com\/acme\/api/);
+});
+
 test("a judge result not bound to the inputs the run started with is refused", async () => {
   const x = await open();
   expect(await push(x)).toEqual([check(null, H)]);

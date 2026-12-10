@@ -1,4 +1,4 @@
-import { z } from "@aidenhq/core-sdk";
+import { RepoInput, z } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, splitRepo, type GitHub } from "./client.ts";
 import { dig, list, str } from "./json.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
@@ -7,7 +7,7 @@ import { read, write, type Read, type Write } from "./tool.ts";
 // signs. Every request is REST under `/repos/<repo>/`, so the kernel can name the repository and narrow the App's token to it;
 // a request the App can't send is refused, never sent as the owner.
 
-const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
 const SHA = /^[0-9a-f]{40}$/;
 const PAGE_MAX = 100;

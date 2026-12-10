@@ -111,6 +111,10 @@ test("a PR is reviewed once per round and a push round is capped", async () => {
   expect(await deliver(h, event("pull_request.opened", A))).toEqual([]);
   const open = first[0]!.markers[0]!.replace("review:", "");
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "running" }] });
+  // The same gate by the pull request's address, with no number, and by a pasted repository address.
+  expect(await tool(h, "code_review_gate", { repo: `https://github.com/${REPO}/pull/7/`, head: A })).toEqual(await tool(h, "code_review_gate", { repo: REPO, number: 7, head: A }));
+  expect(await tool(h, "code_review_gate", { repo: `https://www.github.com/${REPO}.git`, number: 7, head: A })).toEqual(await tool(h, "code_review_gate", { repo: REPO, number: 7, head: A }));
+  expect(await tool(h, "code_review_gate", { repo: "https://gitlab.com/acme/app", number: 7, head: A })).toMatchObject({ error: expect.stringContaining("for example acme/api or https://github.com/acme/api") });
   await finish(h, open, []);
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass", requires_review: true });
   // The push gets its one round; the next push is past push_rounds and gets no review of its own.
@@ -889,6 +893,9 @@ test("a failed run stores the engine's whole error, its request id and route inc
   // The list shows the reason's head; the run's detail keeps the whole one.
   const list = (await tool(h, "code_review_runs", { repo: REPO, number: 7, days: 30, limit: 10 })) as { ok: { runs: { id: string; why: string | null }[] } };
   expect(list.ok.runs.find((r) => r.id === run)?.why?.length ?? 0).toBeLessThanOrEqual(500);
+  // The PR's address names the PR: the same list, and a number that disagrees is refused.
+  expect(await tool(h, "code_review_runs", { repo: `https://github.com/${REPO}/pull/7/`, days: 30, limit: 10 })).toEqual(await tool(h, "code_review_runs", { repo: REPO, number: 7, days: 30, limit: 10 }));
+  expect(await tool(h, "code_review_runs", { repo: `https://github.com/${REPO}/pull/7`, number: 8 })).toMatchObject({ error: expect.stringContaining("#7") });
 });
 
 test("a failed run's whole error survives the receipt summary limit, from its result", async () => {

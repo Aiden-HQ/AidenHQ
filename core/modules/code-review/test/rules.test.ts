@@ -29,7 +29,7 @@ test("the rubric passes once the mandatory reviewers are done and no important f
 test("the rubric waits for what cannot pass yet, each with its reason", () => {
   // A repo nobody watches has no review coming: it passes. While the setting has errors it may be a dropped entry: it waits.
   expect(verdict(facts({ watched: false }))).toMatchObject({ verdict: "pass", requires_review: false });
-  expect(codes(facts({ watched: false, configErrors: ["repos[0]: repo is owner/name"] }))).toEqual(["config"]);
+  expect(codes(facts({ watched: false, configErrors: ["repos[0]: repo is owner/name, for example acme/api"] }))).toEqual(["config"]);
   expect(codes(facts({ seen: undefined }))).toEqual(["not_started"]);
   expect(codes(facts({ seen: B }))).toEqual(["moved"]);
   expect(codes(facts({ tier: undefined }))).toEqual(["not_started"]);
@@ -137,7 +137,7 @@ test("the settings parser lists every problem and drops the repo that has one", 
   const c = readConfig({ repos: [{ repo: "acme/ok", preset: "thorough" }, { repo: "bad", preset: "x" }, { repo: "acme/dup" }, { repo: "acme/dup" }, { repo: "acme/c", by_tier: { skip: { on_open: [] } } }, { repo: "acme/d", by_tier: { standard: { on_push: [{ engine: "codex", model: "m/x", effort: "low", mandatory: true }], on_open: [{ engine: "codex", model: "m/x", effort: "low" }] } } }] });
   expect(c.repos.map((r) => r.repo)).toEqual(["acme/ok"]);
   expect(c.errors).toEqual([
-    "repos[1]: repo is owner/name",
+    "repos[1]: repo is owner/name, for example acme/api",
     "repos[2]: acme/dup is listed more than once",
     "repos[3]: acme/dup is listed more than once",
     "repos[4]: by_tier.skip runs no review: point the rules at another tier instead",
