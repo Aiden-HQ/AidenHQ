@@ -89,11 +89,15 @@ test("an answer resolves its finding's thread, whether given in the thread, in a
   await outcome(`thread:${REPO}#9:f2:502`, "refused", "the thread of comment 502 is already resolved");
   // A resolve stays queued until GitHub's word on it: the failed one backs off with its try counted, the refused one settles
   // its own thread (the finding is not done until every thread it started is), and the one still unheard waits to be re-sent.
-  expect(await rows(h, `select finding, tries, settled, ready_at > now() as later from ${T}.thread_due order by finding`)).toEqual([
-    { finding: "f1", tries: 1, settled: [], later: true },
-    { finding: "f2", tries: 0, settled: [502], later: true },
-    { finding: "f3", tries: 0, settled: [], later: true },
+  // The live subscription's own pass may have sent these resolves too, so the kernel's real `delivered` receipt for any of them
+  // can land beside these two: it only adds a settled thread, so the settled lists are checked for what must be in them.
+  const queue = await rows(h, `select finding, tries, settled, ready_at > now() as later from ${T}.thread_due order by finding`);
+  expect(queue.map((r) => ({ finding: r.finding, tries: r.tries, later: r.later }))).toEqual([
+    { finding: "f1", tries: 1, later: true },
+    { finding: "f2", tries: 0, later: true },
+    { finding: "f3", tries: 0, later: true },
   ]);
+  expect(queue[1]?.settled).toContain(502);
 });
 
 test("a failed resolve on one thread survives another thread's success, and only it is sent again", async () => {
