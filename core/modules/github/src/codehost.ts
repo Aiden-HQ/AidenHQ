@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
+import { AUTHORITIES, DECISION_LABEL } from "./maintained.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
@@ -865,6 +866,7 @@ const Opened = z.object({ repo: z.string(), head: z.string(), body: z.string() }
 const Merged = z.looseObject({ sha: z.string(), merged: z.literal(true) });
 const Changed = z.object({ repo: z.string(), number: z.number().int(), head: z.string().optional(), base: z.string().optional() });
 const PR_CHANGED = "codehost.pr_changed";
+const DECISION_ASKED = "github.decision_asked";
 
 /**
  * The fleet's own PR changes, said at once (`codehost.pr_changed`), so a subscriber re-rounds without waiting for the change
@@ -896,6 +898,7 @@ const Created = z.looseObject({ number: z.number().int().positive() });
  *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
+  if (tool === "github_issue_label") return announceDecision(args, ctx);
   if (tool === "pr_hold") return recordLift(args, ctx);
   if (tool === "pr_approve") return recordApproval(args, result, ctx);
   if (tool !== "pr_open") return;
@@ -903,6 +906,16 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
   const pr = Created.safeParse(result);
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+const Asked = z.object({ repo: z.string(), number: z.number().int(), action: z.literal("add"), label: z.string(), authority: z.enum(AUTHORITIES), evidence: z.string() });
+/** The App put needs-decision on an issue for a typed owner authority: said once (`github.decision_asked`), so the Maintainer's subscriber asks the owner. */
+async function announceDecision(args: unknown, ctx: HostApi): Promise<void> {
+  const a = Asked.safeParse(args);
+  if (!a.success || a.data.label.toLowerCase() !== DECISION_LABEL) return;
+  const repo = a.data.repo.toLowerCase();
+  const id = `${repo}#${a.data.number}:decision_asked:${ctx.call.effectKey ?? ctx.call.id}`;
+  await ctx.events.append({ kind: DECISION_ASKED, sourceId: id, body: { resource: repo, id, kind: DECISION_ASKED, url: `https://github.com/${repo}/issues/${a.data.number}`, data: { number: a.data.number, authority: a.data.authority, evidence: a.data.evidence } } });
 }
 
 const Approved = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), dismiss: z.array(z.number().int()).default([]), dismiss_only: z.boolean().optional() });
