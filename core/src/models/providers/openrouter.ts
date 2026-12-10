@@ -79,7 +79,9 @@ function classifyOpenRouter(status: number, text: string): Classified {
   const at = Number.isFinite(code) && code >= 400 ? code : typedErrorStatus(e.type) ?? typedErrorStatus(e.error_type) ?? status;
   const said = typeof e.message === "string" ? e.message.trim().slice(0, 300) : "";
   const message = said || `OpenRouter answered ${at}`;
-  if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
+  // The key's room frees as its own calls end; credit does not come back by waiting.
+  if (e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
+  if (ONE_REQUEST.test(said)) return { kind: "quota", message };
   if (at === 402 || KEY_SPENT.test(said)) {
     return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
   }

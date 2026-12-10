@@ -132,6 +132,7 @@ export async function readStream(
   let reported = false;
   let stamped = false;
   let produced = false;
+  let started = false;
 
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -144,6 +145,7 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
+    if (e.type !== "error" && e.type !== "response.failed") started = true;
     if (!produced && (e.delta !== undefined || e.item !== undefined)) {
       produced = true;
       o.onOutput();
@@ -199,7 +201,7 @@ export async function readStream(
     // The stream is over either way; a failed cancel only frees it.
     await reader.cancel().catch(() => undefined);
   }
-  if (!done) throw new StreamCut("the model's stream ended before the response completed", produced || stamped);
+  if (!done) throw new StreamCut("the model's stream ended before the response completed", produced || stamped || started);
 
   if (!text) {
     for (const i of output) {

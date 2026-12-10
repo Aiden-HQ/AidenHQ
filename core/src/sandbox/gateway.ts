@@ -93,6 +93,8 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   let refused = false;
   // The tools an answer called without the arguments their schemas require, by name.
   const lost: string[] = [];
+  // Events that are not a failure: a stream that sent any may be running at the vendor, ids or no ids (a plan names none of ours).
+  let started = 0;
   let failedData: string | undefined;
   const unbilled = () => refused && !produced;
   let ended: Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> | undefined;
@@ -113,6 +115,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
     const failure = !whole && data.includes('"error"');
+    if (!failure && !whole && data && data !== "[DONE]") started++;
     const mayOutput = !whole && OUTPUT.test(data);
     if (!failure && !mayOutput && !data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
@@ -135,6 +138,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       const it = j["item"];
       if (needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"])) lost.push(String(it["name"]));
     }
+    if (failure && !errored && !whole) started++;
     if (errored) {
       failedData ??= data;
       refused ||= !produced && refusedInBand(data);
@@ -168,6 +172,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       return n;
     },
     output: () => produced,
+    started: () => started,
     usage: () => usage,
     unbilled,
     failure: () => failedData,
@@ -520,7 +525,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       const answered = tap.output() || tap.usage() !== undefined;
       if (!answered) {
         const unbilled = tap.unbilled();
-        const named = generation !== undefined;
+        const named = generation !== undefined || tap.started() > 0;
         // A deadline passed with the call sent: it may be running or billed.
         if (cut.signal.aborted) {
           limit.clear();

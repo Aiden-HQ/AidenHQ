@@ -21,10 +21,15 @@ export function codexArgv(spec: SessionSpec): string[] {
   const mcp = agent ? [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')] : [];
   return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...(spec.effort ? c(`model_reasoning_effort="${spec.effort}"`) : []),
     ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
-    ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`),
+    ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${NO_RETRIES}`), ...c(`${p}.request_max_retries=${NO_RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,
     ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
 }
+
+// Codex re-sends nothing itself: the gateway owns the retries of a call proven to have run nothing, and a call that may have run
+// is never sent again (a second owner would pay twice). A kernel that is down ends the turn, and the runner resumes the thread
+// once the listener answers (`runHarness`).
+const NO_RETRIES = 0;
 
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);

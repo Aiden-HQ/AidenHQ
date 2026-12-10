@@ -237,7 +237,16 @@ export async function runKernel(env: Env): Promise<void> {
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
   await models.hydrate();
-  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  // A start with a saved list does not wait on the vendor; one with none does, and fails its calls loudly if it cannot load.
+  const refreshed = models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const noList = () => {
+    try {
+      return models.catalog() === "cold";
+    } catch {
+      return false;
+    }
+  };
+  if (noList()) await refreshed;
   bound();
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {

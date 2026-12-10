@@ -418,7 +418,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // An agent run that met the plan's limit or a lost sign-in waits it out, as a gateway refusal pauses a Codex run (its run state).
       const pause = plan?.exit === "harness_failed" && plan.harnessError && SessionRow.safeParse(r.spec).data?.mode === "agent" ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
       if (pause) await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, r.gen, JSON.stringify(pause)]);
-      if (r.envelope && plan) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd ?? 0, plan.resumed !== false), SessionRow.safeParse(r.spec).data?.model ?? "claude", { outcome: plan.exit === "harness_failed" && plan.harnessError ? claudeErrorKind(redactTokens(plan.harnessError)) : "ok" });
+      if (r.envelope && plan) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd ?? 0, plan.resumed !== false), SessionRow.safeParse(r.spec).data?.model ?? "claude", { outcome: plan.exit === "done" ? "ok" : plan.exit === "harness_failed" && plan.harnessError ? claudeErrorKind(redactTokens(plan.harnessError)) : "ambiguous" });
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.

@@ -1501,6 +1501,19 @@ test("a model with no zero-data-retention route fails fast as model_unavailable,
   expect(up.count()).toBe(2);
 });
 
+test("a stream that sent an event and then ended with no output is ambiguous even when it named no generation of ours; one that sent nothing is asked again", async () => {
+  const bare = upstream((n) => (n === 1 ? new Response(new ReadableStream({ start: (c) => (c.enqueue(frame({ type: "response.created", response: { id: "resp_plan1" } })), c.close()) }), { headers: { "content-type": "text/event-stream" } }) : okStream()));
+  const w = await world({ upstream: bare.url });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  expect(bare.count()).toBe(1);
+  const empty = upstream((n) => (n === 1 ? new Response(new ReadableStream({ start: (c) => c.close() }), { headers: { "content-type": "text/event-stream" } }) : okStream()));
+  const w2 = await world({ upstream: empty.url });
+  expect((await w2.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).status).toBe(200);
+  expect(empty.count()).toBe(2);
+  expect((await w2.records()).map((x) => x.outcome)).toEqual(["transient", "ok"]);
+});
+
 test("a call that was sent and got no answer is ambiguous: asked once, never replayed, its hold stays", async () => {
   const up = upstream(() => new Promise<Response>(() => undefined));
   const w = await world({ upstream: up.url, gw: { firstTokenMs: 300 } });
