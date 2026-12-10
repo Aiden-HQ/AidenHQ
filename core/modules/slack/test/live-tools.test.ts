@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
-// The live tools the bound agents and the chief of staff read: who the owner is in each connected workspace, and the channel note
-// that only a task that is a thread of that channel may write. Synthetic ids against a fake Slack.
+// The live tool the chief of staff reads: who the owner is in each connected workspace. Synthetic ids against a fake Slack.
 let h: HostWorld | undefined;
 afterEach(async () => {
   await h?.close();
@@ -14,7 +13,6 @@ afterEach(async () => {
 });
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
-const CHANNEL = "C0CHAN001";
 
 async function world(): Promise<HostWorld> {
   const official = mkdtempSync(join(tmpdir(), "ahq-slack-live-"));
@@ -51,30 +49,4 @@ test("slack_owner lists each connected workspace with the owner's user there and
   // Signed in only to another workspace: the bot's own workspace has no owner id there, never that other workspace's.
   await sql("delete from mod_slack.teams where account = 'a-home'");
   expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOTHER", workspaces: [{ team_id: "T1", user_id: null, prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
-});
-
-test("channel_memory is written only from a task that is a thread of that channel, by the channel's bound agent", async () => {
-  h = await world();
-  const sql = (q: string, p: unknown[] = []) => h!.db.owner.pool.query(q, p);
-  const agent = await h.agent("aria");
-  const task = await h.task(agent);
-  const elsewhere = await h.task(agent);
-  await sql("insert into mod_slack.bindings (channel, agent) values ($1, $2)", [CHANNEL, agent]);
-  await sql("update core.tasks set conversation = 'slack:x', conversation_channel = $2, conversation_thread = '1.1' where id = $1", [task, CHANNEL]);
-  await sql("update core.tasks set conversation = 'slack:y', conversation_channel = 'C0OTHER01', conversation_thread = '2.2' where id = $1", [elsewhere]);
-  // A colleague's mention is an ordinary task marked with the conversation it came in by: a thread of that channel too.
-  const colleague = await h.task(agent);
-  await sql("insert into core.task_markers (workspace_id, task_id, marker) values ($1, $2, $3)", [h.ws, colleague, `summon:slack:slack|default|${CHANNEL}|3.3:aria`]);
-  const ref = (t: string) => ({ ws: h!.ws, agent, task: t, attempt: "a1", fence: 1, authority: "owner" });
-  const note = { channel: CHANNEL, note: "Standup is at ten.", base_revision: 0 };
-  // A task that is no thread of any channel, or of another one, writes nothing.
-  const plain = await h.task(agent);
-  expect(await tool(h, "channel_memory", note, ref(plain))).toMatchObject({ why: expect.stringContaining(`only from a task that is a thread of ${CHANNEL}`) });
-  expect(await tool(h, "channel_memory", note, ref(elsewhere))).toMatchObject({ why: expect.stringContaining(`only from a task that is a thread of ${CHANNEL}`) });
-  expect((await sql("select count(*)::int as n from mod_slack.channel_memory")).rows[0]?.n).toBe(0);
-  // A thread of that channel writes it, and a stale revision is still refused.
-  expect(await tool(h, "channel_memory", note, ref(task))).toEqual({ ok: true, value: { channel: CHANNEL, revision: 1 } });
-  expect(await tool(h, "channel_memory", note, ref(task))).toMatchObject({ why: expect.stringContaining("stale") });
-  // So does the task a colleague's mention in that channel's thread opened.
-  expect(await tool(h, "channel_memory", { ...note, note: "Standup moved.", base_revision: 1 }, ref(colleague))).toEqual({ ok: true, value: { channel: CHANNEL, revision: 2 } });
 });

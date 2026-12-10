@@ -223,15 +223,6 @@ describe("the instance's socket", () => {
     expect(JSON.stringify(await x.q("select * from events.log where source = 'slack'"))).not.toContain("secret-ticket");
   });
 
-  test("a slash command is acked and becomes one slack.command event, its response_url kept out of the log", async () => {
-    sendTo("instance", { type: "slash_commands", envelope_id: "cmd-1", accepts_response_payload: true, payload: envelopes.slash.socket.payload });
-    await until("the command is acked", async () => acks.some((a) => a.envelope_id === "cmd-1"));
-    await until("the command is stored", async () => (await logged(x, "slack.command")).length === 1);
-    expect((await logged(x, "slack.command"))[0]).toMatchObject({ source_id: `${ACCOUNT}/command:123.456.abc` });
-    expect(JSON.stringify(await x.q("select * from events.log where source = 'slack'"))).not.toContain("response_url");
-    expect((await x.db.owner.pool.query("select url from mod_slack.responses")).rows).toEqual([{ url: "https://hooks.slack.com/commands/T1/1/secret" }]);
-  });
-
   test("another workspace's payload is refused for good: nothing is stored, and it is acked so Slack stops retrying", async () => {
     sendTo("instance", { type: "events_api", envelope_id: "foreign", payload: { ...message("1701000600.000100", "not ours"), team_id: "T9" } });
     await until("the foreign payload is acked", async () => acks.some((a) => a.envelope_id === "foreign"));

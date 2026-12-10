@@ -1,19 +1,17 @@
-// Slack's cutover import (phase 8 Task 7): the legacy slack-live store. Channel bindings (`bind:`) and channel notes (`mem:`)
-// carry into `bindings` and `channel_memory`, and the DM the owner paired in into `owner_dm` (the pairing itself is the core's own
+// Slack's cutover import (phase 8 Task 7): the legacy slack-live store. The DM the owner paired in carries into `owner_dm` (the pairing itself is the core's own
 // step); what the old process still owed the kernel's log (an unsent outbox row, a `replay:` not attested yet) is owed once per
 // event id; everything else is listed with why. A re-run writes nothing new and returns the same result.
-import { legacyImport, legacyTime, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
 
 export const SLACK_DB = "data/modules/slack/slack-live/slack-live.sqlite";
 
 const Event = z.object({ id: z.string().min(1) });
-const Binding = z.object({ agent: z.string() });
-const Memory = z.object({ note: z.string(), revision: z.number().int().nonnegative(), updated_at: z.number() });
-const CHANNEL = /^[CG][A-Z0-9]{6,}$/;
 
 // kv prefixes the old process kept that do not carry, and why.
 const KV_DROPPED: Record<string, string> = {
   "bindtok:": "one-time channel-binding links, short-lived",
+  "bind:": "channel binding is gone (owner decision, 12-10)",
+  "mem:": "channel notes went with channel binding (owner decision, 12-10)",
   "inst:": "the legacy app-install records; agents' Slack apps are set up again through the new connections",
   "app:": "the legacy app-install records; agents' Slack apps are set up again through the new connections",
   "summon_pending:": "in-flight summons of the old process; the new router files summons from the event log",
@@ -54,8 +52,6 @@ export default legacyImport("slack", async (run) => {
     await run.db.query("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do nothing", [String(paired.user_id), String(paired.channel)]);
     t.carried("owner_dm");
   }
-  const bound = new Map<string, string>();
-  const notes: { channel: string; m: z.infer<typeof Memory> }[] = [];
   // Per kv prefix (the report keeps one reason per table name): how many rows, and why.
   const kvDropped = new Map<string, { n: number; why: string }>();
   const drop = ([name, why]: [string, string]) => kvDropped.set(name, { n: (kvDropped.get(name)?.n ?? 0) + 1, why });
@@ -66,38 +62,8 @@ export default legacyImport("slack", async (run) => {
       owe(key, Event.parse(z.object({ e: Event }).parse(JSON.parse(String(v))).e).id, "kv.replay");
       continue;
     }
-    if (key.startsWith("bind:")) {
-      const channel = key.slice("bind:".length);
-      const agent = run.idmap.keys[Binding.parse(JSON.parse(String(v))).agent];
-      t.read("bindings", 1);
-      if (CHANNEL.test(channel) && agent) bound.set(channel, agent);
-      else {
-        drop(["bind", "a binding to a channel or agent the new core does not have"]);
-        t.skipped("bindings", "a channel or agent the new core does not have");
-      }
-      continue;
-    }
-    if (key.startsWith("mem:")) {
-      t.read("channel_memory", 1);
-      notes.push({ channel: key.slice("mem:".length), m: Memory.parse(JSON.parse(String(v))) });
-      continue;
-    }
     const prefix = Object.keys(KV_DROPPED).find((p) => key.startsWith(p));
     drop(prefix ? [prefix.slice(0, -1), KV_DROPPED[prefix] ?? ""] : OTHER);
-  }
-  for (const [channel, agent] of bound) {
-    await run.db.query("insert into bindings (channel, agent) values ($1, $2) on conflict (channel) do nothing", [channel, agent]);
-    t.carried("bindings");
-  }
-  // A note lives only beside its binding (legacy cleared it on unbind); an empty one is no note.
-  for (const { channel, m } of notes) {
-    if (!bound.has(channel) || !m.note) {
-      drop(["mem", "a note on a channel no longer bound"]);
-      t.skipped("channel_memory", m.note ? "its channel is no longer bound" : "empty");
-      continue;
-    }
-    await run.db.query("insert into channel_memory (channel, note, revision, updated_at, task) values ($1, $2, $3, $4, null) on conflict (channel) do nothing", [channel, m.note, Math.max(1, m.revision), legacyTime(m.updated_at) ?? new Date().toISOString()]);
-    t.carried("channel_memory");
   }
   for (const [name, d] of kvDropped) dropped.push({ table: `kv.${name}`, why: `${d.n} rows: ${d.why}` });
   for (const [table, why] of Object.entries(DROPPED_TABLES)) {

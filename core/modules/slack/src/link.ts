@@ -24,7 +24,7 @@ const CLOSE_WAIT_MS = 30_000;
 const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string().optional(), payload: z.unknown().optional(), reason: z.string().optional(), num_connections: z.number().optional(), connection_info: z.looseObject({ app_id: z.string().optional() }).optional() });
 // What the host hands over for the socket's end.
 const Closed = z.object({ closed: z.string() });
-const ENVELOPES = new Map([["events_api", "ordered"], ["slash_commands", "own"], ["interactive", "own"]]);
+const ENVELOPES = new Map([["events_api", "ordered"], ["interactive", "own"]]);
 
 export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
@@ -196,7 +196,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       if (!ENVELOPES.has(type) || !frame.envelope_id) return;
       const envelopeId = frame.envelope_id;
       // Stored before it is acked, for every kind: a push that did not commit leaves the envelope unacked, so Slack sends
-      // it again. Events keep their order; a command or a press, which Slack wants answered within 3 s, never waits behind them.
+      // it again. Events keep their order; a press, which Slack wants answered within 3 s, never waits behind them.
       const deliver = async () => {
         if (await store(type, frame.payload)) await ack(envelopeId);
       };

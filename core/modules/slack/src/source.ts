@@ -491,18 +491,6 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
 
   const trigger = str(p.trigger_id);
   const url = str(p.response_url);
-  if (envelope.type === "slash_commands") {
-    const user = str(p.user_id);
-    const channel = str(p.channel_id) ?? "-";
-    if (!trigger) return nothing;
-    if (url) await push.saveResponse(trigger, url);
-    const e: SourceEvent = {
-      connection: "slack", resource: channel, id: `command:${trigger}`, kind: "slack.command", ...(user ? { author: user } : {}), text: str(p.text) ?? "", from_owner: mine(user),
-      data: { command: str(p.command) ?? "", channel, trigger },
-    };
-    return { account, scope: channel, items: [{ at, events: [e] }] };
-  }
-
   if (envelope.type === "interactive" && p.type === "block_actions") {
     const action = objs(p.actions)[0];
     const container = isObj(p.container) ? p.container : {};

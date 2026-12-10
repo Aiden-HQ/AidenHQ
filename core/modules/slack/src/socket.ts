@@ -8,8 +8,8 @@ import { SlackError } from "./source.ts";
 
 // Slack's Socket Mode as the source's `listen`: the kernel holds one lease per signed-in account, runs this under it, and
 // answers each `sources.push` only after the delivery committed (src/link.ts keeps each connection up). The frames are the Events
-// API's, slash commands' and interactive payloads' own bodies, so `webhook` (src/source.ts) maps them exactly as the signed HTTP
-// route's: its ids (`channel:ts`, `command:<trigger>`, `action:<trigger>`) make a redelivered envelope one event.
+// API's and interactive payloads' own bodies, so `webhook` (src/source.ts) maps them exactly as the signed HTTP
+// route's: its ids (`channel:ts`, `action:<trigger>`) make a redelivered envelope one event.
 //
 // Only one consumer per app-level token: a second one splits Slack's events between the two. The account whose listen holds the
 // claim below runs every connection: the instance bot's and each agent's own app (src/agents.ts), one stream each; every other

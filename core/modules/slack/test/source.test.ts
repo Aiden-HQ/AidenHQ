@@ -185,7 +185,7 @@ function httpEnvelope(name: string): { type: string; payload: unknown } {
   const { raw, type } = e.http;
   if (type === "events_api") return { type, payload: JSON.parse(raw) };
   const form = new URLSearchParams(raw);
-  return { type, payload: type === "slash_commands" ? Object.fromEntries(form) : JSON.parse(form.get("payload") ?? "null") };
+  return { type, payload: JSON.parse(form.get("payload") ?? "null") };
 }
 function socketEnvelope(name: string): { type: string; payload: unknown } {
   const e = ENVELOPES[name];
@@ -235,30 +235,25 @@ test("a foreign team is rejected by webhook()", async () => {
   const foreign = { ...envelope("events_api_dm"), team_id: "T9" };
   expect(await webhook(pushOf(), { type: "events_api", payload: foreign })).toEqual({ reject: "foreign_installation" });
   expect(await webhook(pushOf(), { type: "interactive", payload: { ...envelope("button"), team: { id: "T9" } } })).toEqual({ reject: "foreign_installation" });
-  expect(await webhook(pushOf(), { type: "slash_commands", payload: { ...envelope("slash"), team_id: "T9" } })).toEqual({ reject: "foreign_installation" });
   // No payload names a team, or the instance has no bot: nothing is this instance's.
   expect(await webhook(pushOf(), { type: "events_api", payload: { event: {} } })).toEqual({ reject: "foreign_installation" });
   expect(await webhook(pushOf({ home: undefined }), { type: "events_api", payload: envelope("events_api_dm") })).toEqual({ reject: "foreign_installation" });
 });
 
-test("a command and a button become slack.command and slack.action, and the response_url stays out of the log", async () => {
+test("a button becomes slack.action, and the response_url stays out of the log", async () => {
   const saved: [string, string][] = [];
-  const cmd = await webhook(pushOf({ saved }), socketEnvelope("slash"));
   const btn = await webhook(pushOf({ saved }), socketEnvelope("button"));
-  if (!("items" in cmd) || !("items" in btn)) throw new Error("refused");
-  expect(cmd.items[0]?.events).toEqual([{ connection: "slack", resource: "C1", id: "command:123.456.abc", kind: "slack.command", author: "UOWNER", text: "channels", from_owner: true, data: { command: "/aiden", channel: "C1", trigger: "123.456.abc" } }]);
+  if (!("items" in btn)) throw new Error("refused");
   expect(btn.items[0]?.events).toEqual([
     {
       connection: "slack", resource: "D0", id: "action:789.012.def", kind: "slack.action", author: "UOWNER", from_owner: true,
       data: { action: "answer", value: "yes", channel: "D0", message_ts: "1701000700.000300", trigger: "789.012.def", message: { text: "Ship it?", blocks: [{ type: "section", text: { type: "mrkdwn", text: "Ship it?" } }] } },
     },
   ]);
-  expect(saved).toEqual([["123.456.abc", "https://hooks.slack.com/commands/T1/1/secret"], ["789.012.def", "https://hooks.slack.com/actions/T1/2/secret"]]);
-  expect(JSON.stringify([cmd, btn])).not.toContain("hooks.slack.com");
-  // Anyone but the paired owner is not the owner; with nobody paired, nobody is.
-  const other = await webhook(pushOf({ owner: { user: "USOMEONE" } }), socketEnvelope("slash"));
+  expect(saved).toEqual([["789.012.def", "https://hooks.slack.com/actions/T1/2/secret"]]);
+  expect(JSON.stringify(btn)).not.toContain("hooks.slack.com");
+  // With nobody paired, nobody is the owner.
   const unpaired = await webhook(pushOf({ owner: {} }), socketEnvelope("button"));
-  expect("items" in other && other.items[0]?.events?.[0]?.from_owner).toBe(false);
   expect("items" in unpaired && unpaired.items[0]?.events?.[0]?.from_owner).toBe(false);
 });
 
