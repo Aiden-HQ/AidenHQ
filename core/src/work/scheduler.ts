@@ -8,7 +8,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
-import { handOverRoutines, TICK } from "./subscribe.ts";
+import { handOverRoutine, TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
@@ -279,8 +279,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     // A never-started task on a busy team member goes to a free one.
     await rebalance(store, deps);
     // A routine that moved to another agent hands its former standing task over.
-    const moved = await store.pool.query("select distinct workspace_id from core.subscriptions where handoff_from is not null");
-    for (const r of moved.rows) await inWs(WorkspaceId.parse(r.workspace_id), (w) => handOverRoutines(w));
+    const moved = await store.pool.query("select workspace_id, id from core.subscriptions where handoff_from is not null limit 500");
+    for (const r of moved.rows.map((x) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => handOverRoutine(w, r.id));
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p

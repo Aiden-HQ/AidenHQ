@@ -200,15 +200,16 @@ async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId
 }
 
 /**
- * Routines whose agent changed (`handoff_from`) and that may run: the standing task left behind is handed over at once. With
- * nothing owed it just closes; the new standing task is made by the next delivery, as any routine's first.
+ * A routine whose agent changed (`handoff_from`) and that may run: the standing task left behind is handed over at once. With
+ * nothing owed it just closes; the new standing task is made by the next delivery, as any routine's first. One routine per
+ * transaction, so the former task's lock is always taken before the workspace locks.
  */
-export async function handOverRoutines(w: W): Promise<void> {
+export async function handOverRoutine(w: W, sub: string): Promise<void> {
   const { rows } = await w.tx.query(
     `select s.id, s.agent_id, s.task_id, s.schedule_id, s.handoff_from, ${ROUTINE_DUE} as due_at from core.subscriptions s
-     where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine is not null and s.handoff_from is not null and not ${ROUTINE_HELD}
+     where s.workspace_id = $1 and s.id = $2 and s.owner_kind = 'agent' and s.routine is not null and s.handoff_from is not null and not ${ROUTINE_HELD}
      for update of s skip locked`,
-    [w.ws],
+    [w.ws, sub],
   );
   for (const r of rows.map((x) => z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), handoff_from: TaskId, due_at: z.date().nullable() }).parse(x))) {
     // Under the former task's lock and the event head, so no input reaches it between this check and its close.
