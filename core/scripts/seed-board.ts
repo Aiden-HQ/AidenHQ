@@ -20,6 +20,8 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   const agent = async (key: string) => AgentId.parse((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
   const aiden = await agent("chief-of-staff");
   // Aiden's standing chat, as setup gives the front agent one: Ask Aiden's composer needs it in every state.
+  // Its first run does nothing; the scripted reply below replaces it between settled runs.
+  w.bodies.set(aiden, async () => ({}));
   const chat = await w.task(aiden, { title: "Chat with Aiden" });
   await channelChat(w.q, aiden, chat);
   if (state === "fresh") return;

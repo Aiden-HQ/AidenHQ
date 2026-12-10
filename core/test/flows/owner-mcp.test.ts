@@ -182,6 +182,8 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
   await x.w.q("update core.agents set reports_to = $2 where id = $1", [helper, lead]);
   // The `kit` module declares this helper as its teammate (the board port's registry), and it is on the team.
   await x.w.q("update core.agents set module = 'kit', enabled = true where id = $1", [helper]);
+  // The chat's first run does nothing; a test's reply body replaces it between settled runs.
+  x.w.bodies.set(lead, async () => ({}));
   const chat = await x.w.tx((t) => createTask(t, { title: "Chat with lead", assignee: { agent: lead }, by: { kind: "user", user: x.user }, authority: "owner" }));
   await channelChat(x.w.q, lead, chat);
   return { lead, helper, chat };
