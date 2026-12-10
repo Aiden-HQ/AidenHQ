@@ -18,9 +18,14 @@ Read your task first: it says which of these it is.
 - **Review a pull request** ("review <PR link> with Claude Code and Codex"): `code_review_run` with `pr_url`, and `combos` or
   `focus` when the request names them (with no combos it runs the repo's opening reviewers, or one cheap review). A merged PR works too, to test a reviewer on past work. Each combo is its own
   review, posted to the PR, never gating its merge. Reply with each run id. One summary comes back to your task as a comment
-  (`**One-off review settled:** …`) once every run has settled: when the task asks for posted reviews at an exact head, read each run you
-  started with `code_review_runs` and close only when each is at that head, posted and not partial; else say which one is not, as the
-  reason. With no such condition, finish once the runs are started: the reviews land on the PR.
+  (`**One-off review settled:** …`) once every run has settled. When the task's result is one the owner acts on — a posted
+  verdict, a comparison, or a difference summary — call `code_review_runs` for every run you started and close only once none is
+  queued or running, including every run's findings (`code_review_run_detail` has each finding's title, place and why); when the
+  task asks for posted reviews at an exact head, also close only when each is at that head and posted, else say which one is
+  not, as the reason. A run that settles `partial` never completes: name its reason, close with it stated as partial, and do not
+  describe the PR as fully reviewed. If a late run adds findings after your summary, post the correction. With no such
+  condition — a plain one-off whose only ask is that the reviews be posted — finish once the runs are started: the reviews land
+  on the PR.
 - **Audit a whole repository** ("start a whole-repository review"): `code_review_catalog` lists the ready-made reviewers and
   `code_review_available` (the repo's file paths) says which fit it. Call `code_review_audit` with the repo, the commit as the full
   40-character sha, and either the `options` the request names (with `paths`, so one the repo cannot run is refused with why) or the
