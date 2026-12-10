@@ -3,7 +3,7 @@ import { LoggedRow, type Logged } from "../events/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { Selector } from "./selector.ts";
-import { moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe.ts";
+import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe.ts";
 
 // The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
 // the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
@@ -186,6 +186,7 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}): Promise
         if (e.source.startsWith(RELEASE) && routes.get(e.position) !== "released") continue;
         const picked = moduleSelects(e, s.filter, s.module);
         if (picked === undefined) continue;
+        if (!(await moduleOwnsEvent(tx, wsId, s.module, e))) continue;
         if (picked.source !== undefined) {
           if (!canRead.has(picked.source)) canRead.set(picked.source, await moduleReadable(tx, wsId, s.module, picked.source, gate));
           if (!canRead.get(picked.source)) continue;
