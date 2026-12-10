@@ -1195,7 +1195,13 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (range) {
       const { max, from } = range;
-      const size = fstatSync(fd).size;
+      let size: number;
+      try {
+        size = fstatSync(fd).size;
+      } catch (e) {
+        closeSync(fd);
+        throw e;
+      }
       const start = Math.min(from, size), end = Math.min(size, start + max) - 1;
       res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(Math.max(0, end - start + 1)), "x-file-size": String(size) });
       if (end < start) {

@@ -184,8 +184,9 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}?from=${from}&max=${max}`);
       if (res.status === 404) return undefined;
       if (!res.ok) return fail(`GET /runs/${id}/files`, res);
-      // The launcher answers a ranged file with its whole size and at most `max` bytes; refuse a misbehaving one here.
-      const size = z.coerce.number().int().nonnegative().parse(res.headers.get("x-file-size"));
+      // The launcher answers a ranged file with its whole size and at most `max` bytes; refuse a misbehaving one here. A
+      // missing header is not a 0-byte file (`Number(null)` is 0): it fails the parse, as a malformed one does.
+      const size = z.coerce.number().int().nonnegative().parse(res.headers.get("x-file-size") ?? undefined);
       const data = new Uint8Array(await res.arrayBuffer());
       if (data.byteLength > max) throw new Error(`launcher: ${rel} answered ${data.byteLength} bytes for a ${max}-byte read`);
       return { data, size };

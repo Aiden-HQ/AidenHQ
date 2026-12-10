@@ -395,7 +395,7 @@ test("files never escape the run folder", async () => {
   await exited(id);
   expect(await view(id)).toMatchObject({ hasResult: false });
   expect((await resultOf(id)).result).toBeNull();
-  writeFileSync(join(state, "runs", id, "secret.txt"), "secret");
+  writeFileSync(join(outDir(state, id, 1), "secret.txt"), "secret");
   expect((await file(id, "progress.jsonl")).status).toBe(200);
   // A ranged read returns only the range and the file's whole size; a range off either end is refused or empty, never the file.
   const ranged = await api(`/runs/${id}/files/secret.txt?from=2&max=3`);

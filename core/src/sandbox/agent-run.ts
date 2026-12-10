@@ -203,7 +203,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
     stopWaitMs: STOP_WAIT_MS,
     async log(a, run, file, from = 0, max = RUN_LOG_PAGE) {
       const { rows } = await store.pool.query(
-        `select t.number, t.workspace_id as task_ws, x.agent_id as agent, s.id as sandbox, s.purged_done_at is not null as purged
+        `select t.number, x.agent_id as agent, s.id as sandbox, s.purged_done_at is not null as purged
          from core.attempts x
          join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
          join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
@@ -212,12 +212,11 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
            where s.workspace_id = x.workspace_id and s.launched_by = x.id and s.kind = 'session' and s.spec->>'mode' = 'agent'
            order by s.gen desc limit 1
          ) s on true
-         where x.id = $1`,
-        [run],
+         where x.id = $1 and x.workspace_id = $2`,
+        [run, a.ws],
       );
       if (!rows[0]) return refuse("unknown_run", `no run ${run}`);
-      const found = z.object({ number: z.coerce.number(), task_ws: z.string(), agent: z.string(), sandbox: z.string().nullable(), purged: z.boolean() }).parse(rows[0]);
-      if (found.task_ws !== a.ws) return refuse("not_allowed", `run ${run} is on a task outside your workspace`);
+      const found = z.object({ number: z.coerce.number(), agent: z.string(), sandbox: z.string().nullable(), purged: z.boolean() }).parse(rows[0]);
       if (!found.sandbox) return refuse("unknown_run", `run ${run} has no agent session`);
       // The harness holds the run's tool output: another agent reads it only where it holds every read grant the run's own
       // agent held. The run's events and progress are redacted as they are written, so they carry no connection's output.

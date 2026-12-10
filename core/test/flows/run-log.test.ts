@@ -198,8 +198,9 @@ test("run_log refuses an unknown run, a run with no agent session, a check box a
   expect(await runs.log({ ws: l.ws, agent: reader }, "nope")).toMatchObject({ kind: "refused", code: "unknown_run" });
   expect(await runs.log({ ws: l.ws, agent: reader }, noSession.run)).toMatchObject({ kind: "refused", code: "unknown_run" });
   expect(await runs.log({ ws: l.ws, agent: reader }, check.run)).toMatchObject({ kind: "refused", code: "unknown_run" });
-  // The same run read from a caller in another workspace is refused, never shown.
-  expect(await runs.log({ ws: WorkspaceId.parse(randomUUID()), agent: reader }, target.run)).toMatchObject({ kind: "refused", code: "not_allowed" });
+  // The same run read from a caller in another workspace is refused, never shown: the lookup is scoped to its workspace, so
+  // another workspace's run is indistinguishable from an unknown id (attempt ids are unique only within a workspace).
+  expect(await runs.log({ ws: WorkspaceId.parse(randomUUID()), agent: reader }, target.run)).toMatchObject({ kind: "refused", code: "unknown_run" });
 });
 
 test("the launcher client reads only the range it asks for", async () => {
