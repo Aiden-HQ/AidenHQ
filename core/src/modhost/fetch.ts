@@ -356,7 +356,7 @@ class Kept<T> {
   }
 }
 type Entries = { name: string; source: unknown }[];
-// An index read is kept with its outcome: a failure is a value (kept five minutes), and `entriesOf` throws it again for its callers.
+// An index read is kept with its outcome: a failure is a value (kept a minute), and `entriesOf` throws it again for its callers.
 const indexes = new Kept<{ entries: Entries } | { problem: string }>();
 const listed = new Kept<{ listing: Listing } | { problem: string }>();
 const pinKey = (f: FetchOpts, m: Marketplace) => `${f.cacheDir}\0${m.name}\0${m.at.url}\0${m.at.path}\0${m.at.sha}`;
