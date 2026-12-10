@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readConfig, PRESETS } from "../src/config.ts";
+import { readConfig, PRESETS, type Combo } from "../src/config.ts";
 import { need } from "../src/coverage.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
 import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
@@ -8,7 +8,13 @@ import { causeBody } from "../src/status.ts";
 const HEAD = "a".repeat(40);
 const B = "b".repeat(40);
 const C = "c".repeat(40);
-const entry = readConfig({ repos: [{ repo: "acme/app" }] }).repos[0]!;
+// These tests are about the rubric, not the default preset: they pin the standard tier to explicit reviewers (the `run` and `terra` fixtures below).
+const STANDARD = {
+  on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true }],
+  on_push: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
+  push_rounds: 1,
+};
+const entry = readConfig({ repos: [{ repo: "acme/app", by_tier: { standard: STANDARD } }] }).repos[0]!;
 const run = (over: Partial<Run> = {}): Run => ({ id: "cr-test", kind: "auto", engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", moment: "open", head: HEAD, status: "done", posted: "posted", why: null, created: 1, ended: 1, ...over });
 const terra = (over: Partial<Run> = {}): Run => run({ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", moment: "push", ...over });
 const facts = (over: Partial<Facts> = {}): Facts => ({ watched: true, seen: HEAD, head: HEAD, tier: { name: "standard", cfg: entry.tiers.standard }, runs: [run()], open: [], ...over });
@@ -115,6 +121,16 @@ test("a reviewer the tier no longer names holds nothing; the one it names is owe
   // A tier that no longer takes push reviews: the opening review stands.
   const openOnly = { name: "standard" as const, cfg: { ...entry.tiers.standard, on_push: [], push_rounds: 0 } };
   expect(codes(at(B, { tier: openOnly, runs: [run(), retired] }))).toEqual([]);
+});
+
+test("a repo with no preset reviews with Luna or Terra on open and Haiku on pushes, all mandatory", () => {
+  const tiers = readConfig({ repos: [{ repo: "acme/plain" }] }).repos[0]!.tiers;
+  const luna: Combo = { engine: "codex-native", model: "~openai/gpt-luna-latest", effort: "medium", mandatory: true };
+  const terraOpen: Combo = { engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium", mandatory: true };
+  const haiku: Combo = { engine: "claude-code", model: "anthropic/claude-haiku-5.5", effort: "low", mandatory: true };
+  expect(tiers.trivial).toEqual({ on_open: [luna], on_push: [], push_rounds: 0 });
+  expect(tiers.standard).toEqual({ on_open: [terraOpen], on_push: [haiku], push_rounds: 1 });
+  expect(tiers.sensitive).toEqual({ on_open: [terraOpen], on_push: [haiku], push_rounds: 2 });
 });
 
 test("the settings parser lists every problem and drops the repo that has one", () => {
