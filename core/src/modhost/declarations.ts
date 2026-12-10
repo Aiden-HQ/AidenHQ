@@ -123,7 +123,13 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   const labels = man.labels ?? [];
   const takenLabels = await tx.query("select name, module from core.module_labels where workspace_id = $1 and name = any($2) and module <> $3", [ws, labels.map((l) => l.name), m.name]);
-  if (takenLabels.rows[0]) refuse(`label ${String(takenLabels.rows[0].name)} belongs to module ${String(takenLabels.rows[0].module)}`);
+  // A recorded owner that is gone from this load (turned off, or refused before the load) is retracted anyway; one whose
+  // new revision no longer declares the label has given it up. Either way the label is free for this revision to claim.
+  // Only an owner that is in this load and still declares the label keeps it.
+  for (const r of takenLabels.rows) {
+    const owner = String(r.module);
+    if (all.get(owner)?.manifest.labels?.some((l) => l.name === r.name) === true) refuse(`label ${String(r.name)} belongs to module ${owner}`);
+  }
   const contributions = contributionsOf(m, admitted);
   for (const c of contributions) {
     const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4", [ws, c.point, c.id, m.name]);
@@ -192,7 +198,10 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     await tx.query("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, $2, $3, $4, $5, $6, $7)", [ws, m.name, p.id, text, sha256(text), JSON.stringify(applies), p.order === "first"]);
   }
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, m.name]);
-  for (const l of labels) await tx.query("insert into core.module_labels (workspace_id, name, module, color) values ($1, $2, $3, $4)", [ws, l.name, m.name, l.color]);
+  // A row still recorded for an owner that dropped the label (or left this load) moves to this module, colour and all.
+  for (const l of labels) {
+    await tx.query("insert into core.module_labels (workspace_id, name, module, color) values ($1, $2, $3, $4) on conflict (workspace_id, name) do update set module = excluded.module, color = excluded.color", [ws, l.name, m.name, l.color]);
+  }
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, m.name]);
   for (const c of contributions) {
     await tx.query("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, $2, $3, $4, $5)", [ws, c.point, m.name, c.id, JSON.stringify(c.entry)]);

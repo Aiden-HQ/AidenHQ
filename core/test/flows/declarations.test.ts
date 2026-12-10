@@ -428,6 +428,53 @@ test("a subscribes block that stops parsing refuses its module loudly, as any ma
   }
 }, 60_000);
 
+test("a label its recorded owner drops is free for the module that claims it in the same load", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-labels-"));
+  for (const name of ["aboard", "zintake"]) mkdirSync(join(dir, name), { recursive: true });
+  const manifest = (name: string, label: string | null) =>
+    [
+      "protocol: 2",
+      "version: 1.0.0",
+      "core: ^1.0.0",
+      `name: ${name}`,
+      `title: ${name}`,
+      "description: A module that declares one label.",
+      ...(label ? ["labels:", `  - { name: ${label}, color: "#${name === "aboard" ? "111111" : "222222"}" }`] : []),
+      "",
+    ].join("\n");
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  h = await world({ local: dir });
+  const x = h;
+  expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "zintake", color: "#222222" }]);
+  // The next load moves it: zintake drops the label and aboard, which publishes first, claims it.
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
+  const second = await x.restart();
+  try {
+    const host = second.modules;
+    if (!host) throw new Error("the module host did not start");
+    expect(host.registry.refused.get("aboard")).toBeUndefined();
+    expect(host.registry.modules.has("aboard")).toBe(true);
+    expect(host.registry.modules.has("zintake")).toBe(true);
+    expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+  } finally {
+    await second.close();
+  }
+  // An owner that is in this load and still declares the label keeps it: the later publisher is refused.
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  const third = await x.restart();
+  try {
+    const host = third.modules;
+    if (!host) throw new Error("the module host did not start");
+    expect(host.registry.modules.has("aboard")).toBe(true);
+    expect(host.registry.refused.get("zintake")).toBe("label shared belongs to module aboard");
+    expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+  } finally {
+    await third.close();
+  }
+}, 90_000);
+
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");
