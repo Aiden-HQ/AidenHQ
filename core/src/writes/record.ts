@@ -1076,7 +1076,13 @@ export function createWrites(d: WriteDeps) {
         // The task goes first, so a proof that settles the write finds no self-task to reopen; its question is the proof's now.
         await store.tx(async (tx) => {
           const task = TaskId.parse(r.wait_task);
+          // The locks `resolve` takes, in its order (the write's task, then the self-task holding it), and the link read again under them: an
+          // owner's word that settled the write meanwhile has reopened the self-task, and it is left to its agent.
+          const filed = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
+          if (filed.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(filed.rows[0].task_id));
           await lockTask(tx, ws, task);
+          const held = await tx.query("select 1 from core.writes where workspace_id = $1 and id = $2 and state = 'unknown' and wait_task = $3 for update", [ws, id, task]);
+          if (!held.rowCount) return;
           await d.taskWaits.retire(tx, ws, task);
           await tx.query("update core.writes set wait_task = null where workspace_id = $1 and id = $2 and wait_task = $3", [ws, id, task]);
         });
