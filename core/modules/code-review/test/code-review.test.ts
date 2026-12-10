@@ -630,7 +630,6 @@ const startedSome = async (x: HostWorld) => {
 
 const idsOf = (effects: { markers: string[] }[]) => effects.map((e) => e.markers[0]!.replace("review:", ""));
 const ageClaim = (x: HostWorld, run: string) => x.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${run}'`, [POST_CONFIRM_MS + 60_000]);
-const markerReads = async (x: HostWorld) => Number((await rows(x, "select count(*)::int as n from mod_github.reads where tool = 'pr_review_runs'"))[0]?.n);
 
 test("a push while the opening review runs skips it, and the new head gets the opening review by itself, whose findings gate", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 2 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
