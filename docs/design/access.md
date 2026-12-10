@@ -66,7 +66,10 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 - **A migrated install keeps the addresses it had** (`docs/operations/migrate-host.md`, "Moving onto the core: addresses").
   A legacy board that answered on another port (for example `8443`) keeps it as the board's origin, and 443 and the admin
   listener's `8446` answer there with a redirect; the same Caddy listener therefore publishes the kept ports and, in
-  `public`, the updater opens and closes them in ufw. A new install is unchanged.
+  `public`, the updater opens and closes them in ufw. A host that keeps legacy's public firewall (the `aidenhq_public` nft
+  table, which drops forwarded traffic and so every Docker-published port) gets one marked rule in its forward chain letting
+  through the ports the core publishes; the updater syncs it at every start, after the boot unit renders the table, and the
+  cutover retires the door-file rerender units. A new install is unchanged.
 - **443 and 8446 open only once a Caddy front door is compiled** (a `caddy` service in `compose.modules.yaml`). Until
   then `public` keeps the firewall at `local`, and setup says so. An active ufw gets `allow 443/tcp` and `8446/tcp` only
   then.

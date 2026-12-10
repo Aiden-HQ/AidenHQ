@@ -23,7 +23,7 @@ import type { AdminSession, Step } from "./accounts.ts";
 import { ORG, manifest, type MadeApp } from "./github-app.ts";
 import type { Api } from "./channels.ts";
 import { NIGHT, hourWords } from "./clock.ts";
-import type { State as UpdateState } from "./updates.ts";
+import { CORE_NAME, type State as UpdateState } from "./updates.ts";
 import { NAME as RELEASE_NAME } from "../../scripts/compiler/release.ts";
 import { OidcRefusal, type Oidc } from "./oidc.ts";
 
@@ -135,16 +135,24 @@ function updatesPage(u: UpdateState, form: (inner: string) => string): string {
   const running = u.running ?? { name: pin.name, product: eff, generation: null };
   const run = running.name ? esc(running.name) : "an unnamed build";
   const differs = u.differs === true;
-  const auto = u.auto
-    ? `Auto-updates are on: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes.`
-    : "Auto-updates are off: you're told, and Update now files it for your approval.";
+  // While the move to the new core is offered, no legacy release or reinstall is taken (kernel/src/updates.ts cutoverPass).
+  const moving = !!a && CORE_NAME.test(a.name);
+  const auto = moving
+    ? u.auto && !(u.failed ?? []).includes(a.name)
+      ? `Auto-updates are on: the move runs between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}), with no approval card.`
+      : u.auto
+        ? "The move stopped once, so the night won't try it again: it waits for your Update now."
+        : "Auto-updates are off: the move waits for your Update now."
+    : u.auto
+      ? `Auto-updates are on: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes.`
+      : "Auto-updates are off: you're told, and Update now files it for your approval.";
   const details = `<details><summary>Technical details</summary><ul class="plain"><li>Running product ${short(running.product)}${running.generation != null ? `, generation ${running.generation}` : ""}</li><li>Pinned release ${esc(pin.name)}: product ${short(pin.product)}${pin.kernel ? `, kernel ${short(pin.kernel)}` : ""}</li><li>Last checked ${esc(when(u.checkedAt))}</li></ul></details>`;
   const head = `${hd("Updates", differs ? `This server runs <b>${run}</b>, not <b>${esc(pin.name)}</b>, the release it follows: a failed install or a rollback left it behind.` : `This server runs <b>${run}</b>.`)}`;
-  const reapply = differs
+  const reapply = differs && !moving
     ? `<section class="card form"><h2>Install ${esc(pin.name)} again</h2><p class="muted">Files ${esc(pin.name)} as an apply again, like any change to this server.</p>${form(`<input type="hidden" name="reapply" value="1"><button class="btn${a ? "" : " primary"}" data-pending="Filing…">Install ${esc(pin.name)} again</button>`)}</section>`
     : "";
   const avail = a
-    ? `<section class="card form"><h2>${esc(a.name)} is available</h2>${a.notes.length ? `<ul class="plain">${a.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}${form(`<input type="hidden" name="release" value="${esc(a.name)}"><button class="btn primary" data-pending="Filing…">Update now</button>`)}<p class="muted">Checked against the official release. Update now files it as an apply: the AI reviewer checks it while auto-updates are on, else it waits for your approval; a failed health check puts this server back on ${esc(a.from.name)}. <a href="${esc(a.compare)}" target="_blank" rel="noopener">Every change since ${esc(a.from.name)}</a></p></section>`
+    ? `<section class="card form"><h2>${esc(a.name)} is available</h2>${a.notes.length ? `<ul class="plain">${a.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}${form(`<input type="hidden" name="release" value="${esc(a.name)}"><button class="btn primary" data-pending="Filing…">Update now</button>`)}${CORE_NAME.test(a.name) ? `<p class="muted">Update now moves this server onto the new core right away: no approval card follows. Writers pause while your data is copied; if a step fails before the new core opens, the server goes back to ${esc(a.from.name)}, and you're told either way. <a href="${esc(a.compare)}" target="_blank" rel="noopener">The release</a></p>` : `<p class="muted">Checked against the official release. Update now files it as an apply: the AI reviewer checks it while auto-updates are on, else it waits for your approval; a failed health check puts this server back on ${esc(a.from.name)}. <a href="${esc(a.compare)}" target="_blank" rel="noopener">Every change since ${esc(a.from.name)}</a></p>`}</section>`
     : `<section class="card"><p>${u.error ? `<span class="err">${esc(u.error)}</span>` : "Nothing newer is out."}</p></section>`;
   const last = u.last ? `<p class="foot">Last update: ${esc(u.last.release)}, ${u.last.outcome === "installed" ? "installed" : `failed (${esc(u.last.why ?? "")})`}, ${esc(when(u.last.at))}, by ${esc(u.last.by)}.</p>` : "";
   return `${head}${reapply}${avail}<p class="foot">${auto} Change it in the board's Settings.</p>${last}${details}`;
@@ -619,7 +627,8 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
               said = await d.updates.requestPin(by);
               log("update re-apply", { by });
             } else {
-              if (!RELEASE_NAME.test(release)) throw new Refusal(400, "which release?");
+              // A core release is the bridge's move to the new core, offered once one imports what this server runs.
+              if (!RELEASE_NAME.test(release) && !CORE_NAME.test(release)) throw new Refusal(400, "which release?");
               said = d.updates.requestNow(release, by);
               log("update now", { release, by });
             }

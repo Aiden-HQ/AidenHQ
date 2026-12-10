@@ -427,12 +427,13 @@ async function holdWithinWindow(tx: Tx, ws: WorkspaceId, sub: string, from: bigi
   await tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [ws, sub, to.toString()]);
 }
 
-// A connection the subscriber was never granted a read of: one open, payload-free `refused` per (subscription, connection),
-// written under the subscription's row lock with its checkpoint move. Retention keeps it while it is open; each later
-// refusal moves its time, so the fleet's recent view shows it while events keep being refused.
-// A connection read again (its grant was added since) resolves its open refusal in the same transaction.
-async function refuseUngranted(tx: Tx, ws: WorkspaceId, sub: string, connections: Iterable<string>, granted: Iterable<string> = []): Promise<void> {
-  const read = [...granted];
+// A connection the subscriber names and was never granted a read of: one open, payload-free `refused` per (subscription,
+// connection), written under the subscription's row lock with its checkpoint move. Retention keeps it while it is open;
+// each later refusal moves its time, so the fleet's recent view shows it while events keep being refused.
+// A connection read again (its grant was added since), or one only a wildcard matched and so is not a refusal, resolves
+// its open refusal in the same transaction.
+async function refuseUngranted(tx: Tx, ws: WorkspaceId, sub: string, connections: Iterable<string>, granted: Iterable<string> = [], settled: Iterable<string> = []): Promise<void> {
+  const read = [...granted, ...settled];
   if (read.length) await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'refused' and resolved_at is null and detail->>'connection' = any($3)", [ws, `subscription:${sub}`, read]);
   for (const c of connections) {
     const open = await tx.query("update core.dispositions set at = now() where workspace_id = $1 and subject = $2 and outcome = 'refused' and resolved_at is null and detail->>'connection' = $3", [ws, `subscription:${sub}`, c]);
@@ -633,7 +634,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // A history routine that has not run yet reads whatever is still retained: retention moving past it is no gap.
       if (gap && s.history && s.task_id === null) return void (await advance(prunedThrough));
       if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
-      const { owed, refused, granted } = await agentInputs(w, s, rows);
+      const { owed, refused, granted, settled } = await agentInputs(w, s, rows);
       if (owed.length) {
         const task = sub.routine ? await routineTask(w, sub) : (sub.task_id ?? undefined);
         if (!task) return;
@@ -643,7 +644,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       }
       // A short page read everything the router routed (filters drop the rest), so the checkpoint moves to its ceiling.
       const to = rows.length < BATCH ? through : rows.at(-1)?.position;
-      await refuseUngranted(tx, s.workspace_id, s.id, refused, granted);
+      await refuseUngranted(tx, s.workspace_id, s.id, refused, granted, settled);
       if (to !== undefined) await advance(to);
     });
   };
@@ -656,6 +657,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const canRead = new Map<string, Access>();
     const refused = new Set<string>();
     const granted = new Set<string>();
+    const settled = new Set<string>();
     const out: { position: bigint; agent: AgentId; input: { sender: Actor; authority: Authority; body: unknown }; due?: Date; tools?: string[] }[] = [];
     for (const e of rows) {
       // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
@@ -675,7 +677,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (connection !== undefined) {
         const a = canRead.get(connection) ?? (await readable(w.tx, w.ws, s.agent_id, connection, s.tools));
         canRead.set(connection, a);
-        if (a === "ungranted") refused.add(connection);
+        if (a === "ungranted") (s.filter?.connection === connection ? refused : settled).add(connection);
         if (a !== "read") continue;
         granted.add(connection);
       }
@@ -684,7 +686,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
       out.push({ position: e.position, agent: s.agent_id, input: { sender, authority: await authorityFor(w, sender), body }, ...(s.due_at ? { due: s.due_at } : {}), ...(s.tools ? { tools: s.tools } : {}) });
     }
-    return { owed: out, refused, granted };
+    return { owed: out, refused, granted, settled };
   };
 
   // What a module subscription is handed: its selector's events, held ones flagged, and a released summons' hand-back.
@@ -724,13 +726,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const moduleReads = (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => moduleReadable(tx, ws, module, connection, ports);
 
   // Also the source connections it was never granted, for the transaction that moves its checkpoint to record.
-  const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<{ events: Delivered[]; refused: Set<string>; off: Set<string>; granted: Set<string> }> => {
+  const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<{ events: Delivered[]; refused: Set<string>; off: Set<string>; granted: Set<string>; settled: Set<string> }> => {
     const routes = await routesOf(tx, ws, rows);
     const originals = await originalsOf(tx, ws, rows);
     const events: Delivered[] = [];
     const refused = new Set<string>();
     const off = new Set<string>();
     const granted = new Set<string>();
+    const settled = new Set<string>();
     const access = new Map<string, Access>();
     for (const e of rows) {
       // A summons released without a task hands its held lines back once, as their original sender's: code readers get
@@ -744,7 +747,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (source !== undefined) {
         const a = access.get(source) ?? (await moduleAccess(tx, ws, s.module, source, ports));
         access.set(source, a);
-        if (a === "ungranted") refused.add(source);
+        if (a === "ungranted") (s.filter.connection === source ? refused : settled).add(source);
         if (a === "off") off.add(source);
         if (a !== "read") continue;
         granted.add(source);
@@ -764,7 +767,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         ...(copy ? { released: true as const } : {}),
       });
     }
-    return { events, refused, off, granted };
+    return { events, refused, off, granted, settled };
   };
 
   // Q2-Q3: the batch runs in the module's worker outside any transaction; its effects and the checkpoint then commit
@@ -938,14 +941,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (locked.rowCount) await behind(tx, s.workspace_id, s.id, s.position, prunedThrough);
         return undefined;
       }
-      const { events, refused, granted } = await moduleEvents(tx, s.workspace_id, s, rows);
+      const { events, refused, granted, settled } = await moduleEvents(tx, s.workspace_id, s, rows);
       const full = rows.length === limit;
-      return { rows, events, refused, granted, full, reached: full ? (rows.at(-1)?.position ?? through) : through };
+      return { rows, events, refused, granted, settled, full, reached: full ? (rows.at(-1)?.position ?? through) : through };
     });
     if (!batch) return false;
     const last = batch.rows.at(-1);
     const advance = async (tx: Tx) => {
-      await refuseUngranted(tx, s.workspace_id, s.id, batch.refused, batch.granted);
+      await refuseUngranted(tx, s.workspace_id, s.id, batch.refused, batch.granted, batch.settled);
       await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, batch.reached.toString()]);
       attemptKind.delete(s.id);
     };
@@ -1584,6 +1587,15 @@ export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: s
        on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter, on_behind = excluded.on_behind`,
       [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null, e.onBehind ?? "stop"],
     );
+    // A refusal its (new) selector no longer names is stale: resolve it here, so a module load clears it.
+    await tx.query(
+      `update core.dispositions d set resolved_at = now()
+       from core.subscriptions s
+       where s.workspace_id = $1 and s.owner_kind = 'module' and s.module = $2 and s.handler = $3
+         and d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text
+         and d.outcome = 'refused' and d.resolved_at is null and d.detail->>'connection' <> $4`,
+      [ws, module, e.handler, Selector.parse(e.filter).connection],
+    );
     // One already stopped behind a gap that now declares `on_behind: resync` moves past it here (polling reads only active rows).
     const stuck = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and handler = $3 and state = 'behind' and on_behind = 'resync' for update", [ws, module, e.handler]);
     for (const r of stuck.rows) await toFloor(tx, ws, z.string().parse(r.id), z.coerce.bigint().parse(r.position), "the subscription resynced itself past the removed events (on_behind: resync)");
@@ -1609,6 +1621,15 @@ export async function syncRoutineSubscription(
        handoff_from = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.handoff_from else coalesce(core.subscriptions.task_id, core.subscriptions.handoff_from) end,
        filter = excluded.filter, schedule_id = excluded.schedule_id, history = excluded.history`,
     [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true, resume?.position.toString() ?? null, resume?.id ?? null],
+  );
+  // A refusal its (new) selector no longer names is stale: resolve it here, so a routine sync clears it too.
+  await tx.query(
+    `update core.dispositions d set resolved_at = now()
+     from core.subscriptions s
+     where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine = $2
+       and d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text
+       and d.outcome = 'refused' and d.resolved_at is null and d.detail->>'connection' <> $3`,
+    [ws, r.routine, Selector.parse(r.filter).connection],
   );
   // A routine registered again carries on the standing task its predecessor left: its schedule row (and the subscription
   // with it) may have been retracted while the task stayed open, and the next event would otherwise file a second.
