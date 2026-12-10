@@ -867,9 +867,9 @@ test("pins: each observed transition is one event keyed by itself; the first lis
   // A pin added while the socket was down is announced when seen, at the time it was seen; one taken off is a removal.
   const later = await fetchScope(pinsEnv([pin("C1", NEW), pin("C4", OLD)]), "reactions:T1", from("reactions:T1"), state);
   if (!("page" in later)) throw new Error("no page");
-  expect(later.page.items.map((i) => [i.events?.[0]?.kind, i.events?.[0]?.object, i.at])).toEqual([
-    ["reaction_added", `C4:${OLD}`, ISO(NOW)],
-    ["reaction_removed", `C2:${OLD}`, ISO(NOW)],
+  expect(later.page.items.map((i) => [i.events?.[0]?.kind, i.events?.[0]?.data?.target, i.at])).toEqual([
+    ["reaction_added", { channel: "C4", ts: OLD }, ISO(NOW)],
+    ["reaction_removed", { channel: "C2", ts: OLD }, ISO(NOW)],
   ]);
   state = held(later.page.state, state);
   // A pin the live feed took is in the state already: the next listing finds nothing new.
@@ -889,9 +889,12 @@ test("a listing that is not whole proves nothing: a failing page changes no stat
   const env: Env = { ...tapeEnv(), api: async (method, params = {}) => (method === "reactions.list" && params.cursor === "p2" ? Promise.reject(new SlackError(method, "ratelimited")) : { ok: true, items: [pin("C1", "1701000400.000100")], response_metadata: { next_cursor: "p2" } }) };
   const one = await fetchScope(env, "reactions:T1", from("reactions:T1"), { "pin:C9:1.000100": true });
   if (!("page" in one)) throw new Error("no page");
-  expect(one.page).toMatchObject({ done: false, items: [], next: { page: "p2" } });
+  expect(one.page).toMatchObject({ done: false, items: [], next: { page: "c:p2" } });
   expect(one.page.state?.del ?? []).toEqual([]);
-  await expect(fetchScope(env, "reactions:T1", from("reactions:T1", "p2"), held(one.page.state, { "pin:C9:1.000100": true }))).rejects.toThrow("ratelimited");
+  // A listing paged by number is whole only after its last page.
+  const numbered = await fetchScope({ ...tapeEnv(), api: async () => ({ ok: true, items: [], paging: { page: 1, pages: 3 } }) }, "reactions:T1", from("reactions:T1"), {});
+  expect(numbered).toMatchObject({ page: { done: false, next: { page: "p:2" } } });
+  await expect(fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(one.page.state, { "pin:C9:1.000100": true }))).rejects.toThrow("ratelimited");
 });
 
 test("with nobody to attest as the owner, nothing is announced as theirs", async () => {

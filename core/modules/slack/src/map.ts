@@ -122,10 +122,11 @@ export function addressedTo(text: string, type: string | undefined, channel: str
   return undefined;
 }
 
-// What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time.
+// What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time. It has no `object` of its
+// own to share with the message it is on (each transition is its own work for Intake); `data.target` names the message.
 export type Pin = { channel: string; ts: string };
 export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", at: string, owner: string, team: string, how: "event" | "seen" = "event"): SourceEvent => ({
-  connection: "slack", ns: team, resource: pin.channel, id: `${eventId(pin.channel, pin.ts)}:${kind}:${how === "seen" ? "seen:" : ""}${at}`, object: eventId(pin.channel, pin.ts), kind, author: owner,
+  connection: "slack", ns: team, resource: pin.channel, id: `${eventId(pin.channel, pin.ts)}:${kind}:${how === "seen" ? "seen:" : ""}${at}`, kind, author: owner,
   text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), data: { target: { channel: pin.channel, ts: pin.ts } },
 });
 

@@ -516,7 +516,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       const parent = typeof row.thread_ts === "string" ? row.thread_ts : undefined;
       if (seen.has(ts) || (parent !== undefined && parent !== ts && !threads.has(parent))) continue;
       const gone = eventOf({ event: { type: "message", subtype: "message_deleted", channel, deleted_ts: ts }, team_id: team.team }, owner, undefined)?.event;
-      items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true, ...(gone ? { events: [gone] } : {}), requiredBy: ["intake"] });
+      // The deletion is news when it is seen, whatever the message's own time (a baseline message deleted unseen still tells its work).
+      items.push({ at: iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true, ...(gone ? { events: [gone] } : {}), requiredBy: ["intake"] });
     }
   }
   const del = KEYS.map((k) => key(k));
@@ -537,7 +538,9 @@ async function pinsPage(env: Env, team: string, from: From, state: State) {
   // A live listing and a recovery walk of this scope each keep their own progress.
   const walk = from.until === undefined ? "live" : "history";
   const key = (k: string) => `${walk}.${k}`;
-  const r = await env.api("reactions.list", { limit: "200", full: "true", ...(from.page ? { cursor: from.page } : {}) });
+  // Slack pages this listing by cursor or by number; the page token says which (`c:<cursor>`, `p:<number>`).
+  const at = from.page?.slice(2) ?? "";
+  const r = await env.api("reactions.list", { limit: "200", full: "true", ...(from.page?.startsWith("c:") ? { cursor: at } : from.page?.startsWith("p:") ? { page: at } : {}) });
   // A listing that is not whole proves nothing: a pin missing from it is not a pin removed.
   if (!Array.isArray(r.items)) throw new SlackError("reactions.list", "no_items");
   const found = new Set(first ? [] : strings(state[key("found")]));
@@ -546,7 +549,10 @@ async function pinsPage(env: Env, team: string, from: From, state: State) {
     const mine = objs(m.reactions).some((e) => e.name === TASK_EMOJI && strings(e.users).includes(me));
     if (x.type === "message" && mine && str(x.channel) && str(m.ts)) found.add(`${String(x.channel)}:${String(m.ts)}`);
   }
-  const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
+  const next = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
+  const paging = isObj(r.paging) ? r.paging : {};
+  const numbered = Number(paging.page) < Number(paging.pages) ? `p:${Number(paging.page) + 1}` : undefined;
+  const more = next ? `c:${next}` : numbered;
   const readAt = Number(first ? now : (strings(state[key("readAt")])[0] ?? now));
   if (more) return { items: [], done: false as const, cursor: more, state: { set: { [key("found")]: [...found], [key("readAt")]: [String(readAt)] } } };
   const held = new Set(Object.keys(state).filter((k) => k.startsWith(PIN)).map((k) => k.slice(PIN.length)));
