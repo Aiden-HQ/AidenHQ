@@ -142,10 +142,6 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
-          if (value === undefined) committed.delete(name);
-          else committed.set(name, value);
-          after?.();
-          return;
         } catch (e) {
           if (!retryable(e)) {
             log(`vault: saving ${name} failed and is not retried (${errText(e)})`);
@@ -153,7 +149,13 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
           }
           log(`vault: saving ${name} failed (${errText(e)}); trying again in ${wait / 1000} s`);
           await Bun.sleep(wait);
+          continue;
         }
+        if (value === undefined) committed.delete(name);
+        else committed.set(name, value);
+        // Outside the retry: a failure after the commit (the projected file) is the caller's, never a second write.
+        after?.();
+        return;
       }
     };
     // A rejected write never skips the ones queued after it: each caller sees its own result, and the chain carries on.
@@ -244,11 +246,14 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       // next open takes back in. A set follows its commit, so a refused write never overwrites the stored value.
       if (unset && isFile(path)) writeFile(path, "", false);
       // The projected file follows the commit: it never holds a value the database refused. A refused write leaves the stored one.
+      let saved = false;
       return commit(name, unset ? undefined : value, () => {
+        saved = true;
         // A later write or clear for this name owns the file, even when this commit lands after it.
         if (!unset && cache.get(name) === value && isFile(path)) writeFile(path, value, false);
       }).catch((e: unknown) => {
-        if (unset ? cache.get(name) === undefined : cache.get(name) === value) {
+        // Saved, but its file could not be written: the stored value stands (the next projection writes the file).
+        if (!saved && (unset ? cache.get(name) === undefined : cache.get(name) === value)) {
           if (before !== undefined) cache.set(name, before);
           else cache.delete(name);
           if (isFile(path)) writeFile(path, before ?? "", false);

@@ -252,6 +252,8 @@ describe("the new core's cutover adapter", () => {
     expect(existsSync(join(t.paths.opt, "compose.cutover.yaml"))).toBe(false);
     // The staged copy is the kernel's to read, and gone once the cutover is good.
     expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.includes("-h") && c.argv.includes("10001:10001"))).toBe(true);
+    // Legacy's vault copy too: root unpacks it, the held kernel's tail reads it.
+    expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.includes("10001:10001") && c.argv.at(-1) === join(t.paths.secrets, "cutover-legacy"))).toBe(true);
     expect(existsSync(join(t.paths.data, "cutover"))).toBe(false);
     // The cutover dir stays root's: only the copies in it are handed to the kernel; the override holds the database password (0600)
     // and names the core's database by container name.

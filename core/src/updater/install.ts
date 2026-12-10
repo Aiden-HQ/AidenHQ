@@ -33,7 +33,7 @@ export type InstallDeps = {
   daemon(runscPath: string): Promise<void>;
   /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. Returns
    * the master key when this call made it, and where it lives. */
-  seed(): Promise<{ key: string; file: string } | null>;
+  seed(o: { firstRun: boolean }): Promise<{ key: string; file: string } | null>;
   exposure: {
     read(): Exposure;
     facts(): Promise<HostFacts>;
@@ -182,7 +182,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   if (fresh) await d.daemon(await d.setup.packages());
   track.enter(1);
   d.setup.dirs();
-  const made = await d.seed();
+  const made = await d.seed({ firstRun: false });
   // Shown once, the moment it exists (a later failed step and its rerun never show it again). A one-click install has no person at
   // its terminal and its output is kept in the cloud's logs: there only where it is.
   if (made) for (const line of masterKeyLines(made, d.tty && !f.oneClick)) d.say(line);
@@ -196,6 +196,9 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   if (before?.phase === "failed_hard") await repair(host, d.store);
   const now = await d.store.read();
   const running = now && settled(now) ? runningOf(now) : null;
+  // No release runs here once any unfinished run is settled (a first install that rolled back to its empty database): the vault
+  // may hold no `auth_secret`, so its file is written again for this attempt to take in.
+  if (!running) await d.seed({ firstRun: true });
   // The same release only re-verifies, once its services answer; a host whose containers are gone (an uninstall kept the record) is
   // brought up again by the same run, forced.
   const same = running?.release === manifest.release;

@@ -482,12 +482,14 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       return to;
     },
 
-    // Legacy's owner archived its vault (`archive`); unpacked into the new vault's view, the archive removed either way.
+    // Legacy's owner archived its vault (`archive`); unpacked into the files folder, the archive removed either way.
     async legacyVault(archive) {
       try {
         rmSync(P.vault, { recursive: true, force: true });
         mkdirSync(P.vault, { recursive: true, mode: 0o700 });
         await ok(["tar", "-xf", archive, "-C", P.vault, "--no-same-owner"], "unpacking legacy's vault into the new vault");
+        // The tail reads it in the held kernel, as the kernel's uid: unpacked by root, it is handed over.
+        await owner(P.vault, UID, UID);
       } finally {
         rmSync(archive, { force: true });
       }

@@ -8,17 +8,18 @@ import { masterKeyFile, type Paths, UID } from "./compose.ts";
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
 /** `skip`: vault secrets another step writes (a cutover copies legacy's `auth_secret` after the layout, before the first start).
- *  Returns the master key when this call made it (a new install), for the installer to show once; `auth_secret` is made only
- *  while there is no key yet (a vault the key already seals holds its own). */
-export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: readonly string[] } = {}): string | null {
+ *  Returns the master key when this call made it (a new install), for the installer to show once. `firstRun`: no release runs
+ *  here, so the vault may hold no `auth_secret` (a first install that rolled back restored its empty database after provision
+ *  took the file in and pruned it); its file is written again. A vault that holds one never takes a file in over it. */
+export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: readonly string[]; firstRun?: boolean } = {}): string | null {
   mkdirSync(paths.opt, { recursive: true });
   // The kernel's own folder (provision runs as its uid); one that exists is left as it is (an old install's encrypted mount).
   if (!existsSync(paths.secrets)) {
     mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
     if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
   }
-  // `auth_secret` before the key, so an install stopped between the two writes it on the rerun (a file kept is never replaced).
-  if (!existsSync(masterKeyFile(paths))) seedSecrets(paths, o.skip);
+  // `auth_secret` before the key: a new install's, or a first install's again (a file kept is never replaced).
+  if (o.firstRun || !existsSync(masterKeyFile(paths))) seedSecrets(paths, o.skip);
   const key = seedMasterKey(paths);
   const pg = join(paths.opt, "postgres.env");
   const kernel = join(paths.opt, "kernel.env");

@@ -52,8 +52,8 @@ test("the old vault goes only after the release runs again on the database vault
     // A dump holding the secrets replaces the one made before the table, while the old vault is still there.
     "backup",
     "compose config --services",
+    // The launcher's apps and computers keep running: none mounts a file of the vault.
     "compose stop kernel gate",
-    "docker ps -q --filter label=aidenhq.sandbox",
     "systemctl daemon-reload",
     "systemctl disable --now aidenhq-core-vault.service",
     "  drop-in=false",

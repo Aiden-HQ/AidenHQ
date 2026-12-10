@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceId } from "../../src/kinds/index.ts";
@@ -133,6 +133,27 @@ test("a projection writes the committed value, never one whose row did not commi
   await v.close();
   await db.owner.pool.query("delete from core.secrets where workspace_id = $1", [ws]);
 }, 20_000);
+
+// Root writes through a read-only file: the failure is made only as another user.
+test.skipIf(process.getuid?.() === 0)("a value saved whose file cannot be written stays the stored value", async () => {
+  const files = dir();
+  const key = keyOf();
+  const v = await openVault({ store: db.store, ws, key, dir: files });
+  await v.project("gate/secret");
+  await v.put("gate/secret", "old");
+  chmodSync(join(files, "gate/secret"), 0o400);
+  await expect(v.put("gate/secret", "new")).rejects.toThrow();
+  // The row committed: the cache says what the database holds, as a vault opened now does.
+  const fresh = await openVault({ store: db.store, ws, key, dir: dir() });
+  expect([v.get("gate/secret"), fresh.get("gate/secret")]).toEqual(["new", "new"]);
+  // The next projection writes the file.
+  chmodSync(join(files, "gate/secret"), 0o600);
+  await v.project("gate/secret");
+  expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("new");
+  await fresh.close();
+  await v.close();
+  await db.owner.pool.query("delete from core.secrets where workspace_id = $1", [ws]);
+});
 
 test("the master key file must hold exactly 32 bytes of base64", () => {
   const d = dir();

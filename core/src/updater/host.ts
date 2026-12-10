@@ -371,9 +371,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   }
 
   // Every service of the release but Postgres, stopped (the kernel drains in its grace period).
-  async function stopServices() {
+  async function stopCompose() {
     const all = (await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService);
     await ok([...compose, "stop", ...all], "stopping the services");
+  }
+
+  // And the launcher's boxes, for a restore.
+  async function stopServices() {
+    await stopCompose();
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
     // login the restore replaces, so every one of them stops with the services.
     const boxes = await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers");
@@ -641,8 +646,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       };
       if (await mounted()) {
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
-        // the vault writes.
-        await stopServices();
+        // the vault writes. The launcher's boxes mount none of them and keep running (a stopped app stays down: `unless-stopped`).
+        await stopCompose();
         try {
           // Docker no longer requires the vault (or stopping it would stop Docker), then the view goes.
           rmSync(dropin, { force: true });
