@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { readFileSync } from "node:fs";
-import { block, checkUnarmed, close, createTask, drainUnarmed, episodeKey, moduleSelects, remind, Selector, stop, sweepUnarmed, UNARMED_EVENT, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
+import { block, checkUnarmed, close, createTask, drainUnarmed, episodeKey, moduleSelects, remind, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
+import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -159,4 +160,82 @@ test("the migration seeds the episodes and owner waits that exist, so an upgrade
   expect(await checkUnarmed(w.core.store, deps(), w.ws, null)).toBe(0);
   expect(await told(a, t)).toHaveLength(0);
   expect(await w.q("select 1 from core.schedules where key = 'design.ui-designer-check-in'")).toEqual([]);
+});
+
+// A module that reads `task.unarmed` is told every way its task can be left with nothing armed, once per episode, and the settler hears of none.
+const filedFor = async (agent: AgentId, key: string, module: string) =>
+  w.tx((x) => createTask(x, { title: key, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key, item: `sub:${module}` }, input: { key, body: { kind: "subscriber", module, position: "1" } } }));
+const subscribe = async (...modules: string[]) => {
+  const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
+  for (const m of modules) await w.q("insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter) values ($1, 'module', $2, 'on_unarmed', $3)", [w.ws, m, JSON.stringify(filter)]);
+};
+const settled = async (settler: AgentId) => (await w.q("select 1 from core.tasks where assignee_agent_id = $1", [settler])).length;
+// What the subscriber's close_marked guard rereads: the event's item is the one the predicate still returns (idle, or parked).
+const guarded = async (task: TaskId, item: string) =>
+  (await w.q(`select 1 from (${unarmedSql("$1", "$2", true)} union all ${unarmedSql("$1", "$2", true, true)}) u where u.item = $3`, [w.ws, task, item])).length;
+
+test("a parked failure goes to the filing module as task.unarmed under the episode claim; the settler hears nothing, and an unsubscribed module's still goes to the settler", async () => {
+  w = await world({ attempts: 1 });
+  const a = await w.agent("a");
+  const settler = await w.agent("steward", true);
+  w.bodies.set(a, async () => {
+    throw new Error("poison");
+  });
+  w.bodies.set(settler, async () => ({}));
+  await subscribe("ship");
+  const t1 = await filedFor(a, "k1", "ship");
+  await w.settled(t1);
+  await until("the event", async () => (await w.events(UNARMED_EVENT)).length === 1);
+  await quiet();
+  await quiet();
+  const [e] = await w.events(UNARMED_EVENT);
+  expect(e?.body).toMatchObject({ module: "ship", agent: a, why: "parked", reason: expect.stringContaining("poison") });
+  const item = String((e?.body as { item: string }).item);
+  expect(await w.events(UNARMED_EVENT)).toHaveLength(1);
+  expect(await settled(settler)).toBe(0);
+  expect((await claims()).filter((c) => c.effect_key === episodeKey(item))).toHaveLength(1);
+  expect(await guarded(t1, item)).toBe(1);
+  // A module that reads nothing: the settler is told, as before.
+  const t2 = await filedFor(a, "k2", "nobody");
+  await w.settled(t2);
+  await until("the settler is told", async () => (await settled(settler)) === 1);
+  expect(await w.events(UNARMED_EVENT)).toHaveLength(1);
+});
+
+test("a refusal that parks the item goes to the filing module once, and the owner is still told of the install's limit", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const settler = await w.agent("steward", true);
+  w.bodies.set(a, async () => {
+    throw new PolicyRefused("spend_limit", "limit");
+  });
+  w.bodies.set(settler, async () => ({}));
+  await subscribe("ship");
+  const t1 = await filedFor(a, "k1", "ship");
+  await w.settled(t1);
+  await until("the event", async () => (await w.events(UNARMED_EVENT)).length === 1);
+  await quiet();
+  const [e] = await w.events(UNARMED_EVENT);
+  expect(e?.body).toMatchObject({ module: "ship", agent: a, why: "refused", reason: "spend_limit" });
+  expect(await w.events(UNARMED_EVENT)).toHaveLength(1);
+  expect(await settled(settler)).toBe(0);
+  expect(await guarded(t1, String((e?.body as { item: string }).item))).toBe(1);
+  expect((await w.events("notice.owner")).length).toBeGreaterThan(0);
+});
+
+test("a task waiting on the owner, a typed wait or an open owner task is armed: the module is never told it is unarmed", async () => {
+  w = await world();
+  const waiter = await w.agent("waiter");
+  const blocked = await w.agent("blocked");
+  const blocker = await w.tx((x) => createTask(x, { title: "owner's", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+  w.bodies.set(waiter, async (ctx) => (await ctx.act("wait", async (x) => waitOn(x, ctx.task, { kind: "reply", wait: "o:reply:q", requester: { kind: "owner" } })), {}));
+  w.bodies.set(blocked, async (ctx) => (await ctx.act("block", async (x, by) => block(x, ctx.task, [blocker], { actor: by.actor, authority: by.authority })), {}));
+  await subscribe("ship");
+  const t1 = await filedFor(waiter, "k1", "ship");
+  const t2 = await filedFor(blocked, "k2", "ship");
+  await Promise.all([t1, t2].map((t) => w.settled(t)));
+  await quiet();
+  await quiet();
+  expect(await w.events(UNARMED_EVENT)).toHaveLength(0);
+  expect(await w.q("select status from core.tasks where id = $1", [t1])).toEqual([{ status: "waiting_owner" }]);
 });

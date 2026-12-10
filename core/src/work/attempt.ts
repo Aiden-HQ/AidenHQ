@@ -10,6 +10,8 @@ import { requesterOf } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
+import { episodeKey } from "./unarmed-sql.ts";
+import { unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
 import {
   applyPending,
   applyTask,
@@ -125,7 +127,7 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
 export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
 const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
 /** The one report key of a parked item (its unresolved episode): its requester hears once, whatever wakes, input and restarts follow. */
-export const episodeKey = (item: string) => `failed:${item}`;
+export { episodeKey };
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -196,6 +198,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   await lockTask(w.tx, ref);
   // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
   // refusal files nothing but the owner's own limit.
+  const recovery: Recovery = o.recovery ?? (state === "refused" && why === "stale_authority" ? { kind: "resume" } : { kind: "park" });
   if (state === "failed" || OWNER_REFUSALS.has(why)) await lockNumbering(w.tx, w.ws);
   const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
   const ended = await w.tx.query(
@@ -210,7 +213,6 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   );
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
-  const recovery: Recovery = o.recovery ?? (state === "refused" && why === "stale_authority" ? { kind: "resume" } : { kind: "park" });
   const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
   if (before.rows[0]?.live_run !== ref.attempt) return outcome;
@@ -218,12 +220,16 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   // Reported only when it really parked: input already owed runs it again at once, and that run reports if it parks.
   const parked = after.failedRev !== null;
   if (state === "failed" && parked) await report(w, ref, item, why, actor);
-  // An install limit is the owner's own to raise: page them, and tell an agent that asked.
+  // A refusal that parked its item is told once to the module that filed the task, as a parked failure is (one report per episode).
+  const toModule = state === "refused" && parked ? await reportToModule(w, ref, item, "refused") : false;
+  // An install limit is the owner's own to raise: page them, and tell an agent that asked (the filing module has its event already).
   if (state === "refused" && OWNER_REFUSALS.has(why)) {
     const number = await numberOf(w, ref.task);
     const text = failedNotice(number, await agentName(w, ref.agent), state, why);
-    const told = await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority, noticeDirectOwner: true });
-    if (told.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
+    const told = toModule
+      ? undefined
+      : await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    if (told?.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
   const reply = state === "failed" && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -249,10 +255,23 @@ export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run
 const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, agent])).rows[0]?.name ?? "its agent");
 
 /**
+ * A parked item the module that filed the task reads `task.unarmed` for is that module's to be told, by the same check as an idle
+ * item (after commit, honoring the module's own waits), under the episode claim, so the settler never hears of it. False when no
+ * module reads it: the task's other route applies.
+ */
+async function reportToModule(w: W, ref: AttemptRef, item: string, why: UnarmedWhy): Promise<boolean> {
+  if (!(await unarmedFiler(w, { task: ref.task, agent: ref.agent, number: await numberOf(w, ref.task), item, why }))) return false;
+  await requestUnarmed(w, [ref.task]);
+  return true;
+}
+
+/**
  * A parked item's one report to whoever asked (tellRequester: the agent that asked, the settler, or the owner as the last resort;
  * the owner's own task lists it under Needs you, with no page), under the item's episode key, with what the task's runs said.
  */
 async function report(w: W, ref: AttemptRef, item: string, why: string, actor: Actor, reply?: string): Promise<void> {
+  // The filing module that reads `task.unarmed` is told instead, under the same claim.
+  if (await reportToModule(w, ref, item, "parked")) return;
   // One claim per episode, before routing: wherever the requester resolves to now or later, it is told once.
   if (!(await claimOnce(w, episodeKey(item), item, "episode"))) return;
   const number = await numberOf(w, ref.task);
