@@ -15,8 +15,18 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
+---
+# DNS for every pod but a page canary's browser (it names the gate by its address alone: no name it looks up leaves the box).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-dns
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchExpressions: [{ key: aidenhq.ai/role, operator: NotIn, values: [canary] }] }
+  policyTypes: [Egress]
   egress:
-    # DNS for every pod.
     - to:
         - namespaceSelector: {}
           podSelector: { matchLabels: { k8s-app: kube-dns } }

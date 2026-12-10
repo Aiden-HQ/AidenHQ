@@ -182,6 +182,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
             // Unschedulable (a full node, a missing image): the run fails as recoverable, and the slot is free again.
             await k.delete("pods", pod, { graceSeconds: 0 });
             await k.delete("secrets", envSecretOf(pod));
+            await k.delete("secrets", `${pod}-start`);
             reported.add(pod);
             yield { ...ended, exitCode: null };
           }
@@ -198,7 +199,13 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     images: async () => [],
     apps,
     appBuilds,
-    builds: { start: async (id, gen, x) => repoBuilds.start(id, gen, x) },
+    builds: {
+      async start(id, gen, x) {
+        if (!o.broker) throw new RuntimeFailed("this install has no build broker (the chart's builds.brokerUrl): repo images are not built here");
+        if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): builds start once it resumes");
+        await repoBuilds.start(id, gen, x);
+      },
+    },
     runners: {
       async start(id, gen, spec, image) {
         if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no runner starts until it resumes");
@@ -207,7 +214,11 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
         const secret = `${name}-start`;
         await k.delete("secrets", secret);
         await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: secret, labels: { [OWNER_LABEL]: OWNER } }, type: "Opaque", stringData: { runner: startFile(spec) } });
-        await k.create("pods", runnerPod({ name, run, id, gen, image, config: spec.config, secret, placement: o.placement, registry: o.registry, hostGen: o.gen?.() ?? 0 }));
+        // A pod that is never made leaves no start file behind.
+        await k.create("pods", runnerPod({ name, run, id, gen, image, config: spec.config, secret, placement: o.placement, registry: o.registry, hostGen: o.gen?.() ?? 0 })).catch(async (e: unknown) => {
+          await k.delete("secrets", secret);
+          throw e;
+        });
       },
       // Busy while it runs a job (Runner.Worker); a runner the API can't read is busy, so a job is never cancelled on a guess.
       async busy(name) {

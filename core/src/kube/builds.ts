@@ -208,15 +208,20 @@ export function kubeRepoBuilds(o: { state: string; broker: Broker; registry: str
         } finally {
           rmSync(ctx, { recursive: true, force: true });
         }
-        save({ ...(read(r.name) ?? r), build });
+        // A run removed meanwhile stays removed.
+        const live = read(r.name);
+        if (!live) return;
+        save({ ...live, build });
       }
       const out = outcome(await finish(o.broker, build, o.pollMs ?? 5000));
       const cur = read(r.name);
       if (cur) save({ ...cur, build, exitCode: "image" in out ? 0 : 1, ...("image" in out ? { image: out.image } : { log: out.log }), finishedAt: new Date(now()).toISOString() });
     })()
+      // A build that never ran (the broker unreachable or refusing) is no verdict on the repo's setup: its run is gone, so the
+      // reconciler starts it again rather than marking the cache key failed.
       .catch((e: unknown) => {
-        const cur = read(r.name);
-        if (cur) save({ ...cur, exitCode: 1, log: `the build could not run: ${e instanceof Error ? e.message : String(e)}`, finishedAt: new Date(now()).toISOString() });
+        console.error(`host: repo build ${r.name} could not run:`, e instanceof Error ? e.message : e);
+        rmSync(file(r.name), { force: true });
       })
       .finally(() => tracking.delete(r.name));
   }

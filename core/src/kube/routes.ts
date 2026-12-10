@@ -1,5 +1,5 @@
 // The app hostnames on Kubernetes: one stable HTTPRoute per hostname the gate serves (gateTable(): each exposed app's door, the
-// hosts apps are shared at, My apps, the module door), each to the gate's visitor door (gate:3130). A generation change moves the
+// hosts apps are shared at, the module door, and My apps), each to the gate's visitor door (gate:3130). A generation change moves the
 // gate's own table, never a route. Only a name one label under the instance's app domain is routed (the platform's per-instance
 // wildcard certificate covers exactly those), each label at most 63 characters; any other is refused with a reason the owner sees.
 // PR previews are not routed here.
@@ -24,14 +24,15 @@ export function hostProblem(host: string, appDomain: string): string | null {
   return null;
 }
 
-const Routes = z.object({ hosts: z.record(z.string(), z.object({ parent: z.string().optional() }).loose()) }).loose();
+const Routes = z.object({ hosts: z.record(z.string(), z.object({ parent: z.string().optional() }).loose()), my_apps: z.object({ host: z.string() }).loose().optional() }).loose();
 
 /** The gate's hostnames, read from the kernel as the gate reads them (its secret); a preview's host is left out. */
 export function gateHosts(o: { kernelUrl: string; secretFile: string; fetch?: typeof fetch }): () => Promise<string[]> {
   return async () => {
     const r = await (o.fetch ?? fetch)(`${o.kernelUrl}/v1/gate/routes`, { headers: { "x-aidenhq-gate": readFileSync(o.secretFile, "utf8").trim() }, signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(`the kernel's gate routes answered ${r.status}`);
-    return Object.entries(Routes.parse(await r.json()).hosts).flatMap(([h, x]) => (x.parent ? [] : [h.toLowerCase()]));
+    const t = Routes.parse(await r.json());
+    return [...Object.entries(t.hosts).flatMap(([h, x]) => (x.parent ? [] : [h.toLowerCase()])), ...(t.my_apps ? [t.my_apps.host.toLowerCase()] : [])];
   };
 }
 

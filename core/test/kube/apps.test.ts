@@ -10,7 +10,8 @@ import type { Duplex } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync } from "node:crypto";
-import { hostProblem, kubeApps, kubeRuntime, syncRoutes } from "../../src/kube/index.ts";
+import { gateHosts, hostProblem, kubeApps, kubeRuntime, syncRoutes } from "../../src/kube/index.ts";
+import { writeFileSync } from "node:fs";
 import { launchInputs } from "../../launcher/kinds.ts";
 import type { AppSpec } from "../../launcher/protocol.ts";
 import { createAppDoor, createGate, parsePool, SESSION_COOKIE, target, type Table } from "../../modules/apps-platform/gate/src/gate.ts";
@@ -180,6 +181,13 @@ describe("apps on Kubernetes", () => {
     expect(hostProblem("notes.other.example.com", DOMAIN)).toContain("outside this instance");
     expect(alerts).toHaveLength(4);
     expect([...k.objects.keys()].filter((x) => x.startsWith("httproutes/"))).toEqual(["httproutes/app-host-ok"]);
+  });
+
+  test("the hostnames are the gate's own: doors, shares, the module door and My apps; a preview's is not", async () => {
+    const secret = join(root, "gate-secret");
+    writeFileSync(secret, SECRET);
+    table = { login: "password", signin: `https://${DOMAIN}`, my_apps: { host: `apps.${DOMAIN}` }, hosts: { [`notes.${DOMAIN}`]: { app: "notes", origin: "" }, [`door.${DOMAIN}`]: { app: "primer", origin: "", door: true, module: true }, [`pr-3.notes.${DOMAIN}`]: { app: "notes-pr-3", origin: "", parent: "notes" } }, apps: {} };
+    expect((await gateHosts({ kernelUrl: `http://127.0.0.1:${kernel.port}`, secretFile: secret })()).sort()).toEqual([`apps.${DOMAIN}`, `door.${DOMAIN}`, `notes.${DOMAIN}`]);
   });
 
   test("a multi-service app is refused by name; a held instance starts no app", async () => {

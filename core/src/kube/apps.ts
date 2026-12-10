@@ -97,8 +97,9 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
     const box = d ? await boxOf(d) : b;
     const pod = d ? (await pods(d))[0] : undefined;
     const up = box.state === "running" && pod?.status?.phase === "Running";
-    const at = d && up ? addressOf(d) : undefined;
-    return { gen: box.gen, state: !d ? "missing" : up ? "running" : "exited", healthy: at ? await probe(`http://${at.health}`) : false, restarts: box.restarts, exitCode: box.exitCode, oom: box.oom, address: at?.address ?? null, startedAt: box.startedAt };
+    // The generation's Service is its address from the moment it is scaled up (a restore answers it at once); health says whether it answers.
+    const at = d && box.state === "running" ? addressOf(d) : undefined;
+    return { gen: box.gen, state: !d ? "missing" : up ? "running" : "exited", healthy: at && up ? await probe(`http://${at.health}`) : false, restarts: box.restarts, exitCode: box.exitCode, oom: box.oom, address: at?.address ?? null, startedAt: box.startedAt };
   }
 
   async function podOf(name: string) {
@@ -129,11 +130,11 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
       // The serving generation (the newest wanted up) is stopped and kept for a restore; any other earlier one goes.
       const serving = all.filter((d) => want(d) === "up").sort((a, b) => genOf(b) - genOf(a))[0];
       for (const d of all) if (d !== serving) await drop(d.metadata.name);
-      if (serving) {
-        await setReplicas(serving, 0, "down");
-        await gone(serving);
-      }
       try {
+        if (serving) {
+          await setReplicas(serving, 0, "down");
+          await gone(serving);
+        }
         // The app's folders, writable by whatever user its image runs as (no fsGroup on this host).
         for (const v of i.volumes) {
           const dir = join(root, appFolder(id), dnsLabel(v.name));
@@ -177,7 +178,12 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
       const all = await of(id);
       const kept = all.find((d) => genOf(d) === gen);
       if (!kept || (kept.spec?.replicas ?? 1) > 0) throw new Problem(409, "nothing_kept", `app run ${id} keeps no generation ${gen} to restore`);
-      for (const d of all) if (genOf(d) > gen) await drop(d.metadata.name);
+      // The failed generation's pod is gone before the kept one starts: they share the app's folders.
+      for (const d of all.filter((x) => genOf(x) > gen)) {
+        await setReplicas(d, 0, "down");
+        await gone(d);
+        await drop(d.metadata.name);
+      }
       void from;
       await setReplicas(kept, 1, "up");
     },

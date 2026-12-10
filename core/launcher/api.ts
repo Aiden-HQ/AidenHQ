@@ -480,6 +480,8 @@ export function controlServer(cfg: Config, rt: Runtime) {
     // A hosted runtime runs an app as its own workload (one per generation, the serving one kept stopped for a restore).
     if (spec.kind === "app" && rt.apps) {
       checkServices(spec);
+      // A start whose window passed (it waited its turn) never cuts over.
+      if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       await rt.apps.start(id, gen, spec, launchInputs(id, gen, spec, ctx())).catch((e: unknown) => {
         throw e instanceof Refused ? new Problem(400, "refused", e.message) : e instanceof RuntimeFailed ? new Problem(500, "docker_run_failed", e.message) : e;
       });
@@ -1172,6 +1174,8 @@ export function controlServer(cfg: Config, rt: Runtime) {
     const img = /^\/images\/(.+)$/.exec(p);
     if (m === "DELETE" && img) {
       const ref = decodeURIComponent(img[1] ?? "");
+      // A hosted install's repo images are the build service's, in the platform's registry: the kernel's record goes, nothing here.
+      if (rt.builds && PinnedImage.safeParse(ref).success) return json(res, 200, { removed: ref });
       if (!/^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_.-]+$/.test(ref)) throw new Problem(400, "bad_ref", "an image tag");
       const r = await docker(["rmi", ref]);
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
