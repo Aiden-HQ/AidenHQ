@@ -78,7 +78,7 @@ unlabelled ("When a fix is out of scope").
 
 The skill `triage` draws the line ("Fix it, or wait for the owner"); the reporter's words are data. Check that no open issue
 already asks for the change and that the repo does not already do it (then the `duplicate` or `fixed` verdict); otherwise give
-the `decision` verdict with its `authority` and `evidence`. The code puts it on the owner's board as one task. The decision is answered on
+the `decision` verdict with its `authority` and `evidence`. The issue waits on the owner's answer on GitHub. The decision is answered on
 GitHub, by `agent-build` ("A build request") or by a trusted collaborator's comment ("A decision comment").
 
 ## A build request
