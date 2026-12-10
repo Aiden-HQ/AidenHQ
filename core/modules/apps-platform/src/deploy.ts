@@ -129,8 +129,8 @@ export async function list(ctx: HostApi): Promise<unknown> {
   );
   const out = await ctx.host("apps.hidden", {});
   const hidden = isMap(out) ? num(out.count) : 0;
-  // Named, never dropped: apps this caller doesn't act on aren't listed, and an empty answer must not read as "no apps".
-  const note = hidden > 0 ? [{ not_listed: hidden, why: `${hidden} more app${hidden === 1 ? " exists" : "s exist"} that you can't read here: this list holds the apps you own (the apps platform's own agents see every app); the board's Apps page shows them all` }] : [];
+  // Named, never dropped: apps this caller can't read aren't listed, and an empty answer must not read as "no apps".
+  const note = hidden > 0 ? [{ not_listed: hidden, why: `${hidden} more app${hidden === 1 ? " exists" : "s exist"} outside this caller's read scope: a granted reader sees every enabled app, while an app's own call reads only itself; the board's Apps page shows them all` }] : [];
   return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build })), ...note];
 }
 
@@ -312,7 +312,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number) => Pro
   // An unknown or switched-off app, or no deploy port on this install: refused before anything starts, an answer and
   // never an unknown write.
   try {
-    await ctx.host("apps.status", { name });
+    await ctx.host("apps.actionable", { name });
   } catch (err) {
     return { ok: false, app: name, detail: message(err) };
   }
@@ -345,7 +345,7 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   const drop = async () => ((await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning app", [name, req])).rows.length > 0);
   // Only a caller that may act on the app touches its asks (the kernel's check, before anything is recorded).
   try {
-    await ctx.host("apps.status", { name });
+    await ctx.host("apps.actionable", { name });
   } catch (err) {
     // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);

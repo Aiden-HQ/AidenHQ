@@ -9,7 +9,7 @@ agents:
     name: Dash bot
     description: Owns the dash app.
     connections:
-      apps: [app_list, app_status, app_restart]
+      apps: [app_list, app_status, app_logs, app_deploy, app_restart]
   pad-bot:
     name: Pad bot
     description: Owns the pad app.

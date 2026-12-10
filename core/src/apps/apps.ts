@@ -188,6 +188,18 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // An app's own call acts on that app alone; an agent on the apps it owns; the apps platform's own agents on every app.
   const mayAct = (call: LiveCall, who: { key: string; module: string; app?: string }, app: { name: string; owner: string }) =>
     who.app !== undefined ? who.app === app.name : who.key === app.owner || who.module === call.module.name;
+  // A read is authorized by the module tool grant the kernel already checked: any identified agent reads any app, and an app's own call only itself.
+  const mayRead = (who: { app?: string }, name: string) => who.app === undefined || who.app === name;
+  const readable = async (call: LiveCall, name: string) => {
+    const who = await callerOf(call);
+    if (!mayRead(who, name)) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
+    const { rows } = await d.store.pool.query(
+      `select a.name from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+      [d.ws, name],
+    );
+    if (!rows[0]) throw new HostRefused(await appGone(d.store, d.ws, name, () => mayRead(who, name)));
+  };
   const live = async (call: LiveCall, name: string): Promise<Decl> => {
     const { rows } = await d.store.pool.query(
       `select a.decl, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
@@ -203,8 +215,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
   const App = z.strictObject({ name: NAME });
   const Gen = z.strictObject({ name: NAME, gen: z.number().int().positive() });
+  // An operational tool's precheck, before it records anything: a read-only status would admit any granted reader.
+  add("apps.actionable", App, async (call, a) => (await live(call, a.name), { ok: true }));
 
-  // The apps this caller may act on, each with what its module declares (sources, calls, actions) and where people open it.
+  // Every app this caller may read, each with its status, and (where it may act on the app) the owner and operational details.
   add("apps.list", z.strictObject({}), async (call) => {
     const who = await callerOf(call);
     const { rows } = await d.store.pool.query(
@@ -213,40 +227,41 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
-    const shown = rows.filter((r) => mayAct(call, who, { name: String(r.name), owner: String(r.owner) }));
+    const shown = rows.filter((r) => mayRead(who, String(r.name)));
     const urls = await d.appUrls?.();
     return shown.map((r) => {
       const decl = Listed.safeParse(r.decl);
       const x = decl.success ? decl.data : {};
       const url = urls?.get(String(r.name));
+      const may = mayAct(call, who, { name: String(r.name), owner: String(r.owner) });
       return {
         name: String(r.name),
         module: String(r.module),
-        owner: String(r.owner),
+        ...(may ? { owner: String(r.owner) } : {}),
         title: x.title ?? String(r.name),
         description: x.description ?? "",
-        ...(x.sources?.length ? { sources: x.sources } : {}),
-        ...(x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
-        ...(x.actions?.length ? { actions: x.actions } : {}),
+        ...(may && x.sources?.length ? { sources: x.sources } : {}),
+        ...(may && x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
+        ...(may && x.actions?.length ? { actions: x.actions } : {}),
         ...(url ? { url } : {}),
         // Named, never dropped: an app whose module isn't loaded right now (restarting, or refused) is unknown, not gone.
         ...(r.state === "loaded" ? {} : { unavailable: `its module ${String(r.module)} isn't loaded right now (restarting or refused)` }),
       };
     });
   });
-  // How many enabled apps `apps.list` leaves out for this caller (it acts on its own apps only): app_list says so instead of answering
-  // an empty list as if no app existed.
+  // How many enabled apps `apps.list` leaves out for this caller (only an app's own call is held to itself): app_list says so
+  // instead of answering an empty list as if no app existed.
   add("apps.hidden", z.strictObject({}), async (call) => {
     const who = await callerOf(call);
     const { rows } = await d.store.pool.query(
-      `select a.name, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled where a.workspace_id = $1 and a.enabled`,
+      `select a.name from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled where a.workspace_id = $1 and a.enabled`,
       [d.ws],
     );
-    return { count: rows.filter((r) => !mayAct(call, who, { name: String(r.name), owner: String(r.owner) })).length };
+    return { count: rows.filter((r) => !mayRead(who, String(r.name))).length };
   });
   // `stats`: with the app's CPU and memory (one `docker stats` read: app_status asks, a deploy's health wait never does).
   add("apps.status", z.strictObject({ name: NAME, stats: z.boolean().optional() }), async (call, a) => {
-    await live(call, a.name);
+    await readable(call, a.name);
     const s = await d.port.status(a.name);
     if (!a.stats || !s || !d.port.stats) return s;
     const none: Record<string, AppStats> = {};
