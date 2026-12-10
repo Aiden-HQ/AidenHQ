@@ -34,7 +34,7 @@ const SILENT_LOOKBACK_MS = 6 * HOUR;
 const SPEND_FACTOR = 2;
 const SPEND_BASELINE_DAYS = 3;
 const SPEND_FLOOR_USD = 10;
-/** Ended outcomes (a refused effect or source item, abandoned work) are listed this long; open ones (poison, a gap) until resolved. */
+/** Ended outcomes (a refused effect or source item) are listed this long; open ones (poison, a gap) until resolved. */
 const DROPPED_MS = 7 * DAY;
 
 /** A module subscription with events waiting this long is behind (the legacy readers view's window). */
@@ -465,8 +465,8 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     : [];
 
   // Events no reader acts on, one row per subject and outcome (count, the oldest, the newest words): a poisoned event (three
-  // failures, the subscription moved past it, until Replay delivers it), a retention gap not resynced, a refused effect, a
-  // source item the kernel refused (its events never reached the log), and work a newer input abandoned (its events with it).
+  // failures, the subscription moved past it, until Replay delivers it), a retention gap not resynced, a refused effect, and a
+  // source item the kernel refused (its events never reached the log). Failed work is never dropped: it parks and is reported once.
   const dead = (
     await tx.query(
       `select * from (
@@ -476,12 +476,6 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
          where d.workspace_id = $1 and d.resolved_at is null
            and (d.outcome in ('poison', 'window_expired') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
          group by 1, 2, 3
-         union all
-         select 'task:' || t.number, a.key, 'abandoned', count(*)::int, min(l.at), 'a newer input abandoned this failed work and the events it held'
-         from events.log l join core.work_items i on i.workspace_id = l.workspace_id and i.id = l.body->>'item'
-           join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task_id join core.agents a on a.workspace_id = i.workspace_id and a.id = i.agent_id
-         where l.workspace_id = $1 and l.kind = 'work.abandoned' and l.at > $2
-         group by 1, 2
        ) x order by since limit ${LIMIT + 1}`,
       [ws, before(DROPPED_MS)],
     )

@@ -148,7 +148,7 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
   expect(card.window.days).toBe(7);
 });
 
-test("pause and stop now pauses through settings and settles the running attempt as a stopped failed run", async () => {
+test("pause and stop now pauses through settings and stops the running attempt through the one Stop", async () => {
   const x = await open();
   const a = await x.agent("runner");
   const hold = Promise.withResolvers<void>();
@@ -160,7 +160,8 @@ test("pause and stop now pauses through settings and settles the running attempt
   expect((await x.call("POST", "/api/agents/:key/stop", { params: { key: "runner" }, input: { base: 5 } })).status).toBe(409);
   const res = await x.call("POST", "/api/agents/:key/stop", { params: { key: "runner" }, input: { base: 0 } });
   expect(res).toMatchObject({ status: 200, body: { stopped: 1 } });
-  expect((await x.attempts(t)).map((r) => [r.state, r.why])).toEqual([["failed", "stopped by the owner"]]);
+  // The one Stop: the run is superseded, not a failure, and its input stays owed for when the agent is back.
+  expect((await x.attempts(t)).map((r) => [r.state, r.why])).toEqual([["superseded", "stopped by the owner"]]);
   // The engine run is cancelled, the item stays retryable and the agent reads as paused.
   const run = (await x.attempts(t))[0].id;
   expect(await x.q("select state from absurd.t_runs where task_id::text = $1", [run])).toEqual([{ state: "cancelled" }]);

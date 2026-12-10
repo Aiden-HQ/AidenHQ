@@ -125,7 +125,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
 }, 20_000);
 
-test("a reminder on a closed task is dropped", async () => {
+test("a reminder on a closed task is dropped with the close, and never fires", async () => {
   w = await fresh();
   const agent = await w.agent("aria");
   const at = new Date(Date.now() + 3_600_000);

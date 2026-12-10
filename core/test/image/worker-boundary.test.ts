@@ -29,7 +29,7 @@ const host = dockerHost({
   project,
   state: async () => ({ exposure, launcher: false }),
   verifyRoute: async () => ({ ok: true }),
-  exposeLocal: async () => undefined,
+
   selfReplace: async () => undefined,
 });
 const ok = async (argv: string[]) => {

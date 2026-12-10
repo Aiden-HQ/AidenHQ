@@ -11,7 +11,7 @@ const host = (exec: Exec, data = Paths.data) => {
     exec,
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-    exposeLocal: async () => undefined,
+
     selfReplace: async () => undefined,
   };
   return dockerHost(o);
@@ -105,6 +105,37 @@ test("a failed database restore starts no app writers, and its saved boxes start
     expect(await h.restoreApps([], true)).toEqual([]);
     expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"]]);
     expect(h.pendingApps()).toEqual([]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("an update's quiesce stops the services and only the app boxes; checks, builds and sessions keep running; the apps come back after", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-quiesce-"));
+  const calls: string[][] = [];
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
+    if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
+    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app1 0\napp2 1\n", err: "" };
+    if (argv[1] === "ps") return { code: 0, out: "app1\napp2\ncheck1\nbuild1\nsession1\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = host(exec, data);
+    await h.quiesce();
+    expect(calls.filter((c) => c[1] === "stop")).toEqual([["docker", "stop", "app1", "app2"]]);
+    expect(await h.resumeApps()).toEqual([]);
+    expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"], ["docker", "start", "app2"]]);
+    // Before a rollback's restore every launcher box stops.
+    calls.length = 0;
+    await h.quiesce({ all: true });
+    expect(calls.filter((c) => c[1] === "stop")).toEqual([["docker", "stop", "app1", "app2", "check1", "build1", "session1"]]);
+    await h.resumeApps();
+    // Nothing is left recorded: a later run has nothing to start.
+    calls.length = 0;
+    expect(await h.resumeApps()).toEqual([]);
+    expect(calls.filter((c) => c[1] === "start")).toEqual([]);
   } finally {
     rmSync(data, { recursive: true, force: true });
   }
