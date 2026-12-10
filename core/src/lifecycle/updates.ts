@@ -20,11 +20,11 @@ import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 import { compareLink, createUpdateLoop, httpCall, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
 
-export const UPDATER_SOCKET = "/run/aidenhq/updater/updater.sock";
+const UPDATER_SOCKET = "/run/aidenhq/updater/updater.sock";
 const VERDICT_TOKENS = 2_000;
 
 /** The client for the updater socket, or undefined where there is none (a development run outside the release topology). */
-export function socketClient(path: string): FullClient | undefined {
+function socketClient(path: string): FullClient | undefined {
   return existsSync(dirname(path)) ? updaterClient(socketCall(path)) : undefined;
 }
 

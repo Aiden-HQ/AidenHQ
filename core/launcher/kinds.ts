@@ -227,7 +227,6 @@ export function serviceInputs(id: string, gen: number, spec: AppSpecOf & { one: 
 }
 
 /** The `docker run` line of one of an app's other services. */
-export const serviceArgs = (id: string, gen: number, spec: AppSpecOf & { one: AppService }, c: Ctx): string[] => dockerArgs(serviceInputs(id, gen, spec, c));
 
 // What a closed task's workspace volume drops (launcher api.ts): in each repo clone only git-ignored directories (found by name, checked with git check-ignore) of these unmistakably regenerable names (a dist, build or target folder may hold what an agent wrote) (never
 // a tracked file or an ignored file the agent may have written, such as .env), and the home's package caches. A marker tells the
