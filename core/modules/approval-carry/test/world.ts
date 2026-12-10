@@ -78,7 +78,7 @@ export type ApprovalCarryWorld = HostWorld & {
   /** Puts the world back to how it booted (no PR facts, ratings, effects or saved settings): one world serves a file of journeys. */
   reset(): Promise<void>;
   /** Ends the newest judge check still running with a result, as the kernel's reconciler does, and delivers `check.finished`. */
-  finishJudge(result: Record<string, unknown>, o?: { verdict?: "pass" | "fail"; forged?: boolean; unbound?: boolean }): Promise<Effect[]>;
+  finishJudge(result: Record<string, unknown>, o?: { verdict?: "pass" | "fail"; forged?: boolean; unbound?: boolean; missed?: boolean }): Promise<Effect[]>;
 };
 
 export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
@@ -170,6 +170,8 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
         verdict: o.verdict ?? "pass", ran: true, summary: o.verdict === "fail" ? "the judge failed" : "the judge answered", at: new Date().toISOString(), result: resultHash(body),
       });
       await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: body, log: "" }), JSON.stringify(receipt)]);
+      // `missed`: the check ended but its `check.finished` never reached the module.
+      if (o.missed) return [];
       return invoke("subscriber:approval-carry.on_core", [{ position: String(pos++), source: "core", kind: "check.finished", actor: { kind: "system" }, body: { sandbox: r.check_id, verdict: receipt.verdict } }]);
     },
   } satisfies Omit<ApprovalCarryWorld, keyof HostWorld>);

@@ -10,6 +10,8 @@ create table due (
   base_ref text not null,
   reviews text not null,
   tries integer not null default 0,
+  -- false: a judge result the snapshot recovered is shown first (judged without starting another run), then the clock resumes.
+  rerun boolean not null default true,
   next_at timestamptz not null default now(),
   primary key (repo, number)
 );

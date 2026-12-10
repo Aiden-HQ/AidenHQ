@@ -167,6 +167,20 @@ test("a push, retarget or review whose event was missed is judged on the next sn
   expect(await dueRows(x)).toEqual([]);
 });
 
+test("a judge result whose finish event was missed is shown first on the next snapshot, then the clock runs again", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "error", why: "the model timed out" }, { missed: true });
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  // The recovered outage is posted without starting another run.
+  const shown = await drain(x);
+  expect(shown).toEqual([check("failure", H, { summary: expect.stringContaining("the model timed out") }), expect.objectContaining(due)]);
+  expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"]]);
+  // The next pass, at once, starts the second attempt.
+  await drain(x);
+  expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+});
+
 test("opening the board page judges nothing again", async () => {
   const x = await open();
   await push(x);

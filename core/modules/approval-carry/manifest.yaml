@@ -108,8 +108,10 @@ subscribes:
         - approval_carry.dismiss_requested
         - approval_carry.reevaluate_requested
   # The retry clock: due PRs judged by their full binding, owed by a snapshot (or the pass before, while more are due).
+  # Its work lives in the `due` table, so a retention gap loses nothing: it moves past one itself, and the next snapshot asks again.
   approval-carry:
     handler: on_due
+    on_behind: resync
     filter:
       kind:
         - approval_carry.due

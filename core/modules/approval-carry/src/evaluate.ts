@@ -299,8 +299,6 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
   await ctx.db.query("delete from due where repo = $1 and not (number = any($2))", [repo, open]);
   const seen = new Map((await ctx.db.query("select number, head, base_ref, reviews from seen where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
   const latest = new Map((await ctx.db.query("select distinct on (number) number, head, reason from verdicts where repo = $1 order by number, at desc", [repo])).rows.map((r) => [Number(r.number), r]));
-  // A result settled here is shown at once: its PR is due now, whatever backoff it had.
-  if (settled.size) await ctx.db.query("update due set next_at = least(next_at, $3) where repo = $1 and number = any($2)", [repo, [...settled], s.data.at]);
   for (const p of s.data.prs) {
     const was = seen.get(p.number);
     const v = latest.get(p.number);
@@ -315,6 +313,8 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
       [repo, p.number, p.head, p.base_ref, p.reviews, s.data.at],
     );
   }
+  // A result settled here is shown at once (its PR due now, whatever backoff it had), and without starting another run first.
+  if (settled.size) await ctx.db.query("update due set next_at = least(next_at, $3), rerun = false where repo = $1 and number = any($2)", [repo, [...settled], s.data.at]);
   const owed = (await ctx.db.query("select 1 from due where repo = $1 and next_at <= $2 limit 1", [repo, s.data.at])).rows.length > 0;
   return owed ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
@@ -327,12 +327,12 @@ export async function snapshot(ctx: HostApi, repo: string, data: unknown, positi
  */
 export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
   const out: (CallEffect | Emit)[] = [];
-  const rows = (await ctx.db.query("select repo, number, head, base_ref, reviews, tries from due where next_at <= now() order by next_at, repo, number limit 1 for update skip locked")).rows;
+  const rows = (await ctx.db.query("select repo, number, head, base_ref, reviews, tries, rerun from due where next_at <= now() order by next_at, repo, number limit 1 for update skip locked")).rows;
   for (const r of rows) {
     const repo = text(r.repo), number = Number(r.number), head = text(r.head), tries = Number(r.tries);
     let settledNow = false;
     try {
-      out.push(...(await evaluate(ctx, repo, number, position)));
+      out.push(...(await evaluate(ctx, repo, number, position, r.rerun !== false)));
       const v = (await ctx.db.query("select head, reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
       settledNow = v !== undefined && v.reason !== "pending" && v.reason !== "outage";
     } catch (err) {
@@ -343,7 +343,9 @@ export async function drain(ctx: HostApi, position: string): Promise<(CallEffect
       await ctx.db.query("delete from due where repo = $1 and number = $2 and head = $3", [repo, number, head]);
     } else {
       const wait = Math.min(BACKOFF_MS * 2 ** tries, BACKOFF_MAX_MS);
-      await ctx.db.query("update due set tries = tries + 1, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [repo, number, head, wait / 1000]);
+      // A recovered result was just shown: the next attempt starts a run again, at once (its own backoff then follows).
+      const recovered = r.rerun === false;
+      await ctx.db.query("update due set rerun = true, tries = tries + $5, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [repo, number, head, recovered ? 0 : wait / 1000, recovered ? 0 : 1]);
     }
   }
   const more = (await ctx.db.query("select 1 from due where next_at <= now() limit 1")).rows.length > 0;
