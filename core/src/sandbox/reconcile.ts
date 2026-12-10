@@ -621,11 +621,22 @@ const taskRow = (r: Record<string, unknown>): VolumeTask => ({
   status: z.string().parse(r.status),
   updated_at: z.date().parse(r.updated_at),
 });
+// Every agent a workspace has: agents are not deleted, so a task's earlier engineer is still here after both its sandbox row
+// and (for a run before `core.volume_claims`) its claim are gone. Read once per pass, keyed by workspace.
+const agentRoster = async (db: Pick<Tx, "query">): Promise<Map<string, string[]>> => {
+  const roster = new Map<string, string[]>();
+  for (const r of (await db.query("select workspace_id, id from core.agents")).rows) {
+    const workspace_id = z.string().parse(r.workspace_id);
+    roster.set(workspace_id, [...(roster.get(workspace_id) ?? []), z.string().parse(r.id)]);
+  }
+  return roster;
+};
 // The tasks whose computed volume each `ws-<12 hex>` name could be, over the agents a task runs as: its assignee, and (for a
-// standing chat) its chat agent, every agent it ran as before a reassignment (its sandbox rows), and every launch's claim
-// (`core.volume_claims`, which outlives those rows). A task's status and last change let an open task keep its volume, and a
-// just-closed one keep it through its closed day; the row is locked under the volume's lock, as the rowed path locks it.
-const taskVolumes = async (db: Pick<Tx, "query">, since: Date): Promise<Map<string, VolumeTask[]>> => {
+// standing chat) its chat agent, every agent it ran as before a reassignment (its sandbox rows and claims, which outlive the
+// rows), and — for a run older than both — every agent in its workspace (the roster). A task's status and last change let an
+// open task keep its volume, and a just-closed one keep it through its closed day; the row is locked under the volume's lock,
+// as the rowed path locks it.
+const taskVolumes = async (db: Pick<Tx, "query">, since: Date, roster: Map<string, string[]>): Promise<Map<string, VolumeTask[]>> => {
   const volumes = new Map<string, VolumeTask[]>();
   const add = (name: string, task: VolumeTask) => {
     const list = volumes.get(name) ?? [];
@@ -637,7 +648,12 @@ const taskVolumes = async (db: Pick<Tx, "query">, since: Date): Promise<Map<stri
   for (const r of rows) {
     const task = taskRow(r);
     tasks.set(`${task.workspace_id}:${task.id}`, task);
-    for (const agent of new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string"))) add(agentVolume(task.workspace_id, agent, task.id), task);
+    const agents = new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string"));
+    // An open task, and one closed inside the closed day, keeps a volume either of its own agents made: its row and its claim
+    // can both be gone, so every name the workspace could have given it is computed.
+    if (task.status !== "done" && task.status !== "cancelled" || task.updated_at >= since)
+      for (const agent of roster.get(task.workspace_id) ?? []) agents.add(agent);
+    for (const agent of agents) add(agentVolume(task.workspace_id, agent, task.id), task);
   }
   // An open task's earlier engineer keeps its volume after a reassignment, and a task closed inside the closed day keeps the
   // volumes its runs used; a sandbox row names the agent a run was.
@@ -662,8 +678,9 @@ const taskVolumes = async (db: Pick<Tx, "query">, since: Date): Promise<Map<stri
   return volumes;
 };
 // The tasks that own a name, read under its volume lock: its claims, and the tasks whose assignment or status moved since the
-// pass read its inventory (a reassignment between that read and this lock).
-const ownersOf = async (db: Pick<Tx, "query">, name: string, since: Date): Promise<VolumeTask[]> => {
+// pass read its inventory (a reassignment between that read and this lock). A moved task is open or closed inside the closed
+// day, so every agent in its workspace can own the name.
+const ownersOf = async (db: Pick<Tx, "query">, name: string, since: Date, roster: Map<string, string[]>): Promise<VolumeTask[]> => {
   const found = new Map<string, VolumeTask>();
   const add = (task: VolumeTask) => found.set(`${task.workspace_id}:${task.id}`, task);
   const claimed = await db.query(
@@ -675,8 +692,9 @@ const ownersOf = async (db: Pick<Tx, "query">, name: string, since: Date): Promi
   const moved = await db.query("select workspace_id, id, status, updated_at, assignee_agent_id, chat_agent from core.tasks where updated_at >= $1", [since]);
   for (const r of moved.rows) {
     const task = taskRow(r);
-    for (const agent of new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string")))
-      if (agentVolume(task.workspace_id, agent, task.id) === name) add(task);
+    const agents = new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string"));
+    for (const agent of roster.get(task.workspace_id) ?? []) agents.add(agent);
+    for (const agent of agents) if (agentVolume(task.workspace_id, agent, task.id) === name) add(task);
   }
   return [...found.values()];
 };
@@ -727,11 +745,17 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   const ageDays = (createdAt: number) => (now.getTime() - createdAt) / DAY;
   let orphans: { name: string; createdAt: number; dueAt: number }[] = [];
   let owners = new Map<string, VolumeTask[]>();
+  let roster = new Map<string, string[]>();
+  // The DB clock the inventory is read after, so a move committed since is re-read under the volume's lock (the app clock and
+  // the DB's need not agree).
+  let readAt = now;
   let inRows = 0, onOpenTasks = 0, found = 0, listed = false;
   try {
     const volumes = await launcher.volumes();
     const named = new Set((await store.pool.query("select distinct volume from core.sandboxes where volume is not null")).rows.map((r) => z.string().parse(r.volume)));
-    owners = await taskVolumes(store.pool, cutoff(VOLUME_CLOSED_DAYS));
+    readAt = z.date().parse((await store.pool.query("select now() as at")).rows[0]?.at);
+    roster = await agentRoster(store.pool);
+    owners = await taskVolumes(store.pool, cutoff(VOLUME_CLOSED_DAYS), roster);
     listed = true;
     for (const v of volumes) {
       if (!WORKSPACE_VOLUME.test(v.name)) continue;
@@ -762,7 +786,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [o.name]);
         if ((await tx.query("select 1 from core.sandboxes where volume = $1 limit 1", [o.name])).rowCount) return false;
         let dueAt = o.createdAt;
-        for (const owner of await ownersOf(tx, o.name, now)) {
+        for (const owner of await ownersOf(tx, o.name, readAt, roster)) {
           const read = (await tx.query("select status, updated_at from core.tasks where workspace_id = $1 and id = $2 for share", [owner.workspace_id, owner.id])).rows[0];
           if (!read) continue;
           if (z.string().parse(read.status) !== "done" && z.string().parse(read.status) !== "cancelled") return false;
@@ -789,7 +813,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     }
     reclaimed++;
     removed.add(o.name);
-    console.log(`sandbox: reclaimed orphan volume ${o.name} (${ageDays(o.createdAt).toFixed(1)} days old)`);
+    console.log(`sandbox: reclaimed orphan volume ${o.name} (${ageDays(o.dueAt).toFixed(1)} days old)`);
     return true;
   };
   // The days' pass is bounded by removals, as the rowed one is: a volume Docker keeps (a container still mounts it) is passed

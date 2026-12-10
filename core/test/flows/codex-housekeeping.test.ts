@@ -212,13 +212,15 @@ test("a launch's claim keeps a task's volume after its box rows are purged", asy
   expect((await x.q("select volume from core.volume_claims where workspace_id = $1", [x.ws])).map((r) => r.volume)).toEqual([openVolume]);
 });
 
-test("a reassignment made while the pass reads its inventory keeps the volume", async () => {
+test("a reopen and reassignment made while the pass reads its inventory keeps the volume", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
   const was: AgentId = await x.agent("eng");
   const next: AgentId = await x.agent("staff");
   const task: TaskId = await x.task(was, { title: "moved" });
-  // The task does not claim this name yet: only the reassignment below does, after the inventory was read.
+  // Closed when the inventory is read, so none of its agent names is protected yet: only the reopen and reassignment below,
+  // after the inventory, claim this one.
+  await x.db.owner.tx((t) => t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 days' where workspace_id = $1 and id = $2", [x.ws, task]));
   const volume = agentVolume(x.ws, next, task);
   launcher.inventory.push({ name: volume, createdAt: new Date(Date.now() - 2 * DAY).toISOString() });
   const hold = await x.core.store.pool.connect();
@@ -226,7 +228,7 @@ test("a reassignment made while the pass reads its inventory keeps the volume", 
     await hold.query("select pg_advisory_lock(hashtextextended($1, 0))", [volume]);
     const pass = reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), new Date());
     await until("the pass waits on the volume's lock", async () => ((await x.q("select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted")).at(0)?.n ?? 0) > 0);
-    await x.db.owner.tx((t) => t.query("update core.tasks set assignee_agent_id = $3, updated_at = now() where workspace_id = $1 and id = $2", [x.ws, task, next]));
+    await x.db.owner.tx((t) => t.query("update core.tasks set status = 'open', assignee_agent_id = $3, updated_at = now() where workspace_id = $1 and id = $2", [x.ws, task, next]));
     await hold.query("select pg_advisory_unlock(hashtextextended($1, 0))", [volume]);
     await pass;
   } finally {
@@ -264,6 +266,27 @@ test("an open task keeps the volume of an agent it ran as before a reassignment"
   launcher.inventory.push({ name: volume, createdAt: new Date(Date.now() - 2 * DAY).toISOString() });
   await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), new Date());
   expect([...launcher.gone]).toEqual([]);
+});
+
+test("an open task keeps a pre-migration volume no row or claim names, while a closed task's goes", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const was: AgentId = await x.agent("eng");
+  const next: AgentId = await x.agent("staff");
+  const now = new Date();
+  const iso = (days: number) => new Date(now.getTime() - days * DAY).toISOString();
+  // Each ran under `was` before `core.volume_claims` existed; retention purged its row, and neither task was reassigned
+  // recently enough for the under-lock move check: only the workspace's agent roster ties `was` to them.
+  const open: TaskId = await x.task(was, { title: "reassigned, open" });
+  const closed: TaskId = await x.task(was, { title: "reassigned, closed" });
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.tasks set assignee_agent_id = $3, updated_at = $4 where workspace_id = $1 and id = $2", [x.ws, open, next, iso(2)]);
+    await t.query("update core.tasks set assignee_agent_id = $3, status = 'done', updated_at = $4 where workspace_id = $1 and id = $2", [x.ws, closed, next, iso(2)]);
+  });
+  const openVolume = agentVolume(x.ws, was, open), closedVolume = agentVolume(x.ws, was, closed);
+  launcher.inventory.push({ name: openVolume, createdAt: iso(5) }, { name: closedVolume, createdAt: iso(5) });
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now);
+  expect([...launcher.gone]).toEqual([closedVolume]);
 });
 
 test("a closed task's volume is trimmed once, after its boxes are done, and again after a reopen and a second closing", async () => {
