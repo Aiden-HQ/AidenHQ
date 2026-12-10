@@ -12,6 +12,15 @@ afterEach(async () => {
   await w?.close();
 });
 
+const waitFor = async (ok: () => Promise<boolean>, ms = 2000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await ok()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  expect(await ok()).toBe(true);
+};
+
 // A scripted OpenRouter embeddings endpoint: a text's vector points along the axis of the concept its words name.
 const CONCEPTS = [/invoice|billing|statement|payment/i, /deploy|release|rollout/i];
 const vectorOf = (text: string) => {
@@ -385,6 +394,34 @@ test("a task no event named is indexed, and hidden text never reaches the index 
   expect(m.asked.join()).not.toContain("hunter2");
   // (The query the test typed is embedded too: only the task documents count.)
   expect(s.fake.requests.flatMap((q) => q.input).filter((x) => x.startsWith("T-1 ")).join()).not.toContain("hunter2");
+});
+
+test("a task imported after the bootstrap scan is indexed", async () => {
+  const s = await setup({ embeddings: false });
+  await s.task("Existing task");
+  await s.indexer.pass();
+  // The cutover's import emits no event, so nothing in the log names this task; the import's notice re-runs the scan.
+  const at = new Date("2026-01-02T03:04:05Z");
+  const imported = await w.tx((x) =>
+    importHistory(x.tx, w.ws, {
+      number: 901,
+      title: "Zeppelin archive",
+      body: "",
+      assignee: { user: w.ownerId },
+      createdBy: w.owner,
+      createdAuthority: "owner",
+      createdAt: at,
+      updatedAt: at,
+      comments: [],
+      status: "done",
+    }),
+  );
+  let hits: string[] = [];
+  await waitFor(async () => {
+    hits = (await s.find("zeppelin")).rows.map((x) => x.id);
+    return hits.length === 1 && hits[0] === imported.task;
+  });
+  expect(hits).toEqual([imported.task]);
 });
 
 test("while the embedder is not ready nothing is reserved, sent or marked failed", async () => {

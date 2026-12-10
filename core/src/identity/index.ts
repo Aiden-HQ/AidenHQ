@@ -71,13 +71,26 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     return rowCount === 1;
   };
   // A live session is remembered for a few seconds per cookie, so a burst of requests (the board's pings, its page loads)
-  // reads the database once. Every end of a session made here clears it; an account disabled or changed outside this
-  // process is seen within SESSION_TTL_MS.
+  // reads the database once. Every revocation clears it here and, through `pg_notify`, in every other process (the owner's
+  // `aidenhq reset` runs its own `Identity`); an account changed outside the app is still seen within SESSION_TTL_MS.
   const known = new Map<string, { until: number; session: BoardSession }>();
-  const forget = () => known.clear();
-  const signOut = (cookie: string) => {
+  // A revocation bumps the epoch; a read that was in flight across one is served once but never remembered, so it cannot
+  // put a revoked session back into the cache.
+  let epoch = 0;
+  const forget = () => {
+    epoch++;
+    known.clear();
+  };
+  // Announce a revocation to every process, this one's listener included. In a transaction the notice fires at commit.
+  const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => console.error("identity: could not announce a revocation", e));
+  const announceIn = (tx: Tx) => tx.query("select pg_notify('identity', '')");
+  void store.listen("identity", { notify: forget, reconnected: forget }).catch((e: unknown) => console.error("identity: could not listen for revocations", e));
+  const signOut = async (cookie: string) => {
     forget();
-    return auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
+    const out = await auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
+    await announce();
+    forget();
+    return out;
   };
   // The core API calls Better Auth directly, past its HTTP rate limiter, so password guesses are limited here.
   // Only existing accounts get a counter, so the table stays as small as the user list.
@@ -242,8 +255,11 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         await tx.query(`delete from auth.session where "userId" = $1`, [user]);
         await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
         await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
+        await announceIn(tx);
         return user;
       });
+      // The transaction is committed: drop anything a read that overlapped it may have cached.
+      if (id !== undefined) forget();
       fails.delete(key);
       return id !== undefined;
     },
@@ -279,7 +295,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (password.length < min || password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
       return bounded(async () => {
         const hash = await (await auth.$context).password.hash(password);
-        return store.tx(async (tx) => {
+        const out = await store.tx(async (tx) => {
           const link = await tx.query("select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3 for update", [ws, claim.email, claim.issued]);
           if (!link.rowCount) return bad;
           const { rows } = await tx.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'member' and disabled_at is null for update", [ws, claim.email]);
@@ -288,9 +304,13 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
           forget();
           await tx.query(`delete from auth.session where "userId" = $1`, [rows[0].id]);
           await tx.query("delete from core.invites where workspace_id = $1 and email = $2", [ws, claim.email]);
+          await announceIn(tx);
           fails.delete(claim.email);
           return { ok: true as const };
         });
+        // The transaction is committed: drop anything a read that overlapped it may have cached.
+        if (!("kind" in out)) forget();
+        return out;
       });
     },
 
@@ -343,13 +363,18 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       const hit = known.get(cookie);
       if (hit && hit.until > Date.now()) return hit.session;
       known.delete(cookie);
+      // A revocation that runs while these reads are in flight must not leave a stale row remembered: serve this one
+      // request, but cache the session only when no revocation has happened since the read began.
+      const at = epoch;
       const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
       if (!s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));
       if (!u?.live) return undefined;
       const session = { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role };
-      if (known.size >= SESSION_CACHE_MAX) known.clear();
-      known.set(cookie, { until: Date.now() + SESSION_TTL_MS, session });
+      if (epoch === at) {
+        if (known.size >= SESSION_CACHE_MAX) known.clear();
+        known.set(cookie, { until: Date.now() + SESSION_TTL_MS, session });
+      }
       return session;
     },
 
@@ -373,6 +398,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (!z.uuid().safeParse(id).success) return false;
       forget();
       const { rowCount } = await store.pool.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
+      await announce();
+      // The delete is committed: drop anything a read that overlapped it may have cached.
+      forget();
       return rowCount === 1;
     },
 
@@ -396,6 +424,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
         if (!r) return refuse("invalid_credentials", "the password is wrong");
         fails.delete(key);
+        await announce();
+        // The other sessions are gone: drop anything a read that overlapped the change may have cached.
+        forget();
         return { cookie: cookiesOf(r.headers) };
       });
     },
@@ -529,6 +560,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
       await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
       await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
+      // Fires when the caller's transaction commits, so no other process accepts the account after it is disabled.
+      await announceIn(tx);
     },
 
     async revokeDevice(ws: WorkspaceId, id: string): Promise<void> {

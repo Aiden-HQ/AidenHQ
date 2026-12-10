@@ -404,13 +404,14 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   const booted = new Set<WorkspaceId>();
   const summarised = new Set<WorkspaceId>();
   const indexWorkspace = async (ws: WorkspaceId) => {
-    let more = true;
-    while (more) {
+    for (;;) {
       const first = !booted.has(ws);
-      more = await store.tx(async (tx) => {
+      const more = await store.tx(async (tx): Promise<boolean | undefined> => {
         await tx.query("insert into core.task_search_cursor (workspace_id) values ($1) on conflict do nothing", [ws]);
         const locked = await tx.query("select position from core.task_search_cursor where workspace_id = $1 for update skip locked", [ws]);
-        if (!locked.rowCount) return false;
+        // Another process holds the cursor (an old kernel during a restart): this scan did not run, so the workspace is
+        // not booted and the next pass retries rather than leaving imported history unindexed for this process's life.
+        if (!locked.rowCount) return undefined;
         const after = Cursor.parse(locked.rows[0]?.position);
         const { rows, gap, prunedThrough } = await read(tx, ws, after, { limit: BATCH });
         // Retention removed events this indexer never saw: every task is rebuilt before the cursor moves past them.
@@ -429,14 +430,21 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         if (to !== undefined) await tx.query("update core.task_search_cursor set position = $2 where workspace_id = $1", [ws, to.toString()]);
         return rows.length === BATCH || unindexed?.rowCount === BATCH;
       });
+      if (more === undefined) return;
       if (first && !more) booted.add(ws);
+      if (!more) return;
     }
   };
+  // Even with the import notice, one slow re-check of "every task has a row" is cheap (a bounded anti-join once per
+  // sweep) and catches an import whose notice was missed while a listener was reconnecting.
+  const SWEEP_PASSES = 60;
+  let passes = 0;
   const pass = async () => {
     const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
     for (const ws of wss) {
       await indexWorkspace(ws);
     }
+    if (++passes % SWEEP_PASSES === 0) booted.clear();
     embeds.kick();
     summaries.kick();
   };
@@ -468,6 +476,20 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   const summaries = serialPass("search-summary", summarizeAll, backstopMs);
   const loop = serialPass("search", pass, backstopMs);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
+  // History imported after the bootstrap (the cutover's `importHistory` emits no event) names its workspace here: the
+  // next pass runs the unindexed scan again. A lost connection may have missed an import, so a reconnect re-boots all.
+  const imported = store.listen("task-search", {
+    notify: (payload) => {
+      const ws = WorkspaceId.safeParse(payload);
+      if (!ws.success) return;
+      booted.delete(ws.data);
+      loop.kick();
+    },
+    reconnected: () => {
+      booted.clear();
+      loop.kick();
+    },
+  });
   return {
     // Index every pending event, then summarise and embed what changed.
     async pass() {
@@ -477,6 +499,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
     },
     async close() {
       await (await listening).close();
+      await (await imported).close();
       await loop.close();
       await summaries.close();
       await embeds.close();

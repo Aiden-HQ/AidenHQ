@@ -1115,6 +1115,8 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
     refs[c.ref] = c.id;
     for (const a of c.attachments ?? []) await put(a, c.id);
   }
+  // The search indexer follows events, and an import emits none: name the workspace so its next pass scans it again.
+  await tx.query("select pg_notify('task-search', $1)", [ws]);
   return { task, refs };
 }
 
