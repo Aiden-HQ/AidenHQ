@@ -230,7 +230,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   let high: Date | null = null;
   const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source", key });
   // Records the module could not read as items: a payload-free record of each, in this page's transaction, so the cursor never moves past one unseen.
-  for (const x of page.invalid ?? []) await bad(x.why, { ref: x.ref });
+  for (const x of page.invalid ?? []) await bad(x.why.replace(/\u0000/g, ""), { ref: x.ref.replace(/\u0000/g, "") });
   for (const raw of page.items) {
     const parsed = Item.safeParse(raw);
     if (!parsed.success) {

@@ -211,7 +211,7 @@ export function splitFeed<T>(records: unknown[], schema: z.ZodType<T>, tool: str
     if (marked.success) return void invalid.push({ ref, why: marked.data.invalid.slice(0, 1000) });
     const p = schema.safeParse(r);
     if (p.success) return void ok.push(p.data);
-    invalid.push({ ref, why: `not the shape this source reads: ${p.error.issues.slice(0, 3).map((x) => `${x.path.join(".")}: ${x.message}`).join("; ")}`.slice(0, 1000) });
+    invalid.push({ ref, why: `not the shape this source reads: ${p.error.issues.slice(0, 3).map((x) => `${x.path.join(".")}: ${x.code}`).join("; ")}`.slice(0, 1000) });
   });
   return { ok, invalid };
 }

@@ -329,7 +329,8 @@ export function updateFeed(db: DatabaseSync) {
       return { seq, invalid: "the stored update is not JSON" };
     }
     const obj = z.record(z.string(), z.unknown()).safeParse(parsed);
-    return obj.success ? { ...obj.data, seq } : { seq, invalid: "the stored update is not a JSON object" };
+    // `invalid` is the adapter's own marker: a stored body never carries one through.
+    return obj.success ? { ...obj.data, invalid: undefined, seq } : { seq, invalid: "the stored update is not a JSON object" };
   };
   return {
     push: (update: unknown): void => void q.add.run(JSON.stringify(update)),
