@@ -482,6 +482,25 @@ test("the security source declares valid tables and mirrors findings by sequence
   expect(await op(h, "source:security.start", { account: "default", scope: "findings", since: "now" })).toEqual({ kind: "token", token: "0" });
 });
 
+test("a finding resolved over 90 days ago is purged from the store and, once, from the mirror; a recent or out-of-scope one stays", async () => {
+  h = await fresh();
+  const old = (n: string) => finding({ package: n, vuln_id: `CVE-2026-${n}`, finding_id: n });
+  await scanned(h, result([old("a"), old("b"), old("c")]));
+  const first = await mirrored(h);
+  // Each finding is later resolved: "a" long ago, "b" recently, "c" because its target was retired (out of scope).
+  await scanned(h, result([]));
+  await rows(h, "update mod_security.findings set resolved_at = now() - interval '91 days' where finding_id = 'a'");
+  await rows(h, "update mod_security.findings set resolved_at = now() - interval '91 days', out_of_scope_reason = 'retired' where finding_id = 'c'");
+  await scanned(h, result([]));
+  expect((await rows(h, "select finding_id from mod_security.findings order by finding_id")).map((r) => r.finding_id)).toEqual(["b", "c"]);
+  const page = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: first.next.token }, mode: "live" })) as { page: { items: { table?: string; row?: Record<string, unknown>; replace?: unknown }[]; next: { token: string } } };
+  expect(page.page.items.filter((i) => i.replace)).toEqual([expect.objectContaining({ replace: { table: "finding", where: { target: "image:aidenhq/board:local", package: "a", version: "3.0.1", vuln_id: "CVE-2026-a" }, keys: [] } })]);
+  // The cursor that passed the deletion clears it, and stays valid though the newest row is gone.
+  const done = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" })) as { page: { items: unknown[] } };
+  expect(done.page.items).toEqual([]);
+  expect(await rows(h, "select 1 from mod_security.purged")).toEqual([]);
+});
+
 test("a store upgraded before finding_seq existed republishes its findings as history, once", async () => {
   h = await fresh();
   await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" })]));

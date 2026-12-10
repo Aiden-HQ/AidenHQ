@@ -152,3 +152,38 @@ test("an app login reads only its declared sources' views", () =>
   }));
 
 
+
+test("a declaration applied whole again issues no view DDL; a changed or missing view is replaced", () =>
+  inDb(async (w) => {
+    const rule = async () => (await w.db.owner.pool.query("select x.xmin::text as v from pg_rewrite x join pg_class r on r.oid = x.ev_class where r.relnamespace = 'src_test'::regnamespace and r.relname = 'v' and x.rulename = '_RETURN'")).rows[0]?.v;
+    const decl = (select: string) => testDecl({ views: [{ name: "v", select, comment: "first" }] });
+    await w.apply(decl("SELECT 1 AS x"));
+    const first = await rule();
+    await w.apply(decl("SELECT 1 AS x"));
+    expect(await rule()).toBe(first);
+    // Grants are still reconciled on the skipped load.
+    await w.db.owner.pool.query("revoke select on src_test.v from agents_open");
+    await w.apply(decl("SELECT 1 AS x"));
+    expect((await w.db.owner.pool.query("select has_table_privilege('agents_open', 'src_test.v', 'select') as ok")).rows[0].ok).toBe(true);
+    await w.apply(decl("SELECT 2 AS x"));
+    expect(await rule()).not.toBe(first);
+    await w.db.owner.pool.query("drop view src_test.v");
+    await w.apply(decl("SELECT 2 AS x"));
+    expect(await relations(w, "src_test")).toContain("v");
+  }));
+
+test("a declaration that drops its search drops the derived column and its index, replacing the view that read it", () =>
+  inDb(async (w) => {
+    const searched = testDecl({ views: [{ name: "messages", select: "SELECT channel_id, ts, text, tsv, baseline, seq FROM src_test.message", comment: "m" }] });
+    await w.apply(searched);
+    const tsv = async () => ({
+      column: (await w.db.owner.pool.query("select 1 from pg_attribute where attrelid = 'src_test.message'::regclass and attname = 'tsv' and not attisdropped")).rowCount,
+      index: (await w.db.owner.pool.query("select 1 from pg_indexes where schemaname = 'src_test' and indexname = 'message_tsv'")).rowCount,
+    });
+    expect(await tsv()).toEqual({ column: 1, index: 1 });
+    await w.apply(testDecl({ tables: [{ ...MESSAGE, search: [] }, ...testDecl().tables.slice(1)] }));
+    expect(await tsv()).toEqual({ column: 0, index: 0 });
+    expect((await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = 'messages'")).rows.map((r) => r.column_name)).not.toContain("tsv");
+    // Adding a search to an existing table stays refused.
+    await expect(w.apply(searched)).rejects.toThrow(/search \(text\) cannot change/);
+  }));

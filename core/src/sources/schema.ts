@@ -140,7 +140,9 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
       await owner.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
       await owner.query(`revoke all on schema ${ident(schema)} from public`);
       await owner.query(`grant usage on schema src_meta to ${ident(role)}`);
-      await asSchemaRole(d.databaseUrl, { ws, role, password, schema }, decl, statements);
+      // A declaration already applied whole leaves its views alone: replacing one takes an exclusive lock that queues behind every reader.
+      const applied = await d.store.pool.query("select ddl_sha256 from core.source_schemas where workspace_id = $1 and source = $2", [ws, decl.name]);
+      await asSchemaRole(d.databaseUrl, { ws, role, password, schema }, decl, statements, applied.rows[0]?.ddl_sha256 === sha);
       await owner.query(`grant usage on schema ${ident(schema)} to aidenhq_app, agents_open`);
       // The writer gets the tables only: it never reads a module's view, whose functions would run with its rights.
       const tables = [...HOST_TABLES, ...decl.tables.map((t) => t.name)].map((t) => `${ident(schema)}.${ident(t)}`);
@@ -160,7 +162,7 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
   return decl;
 }
 
-async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: string; password: string; schema: string }, decl: ParsedSourceDecl, statements: string[]) {
+async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: string; password: string; schema: string }, decl: ParsedSourceDecl, statements: string[], applied: boolean) {
   const { ws, role, password, schema } = as;
   const pool = await loginPool(databaseUrl, role, password, 1);
   const c = await pool.connect();
@@ -185,7 +187,9 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
         if (!before.cols.has(`${t.name}.${col}`)) await run(`ALTER TABLE ${ident(schema)}.${ident(t.name)} ADD COLUMN IF NOT EXISTS ${ident(col)} ${type}`);
       }
     }
-    for (const v of decl.views) {
+    // Views exist as the applied declaration made them: nothing to replace unless one is missing (dropped since).
+    const held = applied && decl.views.length > 0 && Number((await run("select count(*) as n from pg_class where relnamespace = $1::regnamespace and relkind = 'v' and relname = any($2::text[])", [schema, decl.views.map((v) => v.name)])).rows[0]?.n) === decl.views.length;
+    for (const v of held ? [] : decl.views) {
       // The select goes last, after a newline, so a trailing comment in it can swallow nothing the kernel wrote.
       const create = (verb: string) => run(`${verb} VIEW ${ident(schema)}.${ident(v.name)} AS\n${v.select}`);
       // Postgres replaces a view only when its old columns keep their places: one that inserts, moves or drops a column is
@@ -207,6 +211,12 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
         for (const r of readers.rows) await run(`GRANT SELECT ON ${ident(schema)}.${ident(v.name)} TO ${String(r.role)}`);
       }
       if (v.comment !== undefined) await run(`COMMENT ON VIEW ${ident(schema)}.${ident(v.name)} IS ${lit(v.comment)}`);
+    }
+    // A table whose declaration no longer searches loses its derived column and index, after the views that read it are replaced.
+    for (const t of decl.tables) {
+      if (!before.tsv.has(t.name) || t.search?.length) continue;
+      await run(`DROP INDEX IF EXISTS ${ident(schema)}.${ident(`${t.name}_tsv`)}`);
+      await run(`ALTER TABLE ${ident(schema)}.${ident(t.name)} DROP COLUMN tsv`);
     }
     // Nothing a module supplied may run later with another role's rights: no trigger, rule or function in the schema.
     const code = await run(
@@ -260,13 +270,15 @@ function refuseChanges(schema: string, t: Table, e: Existing) {
   if (!key) return;
   const want = ["workspace_id", ...t.key];
   if (key.join(",") !== want.join(",")) throw new Error(`source table ${schema}.${t.name}: key (${key.join(", ")}) cannot change to (${want.join(", ")})`);
-  // The search column is generated once: a changed search list is refused, never silently ignored.
+  // The search column is generated once: a changed search list is refused, never silently ignored. A declaration that drops
+  // its `search` altogether drops the column and its index (applySchema), which only ever held derived text.
   const expr = e.tsv.get(t.name);
   const search = t.search ?? [];
   // The columns the stored expression reads, in order (Postgres quotes an identifier only where it must).
   const stored = expr === undefined ? [] : [...expr.matchAll(/coalesce\(("?)([a-z_][a-z0-9_]*)\1,/gi)].map((m) => m[2]);
   const covered = stored.join(",") === search.join(",");
-  if ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered)) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
+  const dropped = expr !== undefined && search.length === 0;
+  if (!dropped && ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered))) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
   for (const [col, type] of Object.entries(t.cols)) {
     const had = e.cols.get(`${t.name}.${col}`);
     if (had !== undefined && had !== STORED[type]) throw new Error(`source table ${schema}.${t.name} column ${col}: type ${had} cannot change to ${type}`);

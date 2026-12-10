@@ -1,5 +1,5 @@
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
-import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationType, eventWrite, guessType, isObj, jsonOf, messageEvent, messageWrite, objs, str, tombstone, toSourceEvent, tsAt, tsDate, type Extra, type Obj, type Route, type Team } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationType, eventWrite, guessType, isObj, jsonOf, mentionedUsers, messageEvent, messageWrite, objs, str, tombstone, toSourceEvent, tsAt, tsDate, type Extra, type Obj, type Route, type Team } from "./map.ts";
 
 // The Slack source: gap sync (`fetch`, as the owner through the connection's credential) and the one mapping of Slack's
 // pushed deliveries (`webhook`, shared by Socket Mode and the signed HTTP route). Mapping only: the kernel owns the
@@ -70,7 +70,7 @@ const READS = {
   week_messages: "SELECT ts, thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND ts > $4 AND ts < $5",
   roots: "SELECT ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND (thread_ts IS NULL OR thread_ts = ts) AND source_ts > now() - $4::interval ORDER BY ts DESC LIMIT 100",
   stored: "SELECT channel_id, max(channel_type) AS channel_type, max(source_ts) AS last_at FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id ORDER BY last_at DESC NULLS LAST",
-  bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND is_bot",
+  bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = ANY($3::text[]) AND is_bot",
   user_name: "SELECT COALESCE(NULLIF(display_name, ''), handle) AS name FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = $3",
   channel_name: "SELECT name FROM src_slack.channel WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3",
   message_text: "SELECT text FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND ts = $4 AND NOT deleted",
@@ -119,13 +119,21 @@ export type Paired = { user?: string; channel?: string; bot?: string; apps?: { a
 
 const RECEIVER = { to: "*", entry: BOT_ENTRY };
 // What classification reads of the instance: the owner's DM, the bot messages may be addressed to, and the workspace's bots
-// from the ingested directory.
-export async function routeFor(read: Env["read"], team: string, o: Paired): Promise<Route> {
-  const bots = new Set((await read("bots", [team])).map((r) => String(r.user_id)));
+// from the ingested directory. A message's mentions are looked up in the directory when `observe` sees its text (once per
+// user), not the whole directory up front.
+export function routeFor(read: Env["read"], team: string, o: Paired): Route {
+  const bots = new Set<string>();
+  const checked = new Set<string>();
+  const observe = async (text: string) => {
+    const ids = [...new Set(mentionedUsers(text))].filter((u) => u && !checked.has(u));
+    if (!ids.length) return;
+    for (const u of ids) checked.add(u);
+    for (const r of await read("bots", [team, ids])) bots.add(String(r.user_id));
+  };
   // Every bot of ours by user id: the instance's, and each agent's own app (its entry names the app).
   const own = Object.fromEntries((o.apps ?? []).map((a) => [a.bot_user, { to: a.agent, entry: `${APP_ENTRY}${a.app_id}` }]));
   const named = { ...(o.bot ? { [o.bot]: RECEIVER } : {}), ...own };
-  return { receiver: RECEIVER, ...(Object.keys(named).length ? { bots: named } : {}), ...(o.peers ? { peers: o.peers } : {}), isBot: (u) => (bots.has(u) ? true : undefined), ...(o.channel ? { ownerChannel: o.channel } : {}) };
+  return { receiver: RECEIVER, ...(Object.keys(named).length ? { bots: named } : {}), ...(o.peers ? { peers: o.peers } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe, ...(o.channel ? { ownerChannel: o.channel } : {}) };
 }
 
 // A conversation the owner is in that Intake needs to see (a DM or group DM) stays on with bulk ingest off.
@@ -201,7 +209,7 @@ async function who(env: Env): Promise<{ team: Team; extra: Extra | undefined; ow
   // A workspace without the bot is polled only: namespaced events, DMs and mentions, classified by the signed-in user.
   if (home !== me.team) return { team, extra: { team: me.team, domain: me.domain, owner: me.user }, owner: me.user, route: undefined };
   // The bot's workspace is the live feed's: its owner is the paired one, as the webhook attests them.
-  return { team, extra: undefined, owner: paired.user, route: await routeFor(env.read, me.team, paired) };
+  return { team, extra: undefined, owner: paired.user, route: routeFor(env.read, me.team, paired) };
 }
 
 // One page of a conversation's history and the replies of the threads it names. The weekly scope reads the last week
@@ -242,6 +250,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     newest = Math.max(newest, Number(ts));
     // A pairing code in a possible DM is never an event.
     const keep = !w.tombstone && !(type !== "public" && type !== "private" && carriesCode(m));
+    if (keep) await route?.observe?.(str(m.text) ?? "");
     const e = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }), channel, ts) : null;
     items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
   };
@@ -467,7 +476,8 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       }
       return { ...nothing, scope: channel };
     }
-    const route = await routeFor(push.read, team, owner);
+    const route = routeFor(push.read, team, owner);
+    await route.observe?.(str(ev.text) ?? "");
     const e = await withContext(push.read, team, toSourceEvent(p, owner.user, route), str(ev.channel), str(ev.ts));
     const w = eventWrite(p, { team, domain: "" });
     if (!w) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
