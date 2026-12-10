@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { AgentId } from "../../src/kinds/index.ts";
+import { inputValidator, type AgentId } from "../../src/kinds/index.ts";
 import type { FleetHost } from "../../src/runtime/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
@@ -69,6 +69,20 @@ async function liveRun(x: SettingsWorld) {
   return { b, task, n, release };
 }
 
+test("fleet_operate's installed schema accepts every op: each oneOf branch has an object type", async () => {
+  const { x } = await open();
+  const [row] = await x.q("select input_schema from core.tools where workspace_id = $1 and connection = 'core' and tool = 'fleet_operate'", [x.ws]);
+  const v = inputValidator(row.input_schema);
+  if ("unreadable" in v) throw new Error(v.unreadable);
+  const expiry = new Date(Date.now() + HOUR).toISOString();
+  for (const args of [
+    { op: "stop_run", target: "T-1", reason: "x" },
+    { op: "restart_service", target: "code-review", reason: "x" },
+    { op: "pause_source", source: SOURCE, account: "acct", expiry, reason: "x" },
+    { op: "resume_source", source: SOURCE, account: "acct", reason: "x" },
+  ]) expect(v.safeParse(args).success).toBe(true);
+}, 60_000);
+
 test("fleet_operate is the settler's alone: another agent is refused before the reviewer; the row is a destructive write the AI reviewer reads", async () => {
   const { x, seen, restarted } = await open();
   const c = await x.agent("c");
@@ -91,7 +105,11 @@ test("a source pause sets the account's paused_until; resume clears it; an at-or
   // The account already pauses at or beyond this expiry: the settler hears it and nothing is filed.
   expect(await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", scope: "c1", expiry, reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
   expect(seen.length).toBe(1);
+  // A pass that met a vendor limit while the pause held left this scope due at the pause's own end; resume releases it.
+  await x.q("update core.source_scopes set next_at = $3 where workspace_id = $1 and source = $2 and scope = 'c1'", [x.ws, SOURCE, expiry]);
   expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "fixed" })).toMatchObject({ kind: "ok" });
+  const deferred = (await x.q("select next_at from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = 'c1'", [x.ws, SOURCE, "acct"]))[0].next_at;
+  expect(deferred.getTime()).toBeLessThanOrEqual(Date.now());
   expect(await paused()).toBeNull();
   expect((await x.events("fleet.operated")).at(-1)?.body).toMatchObject({ op: "resume_source", target: `${SOURCE}/acct (scope c1)`, expiry: null });
   expect(await operate(x, steward, { op: "resume_source", source: SOURCE, account: "acct", scope: "c1", reason: "again" })).toMatchObject({ kind: "refused", code: "nothing_to_do" });
@@ -112,6 +130,15 @@ test("a settler demoted while the reviewer reads the write: the executor checks 
   const r = await operate(x, steward, { op: "restart_service", target: "code-review", reason: "hung" });
   expect(JSON.stringify(r)).toContain("not_the_settler");
   expect(restarted).toEqual([]);
+}, 60_000);
+
+test("a pause whose expiry passed while the reviewer read it writes nothing and says so", async () => {
+  const { x, steward, seen } = await open({ onReview: async () => void (w && (w.clock.offsetMs += 2 * HOUR)) });
+  await sourceAccount(x);
+  const r = await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", expiry: new Date(Date.now() + HOUR).toISOString(), reason: "runaway ingest" });
+  expect(JSON.stringify(r)).toContain("Nothing paused");
+  expect(seen.length).toBe(1);
+  expect((await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until).toBeNull();
 }, 60_000);
 
 test("a settler demoted while the reviewer reads a source pause: the executor checks again and leaves the account alone", async () => {

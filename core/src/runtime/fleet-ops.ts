@@ -55,10 +55,10 @@ const SCHEMA = {
     reason: { type: "string", minLength: 1, maxLength: 500 },
   },
   oneOf: [
-    { properties: { op: { enum: ["stop_run"] } }, required: ["op", "target", "reason"] },
-    { properties: { op: { enum: ["restart_service"] } }, required: ["op", "target", "reason"] },
-    { properties: { op: { enum: ["pause_source"] } }, required: ["op", "source", "account", "expiry", "reason"] },
-    { properties: { op: { enum: ["resume_source"] } }, required: ["op", "source", "account", "reason"] },
+    { type: "object", properties: { op: { enum: ["stop_run"] } }, required: ["op", "target", "reason"] },
+    { type: "object", properties: { op: { enum: ["restart_service"] } }, required: ["op", "target", "reason"] },
+    { type: "object", properties: { op: { enum: ["pause_source"] } }, required: ["op", "source", "account", "expiry", "reason"] },
+    { type: "object", properties: { op: { enum: ["resume_source"] } }, required: ["op", "source", "account", "reason"] },
   ],
 };
 
@@ -224,6 +224,12 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
           const pauseEnd = acct.data.pause_end;
           if (a.op === "pause_source") {
             const endsAt = new Date(a.expiry);
+            // A pause can wait in review past its own expiry: writing it then would report a containment the scheduler
+            // already treats as over. Say nothing was paused instead.
+            if (endsAt.getTime() <= d.now().getTime()) {
+              await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
+              return { outcome: "delivered" as const, result: { text: `Nothing paused: the pause until ${endsAt.toISOString()} expired before this write ran.` } };
+            }
             if (pauseEnd && pauseEnd.getTime() >= endsAt.getTime()) {
               await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
               return { outcome: "delivered" as const, result: { text: `Nothing paused: ${target} already pauses until ${pauseEnd.toISOString()}, at or beyond ${endsAt.toISOString()}.` } };
@@ -232,11 +238,16 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
             await done(w, x.effectKey, { op: a.op, target, expiry: a.expiry });
             return { outcome: "delivered" as const, result: { text: `Paused ${target} until ${endsAt.toISOString()}: none of its scopes starts a pass before then.` } };
           }
-          if (!pauseEnd || pauseEnd.getTime() <= d.now().getTime()) {
+          const now = d.now();
+          if (!pauseEnd || pauseEnd.getTime() <= now.getTime()) {
             await done(w, x.effectKey, { op: a.op, target, expiry: null });
             return { outcome: "delivered" as const, result: { text: `Nothing resumed: ${target} is not paused.` } };
           }
           await tx.query("update core.source_accounts set paused_until = null where workspace_id = $1 and source = $2 and account = $3", [who.ws, a.source, a.account]);
+          // A pass that met a vendor limit while this pause held recorded the pause's end as its scope's next_at (the
+          // account pause is the later bound). Release exactly those deferrals; a later next_at is an independent vendor
+          // wait the pause did not create, so it stays.
+          await tx.query("update core.source_scopes set next_at = $5 where workspace_id = $1 and source = $2 and account = $3 and next_at = $4", [who.ws, a.source, a.account, pauseEnd, now]);
           await done(w, x.effectKey, { op: a.op, target, expiry: null });
           return { outcome: "delivered" as const, result: { text: `Resumed ${target}: its scopes are eligible again at their next_at.` } };
         });
