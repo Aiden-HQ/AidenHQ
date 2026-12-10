@@ -411,14 +411,17 @@ export function createToolHost(d: Deps): ToolHost {
       const report = plan.data.report ? { report: plan.data.report } : {};
       // Who sends it is decided now and hashed with it: the App where it covers the target with every permission the
       // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
+      // A permission GitHub refused for this App recently falls back to the owner on a connection with a sign-in; an
+      // App-only connection has none, so it refuses.
       const need = o.c.app ? planNeed(o.c, requests) : undefined;
       const mint = need ? d.mints?.[need.identity] : undefined;
       // An App-only connection has no sign-in to file as: a write its App can't send is refused.
       const only = o.c.app?.only === true;
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
-      // GitHub already refused this App this permission on this target: nothing is sent again until the owner has had time to grant it.
-      if (mint.lacks?.(need.target, need.permissions)) return refuse("app_lacks", lacks(need));
+      // GitHub already refused this App this permission on this target: the owner sends it instead, or an App-only
+      // connection refuses, until the owner has had time to grant it.
+      if (mint.lacks?.(need.target, need.permissions)) return only ? refuse("app_lacks", lacks(need)) : { rendered: { requests, ...report } };
       let minted: { app: string } | undefined;
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });
