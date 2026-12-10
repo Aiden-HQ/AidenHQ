@@ -6,13 +6,15 @@
 // owed). The kernel holds the open set (`incident.open`), so a restart reconciles against the rows and a replayed raise is a
 // no-op. A repo no longer watched, or a head whose tier is not read yet, is not looked at: that is no observation.
 import { text, type HostApi } from "@aidenhq/core-sdk";
-import { entryOf, rowAuthorKind, tierOf, tierStamp, type Entry } from "./config.ts";
+import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Entry } from "./config.ts";
 import { need } from "./coverage.ts";
 import { tickRoom } from "./runs.ts";
 import { loadConfig } from "./settings.ts";
 import { POST_CONFIRM_MS, prRuns } from "./state.ts";
 
 const MIN = 60_000;
+/** The work pass runs after this one on the same tick (the kernel gives it 30 s): incidents take at most this long of it, so they never starve reviews. */
+const STUCK_BUDGET_MS = 5_000;
 /** Past anything the module's own steps take: a start at the next pass, the check's 180-minute timeout, then the post's
  *  confirmation bound. A review still owed after that is stuck, whatever it is doing now. */
 export const BOUND_MS = 10 * MIN + 180 * MIN + POST_CONFIRM_MS;
@@ -31,12 +33,15 @@ async function waitOf(ctx: HostApi, entry: Entry, pr: Record<string, unknown>): 
   const n = need(tier.cfg, runs, head, auto(entry, { draft: pr.draft === true, fork: pr.fork === true }));
   // A review on request only (`waiting`) waits on a person, never on the module.
   if (!n.moment || !n.slots.some((s) => s.state !== "covered" && s.state !== "waiting")) return null;
-  // The wait began at the first attempt since the moment's last review that posted (a recheck after it is a new wait).
-  const mine = runs.filter((r) => r.head === head && r.moment === n.moment && r.mandatory && r.kind !== "oneoff");
-  const posted = Math.max(0, ...mine.filter((r) => r.status === "done" && r.posted === "posted").map((r) => r.created));
-  const tries = mine.filter((r) => r.created > posted && r.status !== "skipped");
-  if (!tries.length) return null;
-  return { moment: n.moment, since: new Date(Math.min(...tries.map((r) => r.created))) };
+  // Each owed review waits from its own first attempt since that reviewer's last review that posted (a recheck after it is a new
+  // wait); a review another reviewer posted settles nothing here. The head waits from its oldest.
+  const mine = runs.filter((r) => r.head === head && r.moment === n.moment && r.mandatory && r.kind !== "oneoff" && r.status !== "skipped");
+  const starts = n.slots.filter((s) => s.state !== "covered" && s.state !== "waiting").flatMap((s) => {
+    const same = mine.filter((r) => sameCombo(r, s.combo));
+    const posted = Math.max(0, ...same.filter((r) => r.status === "done" && r.posted === "posted").map((r) => r.created));
+    return same.filter((r) => r.created > posted).map((r) => r.created);
+  });
+  return starts.length ? { moment: n.moment, since: new Date(Math.min(...starts)) } : null;
 }
 
 const CAUSE = /^pr:([^/]+\/[^/]+)\/(\d+):review-([a-z]+)$/;
@@ -47,35 +52,55 @@ function openOf(answer: unknown): { cause: string; episode: string }[] {
   return list.flatMap((i: unknown) => (typeof i === "object" && i !== null && "cause" in i && "episode" in i && typeof i.cause === "string" && typeof i.episode === "string" ? [{ cause: i.cause, episode: i.episode }] : []));
 }
 
-/** Raises each wait now past its bound and resolves each open one whose progress the rows show. Run once a tick, within its room. */
+/** Resolves each open incident whose progress the rows show, then raises each wait now past its bound. Run once a tick, within the
+ *  room it leaves the work pass. Open incidents come first (a few, each a PR's own rows) and are left out of the scan, so neither a
+ *  long backlog of stuck PRs nor an old incident held open starves the other. */
 export async function stuckReviews(ctx: HostApi): Promise<void> {
-  const room = tickRoom(ctx);
+  const inRoom = tickRoom(ctx);
+  const stop = Date.now() + STUCK_BUDGET_MS;
+  const room = () => inRoom() && Date.now() < stop;
   const cfg = await loadConfig(ctx);
   const open = openOf(await ctx.host("incident.open", {})).flatMap((i) => {
     const m = CAUSE.exec(i.cause);
     return m?.[1] && m[2] && m[3] ? [{ ...i, repo: m[1], number: Number(m[2]), moment: m[3] }] : [];
   });
-  // PRs whose head has had a mandatory review owed longer than the bound, an attempt no later review of its moment posted over
-  // (oldest first, as many as the tick's room takes), and those with an open incident.
+  for (const i of open) {
+    if (!room()) return;
+    const entry = entryOf(cfg, i.repo);
+    if (!entry) continue;
+    const row = (await ctx.db.query("select * from prs where repo = $1 and number = $2", [i.repo, i.number])).rows[0];
+    const [head, ...since] = i.episode.split(":");
+    // What was observed: the PR closed, moved to a new head, or the wait ended or started over. Nothing observed (a head whose
+    // tier is not read yet): the incident stays open.
+    const closed = !row || row.open !== true;
+    const moved = !closed && text(row.head) !== head;
+    const wait = closed || moved ? null : await waitOf(ctx, entry, row);
+    const progress = closed ? "its pull request closed"
+      : moved ? "its head moved on"
+      : wait === undefined ? undefined
+      : !wait || wait.moment !== i.moment ? `its ${i.moment} reviews are posted or no longer owed`
+      : wait.since.toISOString() !== since.join(":") ? "its review wait started over"
+      : undefined;
+    if (progress) await ctx.host("incident.resolve", { cause: i.cause, episode: i.episode, evidence: `${i.repo}#${i.number}: ${progress}`.slice(0, 500) });
+  }
+  // PRs whose head has had a mandatory review owed longer than the bound, an attempt no later review of the same reviewer and moment
+  // posted over (oldest first, as many as the room takes), and without an incident of their own open.
   const { rows } = await ctx.db.query(
     `select p.* from prs p join lateral (select min(r.created_at) as since from runs r where r.repo = p.repo and r.number = p.number and r.head = p.head and r.mandatory and r.kind <> 'oneoff'
        and not (r.status = 'done' and r.posted = 'posted') and r.status <> 'skipped'
-       and not exists (select 1 from runs d where d.repo = r.repo and d.number = r.number and d.head = r.head and d.moment = r.moment and d.mandatory and d.status = 'done' and d.posted = 'posted' and d.created_at > r.created_at)) w on true
-     where p.open and p.number > 0 and ((w.since < now() - make_interval(secs => $1)) or (p.repo || '#' || p.number) = any($2::text[]))
-     order by w.since nulls last`,
+       and not exists (select 1 from runs d where d.repo = r.repo and d.number = r.number and d.head = r.head and d.moment = r.moment and d.engine = r.engine and d.model = r.model and d.effort = r.effort
+         and d.mandatory and d.status = 'done' and d.posted = 'posted' and d.created_at > r.created_at)) w on true
+     where p.open and p.number > 0 and w.since < now() - make_interval(secs => $1) and not ((p.repo || '#' || p.number) = any($2::text[]))
+     order by w.since`,
     [BOUND_MS / 1000, open.map((i) => `${i.repo}#${i.number}`)],
   );
   const now = Date.now();
-  const held = new Set(open.map((i) => `${i.cause} ${i.episode}`));
-  const looked = new Map<string, { moment: string; since: Date } | null>();
   for (const pr of rows) {
     if (!room()) return;
     const [repo, number] = [text(pr.repo), Number(pr.number)];
     const entry = entryOf(cfg, repo);
     if (!entry) continue;
     const wait = await waitOf(ctx, entry, pr);
-    if (wait === undefined) continue;
-    looked.set(`${repo}#${number}`, wait);
     if (!wait || now - wait.since.getTime() <= BOUND_MS) continue;
     const cause = `pr:${repo}/${number}:review-${wait.moment}`;
     // The kernel takes no longer cause: said loudly, and the other PRs' incidents go on.
@@ -83,28 +108,10 @@ export async function stuckReviews(ctx: HostApi): Promise<void> {
       console.error(`code-review: ${repo}#${number}'s review is stuck but its incident name is too long for the kernel`);
       continue;
     }
-    const episode = `${text(pr.head)}:${wait.since.toISOString()}`;
-    if (held.has(`${cause} ${episode}`)) continue;
     await ctx.host("incident.raise", {
-      cause, episode,
+      cause, episode: `${text(pr.head)}:${wait.since.toISOString()}`,
       title: `${repo}#${number}: code review owed past its bound`,
       body: `The mandatory ${wait.moment === "open" ? "opening" : "push"} review of https://github.com/${repo}/pull/${number} at ${text(pr.head).slice(0, 12)} is still owed since its first attempt at ${wait.since.toISOString()}, longer than code review's own ${BOUND_MS / MIN} minutes. Its runs and their causes are on the code review page.`,
     });
-  }
-  for (const i of open) {
-    if (!room()) return;
-    if (!entryOf(cfg, i.repo)) continue;
-    const row = rows.find((r) => text(r.repo) === i.repo && Number(r.number) === i.number) ?? (await ctx.db.query("select open, head from prs where repo = $1 and number = $2", [i.repo, i.number])).rows[0];
-    const [head, ...since] = i.episode.split(":");
-    const wait = looked.get(`${i.repo}#${i.number}`);
-    // What was observed: the PR closed, moved to a new head, or the wait ended or started over. Nothing observed (a head whose
-    // tier is not read yet): the incident stays open.
-    const progress = !row || row.open !== true ? "its pull request closed"
-      : text(row.head) !== head ? "its head moved on"
-      : wait === undefined ? undefined
-      : !wait || wait.moment !== i.moment ? `its ${i.moment} reviews are posted or no longer owed`
-      : wait.since.toISOString() !== since.join(":") ? "its review wait started over"
-      : undefined;
-    if (progress) await ctx.host("incident.resolve", { cause: i.cause, episode: i.episode, evidence: `${i.repo}#${i.number}: ${progress}`.slice(0, 500) });
   }
 }

@@ -60,3 +60,16 @@ test("a stuck review's incident is resolved when the PR's head moves on", async 
   await tick(h);
   expect(await open()).toEqual([]);
 });
+
+test("a review one reviewer posted does not hide the wait of another mandatory reviewer", async () => {
+  const two = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE, { ...GATE, model: "m/second" }] } } }] };
+  h = await fresh({ code_review: two }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliverPr(h, [event("pull_request.opened", pr(7, A))]);
+  await newRuns(h);
+  await h.db.owner.pool.query(`update ${T}.runs set created_at = now() - interval '5 hours'`);
+  // The first reviewer's review posted (later than the second's attempt); the second is still owed.
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted', created_at = now() - interval '4 hours' where model = 'm/gate'`);
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'running', started_at = now() - interval '5 hours' where model = 'm/second'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+});
