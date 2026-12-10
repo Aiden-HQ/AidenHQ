@@ -100,9 +100,9 @@ export function keptPorts(e: Exposure): number[] {
  * (`site`, kept-addresses.ts: allocated once so it never takes the board's kept ports or the front door's). */
 export type AppPort = { port: number; app: string; site?: number | undefined };
 /** Caddy's site for the i-th old apps-node URL, on the tailnet address: the apps node's serve sends that port there. */
-export const APPS_NODE_BASE = 3300;
+const APPS_NODE_BASE = 3300;
 export const APPS_NODE_MAX = 100;
-export const appsNodePort = (i: number): number => APPS_NODE_BASE + i;
+const appsNodePort = (i: number): number => APPS_NODE_BASE + i;
 /** The redirect site's host port for the i-th old app URL: the one its record carries, else the base's own. */
 export const appSitePort = (a: AppPort, i: number): number => a.site ?? appsNodePort(i);
 /** One free port from 3300 up for each old app URL's redirect site, skipping every address already taken on the host's tailnet address
