@@ -35,8 +35,8 @@ ApplicationSet, Kargo, GKE Sandbox (gVisor ComputeClass), Cilium.
   `AIDENHQ_LAUNCHER_URL` + `AIDENHQ_LAUNCHER_KEY_FILE`.
 - Holds: independent `operator` and `upgrade` holds, each cleared only by its owner with a revision check. Instance
   pause/resume live on the host's private API (the kernel forwards); per-agent pause in the kernel.
-- `host`: one replica, `Recreate`, a Lease; mutations check the Lease epoch and store `resourceVersion`; readiness =
-  process up; release health = `GET /release`.
+- `host`: one replica, `Recreate`; store writes use `resourceVersion`; readiness = process up; release health =
+  `GET /release`.
 - Metrics: `GET /metrics` on `kernel:9464`, bearer `metrics_key`, never on a public route.
 - Box pod Pending deadline: 5 minutes, then a recoverable failure; its result is written before the pod is deleted.
 - Operator routes (bearer `ops_key`), one wire schema in a shared JSON fixture tested in both repos: `POST /v1/ops/pause
@@ -44,6 +44,11 @@ ApplicationSet, Kargo, GKE Sandbox (gVisor ComputeClass), Cilium.
   "operator" } }` (empty `steps` = nothing to revoke), `GET /v1/ops/agents` → array.
 - Primer callback setting `primer_callback: loopback | board` (default `loopback`).
 - GKE node pools ≥ `1.36.2-gke.1368000`.
+
+## Reviews
+
+At most two review rounds per iteration (owner, 2026-12-10). Fix a finding only if a person hits it in normal use;
+answer extreme or speculative cases `by design` and add no machinery for them.
 
 ## Review Focus
 
@@ -85,7 +90,7 @@ class, tolerations, node) is defined here.
 
 **Files:** Create `core/src/kube/client.ts` (namespace-scoped wrapper), `core/src/kube/runtime.ts`,
 `core/src/kube/pods.ts`. Test: `core/test/kube/fake-api.ts` (in-memory pods, configmaps, secrets, deployments, services,
-leases, httproutes, exec/log streams), `core/test/kube/runtime.test.ts`.
+httproutes, exec/log streams), `core/test/kube/runtime.test.ts`.
 
 **Interfaces — Produces:** `kubeRuntime(k: KubeClient, o: { node: string; runtimeClass: string; placement: Placement;
 registry: string }): Runtime`; `podFor(i: LaunchInputs, o): V1Pod`.
@@ -96,10 +101,10 @@ registry: string }): Runtime`; `podFor(i: LaunchInputs, o): V1Pod`.
   `runner` refuse with "not on this host yet".
 - [ ] Implement until green. Commit `feat(kube): session, check, job and claude boxes as pods`.
 
-### Task 3: `kubeHost`, store, lease, `reconcile`, hold
+### Task 3: `kubeHost`, store, `reconcile`, hold
 
 **Files:** Create `core/src/kube/host.ts` (`Host`), `core/src/kube/store.ts` (`StateStore` on ConfigMap
-`aidenhq-updater`), `core/src/kube/lease.ts`, `core/src/kube/hold.ts`, `core/src/kube/main.ts` (`aidenhq host`:
+`aidenhq-updater`), `core/src/kube/hold.ts`, `core/src/kube/main.ts` (`aidenhq host`:
 private updater API on `:8300` with bearer (incl. instance pause/resume), launcher on `:8201`, box listener
 `:8200`, `/release`). Modify `core/bin/updater.ts`
 (`reconcile` verb), `core/bin/aidenhq.ts` (`host` case), `core/src/updater/install.ts` and `seed.ts` (the real order: seed → Postgres → migrate →
@@ -109,7 +114,7 @@ whenever no release is installed; master key and Postgres login read from Secret
 **Interfaces:** Consumes `runUpgrade`, `resume`, `repair`, `unfinished` (`core/src/updater/run.ts`), `createApi`
 (`api.ts`). Produces `kubeHost(k, o): Host` (no-ops: `prune`, `capBuildCache`, `tidySecrets` → null,
 `missingImageBytes` → 0; `pull` checks each image exists; a hosted mode checks the running host image against the manifest's `aidenhq` image instead of
-`selfDigest`/`selfReplace`; the store carries its own format version; `migrate`, `dump`, `restoreDump` run as pods on the right claims and `migrationEnded`/`restoreEnded`
+`selfDigest`/`selfReplace`; `migrate`, `dump`, `restoreDump` run as pods on the right claims and `migrationEnded`/`restoreEnded`
 watch them); `hold.set(owner, reason): Promise<number>`, `hold.clear(owner, revision)`; `reconcile(desired:
 CoreManifest)`.
 
@@ -119,8 +124,7 @@ CoreManifest)`.
   `/release` is 200 only when settled, phase `good`, running = desired,
   every object reconciled and the board's `/ready` matches release and install id; an operator hold set during reopen survives the
   upgrade's clear; resume after a full instance pause works with the kernel down; a settled tenant whose host moved
-  node reconciles its recorded generation onto the new node; a Lease taken over mid-mutation stops the old host's
-  writes; a restore after open pins the target and is not reapplied by the next reconcile; `lastConfig` survives a host
+  node reconciles its recorded generation onto the new node; `lastConfig` survives a host
   restart and the kernel reads it from `/status`; `/release` stays non-200 after a failed module rollout; while held, launches, `/config` and builds are refused; `/update` refuses before `202`
   ("updated by its platform"); an owner's edited setting is not re-seeded.
 - [ ] Implement until green. Commit `feat(kube): the updater as the Kubernetes host`.
@@ -141,8 +145,7 @@ adapters, `placeModuleServices` and `vaultFiles`, including `foreign_hold`), `co
 
 **Files:** Modify `core/src/lifecycle/updater-client.ts` (`httpCall(url, keyFile)`), `core/src/lifecycle/kernel.ts` (pick the
 HTTP or socket client at the `socketClient(...)` call site), `core/src/lifecycle/updates.ts` (platform-managed releases:
-no discovery or filing; status, alerts and incident polling kept), `core/src/modhost/credentials.ts` (a disconnect keeps
-encrypted retry material until the vendor revocation is terminal), Better Auth cookie config and `core/src/board/auth-routes.ts` (`__Host-` names
+no discovery or filing; status, alerts and incident polling kept), Better Auth cookie config and `core/src/board/auth-routes.ts` (`__Host-` names
 over https at issue, read, handoff, clear), `core/src/board/http.ts` (exact Origin on cookie-authenticated mutations),
 `core/src/modhost/signin.ts` + `core/src/board/start.ts` (one setting-aware Primer redirect resolver),
 `core/modules/primer/manifest.yaml`. Create `core/src/ops/routes.ts`, `core/src/ops/metrics.ts`. Test:
@@ -153,7 +156,7 @@ over https at issue, read, handoff, clear), `core/src/board/http.ts` (exact Orig
   a cross-origin cookie POST is refused; `primer_callback: board` registers `https://<board>/primer/callback` from both
   call sites; pause `{agent}` stops that agent and resume restores only what pause recorded; revoke-all fences new access
   (OIDC sign-in refused), revokes every user and connection account while adapters run, returns per connection `done |
-  pending | operator`, survives resume and restart; a vendor timeout then restart retries the revocation; `/v1/ops/agents` and `/metrics` contain no free text and
+  pending | operator`, survives resume and restart; a vendor that times out is reported `pending`; `/v1/ops/agents` and `/metrics` contain no free text and
   `/metrics` answers only on 9464 with the key.
 - [ ] Implement until green. Commit `feat(core): hosted transport, sign-in hardening, Primer callback, operator and metrics routes`.
 
@@ -178,21 +181,19 @@ the legacy line ships.
 **Files:** `core/src/kube/apps.ts` (Deployment + Service + exact-host HTTPRoute per app generation, hosts from the one
 derivation in `core/src/settings/host-apply.ts` and `gateTable()`), `core/src/kube/builds.ts` (broker client
 `POST /v1/builds/uploads`, `POST /v1/builds`, `GET /v1/builds/<id>`, projected token audience `aidenhq-builds` bound to
-the host's ServiceAccount; job id and image reference persisted across retries), `core/launcher/appbuild.ts`
+the host's ServiceAccount; a lost response resubmits), `core/launcher/appbuild.ts`
 (`/app-builds/:id` through the broker; `AppBuildView.ready` carries the pullable reference), the gate's 3131/3132 callers recognised by pod
 label + policy instead of Docker ranges, one stable HTTPRoute per hostname from one hostname set (defaults, shares, My
 Apps). Tests: `core/test/kube/apps.test.ts`, `builds.test.ts`.
 
-- [ ] Tests: all three gate doors across an app generation change; source commit → broker build → running app at `<app>.<handle>.<domain>` via `gate:3130`; a lost submission
-  response resumes the same job; a label over 63 characters is refused; previews stay off; a host outside the tenant is
+- [ ] Tests: all three gate doors across an app generation change; source commit → broker build → running app at `<app>.<handle>.<domain>` via `gate:3130`;  a label over 63 characters is refused; previews stay off; a host outside the tenant is
   refused; runner pods use the release's runner image.
 - [ ] Implement until green. Commit `feat(kube): apps, builds and runners`.
 
 ### Task 7b: Build broker change (provisioner, alongside Lane B)
 
-- [ ] Admit the host ServiceAccount (and its Cilium edges both ways); an idempotent submission key bound to tenant and
-  inputs; lookup after an uncertain response; carry Dockerfile, target and build-arg options. Test a lost response
-  across broker and host restarts.
+- [ ] Admit the host ServiceAccount (and its Cilium edges both ways); carry Dockerfile, target and build-arg options.
+  Test a build from the host's identity end to end.
 
 ## Lane C, aidenhq-distro (parallel to Lane A)
 

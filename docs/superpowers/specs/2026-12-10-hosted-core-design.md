@@ -56,8 +56,8 @@ platform picks the release).
 
 Updater changes: a `reconcile` command, the hosted entry: start Postgres, then `runUpgrade` to the release named in the
 values (the Kargo promotion stands in for the kernel's review of the manifest), or `resume` an unfinished run; a
-ConfigMap-backed `StateStore` and a Lease in place of `flock`; a `/healthz` readiness route that answers 200 only when
-`settled`, phase `good` and the running release equals the desired one, so Argo and Kargo see "upgraded", not "pod up".
+ConfigMap-backed `StateStore` (one replica with `Recreate` stands in for `flock`); a `/release` route that answers 200
+only when the desired release is settled and reconciled (Section 5b), so Kargo sees "upgraded", not "pod up".
 `kubeHost` no-ops: `prune`, `capBuildCache`, `tidySecrets`, `missingImageBytes` (0), `pull` (checks each image
 exists); `selfDigest` returns the manifest's updater digest and `selfReplace` throws (Argo replaces the image).
 An older updater image meeting newer state fails loudly (the state format is a literal), never acts on it.
@@ -140,9 +140,9 @@ to core's `/auth/oidc/callback`, and logs no callback query strings; the provisi
 - Only graduated core releases reach hosted: Kargo's Warehouse follows distro `core/stable.json`.
 - distro `release-core.yml` gains the AR mirror (extend `mirror-ar.yml` to read `core/releases/`; the WIF pool pins that
   workflow, so no infra PR) so every core release's images reach Artifact Registry. dry-dock stops vendoring a tgz.
-- Kargo stages us -> canary -> everyone (unchanged); it promotes one bundle (release manifest, mirrored digests, chart
-  revision) after checking every artifact exists. The chart is pinned from git at the release tag at first (no OCI
-  publishing dependency); every Polygon-specific choice is a value (ingress, storage, runtime, broker, secrets).
+- Kargo stages us -> canary -> everyone (unchanged); it promotes one bundle (the published release manifest and its sha256, mirrored
+  digests, and the chart at the manifest's `kernel` commit) after checking every artifact exists (no OCI publishing
+  dependency); every Polygon-specific choice is a value (ingress, storage, runtime, broker, secrets).
 - The release reaches the updater as a value (the `host` Deployment's image and a `release` value); Argo rolls the `host`
   pod and `reconcile` runs the updater's own sequence: quiesce writers, one verified dump with roles, migrate, start the
   held kernel, `heldChecks`, open, ready. Kargo marks a stage healthy only after the `host` readiness route reports the
@@ -160,10 +160,9 @@ to core's `/auth/oidc/callback`, and logs no callback query strings; the provisi
   its owner with a revision check; while any hold is set the launcher, `/config` and builds refuse new work, and the host
   quiesces through `Host.quiesce` and records what to restart. `offboarded` is kept in the host's store (outside the
   database an upgrade might restore) and checked before any reopen or restart.
-- Single writer: `host` is one replica, `Recreate`, holding a Lease; every mutation checks the Lease epoch and the store's
-  `resourceVersion`, and migration and restore pods carry the epoch and attempt so a successor observes them before
-  retrying. The host checks its own running image against the manifest's `aidenhq` image (a hosted mode, not a faked
-  `selfDigest`); the hosted store has its own format version, and an older host stops before any mutation.
+- Single writer: `host` is one replica with `Recreate`, so two never run together; store writes use the ConfigMap's
+  `resourceVersion`. The host checks its own running image against the manifest's `aidenhq` image (a hosted mode, not a
+  faked `selfDigest`); an older host meeting newer state fails loudly, as the state format already does.
 - Node move: the host is the anchor. When its node is gone, the provisioner (which needs no volume) scales the
   host-owned Deployments to 0, waits for the claim to detach, and lets the host start on a new node; the host's start
   reconciles the recorded generation onto its node even when the run is already settled.
@@ -171,8 +170,7 @@ to core's `/auth/oidc/callback`, and logs no callback query strings; the provisi
   reach the launcher and updater during an upgrade. Release health is a separate route, `/release`, reporting the desired
   release settled, every desired object reconciled, and the board's `/ready` matching the release and install id; Kargo
   and the provisioner read that, plus an external smoke.
-- Restore after open is the updater's own restore verb under the same lock, with the recovery target pinned so the next
-  reconcile does not reapply the failed release until the platform promotes again.
+- Restore after open is rare and manual: the operator holds the Kargo stage, then runs the updater's own restore verb.
 
 ### 6. Module services, boxes and workload ownership
 
@@ -182,8 +180,8 @@ pause, upgrade quiesce, node moves and offboarding. The launcher keeps its HTTP 
 `docker run` arguments. Interactive streams (terminals, the Claude box) use the pod exec API's streams. The gate
 recognises app and canary callers by pod labels and NetworkPolicy (its 3131 and 3132 listeners accept only those pods)
 instead of Docker address ranges. One stable HTTPRoute per app hostname, from one hostname set (defaults, shares, My
-Apps). App builds need a broker change: admit the host's identity, an idempotent submission key, lookup after an
-uncertain response, and the existing Dockerfile, target and build-arg options. A box pod that stays Pending past a deadline fails as a recoverable
+Apps). App builds need a broker change: admit the host's identity and carry the existing Dockerfile, target and build-arg
+options (a lost response simply resubmits; a duplicate build is harmless). A box pod that stays Pending past a deadline fails as a recoverable
 outcome, so one unschedulable box never holds a computer slot. Generation fencing, result retention,
 termination, exec streams and digest resolution are ported behind the existing launcher schemas and clients. Hosted
 support is published per kind (session first; then check, job, claude; then app, build, runner).
@@ -210,7 +208,7 @@ seconds, so core keeps a small operator API, generic for any operator (not hoste
 The instance record's `paused` stays for the durable path: the chart scales its Deployments to 0 and the provisioner
 removes host-labelled workloads (the kernel is down then); offboarding is the provisioner's
 `offboard`, in this order: revoke-all while adapters still run (new access fenced at once, every user and connection
-account revoked, retryable or manual outcomes recorded), then pause, then gateway key, Slack app, secrets; data kept 30
+account revoked; a vendor that fails is reported `pending` for the operator), then pause, then gateway key, Slack app, secrets; data kept 30
 days and restorable. One wire schema for the four routes, shared by the kernel and the provisioner's client and tested at
 both ends.
 
@@ -229,7 +227,7 @@ both ends.
 
 | Repo | Change |
 | --- | --- |
-| Aiden-HQ/AidenHQ | `core/src/kube/` (`kubeHost`, ConfigMap store, Lease, launcher Kubernetes runtime), updater `reconcile` and readiness route, TCP updater transport, shared placement `plan`, a new core chart `deploy/helm/core` with `values.schema.json`, `__Host-` cookies, Origin checks, Primer callback setting, operator and metrics routes; new `docs/hosting/kubernetes.md` + ADR. The legacy chart, `kernel/src/kube/` and `docs/design/hosted.md` stay while the legacy line still ships from `kernel/` and go with it |
+| Aiden-HQ/AidenHQ | `core/src/kube/` (`kubeHost`, ConfigMap store, launcher Kubernetes runtime), updater `reconcile` and readiness route, TCP updater transport, shared placement `plan`, a new core chart `deploy/helm/core` with `values.schema.json`, `__Host-` cookies, Origin checks, Primer callback setting, operator and metrics routes; new `docs/hosting/kubernetes.md` + ADR. The legacy chart, `kernel/src/kube/` and `docs/design/hosted.md` stay while the legacy line still ships from `kernel/` and go with it |
 | aidenhq-distro | `mirror-ar.yml` reads core release manifests; `release-core.yml` dispatches it |
 | 0xPolygon/primer | trusted callback pattern in config (Daryl offered) |
 | dry-dock #1545 | rebase on core's chart and manifest (no paperclip/board images), new hosts, the five review items (provisioner cap, default-deny rewrite, ComputeClass serviceAccount, `requests.storage`, CI renders per cohort) |
