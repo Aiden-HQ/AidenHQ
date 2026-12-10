@@ -9,7 +9,7 @@ import { close, comment, createTask } from "../../../src/work/index.ts";
 import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { loopsWorld, rows } from "./world.ts";
+import { loopsWorld, rows, scriptLoops } from "./world.ts";
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -35,7 +35,7 @@ async function asAgent(x: HostWorld, calls: { tool: string; args: unknown; conne
   const agent = AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'open-loops'", [x.ws]))[0]?.id);
   let out: ToolResult[] | undefined;
   const mine = Promise.withResolvers<TaskId>();
-  x.bodies.set(agent, async (a) => {
+  scriptLoops(x, async (a) => {
     if (a.task !== (await mine.promise)) return {};
     const got: ToolResult[] = [];
     for (const c of calls) got.push(await a.tool(`${c.tool}#${step++}`, { connection: c.connection ?? "open-loops", tool: c.tool, args: c.args }));

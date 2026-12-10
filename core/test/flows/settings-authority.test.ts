@@ -727,6 +727,8 @@ test("a self-task filed from the owner's chat verifies the owner's quote on its 
   const said = "Give intake send on chat, please.";
   let change = { changes: [{ subject: { kind: "grant" as const, agent: intake, connection: "chat" }, value: ["send"], base: 1 }], quote: said };
   // The owner's chat: change_settings names change_authority, and the run files the self-task as it was told.
+  // The first turn runs a body that does nothing, installed before the task so the real body replaces it between settled runs.
+  x.bodies.set(agent, async () => ({}));
   const chat = await x.task(agent);
   await x.settled(chat);
   const results: ToolResult[] = [];

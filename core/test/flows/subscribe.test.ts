@@ -151,6 +151,8 @@ test("close_marked ends the open tasks this module's subscriber filed with the m
 test("close_marked with unarmed_item closes only while that item is still the task's newest and unarmed", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
+    // The created task's first run does nothing; the holding body replaces it between settled runs.
+    s.w.bodies.set(agent, async () => ({}));
     const sub = await s.sub();
     s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix PR 9", markers: ["fix:a#9"] }));
     await s.post({ id: "g1" });
@@ -941,6 +943,8 @@ test("a stop batched after the owner's message stops the run that message starts
 test("a stop in a thread with no chat of its own stops nothing, never the DM's chat", () =>
   run(async (s) => {
     const agent = await s.w.agent("aide");
+    // The DM's first turn runs a body that does nothing, installed before its task so the live one replaces it between settled runs.
+    s.w.bodies.set(agent, async () => ({}));
     const dm = await s.w.task(agent, { title: "Chat with aide" });
     await s.w.settled(dm);
     await channelChat(s.w.q, agent, dm);

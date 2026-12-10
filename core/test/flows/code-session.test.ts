@@ -176,6 +176,9 @@ test("continue is authorized before anything is copied", async () => {
   const a = await x.agent("eng");
   const b = await x.agent("other");
   for (const g of [a, b]) await x.tx((t) => grant(t, g, "code", "code_session"));
+  // The first run does nothing, to leave a settled task; the scripted body replaces it between settled runs.
+  x.bodies.set(a, async () => ({}));
+  x.bodies.set(b, async () => ({}));
   const own = await x.task(a, { title: "own" });
   const theirs = await x.task(b, { title: "theirs" });
   await x.settled(own);
@@ -214,6 +217,8 @@ test("a continuation stopped before it started still continues the chain", async
   const { world: x } = await setup();
   const a = await x.agent("eng");
   await x.tx((t) => grant(t, a, "code", "code_session"));
+  // The first run does nothing, to leave a settled task; the scripted body replaces it between settled runs.
+  x.bodies.set(a, async () => ({}));
   const task = await x.task(a, { title: "chain" });
   await x.settled(task);
   const spec = (id: string, resumeFrom?: { sandbox: string; checkpoint: number }) => ({
@@ -282,7 +287,7 @@ test("fork provenance is task-wide", async () => {
   const b = await x.agent("eng2");
   await x.tx((t) => grant(t, b, "code", "code_session"));
   caller(x, b, [{ name: "s", args: { repo: "local/demo", branch: "agent/t/y", prompt: "p" } }]);
-  x.bodies.delete(b);
+  x.bodies.set(b, async () => ({}));
   const marked = await x.task(b);
   await x.settled(marked);
   await x.tx((t) => markUntrusted(t.tx, t.ws, marked, "filed on a fork's PR"));

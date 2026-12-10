@@ -71,12 +71,30 @@ export async function world(o: WorldOpts = {}) {
   // `frozenAt`, when set, stops the clock there (a tape replay's requests carry the time they were recorded at).
   const clock: { offsetMs: number; frozenAt?: number } = { offsetMs: 0 };
   const now = () => new Date(clock.frozenAt ?? Date.now() + clock.offsetMs);
-  const bodies = new Map<string, AttemptBody>();
   const calls = new Map<string, number>();
+  // A task's first run starts the moment it is created, so a body set after its agent's work began loses the race: the default
+  // body answers that run. The registry refuses a set once the default body has answered a run for the agent; install the body
+  // before creating the agent's tasks. (A body replaced between scripted runs is fine.)
+  const unscripted = new Set<string>();
+  const bodies = new (class extends Map<string, AttemptBody> {
+    override set(agent: string, b: AttemptBody) {
+      if (unscripted.has(agent)) throw new Error(`bodies.set for agent ${agent} after its work started: the default body already answered a run. Install the body before creating its tasks, as family({ childBody }) does`);
+      return super.set(agent, b);
+    }
+    // A shared world's reset starts the next test clean.
+    override clear() {
+      unscripted.clear();
+      super.clear();
+    }
+  })();
   const body: AttemptBody = async (a) => {
     calls.set(a.agent, (calls.get(a.agent) ?? 0) + 1);
     const b = bodies.get(a.agent);
-    return b ? b(a) : {};
+    if (!b) {
+      unscripted.add(a.agent);
+      return {};
+    }
+    return b(a);
   };
   if (!o.restart) {
     await db.owner.tx(async (tx) => {

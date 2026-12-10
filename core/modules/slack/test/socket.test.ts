@@ -315,6 +315,9 @@ describe("an agent's own Slack app", () => {
   let creds: Record<string, Record<string, string>>;
   beforeAll(async () => {
     ({ h: x, api, creds } = await world({ agents: true, review: true }));
+    // The summons Ada's DMs file run a body that does nothing; the test that scripts her replaces it between settled runs.
+    const ada = (await x.q("select id from core.agents where key = 'ada'"))[0]?.id as Awaited<ReturnType<typeof x.agent>>;
+    x.bodies.set(ada, async () => ({}));
   });
   afterAll(closeWorld);
   const app = (agent: string) => x.db.owner.pool.query("select app_id, bot_user, state from mod_slack.agent_apps where agent = $1", [agent]).then((r) => r.rows[0]);

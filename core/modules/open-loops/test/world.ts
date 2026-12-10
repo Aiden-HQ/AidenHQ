@@ -3,6 +3,7 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AttemptBody } from "../../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -50,8 +51,14 @@ function root(): string {
 export async function loopsWorld(): Promise<HostWorld> {
   const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
   if (h.host.registry.refused.size || !h.host.registry.modules.has("open-loops")) throw new Error(`open-loops did not load: ${JSON.stringify([...h.host.registry.refused])}`);
+  // The module's own tasks run from the first tick, so the agent's body is installed once, here, and tests swap what it runs.
+  const agent = String((await h.q("select id from core.agents where workspace_id = $1 and key = 'open-loops'", [h.ws]))[0]?.id);
+  h.bodies.set(agent, async (a) => (await script.get(h)?.(a)) ?? {});
   return h;
 }
+
+const script = new WeakMap<HostWorld, AttemptBody>();
+export const scriptLoops = (h: HostWorld, body: AttemptBody) => void script.set(h, body);
 
 /** Open Loops' own rows, read as the owner of the database. */
 export const rows = async (h: HostWorld, sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql, params)).rows;
