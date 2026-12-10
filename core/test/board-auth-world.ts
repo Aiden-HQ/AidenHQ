@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
+import { createIdentity } from "../src/identity/index.ts";
 import { sseRoutes, startHub, type AnyRoute, type RawRoute } from "../src/board/index.ts";
 import { world, type World } from "./fixture.ts";
 import { until } from "./until.ts";
@@ -39,9 +40,11 @@ export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTi
     cleanups.push(() => hub.close());
     extra.push(...sseRoutes(w.core.store, hub, { subscribe: () => () => undefined }, w.core.identity));
   }
+  // The runtime makes its identity https-aware from the board's origin; this listener's origin is only a label, so the same is done here.
+  const identity = o.origin?.startsWith("https:") ? createIdentity(w.core.store, () => "test-secret-0123456789-0123456789-0123456789", true) : w.core.identity;
   const http = boardHttp({
     store: w.core.store,
-    identity: w.core.identity,
+    identity,
     writes: w.core.writes,
     ws: w.ws,
     settingOf: (ws, k) => (settings.has(k) ? settings.get(k) : w.core.view.get(ws, k)),
@@ -54,6 +57,8 @@ export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTi
   });
   cleanups.push(() => http.stop());
   const base = http.url;
+  // The Origin the board's own page sends.
+  const origin = o.origin ?? base;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
   const totp = () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
   const signIn = async (): Promise<string> => {
@@ -63,7 +68,7 @@ export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTi
   };
   // A JSON mutation from the board's own page.
   const post = (path: string, cookie: string, body: unknown = {}, method = "POST") =>
-    at(path, { method, headers: { cookie, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
+    at(path, { method, headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify(body) });
   // A setting as the view and the rows both hold it; `settings` alone is a view that lags its row.
   const set = async (k: string, v: unknown) => {
     settings.set(k, v);
@@ -71,7 +76,7 @@ export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTi
   };
   const row = (k: string, v: unknown) =>
     w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, k, JSON.stringify(v)]));
-  return { w, user, base, at, signIn, post, settings, set, row, totp, extra };
+  return { w, user, base, origin, at, signIn, post, settings, set, row, totp, extra };
 }
 export type Board = Awaited<ReturnType<typeof setup>>;
 export const cookieOf = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");

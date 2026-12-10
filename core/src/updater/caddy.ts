@@ -181,7 +181,7 @@ const GLOBAL = `{
 # The Board's sign-in cookies are host-scoped, not port-scoped, so a service on the same host at another port gets none of them.
 (trusted) {
 	import strip
-	header_up Cookie "(^|;\\s*)better-auth\\.[^;=]+=[^;]*" "$1"
+	header_up Cookie "(^|;\\s*)(__Host-)?better-auth\\.[^;=]+=[^;]*" "$1"
 	header_up Cookie ";\\s*;" ";"
 	header_up Cookie "^;\\s*" ""
 	header_up Cookie ";\\s*$" ""
