@@ -248,6 +248,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const before = was[String(p.n)];
     // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since.
     p.author_kind = before?.author_kind && !bot(p.author) ? before.author_kind : await kindOf(p.author, p.association, p.body);
+    const kindBefore = before?.author_kind ?? "outside";
     now_[String(p.n)] = p;
     const base = pull(p);
     if (!before) {
@@ -262,6 +263,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     // A retitle and a retarget are each their own event: a base change is never hidden behind a title change.
     if (before.title !== p.title) emit({ ...base, id: nextId(`${repo}#${p.n}:title`), kind: "pull_request.edited", data: { ...record(p), changed: "title" } });
     if (before.base_ref !== p.base_ref) emit({ ...base, id: nextId(`${repo}#${p.n}:base`), kind: "pull_request.edited", data: { ...record(p), changed: "base", base_ref_before: before.base_ref } });
+    // A re-judged author is its own event: a subscriber caching facts keyed on events re-reads it at this same head.
+    if (kindBefore !== p.author_kind) emit({ ...base, id: nextId(`${repo}#${p.n}:author`), kind: "pull_request.edited", data: { ...record(p), changed: "author", author_kind_before: kindBefore } });
   }
   for (const [n, p] of Object.entries(was)) {
     if (now_[n]) continue;

@@ -295,3 +295,30 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   gh.head("o/r", "a".repeat(40), 0);
   expect((await scope.pass()).items.length).toBe(1);
 });
+
+test("an App PR re-judged from outside to agent at the same head is announced once as an author edit", async () => {
+  const app = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "NONE" };
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  let login: string | undefined;
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => login }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  // The PR opens with no App identity read yet: it stores as an outsider.
+  clock.now += 60_000;
+  gh.quietRepo("o/r", { pulls: [app] });
+  gh.head("o/r", app.head.sha, 1);
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
+  const opened = events(await scope.pass()).find((e) => e.kind === "pull_request.opened");
+  expect(opened?.data).toMatchObject({ author_kind: "outside" });
+  // The App's identity arrives with the head unchanged: the re-judgement is its own edit, naming what it was.
+  clock.now += 60_000;
+  login = "Acme-Fleet[bot]";
+  const edits = events(await scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  expect(edits).toHaveLength(1);
+  expect(edits[0]?.data).toMatchObject({ changed: "author", author_kind: "agent", author_kind_before: "outside" });
+  // The same identity next pass has nothing new to say.
+  clock.now += 60_000;
+  expect(events(await scope.pass()).filter((e) => e.kind === "pull_request.edited")).toEqual([]);
+});
