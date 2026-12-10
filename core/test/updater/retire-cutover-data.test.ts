@@ -46,7 +46,12 @@ async function world(o: { verified?: boolean; gateDaysAgo?: number; settledDaysA
   await q("insert into core.tasks (workspace_id, id, number, title, status, assignee_user_id, created_by, created_authority) values ($1, $2, 1, 'the cutover gate', 'done', $3, '{}'::jsonb, 'owner')", [ws, gate, owner]);
   await q("insert into cutover.runs (workspace_id, stage, ended_at) values ($1, 'tail', now())", [ws]);
   await q("insert into cutover.seqmap (workspace_id, legacy_seq, position) values ($1, 1, 1)", [ws]);
-  await q("create schema cutover_pc; create table cutover_pc.agents (id int primary key); create table cutover_pc.heartbeat_runs (id int references cutover_pc.agents (id)); insert into cutover_pc.agents values (1); insert into cutover_pc.heartbeat_runs values (1)");
+  // The snapshot's own setup reads its tables (the foreign key's lookup counts as an index scan on agents). A pooled session reports
+  // those counts only after it has idled a moment, which can land inside the script's watch window, so a session that ends does it.
+  const setup = new pg.Client({ connectionString: d.url });
+  await setup.connect();
+  await setup.query("create schema cutover_pc; create table cutover_pc.agents (id int primary key); create table cutover_pc.heartbeat_runs (id int references cutover_pc.agents (id)); insert into cutover_pc.agents values (1); insert into cutover_pc.heartbeat_runs values (1)");
+  await setup.end();
   await q("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, at) values ($1, 'import:cutover-gate', 'core', 'cutover-gate', 'imported', $2, now() - make_interval(days => $3))", [ws, gate, o.gateDaysAgo ?? 8]);
   if (o.verified !== false) {
     await q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'verify', 'runs', 'ok: fine', 'tail'), ($1, 'repair', 'owner_profile', 'merged', 'tail')", [ws]);
