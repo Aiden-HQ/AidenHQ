@@ -319,8 +319,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
-            // What the child said on its task before this run's answer: the requester hears it with the close or failure, not reply by reply.
-            const earlier = out.close || out.unfinished !== undefined ? await saidBefore(w, i.task) : [];
+            // What the child said on its task before this run's answer: the requester hears it with the close or failure, not reply by
+            // reply. Read before this run's own reply lands (a one-run close is known only after the pending step below).
+            const said = await saidBefore(w, i.task);
             const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
@@ -351,6 +352,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               !out.close && ended.kind === "done" && next.revision <= next.acked &&
               Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
             const closeAs = out.close ?? (oneRun ? "done" : undefined);
+            const earlier = closeAs || out.unfinished !== undefined ? said : [];
             const closing = closeAs !== undefined && next.revision <= next.acked;
             // The requesting agent is woken in this same transaction when the child closes, with its answer and what it said before, or,
             // from a child that did not finish, that it failed (as `end` tells it, under the same key) with what it said before too, so

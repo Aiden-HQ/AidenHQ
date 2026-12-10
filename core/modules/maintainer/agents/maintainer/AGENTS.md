@@ -56,8 +56,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
 2. Find the code path at that commit or reproduce the symptom (clone and `git log -S`, `git merge-base --is-ancestor <fix>
    <sha>`, or `github_repo_tree` and `github_repo_file`). Check the log line the report quotes and recent merged PRs.
 3. Judge it by the skill `triage`. A real bug gets `maintainer_brief_fix`: the brief names the repo, the symptom, the sha,
-   the `path:line`, the reproduction and the exact change wanted (a bundle's brief names the bug part only and asks for
-   `Refs`). Live-instance evidence a brief needs (skill `delegate-work`) comes from the issue and its reporter; where a Fleet
+   the `path:line`, the reproduction and the exact change wanted (a bundle's brief names the bug part only and passes
+   `refs: true`, so its PR says `Refs`). Live-instance evidence a brief needs (skill `delegate-work`) comes from the issue and its reporter; where a Fleet
    Steward report has none, the brief takes the skill's reproduction fallback. Any other outcome is one `github_issue_verdict`.
 4. A stalled release graduation (a distro graduation failure issue, the pre-release still pending) gets its cause fixed: the
    harness or baseline bug is filed (or fixed by its owning agent), then graduation runs again and promotes the release itself.
@@ -98,7 +98,7 @@ their own hand, comment on the issue naming that comment and ask them to re-appl
 again, once (look for a Maintainer comment already naming that answer first). Only a trusted collaborator's words decide.
 Carry out what the returned text says, with its words as the approved scope, and take `needs-decision` off once decided:
 - **Build it as asked, a variant it describes, or a setting toggle:** `maintainer_brief_fix`, quoting the comment as the
-  approved scope. A bundle whose bug part is still unfixed asks the PR for `Refs`, so the issue stays open on its bug.
+  approved scope. A bundle whose bug part is still unfixed passes `refs: true`, so the issue stays open on its bug.
 - **By design, or not wanted:** the `invalid` verdict with the collaborator's reason; a bundle's bug part stays open.
 - **Unclear:** one `ask` verdict naming the options; the answer is a new comment and a new task.
 

@@ -63,7 +63,7 @@ export async function maintainerConfigure(input: unknown, ctx: HostApi): Promise
   return { changes: summary, _aidenhq: { settings_change: [{ kind: "setting", key: "maintainer_repos", value: { repos: value } }] } };
 }
 
-const Brief = z.strictObject({ repo: z.string().trim().min(3), number: z.number().int().positive(), brief: z.string().trim().min(40).max(20_000) });
+const Brief = z.strictObject({ repo: z.string().trim().min(3), number: z.number().int().positive(), brief: z.string().trim().min(40).max(20_000), refs: z.boolean().optional() });
 
 /**
  * Hands an issue's fix to an Engineer, once: the fix already in flight (an open fix task, or an open PR from the repo saying it
@@ -77,6 +77,6 @@ export async function maintainerBriefFix(input: unknown, ctx: HostApi): Promise<
   const ref = `${r.repo}#${a.number}`;
   const active = await activeFix(ctx, r.repo, a.number);
   if (active) return { filed: false, ref, fix_task_open: active.task, open_prs: active.prs.map((n) => `${r.repo}#${n}`), next: "The fix is already in flight: nothing new is filed. Its merge closes the issue and is followed in code." };
-  await ctx.events.append({ kind: "maintainer.brief", sourceId: `brief:${ref}:${ctx.call.id}`, body: { resource: r.repo, data: { repo: r.repo, number: a.number, brief: a.brief } } });
+  await ctx.events.append({ kind: "maintainer.brief", sourceId: `brief:${ref}:${ctx.call.id}`, body: { resource: r.repo, data: { repo: r.repo, number: a.number, brief: a.brief, ...(a.refs ? { refs: true } : {}) } } });
   return { filed: true, ref, key: `maintainer-fix:${ref}`, next: "The Engineer's task is filed from this brief. Its merge, a cancelled or failed attempt and a pull request closed unmerged are followed in code: your task is done." };
 }

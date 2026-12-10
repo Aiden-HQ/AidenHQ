@@ -9,7 +9,7 @@ const here = new URL("..", import.meta.url).pathname;
 
 // The stand-in answers by number so a test needs no state: an odd issue number's label event is trusted (13's timeline is too
 // long to read; 15's read fails), an even comment id's author is; issues 100 and up have an open fixing PR (500); PR 1000 + n
-// merged into the default branch and fixes issue n (closed); issue 31's newest comment is the Maintainer's own.
+// merged into the default branch and fixes issue n (closed), PR 2000 + n closed unmerged and names issue n (open); issue 31's newest comment is the Maintainer's own.
 const DAY = 86_400_000;
 const GITHUB = `const repos = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }];
 const ago = (d) => new Date(Date.now() - d * ${DAY}).toISOString().replace(/\\.\\d{3}Z$/, "Z");
@@ -24,7 +24,7 @@ export default {
     },
     github_decision_comment: (a) => ({ trusted: a.comment % 2 === 0 }),
     github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", labels: ["agent-fix"], updated_at: ago(1), last: a.number === 31 ? { ours: true, marker: "real", at: ago(1) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
-    github_pr_fixes: (a) => ({ repo: a.repo, number: a.number, merged: true, merge_sha: "c".repeat(40), into_default: true, fixes: a.number > 1000 ? [{ number: a.number - 1000, state: "closed" }] : [] }),
+    github_pr_fixes: (a) => ({ repo: a.repo, number: a.number, merged: a.number < 2000, merge_sha: a.number < 2000 ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open" }] : [] }),
     github_maintained_issues: () => ({ repo: "acme/api", complete: true, issues: [
       { number: 21, author: "ann", member: false, labels: [], created_at: ago(2), updated_at: ago(1) },
       { number: 23, author: "bo", member: true, labels: ["agent-fix"], created_at: ago(2), updated_at: ago(1) },

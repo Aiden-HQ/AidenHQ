@@ -41,8 +41,8 @@ and one sentence of `evidence`:
 - `user_visible`: it changes what users see or do (a new banner, flow or removed feature).
 
 **A bundle** (a bug plus a change that needs the owner): the owner part gets `decision` with `bundle: true` (the bug part keeps
-the fix label), and the bug part is `real`: its brief names the bug part only and asks the PR to `Refs <owner>/<repo>#<n>`
-(no `Fixes` line). Where `fixes` is off the bug part is a diagnosis in the decision's text.
+the fix label), and the bug part is `real`: its brief names the bug part only and passes `refs: true` to `maintainer_brief_fix`,
+so the PR says `Refs <owner>/<repo>#<n>` (no `Fixes` line). Where `fixes` is off the bug part is a diagnosis in the decision's text.
 
 **The decision verdict** (a repo with `fixes` or `features` on): `decision` with its authority and evidence, and a text of a
 few lines: the decision, the options with their trade-off, your recommendation first, and how to answer (a trusted

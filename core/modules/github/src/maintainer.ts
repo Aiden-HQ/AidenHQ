@@ -231,24 +231,21 @@ export const maintainerReads: Record<string, Read> = {
     async (a, { gh, ctx }) => decisionComment(gh, await target(ctx, a.repo), a.number, a.comment),
   ),
   github_maintained_issues: read(
-    "A maintained repo's open issues, every page (up to 1000; `complete` says whether that was all): number, author, whether the author is a member (GitHub's association), labels, created_at and updated_at. No issue text. The Maintainer's daily sweep reads it.",
-    z.object({ repo }),
+    "A maintained repo's open issues, 1000 at a time from `page` (default 1; `next_page` names where the rest starts): number, author, whether the author is a member (GitHub's association), labels, created_at and updated_at. No issue text. The Maintainer's daily sweep reads it.",
+    z.object({ repo, page: z.number().int().min(1).optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const issues: { number: number; author: string; member: boolean; labels: string[]; created_at: string; updated_at: string }[] = [];
-      let complete = false;
-      for (let page = 1; page <= PAGE_CAP; page++) {
+      const first = a.page ?? 1;
+      for (let page = first; page < first + PAGE_CAP; page++) {
         const batch = await gh.get<(GhIssue & { user?: { login?: string } | null; author_association?: string; created_at?: string })[]>(`/repos/${r.owner}/${r.name}/issues`, { state: "open", per_page: 100, page });
         for (const i of batch) {
           if (i.pull_request) continue;
           issues.push({ number: i.number, author: String(i.user?.login ?? "").toLowerCase(), member: MEMBERS.has(String(i.author_association ?? "").toUpperCase()), labels: labelNames(i), created_at: String(i.created_at ?? ""), updated_at: i.updated_at });
         }
-        if (batch.length < 100) {
-          complete = true;
-          break;
-        }
+        if (batch.length < 100) return { repo: r.repo, issues };
       }
-      return { repo: r.repo, complete, issues };
+      return { repo: r.repo, issues, next_page: first + PAGE_CAP };
     },
   ),
   github_issue_fixes: read(
@@ -259,14 +256,7 @@ export const maintainerReads: Record<string, Read> = {
       const issue = await gh.get<IssueNow>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
       if (issue.pull_request) throw new Refused(`#${a.number} is a pull request`);
       const last = await lastComment(gh, r, issue);
-      const open: number[] = [];
-      if (a.prs) {
-        for (let page = 1; page <= PAGE_CAP; page++) {
-          const batch = await gh.get<{ number: number; body?: string | null; head?: { repo?: { full_name?: string } | null } }[]>(`/repos/${r.owner}/${r.name}/pulls`, { state: "open", per_page: 100, page });
-          for (const p of batch) if (same(String(p.head?.repo?.full_name ?? ""), r.repo) && closedIssues(String(p.body ?? ""), r.repo).includes(a.number)) open.push(p.number);
-          if (batch.length < 100) break;
-        }
-      }
+      const open = a.prs ? await fixingPrs(gh, r, a.number) : [];
       return { repo: r.repo, number: a.number, state: issue.state, labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ...(a.prs ? { open_prs: open } : {}) };
     },
   ),
@@ -464,6 +454,17 @@ async function lastComment(gh: GitHub, r: MaintainedRepo, issue: IssueNow): Prom
   return { ours, marker: MARKED.exec(String(c.body ?? ""))?.[1] ?? null, at: Date.parse(String(c.created_at ?? "")) };
 }
 
+/** The open pull requests from the repo itself (not forks) whose body says they close the issue. */
+async function fixingPrs(gh: GitHub, r: MaintainedRepo, number: number): Promise<number[]> {
+  const open: number[] = [];
+  for (let page = 1; page <= PAGE_CAP; page++) {
+    const batch = await gh.get<{ number: number; body?: string | null; head?: { repo?: { full_name?: string } | null } }[]>(`/repos/${r.owner}/${r.name}/pulls`, { state: "open", per_page: 100, page });
+    for (const p of batch) if (same(String(p.head?.repo?.full_name ?? ""), r.repo) && closedIssues(String(p.body ?? ""), r.repo).includes(number)) open.push(p.number);
+    if (batch.length < 100) break;
+  }
+  return open;
+}
+
 /**
  * What a sweep verdict does now, read from GitHub as it is, at planning and again right before sending: `refused` says why not
  * (`not yet:` when only time stands in the way, so the sweep asks again later). `quiet` posts the notice, or, once the notice
@@ -485,6 +486,8 @@ async function sweepStep(gh: GitHub, r: MaintainedRepo, issue: IssueNow, v: Issu
     throw err;
   }
   if (decided.length) return { refused: `#${issue.number} has carried ${DECISION_LABEL}` };
+  const prs = await fixingPrs(gh, r, issue.number);
+  if (prs.length) return { refused: `not yet: #${issue.number} has an open fixing pull request (${prs.map((n) => `${r.repo}#${n}`).join(", ")})` };
   const last = await lastComment(gh, r, issue);
   const quiet = (since: number, d: number) => now - since >= d * DAY_MS;
   const updated = Date.parse(issue.updated_at);

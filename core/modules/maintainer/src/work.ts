@@ -18,7 +18,7 @@ const Decision = z.object({ trusted: z.boolean() });
 const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
 const IssueFixes = z.object({ state: z.string(), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), open_prs: z.array(z.number()).optional() });
 const PrFixes = z.object({ merged: z.boolean(), merge_sha: z.string().nullable(), into_default: z.boolean(), fixes: z.array(z.object({ number: z.number(), state: z.string() })) });
-const Inventory = z.object({ issues: z.array(z.object({ number: z.number(), author: z.string(), member: z.boolean(), labels: z.array(z.string()), updated_at: z.string() })) });
+const Inventory = z.object({ issues: z.array(z.object({ number: z.number(), author: z.string(), member: z.boolean(), labels: z.array(z.string()), updated_at: z.string() })), next_page: z.number().optional() });
 const Item = z.object({ id: z.coerce.string(), position: z.string(), kind: z.string(), repo: z.string(), number: z.number(), data: z.record(z.string(), z.unknown()), tries: z.number() });
 type Item = z.infer<typeof Item>;
 
@@ -39,9 +39,11 @@ export async function activeFix(ctx: HostApi, repo: string, number: number): Pro
 }
 
 /** The Engineer's fix task, from the Maintainer's brief. */
-export function fixTask(position: string, repo: string, number: number, brief: string, of: string[]): Effect {
+/** The Engineer's fix task, from the Maintainer's brief. `refs`: a bundle's bug part, whose merge must leave the issue open on its decision. */
+export function fixTask(position: string, repo: string, number: number, brief: string, refs: boolean, of: string[]): Effect {
   const ref = `${repo}#${number}`;
-  return { position, kind: "create_task", agent: ENGINEER, title: `Fix ${ref}`, body: `${brief}\n\nOpen a pull request on ${repo} whose body says \`Fixes ${ref}\`, so its merge closes the issue.`, key: `maintainer-fix:${ref}`, of };
+  const line = refs ? `whose body says \`Refs ${ref}\` and not \`Fixes\`: the issue stays open on its decision after the merge` : `whose body says \`Fixes ${ref}\`, so its merge closes the issue`;
+  return { position, kind: "create_task", agent: ENGINEER, title: `Fix ${ref}`, body: `${brief}\n\nOpen a pull request on ${repo} ${line}.`, key: `maintainer-fix:${ref}`, of };
 }
 
 /** The latest label event of `label` (case-insensitive for the repo's own label), trusted and still on. */
@@ -75,6 +77,18 @@ async function fromLabels(q: Query, ctx: HostApi, r: Repo, number: number, event
   return out;
 }
 
+/**
+ * An issue whose fix ended without closing it goes back to the Maintainer, naming why, so what the Engineer found reaches it: unless
+ * it is closed, no longer labelled, an open PR is still its fix, or a task of the Maintainer's already holds it.
+ */
+async function backToMaintainer(ctx: HostApi, r: Repo, number: number, why: string, position: string, of: string[]): Promise<Effect[]> {
+  const ref = `${r.repo}#${number}`;
+  const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number, prs: true }));
+  if (f.state !== "open" || (f.open_prs ?? []).length || !f.labels.some((l) => same(l, r.fix_label) || l === BUILD)) return [];
+  if ((await openTask(ctx, [`maintainer-issue:${ref}`])) || (await openTask(ctx, [`maintainer-fix:${ref}`]))) return [];
+  return [issueTask(position, "maintainer-issue", ref, `Maintainer: ${ref} is labelled for a fix`, `${ref} is still open: ${why}, with no open or merged pull request fixing it. Read what that work found, then follow "A labelled issue".`, of)];
+}
+
 async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const ref = `${r.repo}#${it.number}`;
   const of = [it.position];
@@ -91,36 +105,30 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       if (!Decision.parse(await github(ctx, "github_decision_comment", { repo: r.repo, number: it.number, comment })).trusted) return [];
       return [issueTask(position, "maintainer-decision", `${ref}:${comment}`, `Maintainer: decision on ${ref}`, `A trusted collaborator commented on ${ref} (comment ${comment}), which waits on a decision. Follow "A decision comment".`, of)];
     }
-    case "merged": {
-      // The merge closes the loop: each issue the PR fixes, closed by it, that has a fix task of the Maintainer's, gets the
-      // citation and its fix task ends. An issue still open (a merge off the default branch, a `Refs` bundle) is the sweep's.
+    case "pr_closed": {
+      // Each issue the PR says it fixes that has a fix task of the Maintainer's: merged into the default branch and the issue closed,
+      // its fix task ends and the citation is posted; otherwise (closed unmerged, or the issue still open) it is re-read as when its
+      // fix task ends.
       const pr = PrFixes.parse(await github(ctx, "github_pr_fixes", { repo: r.repo, number: it.number }));
-      if (!pr.merged || !pr.into_default || !pr.merge_sha) return [];
       const out: Effect[] = [];
       for (const f of pr.fixes) {
         const fixRef = `${r.repo}#${f.number}`;
-        const ours = Found.parse(await ctx.host("tasks.find", { markers: [`maintainer-fix:${fixRef}`] })).tasks;
-        if (!ours.length) continue;
-        out.push({ position, kind: "close_keyed", key: `maintainer-fix:${fixRef}`, as: "done", body: `${r.repo}#${it.number} merged and closed ${fixRef}.` });
-        if (f.state === "closed") out.push({ position, kind: "call", connection: "github", tool: "github_issue_verdict", args: { repo: r.repo, number: f.number, verdict: "merged", pr: `${r.repo}#${it.number}`, merge_sha: pr.merge_sha }, ref: `merged:${fixRef}` });
+        if (!Found.parse(await ctx.host("tasks.find", { markers: [`maintainer-fix:${fixRef}`] })).tasks.length) continue;
+        if (pr.merged && pr.into_default && pr.merge_sha && f.state === "closed") {
+          out.push({ position, kind: "close_keyed", key: `maintainer-fix:${fixRef}`, as: "done", body: `${r.repo}#${it.number} merged and closed ${fixRef}.` });
+          out.push({ position, kind: "call", connection: "github", tool: "github_issue_verdict", args: { repo: r.repo, number: f.number, verdict: "merged", pr: `${r.repo}#${it.number}`, merge_sha: pr.merge_sha }, ref: `merged:${fixRef}` });
+        } else out.push(...(await backToMaintainer(ctx, r, f.number, `its pull request ${r.repo}#${it.number} ${pr.merged ? "merged but left the issue open" : "closed unmerged"}`, position, of)));
       }
       return out;
     }
-    case "fix_ended": {
-      // The Engineer's task ended: the merge loop has a merged fix; an open PR is still the fix; otherwise the issue goes back to the
-      // Maintainer, naming the task, so what the Engineer found reaches it.
-      const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number, prs: true }));
-      if (f.state !== "open" || (f.open_prs ?? []).length || !f.labels.some((l) => same(l, r.fix_label) || l === BUILD)) return [];
-      if ((await openTask(ctx, [`maintainer-issue:${ref}`])) || (await openTask(ctx, [`maintainer-fix:${ref}`]))) return [];
-      const task = String(it.data.task ?? "");
-      return [issueTask(position, "maintainer-issue", ref, `Maintainer: ${ref} is labelled for a fix`, `${ref} is still open: its fix task (${task}) ended ${String(it.data.ended ?? "")} with no open or merged pull request. Read that task's outcome, then follow "A labelled issue".`, of)];
-    }
+    case "fix_ended":
+      return backToMaintainer(ctx, r, it.number, `its fix task (${String(it.data.task ?? "")}) ended ${String(it.data.ended ?? "")}`, position, of);
     case "brief": {
       if (await activeFix(ctx, r.repo, it.number)) return [];
-      return [fixTask(position, r.repo, it.number, String(it.data.brief ?? ""), of)];
+      return [fixTask(position, r.repo, it.number, String(it.data.brief ?? ""), it.data.refs === true, of)];
     }
     case "sweep_repo":
-      return sweepRepo(q, ctx, r, position);
+      return sweepRepo(q, ctx, r, position, Number(it.data.page ?? 1));
     case "sweep_issue":
       return sweepIssue(q, ctx, r, it, position);
     default:
@@ -132,8 +140,10 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
  * The daily sweep of one repo: each open issue that changed since the Maintainer last acted on it becomes an item of its own,
  * and each issue quiet for the repo's no-reply or inactive days is proposed to the verdict tool, whose own check decides.
  */
-async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string): Promise<Effect[]> {
-  const inv = Inventory.parse(await github(ctx, "github_maintained_issues", { repo: r.repo }));
+async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page: number): Promise<Effect[]> {
+  const inv = Inventory.parse(await github(ctx, "github_maintained_issues", { repo: r.repo, page }));
+  // A repo past one read's pages: the rest is its own item, read in a later slice.
+  if (inv.next_page) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_repo', $2, $3, $4) on conflict do nothing", [position, r.repo, inv.next_page, JSON.stringify({ page: inv.next_page })]);
   const rk = r.repo.toLowerCase();
   const seen = new Map((await q("select number, updated_at, no_reply_at, quiet_at from seen where repo = $1", [rk])).rows.map((x) => [Number(x.number), { updated: String(x.updated_at), no_reply: x.no_reply_at === null ? null : String(x.no_reply_at), quiet: x.quiet_at === null ? null : String(x.quiet_at) }]));
   const decides = r.fixes || r.features;
@@ -150,8 +160,9 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string): Pro
     if (changed && (fix || build || decision || untriaged)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_issue', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ author: i.author, member: i.member, fix, build, decision, untriaged })]);
     // Quiet issues: proposed once per revision of the issue; the verdict's own check (made again right before sending) decides.
     const held = has(r.fix_label) || i.labels.includes(BUILD) || i.labels.includes(DECISION) || r.protected_labels.some((p) => has(p));
+    // An issue whose fix is in flight is never swept (the verdict's own check also reads its open PRs).
+    if (held || (await openTask(ctx, [`maintainer-fix:${r.repo}#${i.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${i.number}`], ENGINEER))) continue;
     const age = Date.now() - Date.parse(i.updated_at);
-    if (held) continue;
     if (r.no_reply_days !== null && age >= r.no_reply_days * DAY_MS && s?.no_reply !== i.updated_at) out.push(sweepCall(position, r, i.number, "no_reply", i.updated_at));
     else if (r.inactive_issue_days !== null && age >= r.inactive_issue_days * DAY_MS && s?.quiet !== i.updated_at) out.push(sweepCall(position, r, i.number, "quiet", i.updated_at));
   }
@@ -164,29 +175,35 @@ const sweepCall = (position: string, r: Repo, number: number, verdict: "no_reply
 async function sweepIssue(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));
   const ref = `${r.repo}#${it.number}`;
-  await seenAt(q, r.repo, it.number, f.updated_at);
-  if (f.state !== "open") return [];
-  // The Maintainer's own comment is the newest change: its last look saw everything before it.
-  if (f.last?.ours && Date.parse(f.last.at) >= Date.parse(f.updated_at) - 60_000) return [];
+  const looked = async (out: Effect[]) => {
+    await seenAt(q, r.repo, it.number, f.updated_at);
+    return out;
+  };
+  // Closed since the listing, or the Maintainer's own comment is the newest change: its last look saw everything before it.
+  if (f.state !== "open" || (f.last?.ours && Date.parse(f.last.at) >= Date.parse(f.updated_at) - 60_000)) return looked([]);
   const d = it.data;
   if (d.fix === true || d.build === true) {
     const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number }));
-    return fromLabels(q, ctx, r, it.number, events, [...(d.fix === true ? [r.fix_label] : []), ...(d.build === true ? [BUILD] : [])], position, undefined);
+    return looked(await fromLabels(q, ctx, r, it.number, events, [...(d.fix === true ? [r.fix_label] : []), ...(d.build === true ? [BUILD] : [])], position, undefined));
   }
   if (d.decision === true) {
     // Someone wrote since the last look: a collaborator's answer may be among the comments (a member's answer missed as an event).
-    if (await openTask(ctx, [`maintainer-review:${ref}`])) return [];
-    return [issueTask(position, "maintainer-review", ref, `Maintainer: new activity on ${ref} (needs-decision)`, `${ref} waits on a decision and changed since your last look. Read its new comments; for each one a member wrote, github_decision_comment says whether it is a trusted answer, and a trusted one is carried out as "A decision comment" says.`)];
+    if (await openTask(ctx, [`maintainer-review:${ref}`])) return looked([]);
+    return looked([issueTask(position, "maintainer-review", ref, `Maintainer: new activity on ${ref} (needs-decision)`, `${ref} waits on a decision and changed since your last look. Read its new comments; for each one a member wrote, github_decision_comment says whether it is a trusted answer, and a trusted one is carried out as "A decision comment" says.`)]);
   }
-  if (d.untriaged === true && !(await openTask(ctx, [`maintainer-triage:${ref}`]))) return triage(q, r, it.number, String(d.author ?? ""), d.member === true, position, true);
-  return [];
+  if (d.untriaged !== true || (await openTask(ctx, [`maintainer-triage:${ref}`]))) return looked([]);
+  // Past its author's cap the issue is not looked at yet: a later sweep, once the cap allows, triages it.
+  const out = await triage(q, r, it.number, String(d.author ?? ""), d.member === true, position, true);
+  return out.length ? looked(out) : out;
 }
 
 /** How a sweep verdict went: refused for good at this revision, it is not proposed again until the issue changes. */
 export async function onCallOutcome(q: Query, body: unknown): Promise<Effect[]> {
   const o = z.object({ ref: z.string(), outcome: z.string(), why: z.string().optional() }).safeParse(body);
   const m = o.success ? /^sweep:(no_reply|quiet):([^#]+)#(\d+)@(.+)$/.exec(o.data.ref) : null;
-  if (!o.success || !m || (o.data.outcome === "refused" && (o.data.why ?? "").includes("not yet:"))) return [];
+  // Only a refusal for good settles the revision: a delivered verdict changes the issue anyway, and a failed or unknown send, or a
+  // refusal that is only "not yet", is proposed again by the next sweep.
+  if (!o.success || !m || o.data.outcome !== "refused" || (o.data.why ?? "").includes("not yet:")) return [];
   const col = m[1] === "no_reply" ? "no_reply_at" : "quiet_at";
   await q(`insert into seen (repo, number, updated_at, ${col}) values ($1, $2, '', $3) on conflict (repo, number) do update set ${col} = excluded.${col}`, [String(m[2]).toLowerCase(), Number(m[3]), m[4]]);
   return [];
@@ -205,6 +222,7 @@ export async function sweepAll(q: Query, ctx: HostApi, position: string): Promis
 
 /** One slice of the owed work, oldest first; a slice that runs out of time, or leaves work ready, asks for the next pass. */
 export async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
+  if (!(await q("select 1 from pending where next_at <= now() limit 1")).rowCount) return [];
   const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
   const start = Date.now();
   const out: Effect[] = [];

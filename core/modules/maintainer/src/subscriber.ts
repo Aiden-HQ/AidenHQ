@@ -43,7 +43,9 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
     return closedIssues(body.text ?? "", r.repo).map((n): Effect => ({ position, kind: "comment_marked", markers: [...["maintainer-issue", "maintainer-build", "maintainer-triage", "maintainer-fix"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`], body: `${r.repo}#${number} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` }));
   }
   // A merged PR closes the loop on the issues it fixes (read in the pass: the event carries no body).
-  if (kind === "pull_request.closed") return data.merged === true && data.fork !== true && (await owe(q, position, "merged", r.repo, number)) ? [due(position)] : [];
+  // A closed PR settles the issues it says it fixes (read in the pass: the event carries no body): merged, the loop closes; closed
+  // unmerged, an issue still waiting on that fix goes back to the Maintainer.
+  if (kind === "pull_request.closed") return data.fork !== true && (await owe(q, position, "pr_closed", r.repo, number)) ? [due(position)] : [];
   if (kind === "issues.labeled") {
     if (REJECT.some((x) => same(x, label))) {
       await q("update triage_runs set reject_labels = array(select distinct unnest(reject_labels || $3::text[])) where repo = $1 and number = $2", [rk, number, [label.toLowerCase()]]);
@@ -83,7 +85,8 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   }
   if (kind === "issue_comment.created") {
     const comment = Number(/^comment:(\d+)$/.exec(body.id ?? "")?.[1] ?? 0);
-    const inDecisions = (await q("select 1 from decisions where repo = $1 and number = $2", [rk, number])).rowCount > 0;
+    // A needs-decision label still waiting for its trust read counts: the pass reads the comment after it.
+    const inDecisions = (await q("select 1 from decisions where repo = $1 and number = $2 union all select 1 from pending where kind in ('label', 'reopen') and lower(repo) = $1 and number = $2 and coalesce(data->>'label', $3) = $3", [rk, number, DECISION])).rowCount > 0;
     // Only a member's comment costs a read: the reporter's, a stranger's and the fleet's own cost nothing.
     if (inDecisions && comment && data.author_kind === "owner" && (await owe(q, position, "comment", r.repo, number, { comment }))) return [due(position)];
   }
@@ -128,7 +131,7 @@ export async function onCore(input: unknown, ctx: HostApi): Promise<Effect[]> {
   });
 }
 
-const Brief = z.object({ repo: z.string(), number: z.number().int().positive(), brief: z.string() });
+const Brief = z.object({ repo: z.string(), number: z.number().int().positive(), brief: z.string(), refs: z.boolean().optional() });
 
 /** The module's own events: a brief its tool queued, the work pass's ask (`maintainer.due`), its clock, and how a sweep verdict went. */
 export async function onOwn(input: unknown, ctx: HostApi): Promise<Effect[]> {
@@ -136,7 +139,7 @@ export async function onOwn(input: unknown, ctx: HostApi): Promise<Effect[]> {
   return deliverEach(ctx, events, (effects) => Stored.parse(effects), async (e: Ev, { query: q }) => {
     if (e.kind === "maintainer.brief") {
       const b = Brief.safeParse(z.object({ data: z.unknown() }).loose().safeParse(e.body).data?.data);
-      return b.success && (await owe(q, e.position, "brief", b.data.repo, b.data.number, { brief: b.data.brief })) ? [due(e.position)] : [];
+      return b.success && (await owe(q, e.position, "brief", b.data.repo, b.data.number, { brief: b.data.brief, refs: b.data.refs === true })) ? [due(e.position)] : [];
     }
     if (e.kind === "call.outcome") return onCallOutcome(q, e.body);
     const daily = e.kind === "maintainer.tick" && z.object({ name: z.string() }).loose().safeParse(e.body).data?.name === "daily";

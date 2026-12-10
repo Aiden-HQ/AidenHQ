@@ -140,12 +140,32 @@ test("a merged PR closes the loop on the issues it fixes that the Maintainer bri
   // Issue 3 had no fix of the Maintainer's: nothing.
   expect(await work(h)).toEqual([]);
   await task(h, "maintainer-fix:acme/api#5", { agent: "engineer" });
-  await deliver(h, [ev("pull_request.closed", { number: 1005, merged: true }), ev("pull_request.closed", { number: 1007, merged: false })]);
+  await deliver(h, [ev("pull_request.closed", { number: 1005, merged: true })]);
   const out = await work(h);
   expect(out).toEqual([
     expect.objectContaining({ kind: "close_keyed", key: "maintainer-fix:acme/api#5", as: "done" }),
     expect.objectContaining({ kind: "call", tool: "github_issue_verdict", args: { repo: "acme/api", number: 5, verdict: "merged", pr: "acme/api#1005", merge_sha: "c".repeat(40) } }),
   ]);
+});
+
+test("a fixing PR closed unmerged sends its issue back to the Maintainer; a bundle's brief asks for Refs", async () => {
+  h = await fresh();
+  await task(h, "maintainer-fix:acme/api#9", { agent: "engineer", status: "done" });
+  const closed = ev("pull_request.closed", { number: 2009, merged: false });
+  await deliver(h, [closed]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#9", of: [closed.position], body: expect.stringContaining("closed unmerged") })]);
+  const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 11, refs: true, brief: "The bug part only: the retry loop at src/retry.ts:12 never backs off." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  if (!("ok" in r)) throw new Error(r.why);
+  const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief' and body->'data'->>'number' = '11'");
+  await invoke(h, "on_own", [{ position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body }]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-fix:acme/api#11", body: expect.stringContaining("Refs acme/api#11") })]);
+});
+
+test("a decision answer that arrives with the label, before its trust read, is still read", async () => {
+  h = await fresh();
+  const answer = ev("issue_comment.created", { number: 19, author_kind: "owner" }, { id: "comment:50" });
+  await deliver(h, [ev("issues.labeled", { number: 19, label: "needs-decision" }), answer]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-decision:acme/api#19:50", of: [answer.position] })]);
 });
 
 test("a fix task that ends with no open or merged PR sends the issue back to the Maintainer, naming the task", async () => {
